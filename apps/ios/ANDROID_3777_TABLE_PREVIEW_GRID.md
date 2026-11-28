@@ -346,7 +346,8 @@ relative-reference translation or expansion into missing cells.
 Range metadata uses the shared column decoder after anchored canonical A1 parsing:
 optional absolute markers, ASCII upper/lower letters, one cell or a rectangle,
 positive rows up to 1,048,576 and up to three column letters. Inverted/malformed
-ranges fail preview; this is stricter than fastexcel's permissive malformed-address
+ranges fail preview; splitting stops after the first colon to avoid allocating an
+unbounded number of intermediate pieces. This is stricter than fastexcel's permissive malformed-address
 handling. At most 21*256 distinct sampled array declarations are retained; replacing
 an existing range does not consume another slot. Overlapping-range precedence is
 not claimed equivalent to Java HashMap iteration. Clinical parsing remains unchanged.

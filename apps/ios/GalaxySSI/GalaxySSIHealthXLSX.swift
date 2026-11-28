@@ -456,7 +456,7 @@ private final class SheetXML: NSObject, XMLParserDelegate {
     private static let address = try? NSRegularExpression(pattern: #"\A\$?([A-Za-z]{1,3})\$?([0-9]+)\z"#)
 
     init?(_ reference: String) {
-      let ends = reference.split(separator: ":", omittingEmptySubsequences: false)
+      let ends = reference.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
       guard (1...2).contains(ends.count),
             let first = Self.position(String(ends[0])), let last = Self.position(String(ends[ends.count - 1])),
             first.row <= last.row, first.column <= last.column else { return nil }
