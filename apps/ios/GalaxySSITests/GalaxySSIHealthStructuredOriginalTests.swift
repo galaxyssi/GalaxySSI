@@ -661,6 +661,103 @@ final class GalaxySSIHealthStructuredOriginalTests: XCTestCase {
     XCTAssertEqual(try b.get(), try a.get())
   }
 
+  func testLargeJSONArrayUsesOnlySelectedPrefixAndLookahead() throws {
+    let selected = Array(repeating: "1e99999", count: 20).joined(separator: ",")
+    let text = "[" + selected + ",{\"tail\":\"" + String(repeating: "x", count: GalaxySSIHealthStructuredText.maximumBytes) + "\"}]"
+    let data = Data(text.utf8), original = data
+    let sample = try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "json").sample
+    XCTAssertEqual(sample.rows, Array(repeating: ["1e99999"], count: 20))
+    XCTAssertTrue(sample.limited)
+    let window = try GalaxySSIHealthJSONPreviewWindow.read(data)
+    XCTAssertEqual(window.text, "[" + selected + "]")
+    XCTAssertTrue(window.more)
+    XCTAssertEqual(data, original)
+    XCTAssertThrowsError(try GalaxySSIHealthStructuredJSON.validatedText(data))
+  }
+
+  func testLargeJSONObjectKeepsDuplicateKeysAndUnconvertedNumbers() throws {
+    let selected = (0..<20).map { "\"same\":\($0)e99999" }.joined(separator: ",")
+    let data = Data(("{" + selected + ",\"tail\":\"" + String(repeating: "x", count: GalaxySSIHealthStructuredText.maximumBytes) + "\"}").utf8)
+    let sample = try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "json").sample
+    XCTAssertEqual(sample.rows, (0..<20).map { ["same", "\($0)e99999"] })
+    XCTAssertTrue(sample.limited)
+    XCTAssertEqual(try GalaxySSIHealthJSONPreviewWindow.read(data).text, "{" + selected + "}")
+  }
+
+  func testLargeJSONWindowPreservesUTF16BOMAndSelectedUnicode() throws {
+    let selected = Array(repeating: "\"\u{feff}\u{1f642}\"", count: 20).joined(separator: ",")
+    let text = "[" + selected + ",[\"" + String(repeating: "\u{4e2d}", count: GalaxySSIHealthStructuredText.maximumBytes / 2 + 1) + "\"]]"
+    let encodings: [(String.Encoding, [UInt8])] = [(.utf16LittleEndian, [0xff, 0xfe]), (.utf16BigEndian, [0xfe, 0xff])]
+    for (encoding, bom) in encodings {
+      var data = Data(bom)
+      data.append(try XCTUnwrap(text.data(using: encoding)))
+      XCTAssertGreaterThan(data.count, GalaxySSIHealthStructuredText.maximumBytes)
+      let sample = try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "json").sample
+      XCTAssertEqual(sample.rows.count, 20)
+      XCTAssertEqual(sample.rows[0][0], "\"\u{feff}\u{1f642}\"")
+      XCTAssertTrue(sample.limited)
+    }
+  }
+
+  func testSelectedJSONSyntaxCannotBeRepairedByClosingTheWindow() {
+    let tail = String(repeating: ",0", count: 22) + "]"
+    for invalid in ["[01", "[1 2", "[{\"a\":}", "[{1:2}", "[\"bad\nstring\""] {
+      XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(Data((invalid + tail).utf8), fileExtension: "json"))
+    }
+  }
+
+  func testJSONLookaheadReadsNameOrScalarButNotContainerContents() throws {
+    let values = "[" + Array(repeating: "0", count: 20).joined(separator: ",") + ","
+    let members = "{" + Array(repeating: "\"a\":0", count: 20).joined(separator: ",") + ","
+    for invalid in [values + "]", values + "trueX]", values + "\"unterminated", members + "1:0}", members + "\"unterminated"] {
+      XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(Data(invalid.utf8), fileExtension: "json"))
+    }
+    for partial in [values + "[", values + "{", members + "\"next\""] {
+      let sample = try GalaxySSIHealthStructuredOriginal.read(Data(partial.utf8), fileExtension: "json").sample
+      XCTAssertEqual(sample.rows.count, 20)
+      XCTAssertTrue(sample.limited)
+    }
+  }
+
+  func testExactJSONRowsStillRequireDocumentCompletion() throws {
+    let text = "[" + Array(repeating: "0", count: 20).joined(separator: ",") + "]"
+    let sample = try GalaxySSIHealthStructuredOriginal.read(Data((text + " \r\n").utf8), fileExtension: "json").sample
+    XCTAssertEqual(sample.rows.count, 20)
+    XCTAssertFalse(sample.limited)
+    XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(Data((text + " false").utf8), fileExtension: "json"))
+    XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(Data((text + String(repeating: " ",
+      count: GalaxySSIHealthStructuredText.maximumBytes)).utf8), fileExtension: "json"))
+  }
+
+  func testJSONWindowBudgetCannotBecomeSyntheticDocumentEnd() {
+    let cell = "\"" + String(repeating: "x", count: 110_000) + "\""
+    let selected = "[" + Array(repeating: cell, count: 20).joined(separator: ",") + "]"
+    XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(Data(selected.utf8), fileExtension: "json"))
+    let prefix = "[" + Array(repeating: "0", count: 20).joined(separator: ",") + ","
+    XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(Data((prefix + String(repeating: " ",
+      count: GalaxySSIHealthStructuredText.maximumBytes) + "0]").utf8), fileExtension: "json"))
+    let scalar = "\"" + String(repeating: "x", count: GalaxySSIHealthStructuredText.maximumBytes) + "\""
+    XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(Data(scalar.utf8), fileExtension: "json"))
+  }
+
+  @MainActor
+  func testLargeStoredJSONPreviewDoesNotReplaceOriginalBytes() throws {
+    let root = try fixtureRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = GalaxySSIHealthOriginalStore(owner: "json-window-fixture", secrets: StructuredOriginalSecrets(),
+      fixtureDirectory: root, restoreRecordsFile: root.appendingPathComponent("records"))
+    let prefix = "[" + Array(repeating: "0", count: 20).joined(separator: ",")
+    let data = Data((prefix + ",{\"large\":\"" + String(repeating: "x", count: GalaxySSIHealthStructuredText.maximumBytes) + "\"}]").utf8)
+    try store.store(data, name: "large.json")
+    let item = try XCTUnwrap(store.list().originals.first)
+    let reader = try store.structuredPreviewReader(item)
+    let bytes = try reader.read()
+    let sample = try GalaxySSIHealthStructuredOriginal.read(bytes, fileExtension: "json").sample
+    XCTAssertEqual(sample.rows.count, 20)
+    XCTAssertTrue(sample.limited)
+    XCTAssertEqual(try store.read(item), data)
+  }
+
   @MainActor
   private func readerFixture() throws -> (root: URL, store: GalaxySSIHealthOriginalStore, original: GalaxySSIHealthOriginalStore.Original) {
     let root = try fixtureRoot()

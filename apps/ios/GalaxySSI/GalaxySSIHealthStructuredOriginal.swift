@@ -21,6 +21,7 @@ enum GalaxySSIHealthStructuredOriginal {
     let budget: Int
     switch fileExtension {
     case "csv": budget = GalaxySSIHealthOriginalStore.maximumStructuredFileBytes
+    case "json": budget = GalaxySSIHealthOriginalStore.maximumStructuredFileBytes
     case "xlsx": budget = GalaxySSIHealthXLSX.maximumPreviewBytes
     default: budget = GalaxySSIHealthStructuredText.maximumBytes
     }
@@ -42,7 +43,9 @@ enum GalaxySSIHealthStructuredOriginal {
       rows = try csvSample(data)
       headers = Array(repeating: "", count: min(256, rows.map(\.count).max() ?? 1))
     } else {
-      let text = try GalaxySSIHealthStructuredJSON.validatedText(data)
+      let window = try GalaxySSIHealthJSONPreviewWindow.read(data)
+      let text = window.text
+      contentLimited = window.more
       if text.isEmpty { rows = []; headers = [jsonHeaders.last ?? "Value"] }
       else if text.first == "{" {
         rows = try fragments(String(text.dropFirst().dropLast()), delimiter: 44, limit: 21).map { field in

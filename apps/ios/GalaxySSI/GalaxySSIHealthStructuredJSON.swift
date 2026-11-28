@@ -5,7 +5,13 @@ enum GalaxySSIHealthStructuredJSON {
   private static let number = try? NSRegularExpression(pattern: #"\A-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\z"#)
 
   static func validatedText(_ data: Data) throws -> String {
-    let text = try GalaxySSIHealthStructuredText.decode(data).trimmingCharacters(in: whitespace)
+    try validatedText(GalaxySSIHealthStructuredText.decode(data))
+  }
+
+  static func validatedText(_ text: String) throws -> String {
+    guard text.utf8.count <= GalaxySSIHealthStructuredText.maximumBytes * 2
+    else { throw GalaxySSIHealthTableImport.Failure.limit }
+    let text = text.trimmingCharacters(in: whitespace)
     if text.isEmpty { return text }
     let masked = try structuralInput(text)
     _ = try JSONSerialization.jsonObject(with: masked, options: [.fragmentsAllowed])

@@ -94,7 +94,7 @@ field; unselected invalid tails do not poison the sample. It requires a complete
 21st record to determine more rows. Exhausting the window or an incomplete UTF-16
 unit in a truncated window throws a limit error, not synthetic EOF. Literal BOMs
 inside fields remain content. Clinical CSV retains full-input UTF-8 validation
-and its original import limits. JSON still has a 2 MiB whole-input ceiling.
+and its original import limits. JSON uses the bounded sampled window described below.
 XLSX uses the existing ZIP/XML readers with a preview-only 64 MiB archive input
 ceiling, up to 256 selectable worksheets, 21-physical-row lookahead and 256-column
 bound. These match Android's archive/sheet/column limits and the structured
@@ -116,6 +116,33 @@ uses the stored canonical extension/classification plus exact size/digest
 validation, not the bounded preview parser. Invalid syntax, unsupported worksheet
 content or preview-size limits do not discard the original. Unsupported file
 extensions, empty/oversized payloads and mismatched manifests remain rejected.
+
+## Bounded JSON preview window
+
+JSON now consumes at most a 2 MiB physical-byte window from a structured original
+up to 64 MiB, rather than rejecting the whole file above 2 MiB. CSV and JSON share
+the existing BOM-aware code-unit input; the legacy CSV input name is an alias.
+A framing scanner selects complete root array elements/object members, respecting
+quoted escapes and nesting. Foundation plus the existing strict lexical preflight
+still validate JSON grammar; the scanner is not a replacement JSON parser.
+
+After 20 items, a comma triggers a bounded next-token lookahead: object names and
+array strings/literals are read/validated, while a next array/object needs only its
+opening delimiter. This matches the reference's `hasNext`/peek granularity in the
+[platform reader](https://github.com/aosp-mirror/platform_frameworks_base/blob/main/core/java/android/util/JsonReader.java),
+not a full 21st value traversal. A transient closing delimiter lets Foundation
+validate the selected prefix; it is never saved/exported as the original. The
+`more` flag propagates separately. Without more items, closing syntax and trailing
+JSON whitespace must reach real EOF. Scalars also require document completion.
+Budget exhaustion throws instead of manufacturing EOF; malformed selected syntax
+cannot be repaired by closing the preview window. UTF-16 window text may expand
+to at most 4 MiB UTF-8 for validation, with the existing 8 MiB masked-data cap.
+
+Preview is not full-document validation. Unselected container contents or values
+after a lookahead name may be incomplete/malformed and are deliberately not read.
+Foundation structural/string/depth rules, strict literal policy and physical
+buffering differ from the platform reader; full runtime parity is not claimed.
+Original decryption still materializes the whole authenticated payload.
 
 ## Background authenticated preview read
 
@@ -141,8 +168,7 @@ no promise of instant AES cancellation, memory erasure or streaming decryption.
 
 ## Remaining differences and verification limits
 
-JSON preview accepts at most 2 MiB of whole input, not Android's streaming 2 MiB
-read budget from a larger stored original. CSV parsing consumes a bounded window,
+CSV and JSON preview parsing consume bounded 2 MiB physical-byte windows,
 but authenticated original reads still materialize the whole stored payload;
 this is not streaming decryption or streaming disk I/O. Structured retention has a
 64 MiB per-file ceiling, while native reports remain at 16 MiB. Retention/export
@@ -161,9 +187,10 @@ CSV dialect detection reuses
 the local parser with deterministic candidate scoring, not Univocity's exact
 detector implementation. Preview-only CSV/XLSX tails
 after the lookahead are not validated or described as fully imported; original
-bytes are kept intact. Foundation still validates the entire masked JSON input
-rather than streaming just the requested sample; its structural/string/depth
-compatibility boundaries remain, and no cross-platform runtime parity is claimed.
+bytes are kept intact. Foundation validates selected JSON prefix/values and
+lookahead tokens rather than the entire original after the sample is complete.
+Its structural/string/depth compatibility boundaries and buffering differences
+remain, and no cross-platform runtime parity is claimed.
 Current preview cells use Android's UTF-16 bound,
 including long combining sequences (legacy default callers remain unchanged).
 Native parsing is not forcibly preemptible: cancellation
@@ -175,7 +202,7 @@ Only JavaScript source contracts, negative source mutations, the existing iOS
 project-structure check and whitespace checks are permitted for this work.
 Four grid Swift fixtures cover limits, exact-boundary values, sparse source
 rows/formula caches and configuration bounds. They are authored and registered,
-not executed. Forty-one authored raw-original fixtures cover JSON lexemes/roots,
+not executed. Forty-nine authored raw-original fixtures cover JSON lexemes/roots,
 CSV quoted records, large sparse worksheet sampling, input rejection and encrypted
 storage/reopen/type/recognition exclusion, combining-sequence bounds, 2 MiB
 text/clinical separation, delimiter/column/cell limits, BOM/malformed encoding,
@@ -199,7 +226,10 @@ Five async reader fixtures cover detached exact-byte reads, stale/native/removal
 rejection, pre-cancelled reads, authenticated header/payload tampering and concurrent
 independent handles. They are authored, not executed; no actor scheduling or native
 storage/race acceptance is claimed.
-Together with the four grid fixtures, 45 Swift fixtures are authored, not executed.
+Eight JSON-window cases cover larger arrays/objects, duplicate keys and numeric
+lexemes, UTF-16/BOM/selected Unicode, malformed selected syntax, token lookahead,
+exact-row document completion, budget exhaustion and stored-source preservation.
+Together with the four grid fixtures, 53 Swift fixtures are authored, not executed.
 No Swift compilation, XCTest execution, device, simulator, UI,
 storage fault, parser execution, picker, CI, IPA or live acceptance evidence is
 claimed. Source checks cannot establish Swift typing or visual/runtime correctness.
