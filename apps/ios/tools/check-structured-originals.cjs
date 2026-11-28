@@ -1,7 +1,7 @@
 // Source contracts only. No Swift, JSON/CSV/XML execution, persistence, picker or runtime evidence.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
-const prior = '33af3d3ff', approved = '4ebc0a475', base = 'c6bad3465c673dfb2dcecb23b095185c129c7447';
+const prior = '33af3d3ff', approved = '2513ce13a', base = 'c6bad3465c673dfb2dcecb23b095185c129c7447';
 const read = f => fs.readFileSync(path.join(root, f), 'utf8').replace(/\r\n/g, '\n'), memo = new Map();
 function show(ref, f) {
   const key = ref + ':' + f;
@@ -44,12 +44,16 @@ const pairs = {
   GalaxySSIHealthLinkedExport: [['else if original.sha256 != report.sha256 ||', 'else if !original.kind.isReport || original.sha256 != report.sha256 ||']],
   GalaxySSIHealthPortableBackup: [['            entry.manifest.kind != .pdf || entry.manifest.fileExtension == "pdf" else { throw Failure.invalid }', '            entry.manifest.kind != .pdf || entry.manifest.fileExtension == "pdf",\n            entry.manifest.kind != .structured || GalaxySSIHealthStructuredOriginal.extensions.contains(entry.manifest.fileExtension)\n      else { throw Failure.invalid }']],
   GalaxySSIHealthXLSX: [
-    ['  init(_ data: Data) throws {', '  init(_ data: Data, originalPreview: Bool = false) throws {'],
+    ['  init(_ data: Data) throws {', '  static let maximumPreviewBytes = 64 * 1024 * 1024\n\n  init(_ data: Data, originalPreview: Bool = false) throws {'],
+    ['    guard data.count <= GalaxySSIHealthTableImport.maximumBytes else', '    let budget = originalPreview ? Self.maximumPreviewBytes : GalaxySSIHealthTableImport.maximumBytes\n    guard data.count <= budget else'],
+    ['sheets.count <= 64, Set(sheets.map(\\.id))', 'sheets.count <= (originalPreview ? 256 : 64), Set(sheets.map(\\.id))'],
     ['    let manifest = WorkbookXML()', '    let manifest = WorkbookXML(originalPreview: originalPreview)'],
     ['  var rows: [GalaxySSIHealthXLSX.SheetRow] = []\n', '  var rows: [GalaxySSIHealthXLSX.SheetRow] = []\n  let sampleOnly: Bool\n  private(set) var sampleComplete = false\n'],
     ['  init(strings: [String]) { self.strings = strings }', '  init(strings: [String], sampleOnly: Bool = false) { self.strings = strings; self.sampleOnly = sampleOnly }'],
     ['    case "row":\n      let next', '    case "row":\n      if sampleOnly, rows.count == 21 { sampleComplete = true; parser.abortParsing(); return }\n      if Task.isCancelled { parser.abortParsing(); return }\n      let next'],
-    ['guard next > column, next < 64 else', 'guard next > column, next < (sampleOnly ? 16_384 : 64) else']
+    ['guard next > column, next < 64 else', 'guard next > column, next < (sampleOnly ? 256 : 64) else'],
+    ['else if type != "e" { cells[column] = text }', 'else if type != "e" || sampleOnly { cells[column] = text }'],
+    ['if !cells.isEmpty || !formulas.isEmpty {', 'if sampleOnly || !cells.isEmpty || !formulas.isEmpty {']
   ]
 };
 function retained(file, source, required = false) {
@@ -181,7 +185,20 @@ if (require.main === module) {
     ['GalaxySSIHealthTableImport', 'if sampleOnly, rows.count == 21 { return rows }', 'if sampleOnly, rows.count == 20 { return rows }'],
     ['GalaxySSIHealthTableImport', 'let sourceLimit = sampleOnly ? GalaxySSIHealthOriginalStore.maximumFileBytes : maximumBytes', 'let sourceLimit = budget'],
     ['GalaxySSIHealthTableImport', 'guard String(data: data, encoding: .utf8) != nil', 'guard true'],
-    ['GalaxySSIHealthStructuredOriginal', 'case "csv": budget = GalaxySSIHealthOriginalStore.maximumFileBytes', 'case "csv": budget = GalaxySSIHealthStructuredText.maximumBytes']
+    ['GalaxySSIHealthStructuredOriginal', 'case "csv": budget = GalaxySSIHealthOriginalStore.maximumFileBytes', 'case "csv": budget = GalaxySSIHealthStructuredText.maximumBytes'],
+    ['GalaxySSIHealthXLSX', 'maximumPreviewBytes = 64 * 1024 * 1024', 'maximumPreviewBytes = 512 * 1024 * 1024'],
+    ['GalaxySSIHealthXLSX', 'originalPreview ? Self.maximumPreviewBytes : GalaxySSIHealthTableImport.maximumBytes', 'Self.maximumPreviewBytes'],
+    ['GalaxySSIHealthXLSX', 'sheets.count <= (originalPreview ? 256 : 64)', 'sheets.count <= 1024'],
+    ['GalaxySSIHealthXLSX', 'sheets.count < (originalPreview ? 256 : 64)', 'sheets.count < 256'],
+    ['GalaxySSIHealthXLSX', 'if sampleOnly || !cells.isEmpty || !formulas.isEmpty', 'if !cells.isEmpty || !formulas.isEmpty'],
+    ['GalaxySSIHealthXLSX', 'type != "e" || sampleOnly', 'type != "e"'],
+    ['GalaxySSIHealthXLSX', 'next < (sampleOnly ? 256 : 64)', 'next < (sampleOnly ? 16_384 : 64)'],
+    ['GalaxySSIHealthStructuredOriginal', 'cellLimit: 512, formulaOnly: true', 'cellLimit: 512, formulaOnly: false'],
+    ['GalaxySSIHealthStructuredOriginal', 'case "xlsx": budget = GalaxySSIHealthXLSX.maximumPreviewBytes', 'case "xlsx": budget = GalaxySSIHealthTableImport.maximumBytes'],
+    ['GalaxySSIHealthTableSourceView', 'formulaOnly: Bool = false', 'formulaOnly: Bool = true'],
+    ['GalaxySSIHealthTableSourceView', 'formulaOnly || !formula.isEmpty', '!formula.isEmpty'],
+    ['GalaxySSIHealthTableSourceView', 'formulaOnly || cached.isEmpty', 'cached.isEmpty'],
+    ['GalaxySSIHealthTableSourceView', 'if formulaOnly, let formula = row.formulaText[column]', 'if false, let formula = row.formulaText[column]']
   ];
   for (const [name, from, to] of mutations) {
     const file = app + name + '.swift', s = read(file); assert(s.includes(from), from);
@@ -195,5 +212,5 @@ if (require.main === module) {
     '    @Synchronized fun importOriginal(', '    private fun mapImport(');
   assert(importer.includes('newEncryptingStream') && importer.includes('require(total > 0)'));
   assert(!importer.includes('HealthTableParser') && !importer.includes('HealthStructuredPreview'));
-  console.log('Structured original source contracts passed; ' + mutations.length + ' negative mutations. Twenty-six authored native fixtures unexecuted.');
+  console.log('Structured original source contracts passed; ' + mutations.length + ' negative mutations. Thirty-two authored native fixtures unexecuted.');
 }
