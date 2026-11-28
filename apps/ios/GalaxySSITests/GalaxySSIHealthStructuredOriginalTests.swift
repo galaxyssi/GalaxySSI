@@ -425,6 +425,99 @@ final class GalaxySSIHealthStructuredOriginalTests: XCTestCase {
     XCTAssertTrue(sample.limited)
     XCTAssertEqual(try store.read(item), data)
   }
+
+  func testXLSXOriginalPreviewBudgetIsSeparateFromClinicalImport() throws {
+    let data = workbookFixture(rows: #"<row r="3"><c r="A3" t="inlineStr"><is><t>source</t></is></c></row>"#,
+      padding: GalaxySSIHealthTableImport.maximumBytes + 1)
+    XCTAssertGreaterThan(data.count, GalaxySSIHealthTableImport.maximumBytes)
+    let sample = try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample
+    XCTAssertEqual(sample.rows, [["source"]])
+    XCTAssertEqual(sample.rowNumbers, [3])
+    XCTAssertFalse(sample.limited)
+    XCTAssertThrowsError(try GalaxySSIHealthXLSX(data))
+    XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(Data(repeating: 0,
+      count: GalaxySSIHealthXLSX.maximumPreviewBytes + 1), fileExtension: "xlsx"))
+  }
+
+  func testXLSXOriginalPreviewSupports256SelectableSheets() throws {
+    let data = workbookFixture(rows: #"<row r="1"><c r="A1"><v>9</v></c></row>"#, sheets: 256)
+    let preview = try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx", sheetID: "r256")
+    XCTAssertEqual(preview.sheets.count, 256)
+    XCTAssertEqual(preview.sheets.last?.name, "Sheet 256")
+    XCTAssertEqual(preview.sheetID, "r256")
+    XCTAssertEqual(preview.sample.rows, [["9"]])
+    XCTAssertThrowsError(try GalaxySSIHealthXLSX(data))
+    XCTAssertEqual(try GalaxySSIHealthXLSX(workbookFixture(rows: "", sheets: 64)).sheets.count, 64)
+    XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(workbookFixture(rows: "", sheets: 257),
+      fileExtension: "xlsx"))
+  }
+
+  func testXLSXOriginalPreviewRetainsEmptyPhysicalRowsAndLookahead() throws {
+    let rows = (1...21).map { "<row r=\"\($0 * 3)\"/>" }.joined()
+    let data = workbookFixture(rows: rows)
+    let preview = try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx")
+    XCTAssertEqual(preview.sample.rows.count, 20)
+    XCTAssertEqual(preview.sample.rowNumbers, (1...20).map { $0 * 3 })
+    XCTAssertTrue(preview.sample.rows.allSatisfy { $0 == [""] })
+    XCTAssertTrue(preview.sample.limited)
+    XCTAssertThrowsError(try GalaxySSIHealthXLSX(data).rows("r1"))
+    XCTAssertTrue(try GalaxySSIHealthStructuredOriginal.read(workbookFixture(rows: ""),
+      fileExtension: "xlsx").sample.rows.isEmpty)
+  }
+
+  func testXLSXOriginalPreviewShowsFormulaInsteadOfCachedResultAndKeepsErrors() throws {
+    let rows = #"<row r="1"><c r="A1"><f>1+60</f><v>61</v></c><c r="B1" t="e"><v>#DIV/0!</v></c><c r="C1"><f/><v>12</v></c></row>"#
+    let data = workbookFixture(rows: rows)
+    let original = data
+    let sample = try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample
+    XCTAssertEqual(sample.rows, [["=1+60", "#DIV/0!", "="]])
+    let clinicalRows = try GalaxySSIHealthXLSX(data).rows("r1")
+    XCTAssertEqual(clinicalRows[0].cells[0], "61")
+    XCTAssertNil(clinicalRows[0].cells[1])
+    let legacy = GalaxySSIHealthTableSourceSample(sheetRows: clinicalRows, rowLimit: 20, cellLimit: 512)
+    XCTAssertEqual(legacy.rows, [["=1+60\n61", "", "12"]])
+    XCTAssertEqual(data, original)
+  }
+
+  func testXLSXFormulaOnlyClippingIgnoresUnshownCache() {
+    let rows: [GalaxySSIHealthXLSX.SheetRow] = [
+      .init(number: 1, cells: [0: String(repeating: "9", count: 600)], formulas: [0], isoDates: [], formulaText: [0: "1"]),
+      .init(number: 2, cells: [0: "0"], formulas: [0], isoDates: [], formulaText: [0: String(repeating: "x", count: 512)])
+    ]
+    let short = GalaxySSIHealthTableSourceSample(sheetRows: Array(rows.prefix(1)), rowLimit: 20,
+      cellLimit: 512, formulaOnly: true)
+    XCTAssertEqual(short.rows, [["=1"]])
+    XCTAssertFalse(short.limited)
+    let long = GalaxySSIHealthTableSourceSample(sheetRows: Array(rows.suffix(1)), rowLimit: 20,
+      cellLimit: 512, formulaOnly: true)
+    XCTAssertTrue(long.limited)
+    XCTAssertEqual(long.rows[0][0].utf16.count, 512)
+    XCTAssertTrue(long.rows[0][0].hasSuffix("\u{2026}"))
+  }
+
+  func testXLSXPreviewColumnBoundDoesNotBecomeClinicalBound() throws {
+    let allowed = workbookFixture(rows: #"<row r="1"><c r="IV1"><v>5</v></c></row>"#)
+    let preview = try GalaxySSIHealthStructuredOriginal.read(allowed, fileExtension: "xlsx").sample
+    XCTAssertEqual(preview.headers.count, 12)
+    XCTAssertTrue(preview.limited)
+    XCTAssertThrowsError(try GalaxySSIHealthXLSX(allowed).rows("r1"))
+    let beyond = workbookFixture(rows: #"<row r="1"><c r="IW1"><v>5</v></c></row>"#)
+    XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(beyond, fileExtension: "xlsx"))
+  }
+
+  private func workbookFixture(rows: String, sheets: Int = 1, padding: Int = 0) -> Data {
+    let manifest = (1...sheets).map { "<sheet name=\"Sheet \($0)\" r:id=\"r\($0)\"/>" }.joined()
+    let relationships = (1...sheets).map {
+      "<Relationship Id=\"r\($0)\" Type=\"urn:test/worksheet\" Target=\"worksheets/sheet\($0).xml\"/>"
+    }.joined()
+    var parts = [
+      "xl/workbook.xml": Data(("<workbook xmlns:r=\"urn:test\"><sheets>" + manifest + "</sheets></workbook>").utf8),
+      "xl/_rels/workbook.xml.rels": Data(("<Relationships>" + relationships + "</Relationships>").utf8)
+    ]
+    for index in 1...sheets { parts["xl/worksheets/sheet\(index).xml"] = Data(("<worksheet><sheetData>" + rows + "</sheetData></worksheet>").utf8) }
+    if padding > 0 { parts["xl/media/fixture.bin"] = Data(repeating: 0, count: padding) }
+    return AgentRuntimeProjectArchiveBuilder.buildStoredZip(entries: parts.map { .init(path: $0.key, data: $0.value) })
+  }
 }
 
 private final class StructuredOriginalSecrets: GalaxySSISecretStore {

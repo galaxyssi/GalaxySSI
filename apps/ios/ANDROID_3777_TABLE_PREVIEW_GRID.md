@@ -11,9 +11,10 @@ Android reference: `69c58da3a`, especially `HealthStructuredOriginalPreview.kt`.
 - Show at most 20 data rows, 12 columns and 512 UTF-16 code units per cell. Raw CSV
   includes its first record; JSON uses key/value or single-value columns. The
   existing batch route uses this same reader, with linked measurement provenance
-  retained below the grid. XLSX keeps
-  physical worksheet row numbers and the existing formula/cache display; nothing
-  evaluates formulas. A bounded cell/header detail sheet avoids losing multiline
+  retained below the grid. XLSX keeps physical worksheet row numbers, including
+  empty physical rows, and displays formulas instead of their cached results like
+  Android. Error cells retain their source text. Legacy sample callers keep the
+  existing formula/cache display; nothing evaluates formulas. A bounded cell/header detail sheet avoids losing multiline
   values to three-line grid clipping. Clipped values end with an ellipsis.
 - Preserve the default legacy sample contract (30/12/256) for existing callers.
 - Parse the existing table bytes on a detached task. Propagate cancellation to
@@ -85,8 +86,14 @@ field; unselected invalid tails do not poison the sample. It requires a complete
 unit in a truncated window throws a limit error, not synthetic EOF. Literal BOMs
 inside fields remain content. Clinical CSV retains full-input UTF-8 validation
 and its original import limits. JSON still has a 2 MiB whole-input ceiling.
-XLSX uses the existing ZIP/XML readers with a preview-only
-21-nonempty-row lookahead and 16,384-column bound. Clinical import still has its
+XLSX uses the existing ZIP/XML readers with a preview-only 64 MiB archive input
+ceiling, up to 256 selectable worksheets, 21-physical-row lookahead and 256-column
+bound. These match Android's archive/sheet/column limits but do not remove the
+original library's separate 16 MiB storage limit. Preview includes physical empty
+rows, displays formula text without the cache, and retains error-cell text.
+Only displayed formula text contributes to preview clipping; an unshown long
+cache cannot set the limited flag. Clinical import still has its 1 MiB archive,
+64-sheet,
 existing 500-row/64-column policy, header requirements and formula consent.
 Clinical CSV retains its UTF-8/comma/8,192-byte-field/1 MiB policy. Raw-preview
 worksheet names are nonblank and at most 200 UTF-16 units, matching Android's
@@ -109,10 +116,14 @@ read budget from a larger stored original. CSV parsing consumes a bounded window
 but authenticated original reads still materialize the whole stored payload;
 this is not streaming decryption or streaming disk I/O. Original retention still has a 16 MiB
 per-file ceiling and uses existing whole-payload encryption, unlike Android's
-streaming encrypted import. XLSX preview input still has the existing
-1 MiB archive ceiling and 64-sheet ceiling, versus Android's 64 MiB file and
-256-sheet ceilings. Existing XLSX ZIP expansion/shared-string/cell budgets
-still apply. CSV dialect detection reuses
+streaming encrypted import. The XLSX reader accepts up to 64 MiB archives for
+original previews and 256 sheets, but the current library cannot store files
+above 16 MiB. Existing Office ZIP expansion/entry/shared-string/cell budgets still
+apply (24 MiB selected XML, 96 MiB declared aggregate expansion and 2,000 entries),
+not Android's full package preflight and authenticated seekable channel. The
+existing iOS ZIP/XML and cell-type/date formatting behavior is not a complete
+fastexcel implementation. Clinical XLSX remains limited to 1 MiB/64 sheets.
+CSV dialect detection reuses
 the local parser with deterministic candidate scoring, not Univocity's exact
 detector implementation. Preview-only CSV/XLSX tails
 after the lookahead are not validated or described as fully imported; original
@@ -130,7 +141,7 @@ Only JavaScript source contracts, negative source mutations, the existing iOS
 project-structure check and whitespace checks are permitted for this work.
 Four grid Swift fixtures cover limits, exact-boundary values, sparse source
 rows/formula caches and configuration bounds. They are authored and registered,
-not executed. Twenty-six authored raw-original fixtures cover JSON lexemes/roots,
+not executed. Thirty-two authored raw-original fixtures cover JSON lexemes/roots,
 CSV quoted records, large sparse worksheet sampling, input rejection and encrypted
 storage/reopen/type/recognition exclusion, combining-sequence bounds, 2 MiB
 text/clinical separation, delimiter/column/cell limits, BOM/malformed encoding,
@@ -142,7 +153,10 @@ restore, manifest/size tampering and existing storage/type bounds. They are also
 not executed. Five CSV-window cases cover larger originals, UTF-16/field BOM and
 surrogate retention, actual budget-vs-EOF behavior, selected/lookahead encoding
 errors, clinical quoted-EOF compatibility and stored-source byte preservation.
-Together with the four grid fixtures, 30 Swift fixtures are authored, not executed.
+Six XLSX cases cover archive/clinical budget separation, 256-sheet selection and
+257-sheet rejection, physical empty-row lookahead, formula/error presentation,
+cache-independent clipping and preview/clinical column bounds.
+Together with the four grid fixtures, 36 Swift fixtures are authored, not executed.
 No Swift compilation, XCTest execution, device, simulator, UI,
 storage fault, parser execution, picker, CI, IPA or live acceptance evidence is
 claimed. Source checks cannot establish Swift typing or visual/runtime correctness.

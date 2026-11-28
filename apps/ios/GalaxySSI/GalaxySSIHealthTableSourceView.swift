@@ -20,7 +20,7 @@ struct GalaxySSIHealthTableSourceSample: Sendable {
       table.rows.prefix(rowLimit).contains(where: { $0.prefix(12).contains { Self.length($0, limit: cellLimit) > cellLimit } })
   }
 
-  init(sheetRows: [GalaxySSIHealthXLSX.SheetRow], rowLimit: Int = 30, cellLimit: Int = 256) {
+  init(sheetRows: [GalaxySSIHealthXLSX.SheetRow], rowLimit: Int = 30, cellLimit: Int = 256, formulaOnly: Bool = false) {
     let rowLimit = min(30, max(1, rowLimit)), cellLimit = min(512, max(1, cellLimit))
     let firstRows = sheetRows.prefix(rowLimit)
     let lastColumn = firstRows.flatMap { Array($0.cells.keys) + Array($0.formulas) }.max() ?? 0
@@ -30,14 +30,17 @@ struct GalaxySSIHealthTableSourceSample: Sendable {
     rows = firstRows.map { row in
       columns.map { column in
         let cached = row.cells[column] ?? ""
-        if let formula = row.formulaText[column], !formula.isEmpty {
-          return Self.clip("=" + formula + (cached.isEmpty ? "" : "\n" + cached), limit: cellLimit)
+        if let formula = row.formulaText[column], formulaOnly || !formula.isEmpty {
+          return Self.clip("=" + formula + (formulaOnly || cached.isEmpty ? "" : "\n" + cached), limit: cellLimit)
         }
         return Self.clip(cached, limit: cellLimit)
       }
     }
     limited = sheetRows.count > rowLimit || lastColumn > 11 || firstRows.contains { row in
       columns.contains { column in
+        if formulaOnly, let formula = row.formulaText[column] {
+          return Self.length("=" + formula, limit: cellLimit) > cellLimit
+        }
         let formula = row.formulaText[column] ?? ""
         return Self.length(row.cells[column] ?? "", limit: cellLimit) +
           (formula.isEmpty ? 0 : Self.length(formula, limit: cellLimit) + 2) > cellLimit

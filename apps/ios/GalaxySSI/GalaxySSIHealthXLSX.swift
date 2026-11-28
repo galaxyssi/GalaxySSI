@@ -25,8 +25,11 @@ struct GalaxySSIHealthXLSX {
   private let parts: [String: Data]
   private let strings: [String]
 
+  static let maximumPreviewBytes = 64 * 1024 * 1024
+
   init(_ data: Data, originalPreview: Bool = false) throws {
-    guard data.count <= GalaxySSIHealthTableImport.maximumBytes else { throw GalaxySSIHealthTableImport.Failure.limit }
+    let budget = originalPreview ? Self.maximumPreviewBytes : GalaxySSIHealthTableImport.maximumBytes
+    guard data.count <= budget else { throw GalaxySSIHealthTableImport.Failure.limit }
     parts = try AgentOfficeDocumentExtractor.readXlsxParts(data)
     guard let workbook = parts["xl/workbook.xml"], let relationships = parts["xl/_rels/workbook.xml.rels"]
     else { throw GalaxySSIHealthTableImport.Failure.malformed }
@@ -39,7 +42,7 @@ struct GalaxySSIHealthXLSX {
       guard let path = rels.paths[sheet.id], available[path] != nil else { return nil }
       return Sheet(id: sheet.id, name: sheet.name, path: path)
     }
-    guard !sheets.isEmpty, sheets.count <= 64, Set(sheets.map(\.id)).count == sheets.count
+    guard !sheets.isEmpty, sheets.count <= (originalPreview ? 256 : 64), Set(sheets.map(\.id)).count == sheets.count
     else { throw GalaxySSIHealthTableImport.Failure.malformed }
     date1904 = manifest.date1904
     if let raw = parts["xl/sharedStrings.xml"] {
@@ -226,7 +229,7 @@ private final class WorkbookXML: NSObject, XMLParserDelegate {
               qualifiedName: String?, attributes attrs: [String: String]) {
     if tag(name) == "workbookPr" { date1904 = ["true", "1"].contains(attrs["date1904"] ?? "") }
     if tag(name) == "sheet", let id = attrs.first(where: { $0.key.hasSuffix(":id") })?.value, let name = attrs["name"] {
-      guard sheets.count < 64 else { parser.abortParsing(); return }
+      guard sheets.count < (originalPreview ? 256 : 64) else { parser.abortParsing(); return }
       if originalPreview, name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || name.utf16.count > 200 {
         parser.abortParsing(); return
       }
@@ -308,7 +311,7 @@ private final class SheetXML: NSObject, XMLParserDelegate {
       formulaText = [:]
     case "c":
       let next = attrs["r"].flatMap { Self.column($0, row: row) } ?? (attrs["r"] == nil ? column + 1 : -1)
-      guard next > column, next < (sampleOnly ? 16_384 : 64) else { parser.abortParsing(); return }
+      guard next > column, next < (sampleOnly ? 256 : 64) else { parser.abortParsing(); return }
       column = next
       type = attrs["t", default: "n"]
       text = ""
@@ -342,14 +345,14 @@ private final class SheetXML: NSObject, XMLParserDelegate {
         cells[column] = GalaxySSIHealthXLSXExport.decodeCellEscapes(strings[index])
       } else if type == "inlineStr" || type == "str" {
         cells[column] = GalaxySSIHealthXLSXExport.decodeCellEscapes(text)
-      } else if type != "e" { cells[column] = text }
+      } else if type != "e" || sampleOnly { cells[column] = text }
       if formula {
         formulas.insert(column)
         formulaText[column] = expression
       }
       if type == "d" { isoDates.insert(column) }
     case "row":
-      if !cells.isEmpty || !formulas.isEmpty {
+      if sampleOnly || !cells.isEmpty || !formulas.isEmpty {
         rows.append(.init(number: row, cells: cells, formulas: formulas, isoDates: isoDates,
                           formulaText: formulaText))
       }

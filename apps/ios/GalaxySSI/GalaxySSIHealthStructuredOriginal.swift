@@ -21,7 +21,7 @@ enum GalaxySSIHealthStructuredOriginal {
     let budget: Int
     switch fileExtension {
     case "csv": budget = GalaxySSIHealthOriginalStore.maximumFileBytes
-    case "xlsx": budget = GalaxySSIHealthTableImport.maximumBytes
+    case "xlsx": budget = GalaxySSIHealthXLSX.maximumPreviewBytes
     default: budget = GalaxySSIHealthStructuredText.maximumBytes
     }
     guard !data.isEmpty, data.count <= budget,
@@ -34,7 +34,7 @@ enum GalaxySSIHealthStructuredOriginal {
       let selected = sheetID.isEmpty ? first.id : sheetID
       let rows = try workbook.previewRows(selected)
       return Preview(sheets: sheets, sheetID: selected,
-        sample: .init(sheetRows: rows, rowLimit: 20, cellLimit: 512))
+        sample: .init(sheetRows: rows, rowLimit: 20, cellLimit: 512, formulaOnly: true))
     }
     let rows: [[String]], headers: [String]
     var contentLimited = false
