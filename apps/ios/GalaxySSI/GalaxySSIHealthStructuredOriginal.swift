@@ -18,11 +18,12 @@ enum GalaxySSIHealthStructuredOriginal {
 
   static func read(_ data: Data, fileExtension: String, sheetID: String = "",
                    jsonHeaders: [String] = ["Key", "Value"]) throws -> Preview {
-    guard !data.isEmpty, data.count <= GalaxySSIHealthTableImport.maximumBytes,
+    let budget = fileExtension == "xlsx" ? GalaxySSIHealthTableImport.maximumBytes : GalaxySSIHealthStructuredText.maximumBytes
+    guard !data.isEmpty, data.count <= budget,
           extensions.contains(fileExtension), jsonHeaders.count == 2 else { throw GalaxySSIHealthTableImport.Failure.limit }
     try Task.checkCancellation()
     if fileExtension == "xlsx" {
-      let workbook = try GalaxySSIHealthXLSX(data)
+      let workbook = try GalaxySSIHealthXLSX(data, originalPreview: true)
       let sheets = workbook.sheets.map { Sheet(id: $0.id, name: $0.name) }
       guard let first = sheets.first else { throw GalaxySSIHealthTableImport.Failure.malformed }
       let selected = sheetID.isEmpty ? first.id : sheetID
@@ -31,32 +32,88 @@ enum GalaxySSIHealthStructuredOriginal {
         sample: .init(sheetRows: rows, rowLimit: 20, cellLimit: 512))
     }
     let rows: [[String]], headers: [String]
+    var contentLimited = false
     if fileExtension == "csv" {
-      rows = try GalaxySSIHealthTableImport.csvRecords(data, sampleOnly: true)
-      headers = Array(repeating: "", count: min(16_384, rows.map(\.count).max() ?? 1))
+      rows = try csvSample(data)
+      headers = Array(repeating: "", count: min(256, rows.map(\.count).max() ?? 1))
     } else {
-      // Foundation owns JSON syntax validation. The delimiter scan below only
-      // selects already-valid raw fragments, preserving numeric lexemes and order.
-      _ = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
-      guard var text = String(data: data, encoding: .utf8) else { throw GalaxySSIHealthTableImport.Failure.malformed }
-      if text.first == "\u{feff}" { text.removeFirst() }
-      text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+      // Foundation validates syntax; raw fragments retain numeric lexemes/order
+      // while bounded summaries render strings and nested containers for display.
+      let text = try GalaxySSIHealthStructuredText.decode(data).trimmingCharacters(in: .whitespacesAndNewlines)
+      _ = try JSONSerialization.jsonObject(with: Data(text.utf8), options: [.fragmentsAllowed])
       if text.first == "{" {
         rows = try fragments(String(text.dropFirst().dropLast()), delimiter: 44, limit: 21).map { field in
           let pair = try fragments(field, delimiter: 58, limit: 2)
           guard pair.count == 2 else { throw GalaxySSIHealthTableImport.Failure.malformed }
           let key = try JSONDecoder().decode(String.self, from: Data(pair[0].utf8))
-          return [key, pair[1]]
+          return [key, try jsonCell(pair[1], limited: &contentLimited)]
         }
         headers = jsonHeaders
       } else if text.first == "[" {
-        rows = try fragments(String(text.dropFirst().dropLast()), delimiter: 44, limit: 21).map { [$0] }
+        rows = try fragments(String(text.dropFirst().dropLast()), delimiter: 44, limit: 21).map { [try jsonCell($0, limited: &contentLimited)] }
         headers = [jsonHeaders.last ?? "Value"]
-      } else { rows = [[text]]; headers = [jsonHeaders.last ?? "Value"] }
+      } else { rows = [[try jsonCell(text, limited: &contentLimited)]]; headers = [jsonHeaders.last ?? "Value"] }
     }
     try Task.checkCancellation()
-    let sample = GalaxySSIHealthTableSourceSample(.init(headers: headers, rows: rows), rowLimit: 20, cellLimit: 512)
+    let sample = GalaxySSIHealthTableSourceSample(.init(headers: headers, rows: rows), rowLimit: 20, cellLimit: 512,
+      contentLimited: contentLimited)
     return Preview(sheets: [], sheetID: "", sample: sample)
+  }
+
+  private static func csvSample(_ data: Data) throws -> [[String]] {
+    var selected: [[String]]?, score = (-1, -1, -1), exceededProbeLimit = false
+    for delimiter in [UInt8(44), 59, 9] {
+      try Task.checkCancellation()
+      do {
+        let rows = try GalaxySSIHealthTableImport.csvRecords(data, sampleOnly: true, delimiter: delimiter)
+        let widths = Dictionary(grouping: rows.map(\.count), by: { $0 }).mapValues(\.count)
+        let multi = rows.filter { $0.count > 1 }.count
+        let consensus = widths.filter { $0.key > 1 }.values.max() ?? 0
+        let width = widths.keys.max() ?? 1
+        if selected == nil || (multi, consensus, width) > score { selected = rows; score = (multi, consensus, width) }
+      } catch is CancellationError { throw CancellationError() }
+      catch GalaxySSIHealthTableImport.Failure.limit { exceededProbeLimit = true }
+      catch { continue }
+    }
+    guard let selected else { throw GalaxySSIHealthTableImport.Failure.malformed }
+    guard selected.allSatisfy({ $0.count <= 256 }),
+          !exceededProbeLimit || selected.contains(where: { $0.count > 1 })
+    else { throw GalaxySSIHealthTableImport.Failure.limit }
+    return selected
+  }
+
+  private static func quote(_ text: String) throws -> String {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.withoutEscapingSlashes]
+    return String(decoding: try encoder.encode(GalaxySSIHealthStructuredText.clipped(text)), as: UTF8.self)
+  }
+
+  private static func jsonCell(_ raw: String, nested: Bool = false, limited: inout Bool) throws -> String {
+    try Task.checkCancellation()
+    if raw.first == "[" { limited = true; return "[\u{2026}]" }
+    if raw.first == "{" {
+      if nested { limited = true; return "{\u{2026}}" }
+      let fields = try fragments(String(raw.dropFirst().dropLast()), delimiter: 44, limit: 7)
+      if fields.count > 6 { limited = true }
+      let summary = try fields.prefix(6).map { field -> String in
+        let pair = try fragments(field, delimiter: 58, limit: 2)
+        guard pair.count == 2 else { throw GalaxySSIHealthTableImport.Failure.malformed }
+        let key = try JSONDecoder().decode(String.self, from: Data(pair[0].utf8))
+        if key.utf16.count > 512 { limited = true }
+        return try quote(key) + ": " + jsonCell(pair[1], nested: true, limited: &limited)
+      }.joined(separator: ", ")
+      let rendered = "{" + summary + (fields.count > 6 ? ", \u{2026}}" : "}")
+      if rendered.utf16.count > 512 { limited = true }
+      return GalaxySSIHealthStructuredText.clipped(rendered)
+    }
+    if raw.first == "\"" {
+      let decoded = try JSONDecoder().decode(String.self, from: Data(raw.utf8))
+      let rendered = try quote(decoded)
+      if decoded.utf16.count > 512 || rendered.utf16.count > 512 { limited = true }
+      return GalaxySSIHealthStructuredText.clipped(rendered)
+    }
+    if raw.utf16.count > 512 { limited = true }
+    return GalaxySSIHealthStructuredText.clipped(raw)
   }
 
   private static func fragments(_ text: String, delimiter: UInt8, limit: Int) throws -> [String] {

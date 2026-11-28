@@ -25,12 +25,12 @@ struct GalaxySSIHealthXLSX {
   private let parts: [String: Data]
   private let strings: [String]
 
-  init(_ data: Data) throws {
+  init(_ data: Data, originalPreview: Bool = false) throws {
     guard data.count <= GalaxySSIHealthTableImport.maximumBytes else { throw GalaxySSIHealthTableImport.Failure.limit }
     parts = try AgentOfficeDocumentExtractor.readXlsxParts(data)
     guard let workbook = parts["xl/workbook.xml"], let relationships = parts["xl/_rels/workbook.xml.rels"]
     else { throw GalaxySSIHealthTableImport.Failure.malformed }
-    let manifest = WorkbookXML()
+    let manifest = WorkbookXML(originalPreview: originalPreview)
     try AgentOfficeDocumentExtractor.parseXML(workbook, delegate: manifest)
     let rels = RelationshipXML()
     try AgentOfficeDocumentExtractor.parseXML(relationships, delegate: rels)
@@ -220,12 +220,17 @@ private func tag(_ name: String) -> Substring { name.split(separator: ":").last 
 private final class WorkbookXML: NSObject, XMLParserDelegate {
   var sheets: [(id: String, name: String)] = []
   var date1904 = false
+  private let originalPreview: Bool
+  init(originalPreview: Bool = false) { self.originalPreview = originalPreview }
   func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?,
               qualifiedName: String?, attributes attrs: [String: String]) {
     if tag(name) == "workbookPr" { date1904 = ["true", "1"].contains(attrs["date1904"] ?? "") }
     if tag(name) == "sheet", let id = attrs.first(where: { $0.key.hasSuffix(":id") })?.value, let name = attrs["name"] {
       guard sheets.count < 64 else { parser.abortParsing(); return }
-      sheets.append((id, String(name.prefix(120))))
+      if originalPreview, name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || name.utf16.count > 200 {
+        parser.abortParsing(); return
+      }
+      sheets.append((id, originalPreview ? name : String(name.prefix(120))))
     }
   }
 }

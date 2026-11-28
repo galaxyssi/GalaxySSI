@@ -7,7 +7,7 @@ struct GalaxySSIHealthTableSourceSample: Sendable {
   let rowNumbers: [Int]
   let limited: Bool
 
-  init(_ table: GalaxySSIHealthTableImport.Table, rowLimit: Int = 30, cellLimit: Int = 256) {
+  init(_ table: GalaxySSIHealthTableImport.Table, rowLimit: Int = 30, cellLimit: Int = 256, contentLimited: Bool = false) {
     let rowLimit = min(30, max(1, rowLimit)), cellLimit = min(512, max(1, cellLimit))
     let columns = table.headers.prefix(12).map { Self.clip($0, limit: cellLimit) }
     headers = columns
@@ -15,7 +15,7 @@ struct GalaxySSIHealthTableSourceSample: Sendable {
       columns.indices.map { row.indices.contains($0) ? Self.clip(row[$0], limit: cellLimit) : "" }
     }
     rowNumbers = (0..<min(table.rows.count, rowLimit)).map { $0 + 1 }
-    limited = table.headers.count > 12 || table.rows.count > rowLimit ||
+    limited = contentLimited || table.headers.count > 12 || table.rows.count > rowLimit ||
       table.headers.prefix(12).contains(where: { Self.length($0, limit: cellLimit) > cellLimit }) ||
       table.rows.prefix(rowLimit).contains(where: { $0.prefix(12).contains { Self.length($0, limit: cellLimit) > cellLimit } })
   }
@@ -48,8 +48,7 @@ struct GalaxySSIHealthTableSourceSample: Sendable {
   private static func clip(_ text: String, limit: Int) -> String {
     // Legacy callers retain their existing 256-character contract.
     guard limit == 512 else { return String(text.prefix(limit)) }
-    guard text.utf16.count > limit else { return text }
-    return String(decoding: text.utf16.prefix(limit - 1), as: UTF16.self) + "\u{2026}"
+    return GalaxySSIHealthStructuredText.clipped(text, limit: limit)
   }
 
   private static func length(_ text: String, limit: Int) -> Int {

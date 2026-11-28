@@ -45,10 +45,23 @@ and worksheets show an empty state. JSON root objects, arrays and scalars are
 supported, preserving raw numeric lexemes, duplicate key rows and source order.
 Foundation validates JSON syntax; a delimiter-aware scan extracts already-valid
 raw fragments rather than decoding numbers into floating-point display values.
+JSON cells now use Android's six-field object summaries, nested object/array
+placeholders and bounded decoded/quoted strings. Summary clipping propagates to
+the limited-preview state instead of disappearing when a long value becomes short.
 CSV reuses the existing parser in a separately bounded sample mode, including its
-first source record. XLSX uses the existing ZIP/XML readers with a preview-only
+first source record. Comma, semicolon and Tab candidates use that same parser;
+the most consistent multi-column candidate wins, with comma winning exact ties.
+The chosen dialect is limited to 256 columns and 16,384 UTF-16 units per cell.
+An over-limit probe cannot silently fall back to a single-column interpretation.
+Text input accepts strict UTF-8 or BOM-selected UTF-16LE/BE, with lossless
+round-trip validation and a 2 MiB whole-input ceiling. XLSX uses the existing ZIP/XML readers with a preview-only
 21-nonempty-row lookahead and 16,384-column bound. Clinical import still has its
 existing 500-row/64-column policy, header requirements and formula consent.
+Clinical CSV retains its UTF-8/comma/8,192-byte-field/1 MiB policy. Raw-preview
+worksheet names are nonblank and at most 200 UTF-16 units, matching Android's
+metadata policy; clinical worksheet-name behavior is unchanged. CSV/JSON linked
+measurement ordinals remain import ordinals, not raw-grid coordinates that now
+include the CSV header record.
 
 Both the recognition enqueue API and worker reject structured originals; the
 recognition/visit-document pickers exclude them. Report-linked exports classify a
@@ -57,13 +70,16 @@ uses the stored canonical extension plus exact content/size/digest validation.
 
 ## Remaining differences and verification limits
 
-Input is limited to 1 MiB (Android's text-preview budget is 2 MiB). CSV retains its
-8,192-byte field guard. Existing XLSX ZIP expansion/shared-string/cell budgets
-still apply. Preview-only CSV/XLSX tails
+Text accepts at most 2 MiB of whole input, not Android's streaming 2 MiB read
+budget from a potentially larger original. XLSX input still has the existing
+1 MiB archive ceiling, versus Android's larger file budget. Existing XLSX ZIP
+expansion/shared-string/cell budgets still apply. CSV dialect detection reuses
+the local parser with deterministic candidate scoring, not Univocity's exact
+detector implementation. Preview-only CSV/XLSX tails
 after the lookahead are not validated or described as fully imported; original
 bytes are kept intact. JSON validation can reject Foundation-unrepresentable
-numbers despite valid JSON syntax. Nested JSON uses raw fragments rather than
-Android's six-field summaries. Current preview cells use Android's UTF-16 bound,
+numbers despite valid JSON syntax. Foundation still validates the entire JSON
+input rather than streaming just the requested sample. Current preview cells use Android's UTF-16 bound,
 including long combining sequences (legacy default callers remain unchanged).
 Native parsing is not forcibly preemptible: cancellation
 prevents publishing after it returns; it is not instant interruption or heap erasure.
@@ -74,9 +90,11 @@ Only JavaScript source contracts, negative source mutations, the existing iOS
 project-structure check and whitespace checks are permitted for this work.
 Four grid Swift fixtures cover limits, exact-boundary values, sparse source
 rows/formula caches and configuration bounds. They are authored and registered,
-not executed. Seven more authored raw-original fixtures cover JSON lexemes/roots,
+not executed. Twelve authored raw-original fixtures cover JSON lexemes/roots,
 CSV quoted records, large sparse worksheet sampling, input rejection and encrypted
-storage/reopen/type/recognition exclusion and combining-sequence bounds. They are also not executed.
+storage/reopen/type/recognition exclusion, combining-sequence bounds, 2 MiB
+text/clinical separation, delimiter/column/cell limits, BOM/malformed encoding,
+six-field summaries and worksheet-name metadata policy. They are also not executed.
 No Swift compilation, XCTest execution, device, simulator, UI,
 storage fault, parser execution, picker, CI, IPA or live acceptance evidence is
 claimed. Source checks cannot establish Swift typing or visual/runtime correctness.

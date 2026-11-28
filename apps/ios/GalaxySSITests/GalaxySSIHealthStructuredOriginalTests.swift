@@ -9,7 +9,7 @@ final class GalaxySSIHealthStructuredOriginalTests: XCTestCase {
     XCTAssertEqual(result.sample.rows.map { $0[0] }, ["id", "n", "nested", "flag"])
     XCTAssertEqual(result.sample.rows[0][1], "12345678901234567890123456789012345678901234567890")
     XCTAssertEqual(result.sample.rows[1][1], "1.2300e+04")
-    XCTAssertEqual(result.sample.rows[2][1], #"{"s":"a,b:c","a":[1,2]}"#)
+    XCTAssertEqual(result.sample.rows[2][1], "{\"s\": \"a,b:c\", \"a\": [\u{2026}]}")
     XCTAssertEqual(result.sample.rows[3][1], "true")
   }
 
@@ -62,7 +62,7 @@ final class GalaxySSIHealthStructuredOriginalTests: XCTestCase {
   func testUnsupportedAndOversizedSourcesFailClosed() {
     XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(Data("x".utf8), fileExtension: "exe"))
     XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(Data(repeating: 32,
-      count: GalaxySSIHealthTableImport.maximumBytes + 1), fileExtension: "csv"))
+      count: GalaxySSIHealthStructuredText.maximumBytes + 1), fileExtension: "csv"))
     XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(Data([0xff, 0xfe]), fileExtension: "csv"))
   }
 
@@ -78,6 +78,85 @@ final class GalaxySSIHealthStructuredOriginalTests: XCTestCase {
     let worksheet = GalaxySSIHealthTableSourceSample(sheetRows: sheet, rowLimit: 20, cellLimit: 512)
     XCTAssertTrue(worksheet.limited)
     XCTAssertEqual(worksheet.rows[0][0].utf16.count, 512)
+  }
+
+  func testTwoMiBTextBudgetDoesNotRaiseClinicalImportBudget() throws {
+    let data = Data(("value,time\n1,now\n" + String(repeating: "x\n", count: 600_000)).utf8)
+    XCTAssertGreaterThan(data.count, GalaxySSIHealthTableImport.maximumBytes)
+    let sample = try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "csv").sample
+    XCTAssertEqual(sample.rows.count, 20)
+    XCTAssertTrue(sample.limited)
+    XCTAssertThrowsError(try GalaxySSIHealthTableImport.parse(data, json: false))
+    XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(
+      Data(repeating: 32, count: GalaxySSIHealthStructuredText.maximumBytes + 1), fileExtension: "json"))
+  }
+
+  func testDetectedCSVDelimitersAndUTF16CellLimits() throws {
+    for delimiter in [",", ";", "\t"] {
+      let data = Data(("value" + delimiter + "notes\r\n\"12\"" + delimiter + "\"a,b;c\tline\"\r\n").utf8)
+      let sample = try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "csv").sample
+      XCTAssertEqual(sample.rows, [["value", "notes"], ["12", "a,b;c\tline"]])
+    }
+    let cell = String(repeating: "\u{4e2d}", count: 16_384)
+    let data = Data((cell + ",ok\n").utf8)
+    let sample = try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "csv").sample
+    XCTAssertEqual(sample.rows[0][0].utf16.count, 512)
+    XCTAssertTrue(sample.limited)
+    XCTAssertThrowsError(try GalaxySSIHealthTableImport.parse(data, json: false))
+    XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(Data((cell + "x,ok\n").utf8), fileExtension: "csv"))
+    let wide = Array(repeating: "x", count: 257).joined(separator: ",")
+    XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(Data(wide.utf8), fileExtension: "csv"))
+    let beyondProbe = String(repeating: ",", count: 16_384)
+    XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(Data(beyondProbe.utf8), fileExtension: "csv"))
+  }
+
+  func testBOMTextDecodingAndMalformedRejection() throws {
+    let json = #"{"escaped":"\u0061","nested":{"a":[1],"b":{"c":1}}}"#
+    let expected = try GalaxySSIHealthStructuredOriginal.read(Data(json.utf8), fileExtension: "json").sample.rows
+    let encodings: [(String.Encoding, [UInt8])] = [(.utf8, [0xef, 0xbb, 0xbf]),
+      (.utf16LittleEndian, [0xff, 0xfe]), (.utf16BigEndian, [0xfe, 0xff])]
+    for (encoding, prefix) in encodings {
+      var encoded = Data(prefix)
+      encoded.append(try XCTUnwrap(json.data(using: encoding)))
+      XCTAssertEqual(try GalaxySSIHealthStructuredOriginal.read(encoded, fileExtension: "json").sample.rows, expected)
+      var csv = Data(prefix)
+      csv.append(try XCTUnwrap("a;b\n\"x\";\"\u{1f642}\"".data(using: encoding)))
+      XCTAssertEqual(try GalaxySSIHealthStructuredOriginal.read(csv, fileExtension: "csv").sample.rows,
+        [["a", "b"], ["x", "\u{1f642}"]])
+    }
+    let invalidInputs: [[UInt8]] = [[0xff, 0xfe, 0x00], [0xff, 0xfe, 0x00, 0xd8], [0xef, 0xbb, 0xbf, 0xff]]
+    for invalid in invalidInputs {
+      XCTAssertThrowsError(try GalaxySSIHealthStructuredText.decode(Data(invalid)))
+    }
+  }
+
+  func testJSONSixFieldSummariesDoNotExpandNestedContainers() throws {
+    let data = Data(#"[{"a":1,"b":2,"c":3,"d":4,"e":5,"f":6,"g":7},{"nested":{"x":1},"array":[1,2]},[1,2]]"#.utf8)
+    let sample = try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "json").sample
+    XCTAssertEqual(sample.rows[0][0], "{\"a\": 1, \"b\": 2, \"c\": 3, \"d\": 4, \"e\": 5, \"f\": 6, \u{2026}}")
+    XCTAssertEqual(sample.rows[1][0], "{\"nested\": {\u{2026}}, \"array\": [\u{2026}]}")
+    XCTAssertEqual(sample.rows[2][0], "[\u{2026}]")
+    XCTAssertTrue(sample.limited)
+  }
+
+  func testPreviewWorksheetNameBoundsDoNotChangeClinicalMetadata() throws {
+    let name = String(repeating: "n", count: 150)
+    let data = workbook(name: name)
+    XCTAssertEqual(try GalaxySSIHealthXLSX(data).sheets.first?.name.count, 120)
+    XCTAssertEqual(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sheets.first?.name, name)
+    let combined = "a" + String(repeating: "\u{0301}", count: 200)
+    XCTAssertEqual(combined.count, 1)
+    XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(workbook(name: combined), fileExtension: "xlsx"))
+    XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(workbook(name: "   "), fileExtension: "xlsx"))
+  }
+
+  private func workbook(name: String) -> Data {
+    let xml = [
+      "xl/workbook.xml": "<workbook xmlns:r=\"urn:test\"><sheets><sheet name=\"" + name + "\" r:id=\"r1\"/></sheets></workbook>",
+      "xl/_rels/workbook.xml.rels": #"<Relationships><Relationship Id="r1" Type="urn:test/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#,
+      "xl/worksheets/sheet1.xml": #"<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>"#
+    ]
+    return AgentRuntimeProjectArchiveBuilder.buildStoredZip(entries: xml.map { .init(path: $0.key, data: Data($0.value.utf8)) })
   }
 
   @MainActor
