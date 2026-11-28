@@ -3,6 +3,85 @@ import XCTest
 @testable import GalaxySSI
 
 final class GalaxySSIHealthStructuredOriginalTests: XCTestCase {
+  func testXLSXOriginalArrayFormulaPropagatesToExistingRangeMembersOnly() throws {
+    let rows = #"<row r="1"><c r="A1"><f t="array" ref="A1:B2">SUM(C1:C2)</f><v>3</v></c><c r="B1"><v>4</v></c><c r="C1"><v>5</v></c></row><row r="2"><c r="A2"><v>6</v></c><c r="B2"><v>7</v></c><c r="C2"><v>8</v></c></row>"#
+    let data = preflightFixture(rows: rows)
+    XCTAssertEqual(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample.rows,
+      [["=SUM(C1:C2)", "=SUM(C1:C2)", "5"], ["=SUM(C1:C2)", "=SUM(C1:C2)", "8"]])
+    let clinical = try GalaxySSIHealthXLSX(data).rows("r1")
+    XCTAssertEqual(clinical[0].formulas, Set([0]))
+    XCTAssertTrue(clinical[1].formulas.isEmpty)
+    XCTAssertEqual(clinical[1].cells[0], "6")
+  }
+
+  func testXLSXOriginalArrayFormulaFallbackRespectsExplicitAndStringCells() throws {
+    let strings = Data("<sst><si><t>source</t></si></sst>".utf8)
+    let rows = #"<row r="1"><c r="A1"><f t="array" ref="A1:F1">1+2</f><v>3</v></c><c r="B1"><f>4+5</f><v>9</v></c><c r="C1"><f/><v>3</v></c><c r="D1" t="s"><v>0</v></c><c r="E1" t="inlineStr"><is><t>inline</t></is></c><c r="F1" t="b"><v>1</v></c></row>"#
+    let data = preflightFixture([.init(path: "xl/sharedStrings.xml", data: strings)], rows: rows)
+    XCTAssertEqual(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample.rows,
+      [["=1+2", "=4+5", "=1+2", "source", "inline", "=1+2"]])
+  }
+
+  func testXLSXOriginalEmptyArrayFormulaRemainsPresent() throws {
+    let data = preflightFixture(rows: #"<row r="1"><c r="A1"><f t="array" ref="A1:B1"/><v>3</v></c><c r="B1"><v>4</v></c><c r="C1"><v>5</v></c></row>"#)
+    XCTAssertEqual(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample.rows, [["=", "=", "5"]])
+    let parsed = try GalaxySSIHealthXLSX(data, originalPreview: true).previewRows("r1")[0]
+    XCTAssertEqual(parsed.formulaText[1], "")
+    XCTAssertTrue(parsed.formulas.contains(1))
+  }
+
+  func testXLSXOriginalArrayRangeSupportsAbsoluteLowercaseAndLargeSparseBounds() throws {
+    let data = preflightFixture(rows: #"<row r="1"><c r="A1"><f t="array" ref="$a$1:$xfd$1048576">1</f><v>1</v></c></row><row r="1048576"><c r="B1048576"><v>2</v></c></row>"#)
+    let sample = try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample
+    XCTAssertEqual(sample.rowNumbers, [1, 1_048_576])
+    XCTAssertEqual(sample.rows, [["=1", ""], ["", "=1"]])
+    XCTAssertEqual(sample.headers.count, 2)
+    XCTAssertFalse(sample.moreRows)
+  }
+
+  func testXLSXOriginalRedefinedArrayRangeUsesNewestExpressionForLaterMembers() throws {
+    let rows = #"<row r="1"><c r="A1"><f t="array" ref="A1:B3">first</f><v>1</v></c><c r="B1"><v>1</v></c></row><row r="2"><c r="A2"><f t="array" ref="A1:B3">last</f><v>2</v></c><c r="B2"><v>2</v></c></row><row r="3"><c r="A3"><v>3</v></c></row>"#
+    let data = preflightFixture(rows: rows)
+    XCTAssertEqual(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample.rows,
+      [["=first", "=first"], ["=last", "=last"], ["=last", ""]])
+  }
+
+  func testXLSXOriginalArrayFormulaStateDoesNotLeakBetweenWorksheetReads() throws {
+    let rows = #"<row r="1"><c r="A1"><v>9</v></c></row><row r="2"><c r="A2"><f t="array" ref="A1:A3">1</f><v>1</v></c></row><row r="3"><c r="A3"><v>3</v></c></row>"#
+    let data = workbookFixture(rows: rows, sheets: 2)
+    let workbook = try GalaxySSIHealthXLSX(data, originalPreview: true)
+    for id in ["r1", "r2", "r1"] {
+      let sample = GalaxySSIHealthTableSourceSample(sheetRows: try workbook.previewRows(id), rowLimit: 20, cellLimit: 512, formulaOnly: true)
+      XCTAssertEqual(sample.rows, [["9"], ["=1"], ["=1"]])
+    }
+  }
+
+  func testXLSXOriginalRejectsInvalidArrayRangesWithoutChangingClinicalAdmission() throws {
+    for reference in ["A2:A1", "B1:A1", "A0:B1", "A1:B1048577", "A1:B1:C1", "A$$1", "A1:", "bogus"] {
+      let rows = "<row r=\"1\"><c r=\"A1\"><f t=\"array\" ref=\"" + reference + "\">1</f><v>1</v></c></row>"
+      let data = preflightFixture(rows: rows)
+      XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx"))
+      XCTAssertNoThrow(try GalaxySSIHealthXLSX(data).rows("r1"))
+    }
+  }
+
+  func testXLSXOriginalArrayWithoutRangeDoesNotDeclareMembersAndSingleCellRangeWorks() throws {
+    let rows = #"<row r="1"><c r="A1"><f t="array">1</f><v>1</v></c><c r="B1"><v>2</v></c><c r="C1"><f t="array" ref="C1">3</f><v>3</v></c><c r="D1"><v>4</v></c></row>"#
+    let data = preflightFixture(rows: rows)
+    XCTAssertEqual(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample.rows,
+      [["=1", "2", "=3", "4"]])
+  }
+
+  func testXLSXOriginalInheritedArrayFormulaDoesNotDisplayOrClipCachedValue() throws {
+    let rows = "<row r=\"1\"><c r=\"A1\"><f t=\"array\" ref=\"A1:B1\">1</f><v>1</v></c><c r=\"B1\"><v>" +
+      String(repeating: "9", count: 600) + "</v></c></row>"
+    let data = preflightFixture(rows: rows), original = data
+    let sample = try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample
+    XCTAssertEqual(sample.rows, [["=1", "=1"]])
+    XCTAssertFalse(sample.limited)
+    XCTAssertEqual(data, original)
+  }
+
   func testXLSXOriginalRepeatedOrdinaryCachedValuesReplaceInsteadOfConcatenate() throws {
     let rows = #"<row r="1"><c r="A1"><v>1</v><v>2</v></c><c r="B1" t="str"><v>first</v><v>last</v></c><c r="C1" t="e"><v>#REF!</v><v>#N/A</v></c><c r="D1" t="b"><v>1</v><v>0</v></c></row>"#
     let data = preflightFixture(rows: rows)

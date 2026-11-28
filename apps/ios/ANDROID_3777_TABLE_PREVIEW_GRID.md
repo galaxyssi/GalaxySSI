@@ -192,7 +192,7 @@ The legacy clinical path keeps prior CDATA/phonetic/raw-boolean behavior; this i
 not a change to measurement interpretation or formula consent.
 
 This does not implement all fastexcel behavior: numeric BigDecimal text/scale,
-shared/array formula expansion, Unicode-digit shared-string indices, style/format
+shared-formula translation, overlapping-array precedence, Unicode-digit shared-string indices, style/format
 admission and malformed cell-container handling still have compatibility differences. Missing
 tables, exhausted tables and ordinary signed-32-bit string references now follow
 the reference display policy, without its reference-sized padding allocation. Eager
@@ -261,7 +261,7 @@ Only JavaScript source contracts, negative source mutations, the existing iOS
 project-structure check and whitespace checks are permitted for this work.
 Four grid Swift fixtures cover limits, exact-boundary values, sparse source
 rows/formula caches and configuration bounds. They are authored and registered,
-not executed. Ninety authored raw-original fixtures cover JSON lexemes/roots,
+not executed. Ninety-nine authored raw-original fixtures cover JSON lexemes/roots,
 CSV quoted records, large sparse worksheet sampling, input rejection and encrypted
 storage/reopen/type/recognition exclusion, combining-sequence bounds, 2 MiB
 text/clinical separation, delimiter/column/cell limits, BOM/malformed encoding,
@@ -335,7 +335,24 @@ between cells. A later shared value cannot repair a malformed first reference.
 Superseded text does not drive displayed-cell clipping. Clinical concatenation
 remains unchanged. Six further fixtures cover these rules; invalid-number parsing
 and retained prior values after a repeated parse error still differ from fastexcel.
-Together with eight grid fixtures, 98 Swift fixtures are authored, not executed.
+Array declarations now register normalized rectangular ranges in the sampled
+worksheet reader. Existing later ordinary cells with absent/empty formulas inherit
+the declared expression; explicit nonempty formulas win and shared/inline strings
+do not inherit. Empty declared array expressions remain present (`=`). A repeated
+identical range replaces its expression for subsequent cells without rewriting
+earlier rows. Reader state is recreated per worksheet read. There is no evaluation,
+relative-reference translation or expansion into missing cells.
+Range metadata uses the shared column decoder after anchored canonical A1 parsing:
+optional absolute markers, ASCII upper/lower letters, one cell or a rectangle,
+positive rows up to 1,048,576 and up to three column letters. Inverted/malformed
+ranges fail preview; this is stricter than fastexcel's permissive malformed-address
+handling. At most 21*256 distinct sampled array declarations are retained; replacing
+an existing range does not consume another slot. Overlapping-range precedence is
+not claimed equivalent to Java HashMap iteration. Clinical parsing remains unchanged.
+Nine new fixtures cover range propagation, priorities/exclusions, empty expressions,
+large sparse/absolute/lowercase bounds, redefinition, worksheet isolation, invalid
+ranges, missing/single-cell ranges and cache-independent clipping/source bytes.
+Together with eight grid fixtures, 107 Swift fixtures are authored, not executed.
 No Swift compilation, XCTest execution, device, simulator, UI,
 storage fault, parser execution, picker, CI, IPA or live acceptance evidence is
 claimed. Source checks cannot establish Swift typing or visual/runtime correctness.

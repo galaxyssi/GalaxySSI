@@ -320,6 +320,8 @@ private final class SheetXML: NSObject, XMLParserDelegate {
   private var formula = false
   private var inlineDepth = 0
   private var sharedValueSeen = false
+  private var pendingArrayRange: ArrayRange?
+  private var arrayFormulas: [ArrayRange: String] = [:]
 
   init(strings: [String], sampleOnly: Bool = false, missingSharedStrings: Bool = false) {
     self.strings = strings; self.sampleOnly = sampleOnly; self.missingSharedStrings = missingSharedStrings
@@ -350,6 +352,7 @@ private final class SheetXML: NSObject, XMLParserDelegate {
       formula = false
       expression = ""
       if sampleOnly { sharedValueSeen = false }
+      if sampleOnly { pendingArrayRange = nil }
     case "is" where sampleOnly && type == "inlineStr":
       text = ""; inlineDepth = 1; collecting = true
     case "v":
@@ -366,6 +369,13 @@ private final class SheetXML: NSObject, XMLParserDelegate {
       if !sampleOnly || type != "s" {
         formula = true; collectingFormula = true
         if sampleOnly { expression = "" }
+        if sampleOnly {
+          pendingArrayRange = nil
+          if type != "inlineStr", attrs["t"] == "array", let reference = attrs["ref"] {
+            guard let range = ArrayRange(reference) else { parser.abortParsing(); return }
+            pendingArrayRange = range
+          }
+        }
       }
     default: break
     }
@@ -396,9 +406,20 @@ private final class SheetXML: NSObject, XMLParserDelegate {
       return
     }
     switch tag(name) {
-    case "f": collectingFormula = false
+    case "f":
+      collectingFormula = false
+      if sampleOnly, let range = pendingArrayRange {
+        guard arrayFormulas[range] != nil || arrayFormulas.count < 21 * 256 else { parser.abortParsing(); return }
+        arrayFormulas[range] = expression
+        pendingArrayRange = nil
+      }
     case "v", "t": collecting = false
     case "c":
+      var inheritedArray = false
+      if sampleOnly, type != "s", type != "inlineStr", !formula || expression.isEmpty,
+         let inherited = arrayFormulas.first(where: { $0.key.contains(row: row, column: column) })?.value {
+        expression = inherited; formula = true; inheritedArray = true
+      }
       if sampleOnly, type == "s", text.isEmpty {
         cells[column] = ""
       } else if sampleOnly, type == "s" {
@@ -413,7 +434,7 @@ private final class SheetXML: NSObject, XMLParserDelegate {
       } else if sampleOnly, type == "b" {
         cells[column] = text == "1" ? "true" : (text == "0" ? "false" : "")
       } else if type != "e" || sampleOnly { cells[column] = text }
-      if formula, !sampleOnly || type == "inlineStr" || !expression.isEmpty {
+      if formula, !sampleOnly || type == "inlineStr" || !expression.isEmpty || inheritedArray {
         formulas.insert(column)
         formulaText[column] = expression
       }
@@ -424,6 +445,36 @@ private final class SheetXML: NSObject, XMLParserDelegate {
                           formulaText: formulaText))
       }
     default: break
+    }
+  }
+
+  private struct ArrayRange: Hashable {
+    let firstRow: Int
+    let lastRow: Int
+    let firstColumn: Int
+    let lastColumn: Int
+    private static let address = try? NSRegularExpression(pattern: #"\A\$?([A-Za-z]{1,3})\$?([0-9]+)\z"#)
+
+    init?(_ reference: String) {
+      let ends = reference.split(separator: ":", omittingEmptySubsequences: false)
+      guard (1...2).contains(ends.count),
+            let first = Self.position(String(ends[0])), let last = Self.position(String(ends[ends.count - 1])),
+            first.row <= last.row, first.column <= last.column else { return nil }
+      firstRow = first.row; lastRow = last.row
+      firstColumn = first.column; lastColumn = last.column
+    }
+
+    func contains(row: Int, column: Int) -> Bool {
+      (firstRow...lastRow).contains(row) && (firstColumn...lastColumn).contains(column)
+    }
+
+    private static func position(_ raw: String) -> (row: Int, column: Int)? {
+      guard let address, let match = address.firstMatch(in: raw, range: NSRange(raw.startIndex..., in: raw)),
+            let letters = Range(match.range(at: 1), in: raw), let digits = Range(match.range(at: 2), in: raw),
+            let row = Int(raw[digits]), (1...1_048_576).contains(row),
+            let column = GalaxySSIHealthXLSX.column(raw[letters].uppercased() + String(row), row: row)
+      else { return nil }
+      return (row, column)
     }
   }
 
