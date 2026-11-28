@@ -1,7 +1,7 @@
 // Source contracts only. No Swift, JSON/CSV/XML execution, persistence, picker or runtime evidence.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
-const prior = '33af3d3ff', approved = '45aacb52f', base = 'c6bad3465c673dfb2dcecb23b095185c129c7447';
+const prior = '33af3d3ff', approved = '12bdf5a53', base = 'c6bad3465c673dfb2dcecb23b095185c129c7447';
 const read = f => fs.readFileSync(path.join(root, f), 'utf8').replace(/\r\n/g, '\n'), memo = new Map();
 function show(ref, f) {
   const key = ref + ':' + f;
@@ -43,6 +43,8 @@ const pairs = {
   GalaxySSIHealthLinkedExport: [['else if original.sha256 != report.sha256 ||', 'else if !original.kind.isReport || original.sha256 != report.sha256 ||']],
   GalaxySSIHealthPortableBackup: [['            entry.manifest.kind != .pdf || entry.manifest.fileExtension == "pdf" else { throw Failure.invalid }', '            entry.manifest.kind != .pdf || entry.manifest.fileExtension == "pdf",\n            entry.manifest.kind != .structured || GalaxySSIHealthStructuredOriginal.extensions.contains(entry.manifest.fileExtension)\n      else { throw Failure.invalid }']],
   GalaxySSIHealthXLSX: [
+    ['  init(_ data: Data) throws {', '  init(_ data: Data, originalPreview: Bool = false) throws {'],
+    ['    let manifest = WorkbookXML()', '    let manifest = WorkbookXML(originalPreview: originalPreview)'],
     ['  var rows: [GalaxySSIHealthXLSX.SheetRow] = []\n', '  var rows: [GalaxySSIHealthXLSX.SheetRow] = []\n  let sampleOnly: Bool\n  private(set) var sampleComplete = false\n'],
     ['  init(strings: [String]) { self.strings = strings }', '  init(strings: [String], sampleOnly: Bool = false) { self.strings = strings; self.sampleOnly = sampleOnly }'],
     ['    case "row":\n      let next', '    case "row":\n      if sampleOnly, rows.count == 21 { sampleComplete = true; parser.abortParsing(); return }\n      if Task.isCancelled { parser.abortParsing(); return }\n      let next'],
@@ -58,6 +60,7 @@ function retained(file, source, required = false) {
   }
   const ranges = {
     GalaxySSIHealthTableImport: [['  private static func parseCSV(', '  private struct JSONRow:']],
+    GalaxySSIHealthXLSX: [['private final class WorkbookXML:', 'private final class RelationshipXML:']],
     GalaxySSIHealthTableSourceView: [
       ['struct GalaxySSIHealthTableSourceSample: Sendable {', '@MainActor\nstruct GalaxySSIHealthTableSourceView: View {'],
       ['  private func loadPreview() async {', '  private func linkedReadings(']
@@ -83,7 +86,7 @@ function optional(tool, method, ...args) {
 }
 function validate(file, source) {
   const name = path.basename(file, '.swift');
-  if (['GalaxySSIHealthStructuredOriginal', 'GalaxySSIHealthStructuredOriginalView', 'GalaxySSIHealthStructuredOriginalTests'].includes(name)) {
+  if (['GalaxySSIHealthStructuredOriginal', 'GalaxySSIHealthStructuredOriginalView', 'GalaxySSIHealthStructuredText', 'GalaxySSIHealthStructuredOriginalTests'].includes(name)) {
     assert.equal(source, show(approved, file)); return;
   }
   source = retained(file, source, true);
@@ -98,21 +101,21 @@ function validate(file, source) {
 }
 module.exports = {retained, validate};
 if (require.main === module) {
-  const own = ['GalaxySSIHealthStructuredOriginal', 'GalaxySSIHealthStructuredOriginalView', 'GalaxySSIHealthTableSourceView', 'GalaxySSIHealthTableImport', ...Object.keys(pairs)];
+  const own = ['GalaxySSIHealthStructuredOriginal', 'GalaxySSIHealthStructuredOriginalView', 'GalaxySSIHealthStructuredText', 'GalaxySSIHealthTableSourceView', 'GalaxySSIHealthTableImport', ...Object.keys(pairs)];
   for (const name of own) validate(app + name + '.swift', read(app + name + '.swift'));
   const fixture = 'apps/ios/GalaxySSITests/GalaxySSIHealthStructuredOriginalTests.swift'; validate(fixture, read(fixture));
   const project = 'apps/ios/GalaxySSI.xcodeproj/project.pbxproj';
-  const filenames = ['GalaxySSIHealthStructuredOriginal.swift', 'GalaxySSIHealthStructuredOriginalView.swift', 'GalaxySSIHealthStructuredOriginalTests.swift'];
+  const filenames = ['GalaxySSIHealthStructuredOriginal.swift', 'GalaxySSIHealthStructuredOriginalView.swift', 'GalaxySSIHealthStructuredText.swift', 'GalaxySSIHealthStructuredOriginalTests.swift'];
   const entries = show(approved, project).split('\n').filter(line => filenames.some(name => line.includes(name)));
-  assert.equal(entries.length, 12); for (const line of entries) assert.equal(read(project).split(line).length, 2);
+  assert.equal(entries.length, 16); for (const line of entries) assert.equal(read(project).split(line).length, 2);
   const resources = app + 'zh-Hans.lproj/Localizable.strings';
   for (const key of ['empty_source', 'json_key', 'json_value']) {
     const lines = s => s.split('\n').filter(l => l.startsWith('"galaxyssi.health.table_source.' + key + '" = '));
     assert.equal(lines(read(resources)).length, 1); assert.deepEqual(lines(read(resources)), lines(show(approved, resources)));
   }
   const mutations = [
-    ['GalaxySSIHealthStructuredOriginal', 'data.count <= GalaxySSIHealthTableImport.maximumBytes', 'true'],
-    ['GalaxySSIHealthStructuredOriginal', 'JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])', 'String(data: data, encoding: .utf8)'],
+    ['GalaxySSIHealthStructuredOriginal', 'data.count <= budget', 'true'],
+    ['GalaxySSIHealthStructuredOriginal', 'JSONSerialization.jsonObject(with: Data(text.utf8), options: [.fragmentsAllowed])', 'String(data: data, encoding: .utf8)'],
     ['GalaxySSIHealthStructuredOriginal', 'limit: 21', 'limit: 1000'],
     ['GalaxySSIHealthStructuredOriginal', 'rowLimit: 20, cellLimit: 512', 'rowLimit: 30, cellLimit: 8192'],
     ['GalaxySSIHealthStructuredOriginalView', 'request == token, !Task.isCancelled', 'true'],
@@ -121,7 +124,7 @@ if (require.main === module) {
     ['GalaxySSIHealthStructuredOriginalView', 'onCancel: { worker.cancel() }', 'onCancel: {}'],
     ['GalaxySSIHealthStructuredOriginalView', 'enabled = false', 'enabled = true'],
     ['GalaxySSIHealthStructuredOriginalView', '.onDisappear(perform: invalidate)', '.onDisappear {}'],
-    ['GalaxySSIHealthTableSourceView', 'guard text.utf16.count > limit', 'guard text.count > limit'],
+    ['GalaxySSIHealthStructuredText', 'guard text.utf16.count > limit', 'guard text.count > limit'],
     ['GalaxySSIHealthOriginalStore', 'format(of: data, fileExtension: item.fileExtension)', 'format(of: data)'],
     ['GalaxySSIHealthOriginalStore', 'item.kind.isReport && !removed.contains(item.id)', '!removed.contains(item.id)'],
     ['GalaxySSIHealthOriginalsView', ' + GalaxySSIHealthStructuredOriginal.contentTypes', ''],
@@ -131,11 +134,28 @@ if (require.main === module) {
     ['GalaxySSIHealthTableImport', 'if sampleOnly, rows.count == 21', 'if rows.count == 21'],
     ['GalaxySSIHealthXLSX', 'if sampleOnly, rows.count == 21', 'if rows.count == 21'],
     ['GalaxySSIHealthXLSX', 'if !parser.sampleComplete { throw error }', '/* swallow every error */'],
-    ['GalaxySSIHealthLinkedExport', '!original.kind.isReport || ', '']
+    ['GalaxySSIHealthLinkedExport', '!original.kind.isReport || ', ''],
+    ['GalaxySSIHealthStructuredText', '2 * 1024 * 1024', '64 * 1024 * 1024'],
+    ['GalaxySSIHealthStructuredText', 'text.data(using: encoding) == payload', 'true'],
+    ['GalaxySSIHealthStructuredText', 'encoding = .utf16BigEndian', 'encoding = .utf8'],
+    ['GalaxySSIHealthStructuredOriginal', '[UInt8(44), 59, 9]', '[UInt8(44)]'],
+    ['GalaxySSIHealthStructuredOriginal', 'selected.allSatisfy({ $0.count <= 256 })', 'true'],
+    ['GalaxySSIHealthStructuredOriginal', '!exceededProbeLimit || selected.contains(where: { $0.count > 1 })', 'true'],
+    ['GalaxySSIHealthStructuredOriginal', 'fields.prefix(6)', 'fields.prefix(60)'],
+    ['GalaxySSIHealthStructuredOriginal', 'if nested { limited = true;', 'if false { limited = true;'],
+    ['GalaxySSIHealthStructuredOriginal', 'contentLimited: contentLimited', 'contentLimited: false'],
+    ['GalaxySSIHealthStructuredOriginal', 'let encoder = JSONEncoder()', 'let encoder = JSONEncoder(); encoder.outputFormatting = [.withoutEscapingSlashes]'],
+    ['GalaxySSIHealthTableImport', '!sampleOnly || value.utf16.count <= GalaxySSIHealthStructuredText.maximumCellUnits', 'true'],
+    ['GalaxySSIHealthTableImport', 'index - lastCancellationCheck >= 4096', 'index.isMultiple(of: 4096)'],
+    ['GalaxySSIHealthXLSX', 'name.utf16.count > 200', 'name.count > 200']
   ];
   for (const [name, from, to] of mutations) {
     const file = app + name + '.swift', s = read(file); assert(s.includes(from), from);
     assert.throws(() => validate(file, s.replace(from, to)), undefined, from);
   }
-  console.log('Structured original source contracts passed; ' + mutations.length + ' negative mutations. Seven authored native fixtures unexecuted.');
+  const android = show('69c58da3a', 'apps/android/app/src/main/java/com/galaxyssi/chat/HealthStructuredPreview.kt');
+  const parser = show('69c58da3a', 'apps/android/app/src/main/java/com/galaxyssi/chat/HealthTableParser.kt');
+  assert(android.includes('TEXT_BUDGET = 2 * 1024 * 1024') && android.includes('sample.size < 6'));
+  assert(parser.includes("setDelimiterDetectionEnabled(true, ',', ';', '\\t')") && parser.includes('Charsets.UTF_16LE'));
+  console.log('Structured original source contracts passed; ' + mutations.length + ' negative mutations. Twelve authored native fixtures unexecuted.');
 }
