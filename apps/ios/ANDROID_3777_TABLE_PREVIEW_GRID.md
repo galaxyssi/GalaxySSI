@@ -76,7 +76,16 @@ comma winning exact ties.
 The chosen dialect is limited to 256 columns and 16,384 UTF-16 units per cell.
 An over-limit probe cannot silently fall back to a single-column interpretation.
 Text input accepts strict UTF-8 or BOM-selected UTF-16LE/BE, with lossless
-round-trip validation and a 2 MiB whole-input ceiling. XLSX uses the existing ZIP/XML readers with a preview-only
+round-trip validation. CSV uses a physical-byte read window of at most 2 MiB
+from an authenticated resident original (up to the existing 16 MiB storage cap),
+not a whole-file size cutoff. The shared CSV state machine reads byte/code units
+from a BOM-aware bounded input and decodes each completed selected/lookahead
+field; unselected invalid tails do not poison the sample. It requires a complete
+21st record to determine more rows. Exhausting the window or an incomplete UTF-16
+unit in a truncated window throws a limit error, not synthetic EOF. Literal BOMs
+inside fields remain content. Clinical CSV retains full-input UTF-8 validation
+and its original import limits. JSON still has a 2 MiB whole-input ceiling.
+XLSX uses the existing ZIP/XML readers with a preview-only
 21-nonempty-row lookahead and 16,384-column bound. Clinical import still has its
 existing 500-row/64-column policy, header requirements and formula consent.
 Clinical CSV retains its UTF-8/comma/8,192-byte-field/1 MiB policy. Raw-preview
@@ -95,8 +104,10 @@ extensions, empty/oversized payloads and mismatched manifests remain rejected.
 
 ## Remaining differences and verification limits
 
-Text preview accepts at most 2 MiB of whole input, not Android's streaming 2 MiB
-read budget from a larger stored original. Original retention still has a 16 MiB
+JSON preview accepts at most 2 MiB of whole input, not Android's streaming 2 MiB
+read budget from a larger stored original. CSV parsing consumes a bounded window,
+but authenticated original reads still materialize the whole stored payload;
+this is not streaming decryption or streaming disk I/O. Original retention still has a 16 MiB
 per-file ceiling and uses existing whole-payload encryption, unlike Android's
 streaming encrypted import. XLSX preview input still has the existing
 1 MiB archive ceiling and 64-sheet ceiling, versus Android's 64 MiB file and
@@ -119,7 +130,7 @@ Only JavaScript source contracts, negative source mutations, the existing iOS
 project-structure check and whitespace checks are permitted for this work.
 Four grid Swift fixtures cover limits, exact-boundary values, sparse source
 rows/formula caches and configuration bounds. They are authored and registered,
-not executed. Twenty-one authored raw-original fixtures cover JSON lexemes/roots,
+not executed. Twenty-six authored raw-original fixtures cover JSON lexemes/roots,
 CSV quoted records, large sparse worksheet sampling, input rejection and encrypted
 storage/reopen/type/recognition exclusion, combining-sequence bounds, 2 MiB
 text/clinical separation, delimiter/column/cell limits, BOM/malformed encoding,
@@ -128,7 +139,10 @@ out-of-range numeric lexemes, masking/source separation, invalid numeric object
 keys/numbers/structure, strict/empty JSON whitespace and dense integer arrays.
 Four more cases cover retention above preview limits, opaque encrypted backup
 restore, manifest/size tampering and existing storage/type bounds. They are also
-not executed. Together with the four grid fixtures, 25 Swift fixtures are authored.
+not executed. Five CSV-window cases cover larger originals, UTF-16/field BOM and
+surrogate retention, actual budget-vs-EOF behavior, selected/lookahead encoding
+errors, clinical quoted-EOF compatibility and stored-source byte preservation.
+Together with the four grid fixtures, 30 Swift fixtures are authored, not executed.
 No Swift compilation, XCTest execution, device, simulator, UI,
 storage fault, parser execution, picker, CI, IPA or live acceptance evidence is
 claimed. Source checks cannot establish Swift typing or visual/runtime correctness.

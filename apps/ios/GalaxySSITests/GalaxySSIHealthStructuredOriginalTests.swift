@@ -345,6 +345,82 @@ final class GalaxySSIHealthStructuredOriginalTests: XCTestCase {
       count: GalaxySSIHealthOriginalStore.maximumFileBytes + 1), name: "oversized.csv"))
     XCTAssertTrue(try store.list().originals.isEmpty)
   }
+
+  func testLargeCSVUsesCompleteLookaheadBeforeUnselectedInvalidTail() throws {
+    let prefix = (0..<21).map { "row\($0);value\($0)\n" }.joined()
+    var data = Data(prefix.utf8)
+    data.append(Data(repeating: 0xff, count: GalaxySSIHealthStructuredText.maximumBytes))
+    let original = data
+    let sample = try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "csv").sample
+    XCTAssertEqual(sample.rows.count, 20)
+    XCTAssertEqual(sample.rows[0], ["row0", "value0"])
+    XCTAssertEqual(sample.rows[19], ["row19", "value19"])
+    XCTAssertTrue(sample.limited)
+    XCTAssertEqual(data, original)
+    XCTAssertThrowsError(try GalaxySSIHealthTableImport.parse(data, json: false))
+  }
+
+  func testLargeUTF16CSVPreservesSelectedBOMAndSurrogateCells() throws {
+    let prefix = "a;b\r\n\"x\";\"\u{feff}\u{1f642}\"\r\n" + (2..<21).map { "r\($0);v\($0)\r\n" }.joined()
+    let encodings: [(String.Encoding, [UInt8])] = [(.utf16LittleEndian, [0xff, 0xfe]), (.utf16BigEndian, [0xfe, 0xff])]
+    for (encoding, bom) in encodings {
+      var data = Data(bom)
+      data.append(try XCTUnwrap(prefix.data(using: encoding)))
+      data.append(Data(repeating: 0xff, count: GalaxySSIHealthStructuredText.maximumBytes + 1))
+      let sample = try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "csv").sample
+      XCTAssertEqual(sample.rows.count, 20)
+      XCTAssertEqual(sample.rows[1], ["x", "\u{feff}\u{1f642}"])
+      XCTAssertTrue(sample.limited)
+    }
+  }
+
+  func testCSVReadBudgetCannotBecomeSyntheticEndOfFile() throws {
+    var input = try GalaxySSIHealthCSVInput(Data("a,b\nmore".utf8), budget: 4, allowsUTF16: true)
+    XCTAssertEqual(try input.next(), 97)
+    XCTAssertEqual(try input.next(), 44)
+    XCTAssertEqual(try input.next(), 98)
+    XCTAssertEqual(try input.next(), 10)
+    XCTAssertThrowsError(try input.next())
+    var utf16 = try GalaxySSIHealthCSVInput(Data([0xff, 0xfe, 97, 0, 98, 0]), budget: 3, allowsUTF16: true)
+    XCTAssertThrowsError(try utf16.next())
+    let cell = String(repeating: "a", count: 10_000)
+    let row = Array(repeating: cell, count: 12).joined(separator: ",") + "\n"
+    let data = Data(String(repeating: row, count: 21).utf8)
+    XCTAssertGreaterThan(data.count, GalaxySSIHealthStructuredText.maximumBytes)
+    XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "csv"))
+  }
+
+  func testSelectedCSVFieldsAndLookaheadRequireValidEncoding() throws {
+    for invalid in [Data([0xff, 10]), Data([0xff, 0xfe, 0x00, 0xd8, 10, 0]), Data([0xff, 0xfe, 97])] {
+      XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(invalid, fileExtension: "csv"))
+    }
+    var lookahead = Data(String(repeating: "a,b\n", count: 20).utf8)
+    lookahead.append(contentsOf: [0xff, 10])
+    XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(lookahead, fileExtension: "csv"))
+    let data = Data("value,time\n\"a\"\"b\",\"line\r\ntext\"".utf8)
+    let table = try GalaxySSIHealthTableImport.parse(data, json: false)
+    XCTAssertEqual(table.headers, ["value", "time"])
+    XCTAssertEqual(table.rows, [["a\"b", "line\r\ntext"]])
+    let sample = try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "csv").sample
+    XCTAssertEqual(sample.rows[1], ["a\"b", "line\r\ntext"])
+  }
+
+  @MainActor
+  func testStoredLargeCSVCanPreviewWithoutChangingItsSource() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = GalaxySSIHealthOriginalStore(owner: "csv-window-fixture", secrets: StructuredOriginalSecrets(), fixtureDirectory: root)
+    var data = Data(String(repeating: "a,b\n", count: 21).utf8)
+    data.append(Data(repeating: 32, count: GalaxySSIHealthStructuredText.maximumBytes))
+    try store.store(data, name: "large.csv")
+    let item = try XCTUnwrap(store.list().originals.first)
+    let saved = try store.read(item)
+    XCTAssertEqual(saved, data)
+    let sample = try GalaxySSIHealthStructuredOriginal.read(saved, fileExtension: item.fileExtension).sample
+    XCTAssertEqual(sample.rows.count, 20)
+    XCTAssertTrue(sample.limited)
+    XCTAssertEqual(try store.read(item), data)
+  }
 }
 
 private final class StructuredOriginalSecrets: GalaxySSISecretStore {

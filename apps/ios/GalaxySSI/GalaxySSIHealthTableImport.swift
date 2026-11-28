@@ -300,23 +300,23 @@ enum GalaxySSIHealthTableImport {
 
   static func csvRecords(_ data: Data, sampleOnly: Bool = false, delimiter: UInt8 = 44) throws -> [[String]] {
     let budget = sampleOnly ? GalaxySSIHealthStructuredText.maximumBytes : maximumBytes
-    let fieldBytes = sampleOnly ? GalaxySSIHealthStructuredText.maximumCellUnits * 3 : 8_192
-    guard !data.isEmpty, data.count <= budget, [UInt8(44), 59, 9].contains(delimiter), sampleOnly || delimiter == 44
+    let sourceLimit = sampleOnly ? GalaxySSIHealthOriginalStore.maximumFileBytes : maximumBytes
+    guard !data.isEmpty, data.count <= sourceLimit, [UInt8(44), 59, 9].contains(delimiter), sampleOnly || delimiter == 44
     else { throw Failure.limit }
     try Task.checkCancellation()
-    let bytes: [UInt8]
-    if sampleOnly { bytes = Array(try GalaxySSIHealthStructuredText.decode(data).utf8) }
-    else {
+    if !sampleOnly {
       guard String(data: data, encoding: .utf8) != nil else { throw Failure.malformed }
-      bytes = Array(data)
     }
-    var index = !sampleOnly && bytes.starts(with: [239, 187, 191]) ? 3 : 0
-    var lastCancellationCheck = index
+    var input = try GalaxySSIHealthCSVInput(data, budget: budget, allowsUTF16: sampleOnly)
+    let fieldBytes = sampleOnly ? GalaxySSIHealthStructuredText.maximumCellUnits * (input.width == 1 ? 3 : 2) : 8_192
+    var lastCancellationCheck = input.cursor
     var rows: [[String]] = [], row: [String] = [], field: [UInt8] = []
     var quoted = false, closed = false
     func endField() throws {
       guard row.count < (sampleOnly ? 16_384 : maximumColumns), field.count <= fieldBytes else { throw Failure.limit }
-      let value = String(decoding: field, as: UTF8.self)
+      let value: String
+      if sampleOnly { value = try input.decoded(field) }
+      else { value = String(decoding: field, as: UTF8.self) }
       guard !sampleOnly || value.utf16.count <= GalaxySSIHealthStructuredText.maximumCellUnits else { throw Failure.limit }
       row.append(value)
       field.removeAll(keepingCapacity: true)
@@ -330,28 +330,27 @@ enum GalaxySSIHealthTableImport {
       }
       row.removeAll(keepingCapacity: true)
     }
-    while index < bytes.count {
+    while true {
       if sampleOnly, rows.count == 21 { return rows }
-      if index - lastCancellationCheck >= 4096 {
+      if input.cursor - lastCancellationCheck >= 4096 {
         try Task.checkCancellation()
-        lastCancellationCheck = index
+        lastCancellationCheck = input.cursor
       }
-      let byte = bytes[index]
-      index += 1
+      guard let byte = try input.next() else { break }
       if quoted {
         if byte == 34 {
-          if index < bytes.count, bytes[index] == 34 { field.append(34); index += 1 }
+          if try input.peek() == 34 { input.append(34, to: &field); _ = try input.next() }
           else { quoted = false; closed = true }
-        } else { field.append(byte) }
-      } else if byte == delimiter {
+        } else { input.append(byte, to: &field) }
+      } else if byte == UInt16(delimiter) {
         try endField()
       } else if byte == 13 || byte == 10 {
-        if byte == 13, index < bytes.count, bytes[index] == 10 { index += 1 }
+        if byte == 13, try input.peek() == 10 { _ = try input.next() }
         try endRow()
       } else if !closed, byte == 34, field.isEmpty {
         quoted = true
       } else if !closed, byte != 34 {
-        field.append(byte)
+        input.append(byte, to: &field)
       } else { throw Failure.malformed }
       if field.count > fieldBytes { throw Failure.limit }
     }

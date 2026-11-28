@@ -18,7 +18,12 @@ enum GalaxySSIHealthStructuredOriginal {
 
   static func read(_ data: Data, fileExtension: String, sheetID: String = "",
                    jsonHeaders: [String] = ["Key", "Value"]) throws -> Preview {
-    let budget = fileExtension == "xlsx" ? GalaxySSIHealthTableImport.maximumBytes : GalaxySSIHealthStructuredText.maximumBytes
+    let budget: Int
+    switch fileExtension {
+    case "csv": budget = GalaxySSIHealthOriginalStore.maximumFileBytes
+    case "xlsx": budget = GalaxySSIHealthTableImport.maximumBytes
+    default: budget = GalaxySSIHealthStructuredText.maximumBytes
+    }
     guard !data.isEmpty, data.count <= budget,
           extensions.contains(fileExtension), jsonHeaders.count == 2 else { throw GalaxySSIHealthTableImport.Failure.limit }
     try Task.checkCancellation()
