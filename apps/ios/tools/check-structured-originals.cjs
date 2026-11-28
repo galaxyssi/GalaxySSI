@@ -132,9 +132,10 @@ pairs.GalaxySSIHealthOriginalsView.push(['', `          if importFinalizationPen
 function retained(file, source, required = false) {
   const name = path.basename(file, '.swift');
   const measurement = path.join(__dirname, 'check-measurement-save-ownership.cjs');
-  if (name === 'GalaxySSIHealthOriginalStore' && fs.existsSync(measurement)) {
+  if (['GalaxySSIHealthOriginalStore', 'GalaxySSIHealthLinkedExport'].includes(name) && fs.existsSync(measurement)) {
     const scope = require(measurement);
-    if (typeof scope.retainedStore === 'function') source = scope.retainedStore(source);
+    const method = name === 'GalaxySSIHealthOriginalStore' ? 'retainedStore' : 'retainedLinked';
+    if (typeof scope[method] === 'function') source = scope[method](source);
   }
   for (const [old, current] of pairs[name] || []) {
     if (required) assert(source.includes(current), 'Required structured-original hook: ' + current);
