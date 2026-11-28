@@ -1,7 +1,7 @@
 // Source contracts only. No Swift, JSON/CSV/XML execution, persistence, picker or runtime evidence.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
-const prior = '33af3d3ff', approved = '69b70e97f', base = 'c6bad3465c673dfb2dcecb23b095185c129c7447';
+const prior = '33af3d3ff', approved = 'd7f3ce562', base = 'c6bad3465c673dfb2dcecb23b095185c129c7447';
 const read = f => fs.readFileSync(path.join(root, f), 'utf8').replace(/\r\n/g, '\n'), memo = new Map();
 function show(ref, f) {
   const key = ref + ':' + f;
@@ -63,6 +63,8 @@ const pairs = {
     ['            entry.manifest.kind != .pdf || entry.manifest.fileExtension == "pdf" else { throw Failure.invalid }', '            entry.manifest.kind != .pdf || entry.manifest.fileExtension == "pdf",\n            entry.manifest.kind != .structured || GalaxySSIHealthStructuredOriginal.extensions.contains(entry.manifest.fileExtension)\n      else { throw Failure.invalid }']
   ],
   GalaxySSIHealthXLSX: [
+    ['    case "f": formula = true; collectingFormula = true', '    case "f":\n      if !sampleOnly || type != "s" {\n        formula = true; collectingFormula = true\n        if sampleOnly { expression = "" }\n      }'],
+    ['      if formula {', '      if formula, !sampleOnly || type == "inlineStr" || !expression.isEmpty {'],
     ['', '  private var inlineDepth = 0\n'],
     ['', '    if sampleOnly, inlineDepth > 0 { inlineDepth += 1; return }\n'],
     ['', '    if sampleOnly, inlineDepth > 0 {\n      inlineDepth -= 1\n      if inlineDepth == 0 { collecting = false }\n      return\n    }\n'],
@@ -184,6 +186,12 @@ if (require.main === module) {
     assert.equal(lines(read(resources)).length, 1); assert.deepEqual(lines(read(resources)), lines(show(approved, resources)));
   }
   const mutations = [
+    ['GalaxySSIHealthXLSX', 'if !sampleOnly || type != "s"', 'if true'],
+    ['GalaxySSIHealthXLSX', 'if sampleOnly { expression = "" }', 'if false { expression = "" }'],
+    ['GalaxySSIHealthXLSX', 'if formula, !sampleOnly || type == "inlineStr" || !expression.isEmpty', 'if formula'],
+    ['GalaxySSIHealthXLSX', 'if formula, !sampleOnly || type == "inlineStr" || !expression.isEmpty', 'if formula, type == "inlineStr" || !expression.isEmpty'],
+    ['GalaxySSIHealthXLSX', 'if formula, !sampleOnly || type == "inlineStr" || !expression.isEmpty', 'if formula, !sampleOnly || !expression.isEmpty'],
+    ['GalaxySSIHealthXLSX', 'formula = true; collectingFormula = true', 'formula = true; collectingFormula = false'],
     ['GalaxySSIHealthXLSX', 'if sampleOnly, !["n", "b", "e", "str", "s", "inlineStr"].contains(type)', 'if !["n", "b", "e", "str", "s", "inlineStr"].contains(type)'],
     ['GalaxySSIHealthXLSX', '"e", "str", "s", "inlineStr"].contains(type)', '"e", "str", "s", "inlineStr", "d"].contains(type)'],
     ['GalaxySSIHealthXLSX', 'if sampleOnly, inlineDepth > 0 { inlineDepth += 1; return }', 'if false { inlineDepth += 1; return }'],
@@ -378,5 +386,5 @@ if (require.main === module) {
     '    @Synchronized fun importOriginal(', '    private fun mapImport(');
   assert(importer.includes('newEncryptingStream') && importer.includes('require(total > 0)'));
   assert(!importer.includes('HealthTableParser') && !importer.includes('HealthStructuredPreview'));
-  console.log('Structured original source contracts passed; ' + mutations.length + ' negative mutations. Eighty authored native fixtures unexecuted.');
+  console.log('Structured original source contracts passed; ' + mutations.length + ' negative mutations. Eighty-four authored native fixtures unexecuted.');
 }
