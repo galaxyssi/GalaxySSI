@@ -3,6 +3,78 @@ import XCTest
 @testable import GalaxySSI
 
 final class GalaxySSIHealthStructuredOriginalTests: XCTestCase {
+  func testOriginalImportSourcePreservesExactBytesAcrossReadChunks() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let url = root.appendingPathComponent("source.CSV")
+    let data = Data([0xff, 0xfe]) + Data(repeating: 17, count: 64 * 1024 + 23)
+    try data.write(to: url)
+    let source = try GalaxySSIHealthOriginalImportSource.read(url)
+    XCTAssertEqual(source.data, data)
+    XCTAssertEqual(source.name, "source.CSV")
+    XCTAssertEqual(try Data(contentsOf: url), data)
+  }
+
+  func testOriginalImportSourceUsesSeparateNativeAndDocumentBudgets() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let url = root.appendingPathComponent("source.bin")
+    let data = Data(repeating: 17, count: GalaxySSIHealthOriginalStore.maximumFileBytes + 1)
+    try data.write(to: url)
+    XCTAssertThrowsError(try GalaxySSIHealthOriginalImportSource.read(url))
+    let document = root.appendingPathComponent("source.json")
+    try FileManager.default.moveItem(at: url, to: document)
+    XCTAssertEqual(try GalaxySSIHealthOriginalImportSource.read(document).data, data)
+  }
+
+  func testOriginalImportSourceRejectsOversizedDocumentsWithoutDeletingSource() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let url = root.appendingPathComponent("source.xlsx")
+    try Data([17]).write(to: url)
+    let handle = try FileHandle(forWritingTo: url)
+    try handle.truncate(atOffset: UInt64(GalaxySSIHealthOriginalStore.maximumStructuredFileBytes + 1))
+    try handle.close()
+    XCTAssertThrowsError(try GalaxySSIHealthOriginalImportSource.read(url))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+  }
+
+  func testOriginalImportSourceRejectsEmptyAndNonFileURLs() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let url = root.appendingPathComponent("empty.csv")
+    try Data().write(to: url)
+    XCTAssertThrowsError(try GalaxySSIHealthOriginalImportSource.read(url))
+    XCTAssertThrowsError(try GalaxySSIHealthOriginalImportSource.read(URL(string: "https://example.invalid/source.csv")!))
+  }
+
+  func testOriginalImportScopeBindsOwnerDatasetDirectoryAndPickerIdentity() {
+    let dataset = URL(fileURLWithPath: "/tmp/original-import-a"), root = URL(fileURLWithPath: "/tmp/originals-a")
+    let scope = GalaxySSIHealthOriginalImportSource.Scope(owner: "owner-a", dataset: dataset, root: root)
+    XCTAssertTrue(scope.matches(owner: "owner-a", dataset: dataset, root: root))
+    XCTAssertFalse(scope.matches(owner: "owner-b", dataset: dataset, root: root))
+    XCTAssertFalse(scope.matches(owner: "owner-a", dataset: nil, root: root))
+    XCTAssertFalse(scope.matches(owner: "owner-a", dataset: dataset, root: nil))
+    XCTAssertNotEqual(scope, GalaxySSIHealthOriginalImportSource.Scope(owner: "owner-a", dataset: dataset, root: root))
+  }
+
+  func testOriginalImportSourceHonorsPreCancellationBeforeOpeningURL() async {
+    let task = Task.detached { () -> Bool in
+      withUnsafeCurrentTask { $0?.cancel() }
+      do {
+        _ = try GalaxySSIHealthOriginalImportSource.read(FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        return false
+      } catch is CancellationError { return true }
+      catch { return false }
+    }
+    let cancelled = await task.value
+    XCTAssertTrue(cancelled)
+  }
+
   func testXLSXPreviewNumbersPreserveScaleAndCanonicalNotation() throws {
     for (raw, expected) in [
       ("+0001.2300e+2", "123.00"), ("001.2300", "1.2300"), (".5", "0.5"), ("1.", "1"),

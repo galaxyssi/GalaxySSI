@@ -1188,6 +1188,7 @@
     AC3777000000000000000015 /* GalaxySSIHealthXLSXPreflight.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3777000000000000000016 /* GalaxySSIHealthXLSXPreflight.swift */; };
     AC3777000000000000000017 /* GalaxySSIHealthXLSXSharedFormula.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3777000000000000000018 /* GalaxySSIHealthXLSXSharedFormula.swift */; };
     AC3777000000000000000019 /* GalaxySSIHealthXLSXPreviewNumber.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC377700000000000000001A /* GalaxySSIHealthXLSXPreviewNumber.swift */; };
+    AC377700000000000000001B /* GalaxySSIHealthOriginalImportSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC377700000000000000001C /* GalaxySSIHealthOriginalImportSource.swift */; };
     A10000000000000000009807 /* GalaxySSIHealthProfileView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009807 /* GalaxySSIHealthProfileView.swift */; };
     A10000000000000000009876 /* GalaxySSIHealthCareProfileScope.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009876 /* GalaxySSIHealthCareProfileScope.swift */; };
     A10000000000000000009877 /* GalaxySSIHealthCareProfileScopeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009877 /* GalaxySSIHealthCareProfileScopeView.swift */; };
@@ -3625,6 +3626,7 @@
     AC3777000000000000000016 /* GalaxySSIHealthXLSXPreflight.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthXLSXPreflight.swift; sourceTree = "<group>"; };
     AC3777000000000000000018 /* GalaxySSIHealthXLSXSharedFormula.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthXLSXSharedFormula.swift; sourceTree = "<group>"; };
     AC377700000000000000001A /* GalaxySSIHealthXLSXPreviewNumber.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthXLSXPreviewNumber.swift; sourceTree = "<group>"; };
+    AC377700000000000000001C /* GalaxySSIHealthOriginalImportSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthOriginalImportSource.swift; sourceTree = "<group>"; };
     A20000000000000000009807 /* GalaxySSIHealthProfileView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthProfileView.swift; sourceTree = "<group>"; };
     A20000000000000000009876 /* GalaxySSIHealthCareProfileScope.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthCareProfileScope.swift; sourceTree = "<group>"; };
     A20000000000000000009877 /* GalaxySSIHealthCareProfileScopeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthCareProfileScopeView.swift; sourceTree = "<group>"; };
@@ -6807,6 +6809,7 @@
         AC3777000000000000000016 /* GalaxySSIHealthXLSXPreflight.swift */,
         AC3777000000000000000018 /* GalaxySSIHealthXLSXSharedFormula.swift */,
         AC377700000000000000001A /* GalaxySSIHealthXLSXPreviewNumber.swift */,
+        AC377700000000000000001C /* GalaxySSIHealthOriginalImportSource.swift */,
         AC3777000000000000000008 /* GalaxySSIHealthStructuredOriginalView.swift */,
         A20000000000000000009807 /* GalaxySSIHealthProfileView.swift */,
         A20000000000000000009876 /* GalaxySSIHealthCareProfileScope.swift */,
@@ -9413,6 +9416,7 @@
         AC3777000000000000000015 /* GalaxySSIHealthXLSXPreflight.swift in Sources */,
         AC3777000000000000000017 /* GalaxySSIHealthXLSXSharedFormula.swift in Sources */,
         AC3777000000000000000019 /* GalaxySSIHealthXLSXPreviewNumber.swift in Sources */,
+        AC377700000000000000001B /* GalaxySSIHealthOriginalImportSource.swift in Sources */,
         AC3777000000000000000007 /* GalaxySSIHealthStructuredOriginalView.swift in Sources */,
         A10000000000000000009807 /* GalaxySSIHealthProfileView.swift in Sources */,
         A10000000000000000009876 /* GalaxySSIHealthCareProfileScope.swift in Sources */,

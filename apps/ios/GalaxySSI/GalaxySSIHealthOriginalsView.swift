@@ -71,6 +71,8 @@ struct GalaxySSIHealthOriginalsView: View {
   @State private var selection: Set<UUID> = []
   @State private var preview: Preview?
   @State private var importing = false
+  @State private var importScope: GalaxySSIHealthOriginalImportSource.Scope?
+  @State private var importRequest: GalaxySSIHealthOriginalImportSource.Request?
   @State private var confirming = false
   @State private var exporting = false
   @State private var exportDocument: OriginalExportDocument?
@@ -165,7 +167,7 @@ struct GalaxySSIHealthOriginalsView: View {
       reload()
       if scene == .active, pickOnAppear, !didAutoPick {
         didAutoPick = true
-        importing = true
+        presentImport()
       }
     }
     .onChange(of: filter) { _ in shown = 30 }
@@ -174,6 +176,14 @@ struct GalaxySSIHealthOriginalsView: View {
     .task(id: searchRequest) { [request = searchRequest] in
       if let request { await runSearch(request) }
     }
+    .task(id: importRequest) { [request = importRequest] in
+      if let request { await readImport(request) }
+    }
+    .onDisappear(perform: cancelImport)
+    .onChange(of: store.owner) { _ in cancelImport() }
+    .onChange(of: store.restoreRecordsFile) { _ in cancelImport() }
+    .onChange(of: store.fixtureDirectory) { _ in cancelImport() }
+    .onReceive(NotificationCenter.default.publisher(for: .galaxySSIRuntimePlaintextWillClear)) { _ in cancelImport() }
     .onReceive(NotificationCenter.default.publisher(for: GalaxySSIHealthRecords.recordsChanged)) { event in
       if event.object as? String == store.owner { searchGeneration = UUID() }
     }
@@ -181,6 +191,7 @@ struct GalaxySSIHealthOriginalsView: View {
       if phase == .background { query = "" }
       if phase == .active { reload() }
       else {
+        cancelImport()
         searchResult = nil
         failedSearch = nil
         zipReview = nil
@@ -206,7 +217,17 @@ struct GalaxySSIHealthOriginalsView: View {
   @ViewBuilder private var libraryRows: some View {
       if scene == .active && !exporting {
         Section {
-          Button { importing = true } label: { Label(t("import", "Import original"), systemImage: "plus") }
+          Button(action: presentImport) { Label(t("import", "Import original"), systemImage: "plus") }
+            .disabled(importRequest != nil)
+          if importRequest != nil {
+            HStack {
+              ProgressView(t("reading_import", "Reading original"))
+              Spacer()
+              Button(action: cancelImport) { Image(systemName: "xmark").frame(width: 44, height: 44) }
+                .buttonStyle(.borderless).accessibilityLabel(t("cancel_import", "Cancel import"))
+                .help(t("cancel_import", "Cancel import"))
+            }
+          }
           searchField
           let available = listing.map { dateFiltered($0.originals) } ?? []
           let photos = available.filter { $0.kind == .image }.count
@@ -297,7 +318,8 @@ struct GalaxySSIHealthOriginalsView: View {
   }
 
   private func destinationActions<Content: View>(_ content: Content) -> some View {
-    content
+    let capturedImportScope = importScope
+    return content
     .sheet(item: $zipReview, onDismiss: generateConfirmedZIP) { review in
       NavigationView {
         List {
@@ -325,9 +347,14 @@ struct GalaxySSIHealthOriginalsView: View {
       .navigationViewStyle(.stack)
     }
     .fileImporter(isPresented: $importing, allowedContentTypes: [.image, .pdf] + GalaxySSIHealthStructuredOriginal.contentTypes) { result in
-      guard scene == .active else { return }
-      do { try store.importFile(result.get()); reload() }
-      catch { error = true }
+      guard let capturedImportScope, capturedImportScope == importScope, scene == .active,
+            capturedImportScope.matches(owner: store.owner, dataset: store.restoreRecordsFile, root: store.fixtureDirectory) else { return }
+      importScope = nil
+      do { importRequest = .init(scope: capturedImportScope, url: try result.get()) }
+      catch {
+        let failure = error as NSError
+        if failure.domain != NSCocoaErrorDomain || failure.code != NSUserCancelledError { self.error = true }
+      }
     }
     .confirmationDialog(t("plain_original", "Save an unencrypted copy of this original?"),
                         isPresented: $confirming, titleVisibility: .visible) {
@@ -420,6 +447,36 @@ struct GalaxySSIHealthOriginalsView: View {
       }
       .navigationViewStyle(.stack)
     }
+  }
+
+  private func presentImport() {
+    guard scene == .active, importRequest == nil, !importing else { return }
+    importScope = .init(owner: store.owner, dataset: store.restoreRecordsFile, root: store.fixtureDirectory)
+    importing = true
+  }
+
+  private func cancelImport() {
+    importRequest = nil; importScope = nil; importing = false
+  }
+
+  private func readImport(_ request: GalaxySSIHealthOriginalImportSource.Request) async {
+    defer { if importRequest == request { importRequest = nil } }
+    guard ownsImport(request), !Task.isCancelled else { return }
+    do {
+      let url = request.url
+      let worker = Task.detached(priority: .userInitiated) { try GalaxySSIHealthOriginalImportSource.read(url) }
+      let source = try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
+      try Task.checkCancellation()
+      guard ownsImport(request) else { return }
+      try store.store(source.data, name: source.name)
+      reload()
+    } catch {
+      if ownsImport(request), !Task.isCancelled { error = true }
+    }
+  }
+
+  private func ownsImport(_ request: GalaxySSIHealthOriginalImportSource.Request) -> Bool {
+    importRequest == request && scene == .active && request.scope.matches(owner: store.owner, dataset: store.restoreRecordsFile, root: store.fixtureDirectory)
   }
 
   private var searchField: some View {

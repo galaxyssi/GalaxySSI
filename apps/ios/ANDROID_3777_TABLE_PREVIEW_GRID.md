@@ -261,7 +261,7 @@ Only JavaScript source contracts, negative source mutations, the existing iOS
 project-structure check and whitespace checks are permitted for this work.
 Four grid Swift fixtures cover limits, exact-boundary values, sparse source
 rows/formula caches and configuration bounds. They are authored and registered,
-not executed. One hundred twenty-one authored raw-original fixtures cover JSON lexemes/roots,
+not executed. One hundred twenty-seven authored raw-original fixtures cover JSON lexemes/roots,
 CSV quoted records, large sparse worksheet sampling, input rejection and encrypted
 storage/reopen/type/recognition exclusion, combining-sequence bounds, 2 MiB
 text/clinical separation, delimiter/column/cell limits, BOM/malformed encoding,
@@ -391,7 +391,25 @@ lexemes retain their policies. Cancellation checks bracket conversion/layout.
 Eleven new fixtures cover scale/notation, large coefficients, exponent/scale limits,
 invalid grammar, BMP digit mapping, typed/clinical separation, initial/repeated
 errors, clipping/source bytes, JSON isolation and pre-cancellation. Unexecuted.
-Together with eight grid fixtures, 129 Swift fixtures are authored, not executed.
+Original-library source selection now captures a picker generation, owner, record
+dataset and isolated original directory. A detached source reader owns the selected
+URL's security-scoped access and handle, accumulates bounded 64 KiB reads to EOF,
+checks cancellation between reads and keeps exact bytes/name. The existing separate
+16/64 MiB source budgets apply. Progress/cancel controls retain no plaintext in
+view state. Navigation/scene/owner/dataset/directory/plaintext-clear events cancel
+the owned request; captured picker context and fresh post-await ownership gate the
+existing synchronous `store.store` transaction. Late errors/results cannot commit
+into another context, and document-picker user cancellation is not shown as failure.
+This is only background source I/O, NOT a complete background/streaming import:
+classification, duplicate verification, encryption, index/recovery work and writes
+still use the existing MainActor transaction. Source bytes remain resident and a
+blocked provider read is not forcibly preempted. No encryption/storage semantics
+were changed. Subsequent work must address those remaining heavy phases with
+their transaction/ownership guarantees intact.
+Six new fixtures cover exact multi-chunk bytes, separate kind budgets, oversized
+source preservation, empty/non-file rejection, context/picker identity and pre-
+cancellation. Security-scoped provider/UI/storage runtime acceptance is unverified.
+Together with eight grid fixtures, 135 Swift fixtures are authored, not executed.
 No Swift compilation, XCTest execution, device, simulator, UI,
 storage fault, parser execution, picker, CI, IPA or live acceptance evidence is
 claimed. Source checks cannot establish Swift typing or visual/runtime correctness.
