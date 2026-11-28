@@ -3,6 +3,60 @@ import XCTest
 @testable import GalaxySSI
 
 final class GalaxySSIHealthStructuredOriginalTests: XCTestCase {
+  func testXLSXOriginalRepeatedOrdinaryCachedValuesReplaceInsteadOfConcatenate() throws {
+    let rows = #"<row r="1"><c r="A1"><v>1</v><v>2</v></c><c r="B1" t="str"><v>first</v><v>last</v></c><c r="C1" t="e"><v>#REF!</v><v>#N/A</v></c><c r="D1" t="b"><v>1</v><v>0</v></c></row>"#
+    let data = preflightFixture(rows: rows)
+    XCTAssertEqual(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample.rows,
+      [["2", "last", "#N/A", "false"]])
+    let clinical = try GalaxySSIHealthXLSX(data).rows("r1")[0]
+    XCTAssertEqual(clinical.cells[0], "12")
+    XCTAssertEqual(clinical.cells[1], "firstlast")
+    XCTAssertEqual(clinical.cells[3], "10")
+  }
+
+  func testXLSXOriginalSharedStringUsesFirstValueAndResetsBetweenCells() throws {
+    let strings = Data("<sst><si><t>first</t></si><si><t>second</t></si></sst>".utf8)
+    let rows = #"<row r="1"><c r="A1" t="s"><v>0</v><v>1</v></c><c r="B1" t="s"><v>1</v><v>0</v></c><c r="C1" t="s"><v/><v>x</v></c></row>"#
+    let data = preflightFixture([.init(path: "xl/sharedStrings.xml", data: strings)], rows: rows)
+    XCTAssertEqual(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample.rows,
+      [["first", "second", ""]])
+  }
+
+  func testXLSXOriginalLaterSharedValueCannotRepairInvalidFirstReference() throws {
+    let strings = Data("<sst><si><t>first</t></si></sst>".utf8)
+    let data = preflightFixture([.init(path: "xl/sharedStrings.xml", data: strings)],
+      rows: #"<row r="1"><c r="A1" t="s"><v>x</v><v>0</v></c></row>"#)
+    XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx"))
+  }
+
+  func testXLSXOriginalLastInlineContainerWinsIncludingEmptyContainer() throws {
+    let rows = #"<row r="1"><c r="A1" t="inlineStr"><is><t>first</t></is><is><t>last</t></is></c><c r="B1" t="inlineStr"><is><t>first</t></is><is/></c><c r="C1" t="inlineStr"><f>1+2</f><is><t>first</t></is><is><t>last</t></is></c></row>"#
+    let data = preflightFixture(rows: rows)
+    XCTAssertEqual(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample.rows,
+      [["last", "", "=1+2"]])
+    let clinical = try GalaxySSIHealthXLSX(data).rows("r1")[0]
+    XCTAssertEqual(clinical.cells[0], "firstlast")
+    XCTAssertEqual(clinical.cells[1], "first")
+  }
+
+  func testXLSXOriginalRepeatedEmptyCachedValueClearsPriorText() throws {
+    let rows = #"<row r="1"><c r="A1"><v>12</v><v/></c><c r="B1" t="str"><v>first</v><v/></c><c r="C1" t="b"><v>1</v><v/></c></row>"#
+    let data = preflightFixture(rows: rows)
+    XCTAssertEqual(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample.rows, [["", "", ""]])
+    XCTAssertEqual(try GalaxySSIHealthXLSX(data).rows("r1")[0].cells[0], "12")
+  }
+
+  func testXLSXOriginalSupersededTextDoesNotTriggerDisplayedCellClipping() throws {
+    let long = String(repeating: "x", count: 600)
+    let rows = "<row r=\"1\"><c r=\"A1\" t=\"str\"><v>" + long +
+      "</v><v>last</v></c><c r=\"B1\" t=\"inlineStr\"><is><t>" + long + "</t></is><is><t>last</t></is></c></row>"
+    let data = preflightFixture(rows: rows), original = data
+    let sample = try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample
+    XCTAssertEqual(sample.rows, [["last", "last"]])
+    XCTAssertFalse(sample.limited)
+    XCTAssertEqual(data, original)
+  }
+
   func testXLSXOriginalEmptyNoninlineFormulasFallBackToCachedText() throws {
     let rows = #"<row r="1"><c r="A1"><f/><v>12</v></c><c r="B1"><f/></c><c r="C1" t="b"><f/><v>1</v></c><c r="D1" t="e"><f/><v>#N/A</v></c><c r="E1" t="str"><f/><v>cached</v></c></row>"#
     let data = preflightFixture(rows: rows)

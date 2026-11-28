@@ -319,6 +319,7 @@ private final class SheetXML: NSObject, XMLParserDelegate {
   private var collecting = false
   private var formula = false
   private var inlineDepth = 0
+  private var sharedValueSeen = false
 
   init(strings: [String], sampleOnly: Bool = false, missingSharedStrings: Bool = false) {
     self.strings = strings; self.sampleOnly = sampleOnly; self.missingSharedStrings = missingSharedStrings
@@ -348,8 +349,18 @@ private final class SheetXML: NSObject, XMLParserDelegate {
       text = ""
       formula = false
       expression = ""
-    case "is" where sampleOnly && type == "inlineStr": inlineDepth = 1; collecting = true
-    case "v": if !sampleOnly || type != "inlineStr" { collecting = true }
+      if sampleOnly { sharedValueSeen = false }
+    case "is" where sampleOnly && type == "inlineStr":
+      text = ""; inlineDepth = 1; collecting = true
+    case "v":
+      if !sampleOnly || type != "inlineStr" {
+        if sampleOnly {
+          if type == "s", sharedValueSeen { collecting = false; return }
+          if type == "s" { sharedValueSeen = true }
+          text = ""
+        }
+        collecting = true
+      }
     case "t" where type == "inlineStr" && !sampleOnly: collecting = true
     case "f":
       if !sampleOnly || type != "s" {
