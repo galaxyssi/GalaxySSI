@@ -93,8 +93,7 @@ original library's separate 16 MiB storage limit. Preview includes physical empt
 rows, displays formula text without the cache, and retains error-cell text.
 Only displayed formula text contributes to preview clipping; an unshown long
 cache cannot set the limited flag. Clinical import still has its 1 MiB archive,
-64-sheet,
-existing 500-row/64-column policy, header requirements and formula consent.
+64-sheet and 500-row/64-column policies, header requirements and formula consent.
 Clinical CSV retains its UTF-8/comma/8,192-byte-field/1 MiB policy. Raw-preview
 worksheet names are nonblank and at most 200 UTF-16 units, matching Android's
 metadata policy; clinical worksheet-name behavior is unchanged. CSV/JSON linked
