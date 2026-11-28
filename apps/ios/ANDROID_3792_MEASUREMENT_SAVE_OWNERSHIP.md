@@ -17,7 +17,7 @@ destination byte/digest verification and password-backup separation are retained
   receipt metadata and expected artifact byte count/digest. Confirmation snapshots
   also bind their owner/dataset. A keyed child presenter captures that exact request
   rather than reading a later pending receipt from the current view.
-- The owned SwiftUI task passes only immutable request/URL data into a detached
+- The owned SwiftUI task passes immutable request/URL data into a detached
   worker. A separate Foundation Progress cancellation signal also reaches the
   coordinated accessor, without relying on its thread's current Swift task.
   The shared destination verifier adds an optional no-op-by-default cancellation
