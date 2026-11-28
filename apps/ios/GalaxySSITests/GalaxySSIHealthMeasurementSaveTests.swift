@@ -1,0 +1,124 @@
+import Foundation
+import XCTest
+@testable import GalaxySSI
+
+final class GalaxySSIHealthMeasurementSaveTests: XCTestCase {
+  func testSaveRequestRejectsOtherGenerationScopeAndUnavailablePresentation() {
+    let scope = GalaxySSIHealthMeasurementSave.Scope(owner: "owner", dataset: URL(fileURLWithPath: "/tmp/records"))
+    let request = makeRequest(scope: scope)
+    XCTAssertTrue(request.mayPublish(request, scope: scope, active: true, unlocked: true))
+    XCTAssertFalse(request.mayPublish(nil, scope: scope, active: true, unlocked: true))
+    XCTAssertFalse(request.mayPublish(makeRequest(scope: scope), scope: scope, active: true, unlocked: true))
+    XCTAssertFalse(request.mayPublish(request, scope: .init(owner: "other", dataset: scope.dataset), active: true, unlocked: true))
+    XCTAssertFalse(request.mayPublish(request, scope: .init(owner: scope.owner, dataset: nil), active: true, unlocked: true))
+    XCTAssertFalse(request.mayPublish(request, scope: scope, active: false, unlocked: true))
+    XCTAssertFalse(request.mayPublish(request, scope: scope, active: true, unlocked: false))
+  }
+
+  func testSaveRequestGenerationsRemainDistinctForTheSameReceipt() {
+    let scope = GalaxySSIHealthMeasurementSave.Scope(owner: "owner", dataset: nil), receipt = UUID()
+    XCTAssertNotEqual(makeRequest(scope: scope, receipt: receipt), makeRequest(scope: scope, receipt: receipt))
+  }
+
+  func testVerificationRequiresExactDestinationBytesAndDigest() throws {
+    let root = try fixtureRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let bytes = Data("measurement export".utf8), url = root.appendingPathComponent("export.csv")
+    let request = makeRequest(scope: .init(owner: "owner", dataset: nil), bytes: bytes)
+    let input = GalaxySSIHealthMeasurementSave.Verification(request: request, destination: url)
+    try bytes.write(to: url)
+    XCTAssertTrue(try GalaxySSIHealthMeasurementSave.verify(input))
+    try Data(bytes.dropLast()).write(to: url)
+    XCTAssertFalse(try GalaxySSIHealthMeasurementSave.verify(input))
+    try (bytes + Data([0])).write(to: url)
+    XCTAssertFalse(try GalaxySSIHealthMeasurementSave.verify(input))
+    try Data(repeating: 0, count: bytes.count).write(to: url)
+    XCTAssertFalse(try GalaxySSIHealthMeasurementSave.verify(input))
+    XCTAssertFalse(try GalaxySSIHealthMeasurementSave.verify(.init(request: request, destination: URL(string: "https://example.invalid/export")!)))
+  }
+
+  func testVerificationHonorsPreCancellation() async {
+    let request = makeRequest(scope: .init(owner: "owner", dataset: nil))
+    let input = GalaxySSIHealthMeasurementSave.Verification(request: request, destination: URL(fileURLWithPath: "/tmp/missing-export"))
+    let cancelled = await Task.detached { () -> Bool in
+      withUnsafeCurrentTask { $0?.cancel() }
+      do { _ = try GalaxySSIHealthMeasurementSave.verify(input); return false }
+      catch is CancellationError { return true }
+      catch { return false }
+    }.value
+    XCTAssertTrue(cancelled)
+  }
+
+  @MainActor
+  func testCompletionRequiresPreparedReceiptAndDurableVerifiedReadback() throws {
+    let root = try fixtureRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let records = GalaxySSIHealthRecords(owner: "owner", secrets: MeasurementSaveSecrets(), isolatedFile: root.appendingPathComponent("records"))
+    let receipt = try records.beginMeasurementExport(format: .csv, rows: 2, includesOriginals: true)
+    let request = makeRequest(scope: .init(owner: records.owner, dataset: records.isolatedFile), receipt: receipt)
+    XCTAssertTrue(try GalaxySSIHealthMeasurementSave.finish(request, records: records, verified: true))
+    XCTAssertEqual(try records.load().measurementExports?.first?.status, .verified)
+    XCTAssertFalse(try GalaxySSIHealthMeasurementSave.finish(request, records: records, verified: false))
+    XCTAssertEqual(try records.load().measurementExports?.first?.status, .verified)
+  }
+
+  @MainActor
+  func testCompletionRejectsAnotherOwnerDatasetAndMissingReceipt() throws {
+    let root = try fixtureRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let records = GalaxySSIHealthRecords(owner: "owner", secrets: MeasurementSaveSecrets(), isolatedFile: root.appendingPathComponent("records"))
+    let receipt = try records.beginMeasurementExport(format: .csv, rows: 2, includesOriginals: true)
+    for request in [makeRequest(scope: .init(owner: "other", dataset: records.isolatedFile), receipt: receipt),
+                    makeRequest(scope: .init(owner: records.owner, dataset: nil), receipt: receipt),
+                    makeRequest(scope: .init(owner: records.owner, dataset: records.isolatedFile))] {
+      XCTAssertFalse(try GalaxySSIHealthMeasurementSave.finish(request, records: records, verified: true))
+    }
+    XCTAssertEqual(try records.load().measurementExports?.first?.status, .prepared)
+  }
+
+  @MainActor
+  func testCompletionCannotPromoteAnUnverifiedOrChangedReceipt() throws {
+    let root = try fixtureRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let records = GalaxySSIHealthRecords(owner: "owner", secrets: MeasurementSaveSecrets(), isolatedFile: root.appendingPathComponent("records"))
+    let receipt = try records.beginMeasurementExport(format: .json, rows: 3, includesOriginals: false)
+    let request = makeRequest(scope: .init(owner: records.owner, dataset: records.isolatedFile), receipt: receipt)
+    XCTAssertFalse(try GalaxySSIHealthMeasurementSave.finish(request, records: records, verified: true))
+    let exact = GalaxySSIHealthMeasurementSave.Request(scope: request.scope, receipt: receipt, format: "json", rows: 3,
+      includesOriginals: false, bytes: request.bytes, sha256: request.sha256)
+    XCTAssertTrue(try GalaxySSIHealthMeasurementSave.finish(exact, records: records, verified: false))
+    XCTAssertFalse(try GalaxySSIHealthMeasurementSave.finish(exact, records: records, verified: true))
+    XCTAssertEqual(try records.load().measurementExports?.first?.status, .unverified)
+  }
+
+  @MainActor
+  func testUnreadableReceiptArchiveCannotReportSuccessfulCompletion() throws {
+    let root = try fixtureRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("records")
+    let records = GalaxySSIHealthRecords(owner: "owner", secrets: MeasurementSaveSecrets(), isolatedFile: file)
+    let receipt = try records.beginMeasurementExport(format: .csv, rows: 2, includesOriginals: true)
+    let request = makeRequest(scope: .init(owner: records.owner, dataset: file), receipt: receipt)
+    try Data([0]).write(to: file)
+    XCTAssertThrowsError(try GalaxySSIHealthMeasurementSave.finish(request, records: records, verified: true))
+  }
+
+  private func makeRequest(scope: GalaxySSIHealthMeasurementSave.Scope, receipt: UUID = UUID(),
+                           bytes: Data = Data("data".utf8)) -> GalaxySSIHealthMeasurementSave.Request {
+    .init(scope: scope, receipt: receipt, format: "csv", rows: 2, includesOriginals: true,
+      bytes: bytes.count, sha256: GalaxySSIHealthLinkedExport.digest(bytes))
+  }
+
+  private func fixtureRoot() throws -> URL {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    return root
+  }
+}
+
+private final class MeasurementSaveSecrets: GalaxySSISecretStore {
+  private var values: [String: String] = [:]
+  func setString(_ value: String, account: String) throws { values[account] = value }
+  func string(account: String) -> String? { values[account] }
+  func delete(account: String) { values.removeValue(forKey: account) }
+}

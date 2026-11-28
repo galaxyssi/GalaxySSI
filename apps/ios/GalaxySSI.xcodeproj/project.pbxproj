@@ -1169,6 +1169,8 @@
     A10000000000000000009829 /* GalaxySSIHealthSleepReminder.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009829 /* GalaxySSIHealthSleepReminder.swift */; };
     A10000000000000000009830 /* GalaxySSIHealthSleepReminderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009830 /* GalaxySSIHealthSleepReminderView.swift */; };
     A10000000000000000009808 /* GalaxySSIHealthMeasurementExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009808 /* GalaxySSIHealthMeasurementExport.swift */; };
+    AC3792000000000000000001 /* GalaxySSIHealthMeasurementSave.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3792000000000000000002 /* GalaxySSIHealthMeasurementSave.swift */; };
+    AC3792000000000000000003 /* GalaxySSIHealthMeasurementSaveTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3792000000000000000004 /* GalaxySSIHealthMeasurementSaveTests.swift */; };
     A10000000000000000009833 /* GalaxySSIHealthLinkedExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009833 /* GalaxySSIHealthLinkedExport.swift */; };
     A10000000000000000009820 /* GalaxySSIHealthXLSXExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009820 /* GalaxySSIHealthXLSXExport.swift */; };
     A10000000000000000009816 /* GalaxySSIHealthTableImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009816 /* GalaxySSIHealthTableImport.swift */; };
@@ -3593,6 +3595,8 @@
     A20000000000000000009829 /* GalaxySSIHealthSleepReminder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthSleepReminder.swift; sourceTree = "<group>"; };
     A20000000000000000009830 /* GalaxySSIHealthSleepReminderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthSleepReminderView.swift; sourceTree = "<group>"; };
     A20000000000000000009808 /* GalaxySSIHealthMeasurementExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthMeasurementExport.swift; sourceTree = "<group>"; };
+    AC3792000000000000000002 /* GalaxySSIHealthMeasurementSave.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthMeasurementSave.swift; sourceTree = "<group>"; };
+    AC3792000000000000000004 /* GalaxySSIHealthMeasurementSaveTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthMeasurementSaveTests.swift; sourceTree = "<group>"; };
     A20000000000000000009833 /* GalaxySSIHealthLinkedExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthLinkedExport.swift; sourceTree = "<group>"; };
     A20000000000000000009820 /* GalaxySSIHealthXLSXExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthXLSXExport.swift; sourceTree = "<group>"; };
     A20000000000000000009816 /* GalaxySSIHealthTableImport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthTableImport.swift; sourceTree = "<group>"; };
@@ -6765,6 +6769,7 @@
         A20000000000000000009829 /* GalaxySSIHealthSleepReminder.swift */,
         A20000000000000000009830 /* GalaxySSIHealthSleepReminderView.swift */,
         A20000000000000000009808 /* GalaxySSIHealthMeasurementExport.swift */,
+        AC3792000000000000000002 /* GalaxySSIHealthMeasurementSave.swift */,
         A20000000000000000009833 /* GalaxySSIHealthLinkedExport.swift */,
         A20000000000000000009820 /* GalaxySSIHealthXLSXExport.swift */,
         A20000000000000000009816 /* GalaxySSIHealthTableImport.swift */,
@@ -7280,6 +7285,7 @@
         E22626000000000000000002 /* AgentGlobalRunSlotsTests.swift */,
         A20000000000000000000495 /* AgentOcrLayoutAnalyzerTests.swift */,
         A20000000000000000009803 /* GalaxySSIHealthRecordsTests.swift */,
+        AC3792000000000000000004 /* GalaxySSIHealthMeasurementSaveTests.swift */,
         15D472032F2DA29E96F4D650 /* GalaxySSIHealthAtlasOxygenTests.swift */,
         B42880000000000000000002 /* GalaxySSIHealthCareActiveRevocationTests.swift */,
         B42900000000000000000002 /* GalaxySSIHealthCareEvaluationReplayTests.swift */,
@@ -9358,6 +9364,7 @@
         A10000000000000000009829 /* GalaxySSIHealthSleepReminder.swift in Sources */,
         A10000000000000000009830 /* GalaxySSIHealthSleepReminderView.swift in Sources */,
         A10000000000000000009808 /* GalaxySSIHealthMeasurementExport.swift in Sources */,
+        AC3792000000000000000001 /* GalaxySSIHealthMeasurementSave.swift in Sources */,
         A10000000000000000009833 /* GalaxySSIHealthLinkedExport.swift in Sources */,
         A10000000000000000009820 /* GalaxySSIHealthXLSXExport.swift in Sources */,
         A10000000000000000009816 /* GalaxySSIHealthTableImport.swift in Sources */,
@@ -9872,6 +9879,7 @@
         E12626000000000000000002 /* AgentGlobalRunSlotsTests.swift in Sources */,
         A10000000000000000000495 /* AgentOcrLayoutAnalyzerTests.swift in Sources */,
         A10000000000000000009803 /* GalaxySSIHealthRecordsTests.swift in Sources */,
+        AC3792000000000000000003 /* GalaxySSIHealthMeasurementSaveTests.swift in Sources */,
         BAFCBBF5AC808C8D057877C1 /* GalaxySSIHealthAtlasOxygenTests.swift in Sources */,
         B42880000000000000000001 /* GalaxySSIHealthCareActiveRevocationTests.swift in Sources */,
         B42900000000000000000001 /* GalaxySSIHealthCareEvaluationReplayTests.swift in Sources */,
