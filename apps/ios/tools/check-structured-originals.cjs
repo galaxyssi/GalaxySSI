@@ -1,7 +1,7 @@
 // Source contracts only. No Swift, JSON/CSV/XML execution, persistence, picker or runtime evidence.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
-const prior = '33af3d3ff', approved = '07aeea1b2', base = 'c6bad3465c673dfb2dcecb23b095185c129c7447';
+const prior = '33af3d3ff', approved = '7624c7974', base = 'c6bad3465c673dfb2dcecb23b095185c129c7447';
 const read = f => fs.readFileSync(path.join(root, f), 'utf8').replace(/\r\n/g, '\n'), memo = new Map();
 function show(ref, f) {
   const key = ref + ':' + f;
@@ -34,7 +34,6 @@ const pairs = {
     ['      return (.image, ext)\n    } else { throw Failure.invalid }', '      return (.image, ext)\n    } else if GalaxySSIHealthStructuredOriginal.extensions.contains(fileExtension) {\n      // A declared document type is not a promise that its preview can parse it.\n      return (.structured, fileExtension)\n    } else { throw Failure.invalid }'],
     ['  static func validateRestoreOriginal(_ item: Original, data: Data) throws {\n', '  nonisolated static func validateRestoreOriginal(_ item: Original, data: Data) throws {\n    guard (1...Self.maximumBytes(for: item.kind)).contains(data.count) else { throw Failure.limit }\n'],
     ['    let (kind, ext) = try format(of: data)', '    let (kind, ext) = try format(of: data, fileExtension: item.fileExtension)'],
-    ['length <= UInt64(Self.maximumFileBytes + Self.maximumHeaderBytes + 32)', 'length <= UInt64(Self.maximumBytes(for: original.kind) + Self.maximumHeaderBytes + 32)'],
     ['item.id == id, (1...Self.maximumFileBytes).contains(item.bytes)', 'item.id == id, (1...Self.maximumBytes(for: item.kind)).contains(item.bytes)'],
     ['      !removed.contains(item.id) && (cursor.map {', '      item.kind.isReport && !removed.contains(item.id) && (cursor.map {']
   ],
@@ -141,7 +140,8 @@ function retained(file, source, required = false) {
     GalaxySSIHealthOriginalStore: [
       ['  private func readImport(', '  func repairRecognitionOriginal('],
       ['  private func verifiedPayload(', '  func previewRemoval('],
-      ['  private func writeOriginal(', '  func stageRestore(']
+      ['  private func writeOriginal(', '  func stageRestore('],
+      ['  private func promoteRestoreFile(', '  func containsOriginalFile(']
     ],
     GalaxySSIHealthTableImport: [['  private static func parseCSV(', '  private struct JSONRow:']],
     GalaxySSIHealthXLSX: [
@@ -223,6 +223,9 @@ if (require.main === module) {
   assert.equal(numericKernel(read(app + 'GalaxySSIHealthStructuredJSON.swift')), numericKernel(show('264f71d08', app + 'GalaxySSIHealthStructuredJSON.swift')),
     'Existing lexical/numeric validation kernel is unchanged');
   const storeFile = app + 'GalaxySSIHealthOriginalStore.swift';
+  const promotionChecks = source => between(source, '  private func promoteRestoreFile(', '    let length = try handle.offset()');
+  assert.equal(promotionChecks(read(storeFile)), promotionChecks(show(prior, storeFile)),
+    'Recovery retains all existing regular-file, header identity, AEAD and digest checks before promotion');
   let writer = between(read(storeFile), '  private nonisolated static func writeOriginal(', '  func stageRestore(');
   writer = once(writer, '  private nonisolated static func writeOriginal(_ item: Original, data: Data, to destination: URL,\n                                               key: SymmetricKey, owner: String) throws {',
     '  private func writeOriginal(_ item: Original, data: Data, to destination: URL) throws {\n    let key = try key(create: true)');
@@ -260,7 +263,13 @@ if (require.main === module) {
     ['GalaxySSIHealthOriginalStore', 'try GalaxySSIHealthOriginalImportArtifact.optionalStamp(destination) == prepared.previous', 'true'],
     ['GalaxySSIHealthOriginalStore', 'try GalaxySSIHealthOriginalImportArtifact.stamp(candidate) == prepared.sealed', 'true'],
     ['GalaxySSIHealthOriginalStore', 'guard try readHeader(handle, id: item.id, key: key(create: false)) == item', 'guard true'],
-    ['GalaxySSIHealthOriginalStore', 'else { return .pendingFiles }', 'else { return .stored }'],
+    ['GalaxySSIHealthOriginalStore', 'catch { return .pendingFiles }', 'catch { return .stored }'],
+    ['GalaxySSIHealthOriginalStore', 'try Self.promoteVerifiedFile(entry, to: url(id))', '// promotion removed'],
+    ['GalaxySSIHealthOriginalStore', 'try Self.promoteVerifiedFile(staged, to: destination)', '// promotion removed'],
+    ['GalaxySSIHealthOriginalStore', 'Darwin.rename(from, to) == 0', 'true'],
+    ['GalaxySSIHealthOriginalStore', 'setAttributes([.protectionKey: FileProtectionType.complete]', 'setAttributes([.protectionKey: FileProtectionType.none]'],
+    ['GalaxySSIHealthOriginalStore', 'guard expected == nil || original == expected', 'guard true'],
+    ['GalaxySSIHealthOriginalStore', 'try Self.promoteVerifiedFile(entry, to: url(id))', 'try FileManager.default.copyItem(at: entry, to: url(id))'],
     ['GalaxySSIHealthOriginalImportArtifact', 'LOCK_EX | LOCK_NB', 'LOCK_EX'],
     ['GalaxySSIHealthOriginalImportArtifact', 'values.isSymbolicLink != true', 'true'],
     ['GalaxySSIHealthOriginalImportArtifact', 'O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW', 'O_CREAT | O_RDWR'],
@@ -531,5 +540,5 @@ if (require.main === module) {
     '    @Synchronized fun importOriginal(', '    private fun mapImport(');
   assert(importer.includes('newEncryptingStream') && importer.includes('require(total > 0)'));
   assert(!importer.includes('HealthTableParser') && !importer.includes('HealthStructuredPreview'));
-  console.log('Structured original source contracts passed; ' + mutations.length + ' negative mutations. One hundred thirty-five authored native fixtures unexecuted.');
+  console.log('Structured original source contracts passed; ' + mutations.length + ' negative mutations. One hundred thirty-nine authored native fixtures unexecuted.');
 }
