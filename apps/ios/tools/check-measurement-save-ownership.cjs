@@ -1,10 +1,11 @@
 // Source contracts, not Swift execution or native picker/storage acceptance.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
-const base = 'c6bad3465c673dfb2dcecb23b095185c129c7447', approved = '655f9d37a';
+const base = 'c6bad3465c673dfb2dcecb23b095185c129c7447', approved = '71d572a06';
 const view = app + 'GalaxySSIHealthMeasurementExport.swift', model = app + 'GalaxySSIHealthMeasurementSave.swift';
 const fixture = 'apps/ios/GalaxySSITests/GalaxySSIHealthMeasurementSaveTests.swift';
 const store = app + 'GalaxySSIHealthOriginalStore.swift';
+const linked = app + 'GalaxySSIHealthLinkedExport.swift';
 const clean = s => s.replace(/\r\n/g, '\n'), memo = new Map();
 const read = f => clean(fs.readFileSync(path.join(root, f), 'utf8'));
 function show(ref, file) {
@@ -24,13 +25,22 @@ function retainedStore(source) {
   assert.equal(current, verifier(show(approved, store)), 'Exact optional destination cancellation hook');
   return source.replace(current, previous);
 }
+const packageBlock = source => between(source, '  struct Package {', '  @MainActor\n  static func prepare(');
+function retainedLinked(source) {
+  const current = packageBlock(source), previous = packageBlock(show(base, linked));
+  if (current === previous) return source;
+  assert.equal(current, packageBlock(show(approved, linked)), 'Exact immutable linked encoding input');
+  return source.replace(current, previous);
+}
 function validate(file, source) {
   if (file === store) { assert.equal(verifier(source), verifier(show(approved, store))); return; }
+  if (file === linked) { assert.equal(packageBlock(source), packageBlock(show(approved, linked))); return; }
   assert.equal(source, show(approved, file), 'Exact owned measurement-save source: ' + file);
 }
-module.exports = {validate, retainedStore};
+module.exports = {validate, retainedStore, retainedLinked};
 if (require.main === module) {
   for (const file of [view, model, fixture]) validate(file, read(file));
+  validate(linked, read(linked));
   validate(store, read(store));
   const revised = verifier(read(store));
   assert.equal((revised.match(/try checkCancellation\(\)/g) || []).length, 5);
@@ -41,7 +51,13 @@ if (require.main === module) {
     'Default hook preserves exact prior coordination, scoped access, handles, bounded read loop, byte count and SHA comparison');
   const current = read(view), previous = show(base, view);
   const marker = 'struct GalaxySSIHealthMeasurementExportView: View {';
-  assert.equal(current.slice(0, current.indexOf(marker)).replace('import UIKit\n', ''), previous.slice(0, previous.indexOf(marker)),
+  let encoder = current.slice(0, current.indexOf(marker)).replace('import UIKit\n', '').replace('Codable, Sendable {', 'Codable {');
+  encoder = encoder.replace(between(encoder, '  struct EncodingInput: Sendable {', '  static func encode(_ readings:'), '');
+  encoder = encoder.replace(between(encoder, '  static func encode(_ readings:', '  static func encodingInput('), '');
+  encoder = encoder.replace('  static func encodingInput(_ readings: [GalaxySSIHealthReading], includeNotes: Bool) throws -> EncodingInput {',
+    '  static func encode(_ readings: [GalaxySSIHealthReading], as format: Format, includeNotes: Bool) throws -> Data {');
+  encoder = encoder.replace('    return .init(columns: columns, rows: rows)\n  }\n\n  static func encode(_ input: EncodingInput, as format: Format) throws -> Data {\n    let columns = input.columns, rows = input.rows\n', '');
+  assert.equal(encoder, previous.slice(0, previous.indexOf(marker)),
     'Measurement selection, encoders and receipt schema remain unchanged');
   const document = 'private struct HealthMeasurementDocument: FileDocument {';
   assert.equal(current.slice(current.indexOf(document)), previous.slice(previous.indexOf(document)), 'Encrypted FileDocument behavior remains unchanged');
@@ -53,8 +69,32 @@ if (require.main === module) {
   const entries = show(approved, project).split('\n').filter(line => /GalaxySSIHealthMeasurementSave(?:Tests)?\.swift/.test(line));
   assert.equal(entries.length, 8);
   for (const line of entries) assert.equal(read(project).split(line).length, 2, 'Owned Xcode registration retained');
-  assert.equal((read(fixture).match(/  func test/g) || []).length, 11);
+  assert.equal((read(fixture).match(/  func test/g) || []).length, 16);
+  let archive = packageBlock(read(linked));
+  archive = archive.replace(between(archive, '    func zip(measurements: Data, format:', '    func encodingInput('), '');
+  archive = archive.replace('    func encodingInput(format: GalaxySSIHealthMeasurementExport.Format) throws -> EncodingInput {',
+    '    func zip(measurements: Data, format: GalaxySSIHealthMeasurementExport.Format) throws -> Data {');
+  archive = archive.replace(between(archive, '      return .init(path: path, manifest: manifest,', '      let entries = '), '');
+  archive = archive.replace(' + files.map { AgentRuntimeProjectArchiveEntry(path: $0.path, data: $0.data) }', ' + files');
+  assert.equal(archive, packageBlock(show(base, linked)), 'ZIP manifest schema, entry order/content, size bound and builder remain unchanged');
+  const resources = app + 'zh-Hans.lproj/Localizable.strings';
+  for (const key of ['preparing', 'cancel_preparation']) {
+    const lines = s => s.split('\n').filter(line => line.startsWith('"galaxyssi.health.export.' + key + '" = '));
+    assert.equal(lines(read(resources)).length, 1); assert.deepEqual(lines(read(resources)), lines(show(approved, resources)));
+  }
   const mutations = [
+    [model, 'current == self && self.scope == scope && active && unlocked', 'true'],
+    [model, 'let result = try bundle?.zip(measurements: data) ?? data', 'let result = data'],
+    [view, '.task(id: preparation)', '.task(id: 1)'],
+    [view, 'guard ownsPreparation(request) else', 'guard true else'],
+    [view, 'guard ownsPreparation(request), !Task.isCancelled, let snapshot else', 'guard let snapshot else'],
+    [view, 'guard ownsPreparation(request), !Task.isCancelled else', 'guard !Task.isCancelled else'],
+    [view, 'guard stamps(current) == snapshot.revisions', 'guard true'],
+    [view, 'try linked(current, archive: currentArchive, choices: snapshot.originals).links == snapshot.manifest', 'true'],
+    [view, 'guard ownsPreparation(request) else { artifact.discard(); return }', 'guard true else { return }'],
+    [view, 'snapshot?.context == request.scope && request.mayPublish', 'request.mayPublish'],
+    [view, '.onChange(of: notes) { _ in invalidatePreparation() }', '.onChange(of: notes) { _ in }'],
+    [linked, 'guard entries.reduce(0, { $0 + $1.data.count }) <= 64 * 1024 * 1024', 'guard true'],
     [model, 'let token = UUID()', 'let token = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!'],
     [model, 'current == self && self.scope == scope', 'self.scope == scope'],
     [model, 'current == self && self.scope == scope', 'current == self'],
@@ -100,5 +140,5 @@ if (require.main === module) {
     const source = read(file); assert(source.includes(from), from);
     assert.throws(() => validate(file, source.replace(from, to)), undefined, from);
   }
-  console.log('Measurement save ownership source contracts passed; ' + mutations.length + ' negative mutations. Eleven authored Swift fixtures unexecuted.');
+  console.log('Measurement save ownership source contracts passed; ' + mutations.length + ' negative mutations. Sixteen authored Swift fixtures unexecuted.');
 }
