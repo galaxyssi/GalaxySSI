@@ -1396,6 +1396,7 @@
 "galaxyssi.health.table_source.cancel_preview" = "取消预览";
 "galaxyssi.health.table_source.close_cell" = "关闭单元格";
 "galaxyssi.health.table_source.empty_source" = "没有来源行。";
+"galaxyssi.health.table_source.preview_unavailable" = "无法预览此原件。";
 "galaxyssi.health.table_source.json_key" = "键";
 "galaxyssi.health.table_source.json_value" = "值";
 "galaxyssi.health.table_source.save" = "保存原始文件";

@@ -32,15 +32,21 @@ Android reference: `69c58da3a`, especially `HealthStructuredOriginalPreview.kt`.
 CSV, JSON and XLSX can now be selected in the original library without clinical
 mapping. They use the existing authenticated/encrypted original index and files,
 removal, exact-byte single-save, ZIP export and portable backup paths. A new
-`structured` kind is validated against its canonical extension and previewable
-content on storage/restore. Truncated display names are not used to recover the
+`structured` kind records a supported declared document extension, not a guarantee
+of parseable content. Storage and restore retain nonempty originals up to the
+existing 16 MiB file ceiling independently of preview success. Canonical extension,
+kind classification, byte count and SHA-256 are still checked; authenticated
+owner-bound storage and restore transactions are unchanged. Native image/PDF
+classification still takes precedence. Truncated display names are not used to recover the
 format. Existing `image` and `pdf` raw values stay unchanged; older clients that
 do not know `structured` cannot read these newer archives and must be upgraded.
 
 The Files tab includes both PDFs and structured originals. A new foreground-only,
 request/owner/dataset-scoped worker previews the authenticated original, rechecks
 its exact indexed selection before publishing, and clears on removal/index events.
-The existing parent owns explicit raw-save/removal confirmation. Empty JSON roots
+The existing parent owns explicit raw-save/removal confirmation. A failed preview
+does not prevent original save, ZIP export or encrypted backup/restore. Its error
+text reports preview unavailability rather than implying original loss. Empty JSON roots
 and worksheets show an empty state. JSON root objects, arrays and scalars are
 supported, preserving raw numeric lexemes, duplicate key rows and source order.
 JSON number lexemes are checked against the
@@ -82,12 +88,17 @@ include the CSV header record.
 Both the recognition enqueue API and worker reject structured originals; the
 recognition/visit-document pickers exclude them. Report-linked exports classify a
 structured original as mismatched instead of treating it as a PDF. Backup restore
-uses the stored canonical extension plus exact content/size/digest validation.
+uses the stored canonical extension/classification plus exact size/digest
+validation, not the bounded preview parser. Invalid syntax, unsupported worksheet
+content or preview-size limits do not discard the original. Unsupported file
+extensions, empty/oversized payloads and mismatched manifests remain rejected.
 
 ## Remaining differences and verification limits
 
-Text accepts at most 2 MiB of whole input, not Android's streaming 2 MiB read
-budget from a potentially larger original. XLSX input still has the existing
+Text preview accepts at most 2 MiB of whole input, not Android's streaming 2 MiB
+read budget from a larger stored original. Original retention still has a 16 MiB
+per-file ceiling and uses existing whole-payload encryption, unlike Android's
+streaming encrypted import. XLSX preview input still has the existing
 1 MiB archive ceiling and 64-sheet ceiling, versus Android's 64 MiB file and
 256-sheet ceilings. Existing XLSX ZIP expansion/shared-string/cell budgets
 still apply. CSV dialect detection reuses
@@ -108,14 +119,16 @@ Only JavaScript source contracts, negative source mutations, the existing iOS
 project-structure check and whitespace checks are permitted for this work.
 Four grid Swift fixtures cover limits, exact-boundary values, sparse source
 rows/formula caches and configuration bounds. They are authored and registered,
-not executed. Seventeen authored raw-original fixtures cover JSON lexemes/roots,
+not executed. Twenty-one authored raw-original fixtures cover JSON lexemes/roots,
 CSV quoted records, large sparse worksheet sampling, input rejection and encrypted
 storage/reopen/type/recognition exclusion, combining-sequence bounds, 2 MiB
 text/clinical separation, delimiter/column/cell limits, BOM/malformed encoding,
 six-field summaries and worksheet-name metadata policy. Additional cases cover
 out-of-range numeric lexemes, masking/source separation, invalid numeric object
 keys/numbers/structure, strict/empty JSON whitespace and dense integer arrays.
-They are also not executed.
+Four more cases cover retention above preview limits, opaque encrypted backup
+restore, manifest/size tampering and existing storage/type bounds. They are also
+not executed. Together with the four grid fixtures, 25 Swift fixtures are authored.
 No Swift compilation, XCTest execution, device, simulator, UI,
 storage fault, parser execution, picker, CI, IPA or live acceptance evidence is
 claimed. Source checks cannot establish Swift typing or visual/runtime correctness.

@@ -321,12 +321,13 @@ struct GalaxySSIHealthOriginalStore {
               ext.utf8.allSatisfy({ (48...57).contains($0) || (97...122).contains($0) }) {
       return (.image, ext)
     } else if GalaxySSIHealthStructuredOriginal.extensions.contains(fileExtension) {
-      _ = try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: fileExtension)
+      // A declared document type is not a promise that its preview can parse it.
       return (.structured, fileExtension)
     } else { throw Failure.invalid }
   }
 
   static func validateRestoreOriginal(_ item: Original, data: Data) throws {
+    guard (1...Self.maximumFileBytes).contains(data.count) else { throw Failure.limit }
     let (kind, ext) = try format(of: data, fileExtension: item.fileExtension)
     guard item.kind == kind, item.fileExtension == ext, item.bytes == data.count,
           item.sha256 == digest(data) else { throw Failure.invalid }

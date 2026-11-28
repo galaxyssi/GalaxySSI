@@ -250,6 +250,101 @@ final class GalaxySSIHealthStructuredOriginalTests: XCTestCase {
       restoreRecordsFile: file)
     XCTAssertEqual(try reopened.read(original), data)
   }
+
+  @MainActor
+  func testOpaqueOriginalCanExceedPreviewBudgetWithoutLosingBytes() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let secrets = StructuredOriginalSecrets(), file = root.appendingPathComponent("records")
+    let records = GalaxySSIHealthRecords(owner: "opaque-fixture", secrets: secrets, isolatedFile: file)
+    let store = GalaxySSIHealthOriginalStore(owner: records.owner, secrets: secrets, fixtureDirectory: root, restoreRecordsFile: file)
+    let data = Data(("[]" + String(repeating: " ", count: GalaxySSIHealthStructuredText.maximumBytes)).utf8)
+    try store.store(data, name: "larger-than-preview.json")
+    let original = try XCTUnwrap(store.list().originals.first)
+    XCTAssertEqual(original.kind, .structured)
+    XCTAssertEqual(try store.read(original), data)
+    try GalaxySSIHealthOriginalStore.validateRestoreOriginal(original, data: data)
+    XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "json"))
+    let (zip, attempt) = try store.prepareExport([original])
+    XCTAssertEqual(try store.readShareArtifact(attempt), zip)
+    XCTAssertTrue(try records.load().current.isEmpty)
+    XCTAssertThrowsError(try records.enqueueRecognition(original: original, pageCount: 1))
+  }
+
+  @MainActor
+  func testUnpreviewableOriginalsSurviveEncryptedBackupRestore() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = root.appendingPathComponent("source"), target = root.appendingPathComponent("target")
+    for folder in [source, target] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+    let secrets = StructuredOriginalSecrets()
+    let records = GalaxySSIHealthRecords(owner: "opaque-fixture", secrets: secrets, isolatedFile: source.appendingPathComponent("records"))
+    let destination = GalaxySSIHealthRecords(owner: records.owner, secrets: secrets, isolatedFile: target.appendingPathComponent("records"))
+    let store = GalaxySSIHealthOriginalStore(owner: records.owner, secrets: secrets, fixtureDirectory: source, restoreRecordsFile: records.isolatedFile)
+    let restored = GalaxySSIHealthOriginalStore(owner: records.owner, secrets: secrets, fixtureDirectory: target, restoreRecordsFile: destination.isolatedFile)
+    let documents: [(String, Data)] = [("broken.json", Data(#"{"broken":}"#.utf8)),
+      ("unsupported.xlsx", Data("not an Office package".utf8)), ("binary.csv", Data([0xff, 0x00, 0xfe]))]
+    for (name, data) in documents {
+      try store.store(data, name: name)
+      XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: URL(fileURLWithPath: name).pathExtension))
+    }
+    let plan = try GalaxySSIHealthPortableBackup.plan(records: records, originals: store)
+    let (plain, summary) = try GalaxySSIHealthPortableBackup.prepare(plan, records: records, originals: store)
+    XCTAssertEqual(summary.originals, 3)
+    XCTAssertEqual(summary.readings, 0)
+    XCTAssertEqual(summary.tables, 0)
+    let package = try GalaxySSIHealthPortableBackup.seal(plain, password: "opaque-fixture-password")
+    let input = try GalaxySSIHealthPortableBackup.unlock(package, password: "opaque-fixture-password")
+    let preview = try GalaxySSIHealthPortableBackup.previewRestore(input, records: destination, originals: restored)
+    XCTAssertEqual(preview.originals, 3)
+    XCTAssertEqual(preview.missing, 0)
+    try GalaxySSIHealthPortableBackup.restore(input, expected: preview, records: destination, originals: restored)
+    for (name, data) in documents {
+      let item = try XCTUnwrap(restored.list().originals.first { $0.name == name })
+      XCTAssertEqual(item.kind, .structured)
+      XCTAssertEqual(try restored.read(item), data)
+    }
+    XCTAssertTrue(try destination.load().current.isEmpty)
+    XCTAssertTrue(try destination.load().tableBatches?.isEmpty ?? true)
+    XCTAssertTrue(try destination.load().recognitionJobs?.isEmpty ?? true)
+  }
+
+  @MainActor
+  func testOpaqueRestoreStillRejectsTamperedMetadataAndPayloadBounds() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = GalaxySSIHealthOriginalStore(owner: "opaque-fixture", secrets: StructuredOriginalSecrets(), fixtureDirectory: root)
+    let data = Data("unpreviewable".utf8)
+    try store.store(data, name: "opaque.json")
+    let original = try XCTUnwrap(store.list().originals.first)
+    let encoded = try JSONEncoder().encode(original)
+    let object = try JSONSerialization.jsonObject(with: encoded)
+    let fields = try XCTUnwrap(object as? [String: Any])
+    let changes: [String: Any] = ["fileExtension": "exe", "kind": "image", "bytes": original.bytes + 1,
+      "sha256": String(repeating: "0", count: 64)]
+    for (field, value) in changes {
+      var changed = fields
+      changed[field] = value
+      let metadata = try JSONDecoder().decode(GalaxySSIHealthOriginalStore.Original.self,
+        from: JSONSerialization.data(withJSONObject: changed))
+      XCTAssertThrowsError(try GalaxySSIHealthOriginalStore.validateRestoreOriginal(metadata, data: data))
+    }
+    XCTAssertThrowsError(try GalaxySSIHealthOriginalStore.validateRestoreOriginal(original, data: Data()))
+    XCTAssertThrowsError(try GalaxySSIHealthOriginalStore.validateRestoreOriginal(original,
+      data: Data(repeating: 32, count: GalaxySSIHealthOriginalStore.maximumFileBytes + 1)))
+  }
+
+  @MainActor
+  func testOpaqueStorageKeepsExistingFileAndTypeLimits() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = GalaxySSIHealthOriginalStore(owner: "opaque-fixture", secrets: StructuredOriginalSecrets(), fixtureDirectory: root)
+    XCTAssertThrowsError(try store.store(Data(), name: "empty.json"))
+    XCTAssertThrowsError(try store.store(Data("opaque".utf8), name: "unknown.exe"))
+    XCTAssertThrowsError(try store.store(Data(repeating: 32,
+      count: GalaxySSIHealthOriginalStore.maximumFileBytes + 1), name: "oversized.csv"))
+    XCTAssertTrue(try store.list().originals.isEmpty)
+  }
 }
 
 private final class StructuredOriginalSecrets: GalaxySSISecretStore {

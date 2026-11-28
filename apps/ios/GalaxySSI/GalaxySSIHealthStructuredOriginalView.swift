@@ -33,7 +33,7 @@ struct GalaxySSIHealthStructuredOriginalView: View {
           ProgressView(t("loading", "Loading preview"))
           Button(t("cancel_preview", "Cancel preview"), action: invalidate)
         }
-        if failed { Text(t("unavailable", "The original or its preview is unavailable.")).foregroundColor(.secondary) }
+        if failed { Text(t("preview_unavailable", "Preview unavailable.")).foregroundColor(.secondary) }
         if failed || !enabled { Button(t("reload", "Reload original"), action: reload) }
       }
     }
