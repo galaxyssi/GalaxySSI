@@ -259,7 +259,7 @@ Only JavaScript source contracts, negative source mutations, the existing iOS
 project-structure check and whitespace checks are permitted for this work.
 Four grid Swift fixtures cover limits, exact-boundary values, sparse source
 rows/formula caches and configuration bounds. They are authored and registered,
-not executed. Sixty-six authored raw-original fixtures cover JSON lexemes/roots,
+not executed. Seventy-two authored raw-original fixtures cover JSON lexemes/roots,
 CSV quoted records, large sparse worksheet sampling, input rejection and encrypted
 storage/reopen/type/recognition exclusion, combining-sequence bounds, 2 MiB
 text/clinical separation, delimiter/column/cell limits, BOM/malformed encoding,
@@ -301,7 +301,13 @@ blank and whitespace-only cells do not open details. Status separates lookahead
 rows from clipped columns and clipped cell text. A CSV lookahead-only wide row
 does not widen the displayed sample; empty raw XLSX rows keep row numbers only.
 These are source-level layout changes, not measured native visual acceptance.
-Together with eight grid fixtures, 76 Swift fixtures are authored, not executed.
+Empty shared-string cells (missing or empty `v`) now display blank in the raw
+preview without requiring a shared-string table or resolving index zero, matching
+fastexcel 0.20.2 `RowSpliterator.parseString`. Nonempty invalid/missing references
+still fail and clinical parsing keeps its previous rejection behavior. Four new
+fixtures cover these distinctions. JSON numeric lexemes already match Android's
+`JsonReader.nextString()`; XLSX BigDecimal rendering remains a separate gap.
+Together with eight grid fixtures, 80 Swift fixtures are authored, not executed.
 No Swift compilation, XCTest execution, device, simulator, UI,
 storage fault, parser execution, picker, CI, IPA or live acceptance evidence is
 claimed. Source checks cannot establish Swift typing or visual/runtime correctness.

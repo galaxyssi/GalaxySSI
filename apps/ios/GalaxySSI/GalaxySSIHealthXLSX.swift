@@ -372,7 +372,9 @@ private final class SheetXML: NSObject, XMLParserDelegate {
     case "f": collectingFormula = false
     case "v", "t": collecting = false
     case "c":
-      if type == "s" {
+      if sampleOnly, type == "s", text.isEmpty {
+        cells[column] = ""
+      } else if type == "s" {
         guard let index = Int(text), strings.indices.contains(index) else { parser.abortParsing(); return }
         cells[column] = GalaxySSIHealthXLSXExport.decodeCellEscapes(strings[index])
       } else if type == "inlineStr" || type == "str" {

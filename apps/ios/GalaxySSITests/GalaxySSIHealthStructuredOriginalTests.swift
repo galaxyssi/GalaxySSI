@@ -3,6 +3,41 @@ import XCTest
 @testable import GalaxySSI
 
 final class GalaxySSIHealthStructuredOriginalTests: XCTestCase {
+  func testXLSXOriginalEmptySharedStringWithoutTableIsBlank() throws {
+    let data = preflightFixture(rows: #"<row r="3"><c r="A3" t="s"/><c r="B3" t="s"><v/></c><c r="C3" t="s"><v></v></c></row>"#)
+    let sample = try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample
+    XCTAssertEqual(sample.rowNumbers, [3])
+    XCTAssertEqual(sample.rows, [["", "", ""]])
+    XCTAssertFalse(sample.limited)
+  }
+
+  func testXLSXOriginalEmptySharedStringDoesNotResolveIndexZero() throws {
+    let strings = Data("<sst><si><t>first</t></si></sst>".utf8)
+    let data = preflightFixture([.init(path: "xl/sharedStrings.xml", data: strings)],
+      rows: #"<row r="1"><c r="A1" t="s"/><c r="B1" t="s"><v>0</v></c><c r="C1" t="s"><v/></c></row>"#)
+    XCTAssertEqual(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample.rows,
+      [["", "first", ""]])
+  }
+
+  func testXLSXOriginalNonemptyInvalidSharedStringIndexStillFails() throws {
+    let strings = Data("<sst><si><t>first</t></si></sst>".utf8)
+    for index in [" ", "-1", "1", "x", "999999999999999999999999999999"] {
+      let data = preflightFixture([.init(path: "xl/sharedStrings.xml", data: strings)],
+        rows: "<row r=\"1\"><c r=\"A1\" t=\"s\"><v>" + index + "</v></c></row>")
+      XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx"))
+    }
+    let missing = preflightFixture(rows: #"<row r="1"><c r="A1" t="s"><v>0</v></c></row>"#)
+    XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(missing, fileExtension: "xlsx"))
+  }
+
+  func testClinicalEmptySharedStringRejectionRemainsUnchanged() throws {
+    for cell in [#"<c r="A1" t="s"/>"#, #"<c r="A1" t="s"><v/></c>"#] {
+      let data = preflightFixture(rows: "<row r=\"1\">" + cell + "</row>")
+      XCTAssertNoThrow(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx"))
+      XCTAssertThrowsError(try GalaxySSIHealthXLSX(data).rows("r1"))
+    }
+  }
+
   func testJSONPreviewLayoutAndLookaheadStatus() throws {
     let object = try GalaxySSIHealthStructuredOriginal.read(Data(#"{"a":1}"#.utf8), fileExtension: "json")
     XCTAssertEqual(object.sample.layout, .jsonObject)
