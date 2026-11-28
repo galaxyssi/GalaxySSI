@@ -52,7 +52,8 @@ The encoder retains forward-slash escaping, matching the platform
 [Android SDK JSONStringer implementation](https://android.googlesource.com/platform/prebuilts/fullsdk/sources/+/88c7ff1cd72d6305ec59f97aadc2198cc2dc3592/android-34/org/json/JSONStringer.java).
 CSV reuses the existing parser in a separately bounded sample mode, including its
 first source record. Comma, semicolon and Tab candidates use that same parser;
-the most consistent multi-column candidate wins, with comma winning exact ties.
+scoring prefers multi-column records, then width consistency and width, with
+comma winning exact ties.
 The chosen dialect is limited to 256 columns and 16,384 UTF-16 units per cell.
 An over-limit probe cannot silently fall back to a single-column interpretation.
 Text input accepts strict UTF-8 or BOM-selected UTF-16LE/BE, with lossless
@@ -74,14 +75,16 @@ uses the stored canonical extension plus exact content/size/digest validation.
 
 Text accepts at most 2 MiB of whole input, not Android's streaming 2 MiB read
 budget from a potentially larger original. XLSX input still has the existing
-1 MiB archive ceiling, versus Android's larger file budget. Existing XLSX ZIP
-expansion/shared-string/cell budgets still apply. CSV dialect detection reuses
+1 MiB archive ceiling and 64-sheet ceiling, versus Android's 64 MiB file and
+256-sheet ceilings. Existing XLSX ZIP expansion/shared-string/cell budgets
+still apply. CSV dialect detection reuses
 the local parser with deterministic candidate scoring, not Univocity's exact
 detector implementation. Preview-only CSV/XLSX tails
 after the lookahead are not validated or described as fully imported; original
 bytes are kept intact. JSON validation can reject Foundation-unrepresentable
 numbers despite valid JSON syntax. Foundation still validates the entire JSON
-input rather than streaming just the requested sample. Current preview cells use Android's UTF-16 bound,
+input rather than streaming just the requested sample. Whitespace-only JSON is
+currently rejected rather than shown as an empty document. Current preview cells use Android's UTF-16 bound,
 including long combining sequences (legacy default callers remain unchanged).
 Native parsing is not forcibly preemptible: cancellation
 prevents publishing after it returns; it is not instant interruption or heap erasure.
