@@ -300,13 +300,8 @@ struct GalaxySSIHealthOriginalStore {
         if (try? records.load().restoreReceipts?.contains(receipt)) == true { return .pendingFiles }
         throw error
       }
-      let result = try staged.withUnsafeFileSystemRepresentation { source in
-        try destination.withUnsafeFileSystemRepresentation { target in
-          guard let source, let target else { throw Failure.invalid }
-          return Darwin.rename(source, target)
-        }
-      }
-      guard result == 0 else { return .pendingFiles }
+      do { try Self.promoteVerifiedFile(staged, to: destination) }
+      catch { return .pendingFiles }
       try? FileManager.default.removeItem(at: folder)
       return .stored
     }
@@ -614,11 +609,19 @@ struct GalaxySSIHealthOriginalStore {
     guard expected == nil || original == expected else { throw Failure.stale }
     _ = try verifiedPayload(handle, original: original, key: key)
     let length = try handle.offset()
-    try handle.seek(toOffset: 0)
-    guard length <= UInt64(Self.maximumBytes(for: original.kind) + Self.maximumHeaderBytes + 32),
-          let data = try handle.read(upToCount: Int(length)), data.count == Int(length)
-    else { throw Failure.invalid }
-    try data.write(to: url(id), options: [.atomic, .completeFileProtection])
+    guard length <= UInt64(Self.maximumBytes(for: original.kind) + Self.maximumHeaderBytes + 32) else { throw Failure.invalid }
+    try Self.promoteVerifiedFile(entry, to: url(id))
+  }
+
+  // Both paths are in the same protected original directory and the caller holds its restore lease.
+  private nonisolated static func promoteVerifiedFile(_ source: URL, to destination: URL) throws {
+    try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: source.path)
+    try source.withUnsafeFileSystemRepresentation { from in
+      try destination.withUnsafeFileSystemRepresentation { to in
+        guard let from, let to else { throw Failure.invalid }
+        guard Darwin.rename(from, to) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+      }
+    }
   }
 
   func containsOriginalFile(_ id: UUID) throws -> Bool {

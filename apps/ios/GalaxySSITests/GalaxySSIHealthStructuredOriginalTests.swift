@@ -4,6 +4,82 @@ import XCTest
 
 final class GalaxySSIHealthStructuredOriginalTests: XCTestCase {
   @MainActor
+  func testRecoveredOriginalKeepsVerifiedEncryptedFileIdentity() throws {
+    let fixture = try readerFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let staged = try stageRecoveryFixture(fixture)
+    let encrypted = try Data(contentsOf: staged)
+    let inode = try FileManager.default.attributesOfItem(atPath: staged.path)[.systemFileNumber] as? NSNumber
+    let final = fixture.root.appendingPathComponent(fixture.original.id.uuidString)
+    try Data([0]).write(to: final)
+    try fixture.store.withRestoreLease { try fixture.store.reconcileRestores(lease: $0) }
+    XCTAssertFalse(FileManager.default.fileExists(atPath: staged.path))
+    XCTAssertEqual(try Data(contentsOf: final), encrypted)
+    XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: final.path)[.systemFileNumber] as? NSNumber, inode)
+    XCTAssertEqual(try fixture.store.read(fixture.original), Data("a,b\n1,2\n".utf8))
+  }
+
+  @MainActor
+  func testRecoveryAuthenticationFailurePreservesDestinationAndStaging() throws {
+    let fixture = try readerFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let staged = try stageRecoveryFixture(fixture)
+    let final = fixture.root.appendingPathComponent(fixture.original.id.uuidString)
+    let original = try Data(contentsOf: final)
+    var damaged = try Data(contentsOf: staged)
+    damaged[damaged.count - 1] ^= 1
+    try damaged.write(to: staged)
+    XCTAssertThrowsError(try fixture.store.withRestoreLease { try fixture.store.reconcileRestores(lease: $0) })
+    XCTAssertEqual(try Data(contentsOf: final), original)
+    XCTAssertEqual(try Data(contentsOf: staged), damaged)
+  }
+
+  @MainActor
+  func testRecoveryPromotionFailureRetainsEncryptedFileForRetry() throws {
+    let fixture = try readerFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let staged = try stageRecoveryFixture(fixture)
+    let encrypted = try Data(contentsOf: staged)
+    let final = fixture.root.appendingPathComponent(fixture.original.id.uuidString)
+    try FileManager.default.removeItem(at: final)
+    try FileManager.default.createDirectory(at: final, withIntermediateDirectories: false)
+    XCTAssertThrowsError(try fixture.store.withRestoreLease { try fixture.store.reconcileRestores(lease: $0) })
+    XCTAssertEqual(try Data(contentsOf: staged), encrypted)
+    try FileManager.default.removeItem(at: final)
+    try fixture.store.withRestoreLease { try fixture.store.reconcileRestores(lease: $0) }
+    XCTAssertFalse(FileManager.default.fileExists(atPath: staged.path))
+    XCTAssertEqual(try Data(contentsOf: final), encrypted)
+  }
+
+  @MainActor
+  func testRecoveryDoesNotPromoteUncommittedReceiptFiles() throws {
+    let fixture = try readerFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let staged = try stageRecoveryFixture(fixture, committed: false)
+    let final = fixture.root.appendingPathComponent(fixture.original.id.uuidString)
+    let original = try Data(contentsOf: final)
+    try fixture.store.withRestoreLease { try fixture.store.reconcileRestores(lease: $0) }
+    XCTAssertFalse(FileManager.default.fileExists(atPath: staged.path))
+    XCTAssertEqual(try Data(contentsOf: final), original)
+  }
+
+  @MainActor
+  private func stageRecoveryFixture(_ fixture: (root: URL, store: GalaxySSIHealthOriginalStore,
+      original: GalaxySSIHealthOriginalStore.Original), committed: Bool = true) throws -> URL {
+    let bytes = try fixture.store.read(fixture.original), receipt = UUID()
+    try fixture.store.withRestoreLease { lease in
+      try fixture.store.stageRestore([(fixture.original, bytes)], receipt: receipt, lease: lease)
+      if committed {
+        let records = GalaxySSIHealthRecords(owner: fixture.store.owner, secrets: fixture.store.secrets,
+          isolatedFile: fixture.store.restoreRecordsFile)
+        try records.commitRestore(records.load(), receipt: receipt, originals: [fixture.original], notify: false)
+      }
+    }
+    return fixture.root.appendingPathComponent("restore-staging").appendingPathComponent(receipt.uuidString)
+      .appendingPathComponent(fixture.original.id.uuidString)
+  }
+
+  @MainActor
   func testPreparedOriginalImportUsesExistingEncryptedReader() async throws {
     let root = try fixtureRoot()
     defer { try? FileManager.default.removeItem(at: root) }

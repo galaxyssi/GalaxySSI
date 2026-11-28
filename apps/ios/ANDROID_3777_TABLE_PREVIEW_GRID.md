@@ -426,7 +426,17 @@ cancellation. Security-scoped provider/UI/storage runtime acceptance is unverifi
 Eight further fixtures describe prepared import interoperability, duplicate receipts,
 identity-preserving repair, destination/preparation changes, owner/directory changes,
 worker cancellation and active/orphan artifact cleanup. None have been executed.
-Together with eight grid fixtures, 143 Swift fixtures are authored, not executed.
+Recovery promotion now reuses the same protected atomic-rename helper as prepared
+imports. The existing locked reconciliation still authenticates the complete staged
+payload and checks its size before any promotion. It no longer seeks back, allocates
+another whole encrypted buffer or rewrites that buffer to the final path. Protection
+is explicitly set to complete before rename; a failed protection/rename operation
+throws, leaving the committed receipt and encrypted staging available for retry.
+Uncommitted receipts still get discarded, never promoted. Reconciliation and its
+authentication/decryption remain synchronous; this only removes the redundant
+second read/write. Four new unexecuted fixtures describe ciphertext/inode retention,
+authentication failure, promotion failure/retry and uncommitted receipt cleanup.
+Together with eight grid fixtures, 147 Swift fixtures are authored, not executed.
 No Swift compilation, XCTest execution, device, simulator, UI,
 storage fault, parser execution, picker, CI, IPA or live acceptance evidence is
 claimed. Source checks cannot establish Swift typing or visual/runtime correctness.
