@@ -7,14 +7,14 @@ Android reference: `69c58da3a`, especially `HealthStructuredOriginalPreview.kt`.
 ## Implemented
 
 - Replace per-row disclosure groups with a vertically and horizontally scrollable
-  grid, column letters, source headers, alternating rows and fixed cell geometry.
+  grid, column letters or JSON headers, alternating rows and fixed column widths.
 - Show at most 20 data rows, 12 columns and 512 UTF-16 code units per cell. Raw CSV
   includes its first record; JSON uses key/value or single-value columns. The
   existing batch route uses this same reader, with linked measurement provenance
   retained below the grid. XLSX keeps physical worksheet row numbers, including
   empty physical rows, and displays formulas instead of their cached results like
   Android. Error cells retain their source text. Legacy sample callers keep the
-  existing formula/cache display; nothing evaluates formulas. A bounded cell/header detail sheet avoids losing multiline
+  existing formula/cache display; nothing evaluates formulas. A bounded cell detail sheet avoids losing multiline
   values to three-line grid clipping. Clipped values end with an ellipsis.
 - Preserve the default legacy sample contract (30/12/256) for existing callers.
 - Parse the existing table bytes on a detached task. Propagate cancellation to
