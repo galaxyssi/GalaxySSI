@@ -1,7 +1,7 @@
 // Source contracts only. No Swift, JSON/CSV/XML execution, persistence, picker or runtime evidence.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
-const prior = '33af3d3ff', approved = 'bd024dd71', base = 'c6bad3465c673dfb2dcecb23b095185c129c7447';
+const prior = '33af3d3ff', approved = '6c7690a79', base = 'c6bad3465c673dfb2dcecb23b095185c129c7447';
 const read = f => fs.readFileSync(path.join(root, f), 'utf8').replace(/\r\n/g, '\n'), memo = new Map();
 function show(ref, f) {
   const key = ref + ':' + f;
@@ -199,6 +199,7 @@ if (require.main === module) {
     assert.equal(lines(read(resources)).length, 1); assert.deepEqual(lines(read(resources)), lines(show(approved, resources)));
   }
   const mutations = [
+    ['GalaxySSIHealthXLSX', 'maxSplits: 1, omittingEmptySubsequences: false', 'maxSplits: Int.max, omittingEmptySubsequences: false'],
     ['GalaxySSIHealthXLSX', 'if sampleOnly, type != "s", type != "inlineStr", !formula || expression.isEmpty', 'if true, !formula || expression.isEmpty'],
     ['GalaxySSIHealthXLSX', 'type != "inlineStr", !formula || expression.isEmpty', 'type != "inlineStr", true'],
     ['GalaxySSIHealthXLSX', 'expression = inherited; formula = true; inheritedArray = true', 'expression = inherited; formula = true; inheritedArray = false'],
