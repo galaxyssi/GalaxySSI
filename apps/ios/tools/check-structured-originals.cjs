@@ -1,7 +1,7 @@
 // Source contracts only. No Swift, JSON/CSV/XML execution, persistence, picker or runtime evidence.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
-const prior = '33af3d3ff', approved = '3eada0bc9', base = 'c6bad3465c673dfb2dcecb23b095185c129c7447';
+const prior = '33af3d3ff', approved = '57df45703', base = 'c6bad3465c673dfb2dcecb23b095185c129c7447';
 const read = f => fs.readFileSync(path.join(root, f), 'utf8').replace(/\r\n/g, '\n'), memo = new Map();
 function show(ref, f) {
   const key = ref + ':' + f;
@@ -63,7 +63,7 @@ const pairs = {
     ['            entry.manifest.kind != .pdf || entry.manifest.fileExtension == "pdf" else { throw Failure.invalid }', '            entry.manifest.kind != .pdf || entry.manifest.fileExtension == "pdf",\n            entry.manifest.kind != .structured || GalaxySSIHealthStructuredOriginal.extensions.contains(entry.manifest.fileExtension)\n      else { throw Failure.invalid }']
   ],
   GalaxySSIHealthXLSX: [
-    ['      if type == "s" {', '      if sampleOnly, type == "s", text.isEmpty {\n        cells[column] = ""\n      } else if type == "s" {'],
+    ['      if type == "s" {', '      if sampleOnly, type == "s", text.isEmpty {\n        cells[column] = ""\n      } else if sampleOnly, type == "s" {\n        guard let reference = Int32(text), missingSharedStrings || reference >= 0 else { parser.abortParsing(); return }\n        let index = Int(reference)\n        cells[column] = missingSharedStrings || !strings.indices.contains(index) ? "" :\n          GalaxySSIHealthXLSXExport.decodeCellEscapes(strings[index])\n      } else if type == "s" {'],
     ['      let parser = StringsXML()', '      let parser = StringsXML(originalPreview: originalPreview)'],
     ['', '    if sampleOnly, Task.isCancelled { parser.abortParsing(); return }\n'],
     ['if expression.utf8.count > 8_192', 'if !sampleOnly, expression.utf8.count > 8_192'],
@@ -76,8 +76,8 @@ const pairs = {
     ['    guard data.count <= GalaxySSIHealthTableImport.maximumBytes else', '    let budget = originalPreview ? Self.maximumPreviewBytes : GalaxySSIHealthTableImport.maximumBytes\n    guard data.count <= budget else'],
     ['sheets.count <= 64, Set(sheets.map(\\.id))', 'sheets.count <= (originalPreview ? 256 : 64), Set(sheets.map(\\.id))'],
     ['    let manifest = WorkbookXML()', '    let manifest = WorkbookXML(originalPreview: originalPreview)'],
-    ['  var rows: [GalaxySSIHealthXLSX.SheetRow] = []\n', '  var rows: [GalaxySSIHealthXLSX.SheetRow] = []\n  let sampleOnly: Bool\n  private(set) var sampleComplete = false\n'],
-    ['  init(strings: [String]) { self.strings = strings }', '  init(strings: [String], sampleOnly: Bool = false) { self.strings = strings; self.sampleOnly = sampleOnly }'],
+    ['  var rows: [GalaxySSIHealthXLSX.SheetRow] = []\n', '  var rows: [GalaxySSIHealthXLSX.SheetRow] = []\n  let sampleOnly: Bool\n  private let missingSharedStrings: Bool\n  private(set) var sampleComplete = false\n'],
+    ['  init(strings: [String]) { self.strings = strings }', '  init(strings: [String], sampleOnly: Bool = false, missingSharedStrings: Bool = false) {\n    self.strings = strings; self.sampleOnly = sampleOnly; self.missingSharedStrings = missingSharedStrings\n  }'],
     ['    case "row":\n      let next', '    case "row":\n      if sampleOnly, rows.count == 21 { sampleComplete = true; parser.abortParsing(); return }\n      if Task.isCancelled { parser.abortParsing(); return }\n      let next'],
     ['guard next > column, next < 64 else', 'guard next > column, next < (sampleOnly ? 256 : 64) else'],
     ['else if type != "e" { cells[column] = text }', 'else if type != "e" || sampleOnly { cells[column] = text }'],
@@ -178,6 +178,10 @@ if (require.main === module) {
     assert.equal(lines(read(resources)).length, 1); assert.deepEqual(lines(read(resources)), lines(show(approved, resources)));
   }
   const mutations = [
+    ['GalaxySSIHealthXLSX', 'missingSharedStrings: parts["xl/sharedStrings.xml"] == nil', 'missingSharedStrings: true'],
+    ['GalaxySSIHealthXLSX', 'let reference = Int32(text)', 'let reference = Int64(text)'],
+    ['GalaxySSIHealthXLSX', 'missingSharedStrings || reference >= 0', 'true'],
+    ['GalaxySSIHealthXLSX', 'missingSharedStrings || !strings.indices.contains(index) ? ""', 'false ? ""'],
     ['GalaxySSIHealthXLSX', 'if sampleOnly, type == "s", text.isEmpty', 'if type == "s", text.isEmpty'],
     ['GalaxySSIHealthXLSX', 'if sampleOnly, type == "s", text.isEmpty', 'if sampleOnly, type == "s", text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty'],
     ['GalaxySSIHealthXLSX', 'strings.indices.contains(index)', 'index >= 0'],
@@ -358,5 +362,5 @@ if (require.main === module) {
     '    @Synchronized fun importOriginal(', '    private fun mapImport(');
   assert(importer.includes('newEncryptingStream') && importer.includes('require(total > 0)'));
   assert(!importer.includes('HealthTableParser') && !importer.includes('HealthStructuredPreview'));
-  console.log('Structured original source contracts passed; ' + mutations.length + ' negative mutations. Seventy-two authored native fixtures unexecuted.');
+  console.log('Structured original source contracts passed; ' + mutations.length + ' negative mutations. Seventy-four authored native fixtures unexecuted.');
 }
