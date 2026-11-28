@@ -17,10 +17,7 @@ enum GalaxySSIHealthOriginalImportSource {
     let url: URL
   }
 
-  struct Source: Sendable {
-    let data: Data
-    let name: String
-  }
+  typealias Source = GalaxySSIHealthOriginalStore.ImportInput
 
   static func read(_ url: URL) throws -> Source {
     try Task.checkCancellation()
@@ -40,6 +37,6 @@ enum GalaxySSIHealthOriginalImportSource {
     }
     guard !data.isEmpty, data.count <= budget else { throw GalaxySSIHealthOriginalStore.Failure.limit }
     try Task.checkCancellation()
-    return Source(data: data, name: url.lastPathComponent)
+    return try GalaxySSIHealthOriginalStore.prepareImportInput(data, name: url.lastPathComponent)
   }
 }

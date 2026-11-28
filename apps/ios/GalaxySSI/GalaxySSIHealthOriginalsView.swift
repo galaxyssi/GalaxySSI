@@ -73,6 +73,7 @@ struct GalaxySSIHealthOriginalsView: View {
   @State private var importing = false
   @State private var importScope: GalaxySSIHealthOriginalImportSource.Scope?
   @State private var importRequest: GalaxySSIHealthOriginalImportSource.Request?
+  @State private var importFinalizationPending = false
   @State private var confirming = false
   @State private var exporting = false
   @State private var exportDocument: OriginalExportDocument?
@@ -222,11 +223,18 @@ struct GalaxySSIHealthOriginalsView: View {
             .disabled(importRequest != nil)
           if importRequest != nil {
             HStack {
-              ProgressView(t("reading_import", "Reading original"))
+              ProgressView(t("reading_import", "Preparing original"))
               Spacer()
               Button(action: cancelImport) { Image(systemName: "xmark").frame(width: 44, height: 44) }
                 .buttonStyle(.borderless).accessibilityLabel(t("cancel_import", "Cancel import"))
                 .help(t("cancel_import", "Cancel import"))
+            }
+          }
+          if importFinalizationPending {
+            Text(t("import_pending", "Original registered; local file setup is still pending."))
+              .font(.footnote).foregroundColor(.secondary)
+            Button { reload(); if !error { importFinalizationPending = false } } label: {
+              Label(t("retry_import", "Retry local file setup"), systemImage: "arrow.clockwise")
             }
           }
           searchField
@@ -453,11 +461,13 @@ struct GalaxySSIHealthOriginalsView: View {
   private func presentImport() {
     guard scene == .active, UIApplication.shared.isProtectedDataAvailable, importRequest == nil, !importing else { return }
     importScope = .init(owner: store.owner, dataset: store.restoreRecordsFile, root: store.fixtureDirectory)
+    importFinalizationPending = false
     importing = true
   }
 
   private func cancelImport() {
     importRequest = nil; importScope = nil; importing = false
+    importFinalizationPending = false
   }
 
   private func readImport(_ request: GalaxySSIHealthOriginalImportSource.Request) async {
@@ -469,8 +479,16 @@ struct GalaxySSIHealthOriginalsView: View {
       let source = try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
       try Task.checkCancellation()
       guard ownsImport(request) else { return }
-      try store.store(source.data, name: source.name)
-      reload()
+      let plan = try store.planImport(source)
+      let preparation = Task.detached(priority: .userInitiated) { try plan.prepare() }
+      let prepared = try await withTaskCancellationHandler(operation: { try await preparation.value }, onCancel: { preparation.cancel() })
+      defer { prepared.discard() }
+      try Task.checkCancellation()
+      guard ownsImport(request) else { return }
+      switch try store.commitImport(prepared) {
+      case .stored, .reused: reload()
+      case .pendingFiles: importFinalizationPending = true
+      }
     } catch {
       if ownsImport(request), !Task.isCancelled { error = true }
     }

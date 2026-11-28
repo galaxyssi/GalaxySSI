@@ -398,18 +398,35 @@ checks cancellation between reads and keeps exact bytes/name. The existing separ
 16/64 MiB source budgets apply. Progress/cancel controls retain no plaintext in
 view state. Navigation/scene/owner/dataset/directory/plaintext-clear/protected-data events cancel
 the owned request; captured picker context and fresh post-await ownership gate the
-existing synchronous `store.store` transaction, requiring protected data availability. Late errors/results cannot commit
+import transaction, requiring protected data availability. Late errors/results cannot commit
 into another context, and document-picker user cancellation is not shown as failure.
-This is only background source I/O, NOT a complete background/streaming import:
-classification, duplicate verification, encryption, index/recovery work and writes
-still use the existing MainActor transaction. Source bytes remain resident and a
-blocked provider read is not forcibly preempted. No encryption/storage semantics
-were changed. Subsequent work must address those remaining heavy phases with
-their transaction/ownership guarantees intact.
+The source worker now classifies and hashes the bytes. A fresh main-actor plan
+captures immutable metadata, key and a private encrypted preparation capability;
+a second detached worker verifies any duplicate payload or validates, seals and
+reopens a new encrypted artifact using the existing wire format and shared verifier.
+No store/secret-store object or restore lease crosses an await. Locked UUID-only
+preparation directories keep live workers separate from orphan cleanup. The final
+main-actor transaction rechecks owner/dataset/directory, index/aggregate limits,
+destination identity and artifact stamp, then authenticates the header with the
+current key. A valid duplicate keeps its ID and creates no receipt; an unavailable
+duplicate is repaired under its exact indexed identity. New bytes move into the
+existing receipt protocol under the lease and use a same-directory-filesystem
+atomic rename rather than another whole-payload read/copy on that path. A failed
+post-registration promotion reports pending files, not successful readiness, with
+explicit retry. The old recovery protocol can reconcile the staged encrypted file.
+This is NOT a complete background/streaming import: legacy restore reconciliation,
+metadata/index I/O, key access and subsequent library reload remain synchronous.
+Source bytes remain resident, AES and provider reads are not forcibly preemptible,
+and file stamps are freshness checks, not authentication against a hostile filesystem.
+Picker presentation/disappearance, file protection, atomic rename failures and
+storage crash recovery still require native validation.
 Six new fixtures cover exact multi-chunk bytes, separate kind budgets, oversized
 source preservation, empty/non-file rejection, context/picker identity and pre-
 cancellation. Security-scoped provider/UI/storage runtime acceptance is unverified.
-Together with eight grid fixtures, 135 Swift fixtures are authored, not executed.
+Eight further fixtures describe prepared import interoperability, duplicate receipts,
+identity-preserving repair, destination/preparation changes, owner/directory changes,
+worker cancellation and active/orphan artifact cleanup. None have been executed.
+Together with eight grid fixtures, 143 Swift fixtures are authored, not executed.
 No Swift compilation, XCTest execution, device, simulator, UI,
 storage fault, parser execution, picker, CI, IPA or live acceptance evidence is
 claimed. Source checks cannot establish Swift typing or visual/runtime correctness.

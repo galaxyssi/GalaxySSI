@@ -1399,8 +1399,10 @@
 "galaxyssi.health.table_source.preview_unavailable" = "无法预览此原件。";
 "galaxyssi.health.table_source.json_key" = "键";
 "galaxyssi.health.table_source.json_value" = "值";
-"galaxyssi.health.originals.reading_import" = "正在读取原件";
+"galaxyssi.health.originals.reading_import" = "正在准备原件";
 "galaxyssi.health.originals.cancel_import" = "取消导入";
+"galaxyssi.health.originals.import_pending" = "原件已登记，本地文件仍待就绪。";
+"galaxyssi.health.originals.retry_import" = "重试本地文件就绪";
 "galaxyssi.health.table_source.preview_first_rows" = "前 %lld 行 · 只读";
 "galaxyssi.health.table_source.preview_rows" = "%lld 行 · 只读";
 "galaxyssi.health.table_source.preview_columns" = "前 %lld 列";

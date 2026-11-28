@@ -3,6 +3,125 @@ import XCTest
 @testable import GalaxySSI
 
 final class GalaxySSIHealthStructuredOriginalTests: XCTestCase {
+  @MainActor
+  func testPreparedOriginalImportUsesExistingEncryptedReader() async throws {
+    let root = try fixtureRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = GalaxySSIHealthOriginalStore(owner: "prepared-import", secrets: StructuredOriginalSecrets(), fixtureDirectory: root)
+    let bytes = Data("a,b\n1,2\n".utf8)
+    let input = try GalaxySSIHealthOriginalStore.prepareImportInput(bytes, name: "source.csv")
+    let plan = try store.planImport(input)
+    let prepared = try await Task.detached { try plan.prepare() }.value
+    defer { prepared.discard() }
+    guard case .stored = try store.commitImport(prepared) else { return XCTFail("Expected committed original") }
+    let original = try XCTUnwrap(store.list().originals.first)
+    XCTAssertEqual(try store.read(original), bytes)
+    XCTAssertNotEqual(try Data(contentsOf: root.appendingPathComponent(original.id.uuidString)), bytes)
+    XCTAssertThrowsError(try store.commitImport(prepared))
+  }
+
+  @MainActor
+  func testPreparedOriginalDuplicateDoesNotWriteAnotherReceipt() async throws {
+    let fixture = try readerFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let before = try GalaxySSIHealthRecords(owner: fixture.store.owner, secrets: fixture.store.secrets, isolatedFile: fixture.store.restoreRecordsFile).load()
+    let plan = try fixture.store.planImport(GalaxySSIHealthOriginalStore.prepareImportInput(
+      fixture.store.read(fixture.original), name: "renamed.json"))
+    let prepared = try await Task.detached { try plan.prepare() }.value
+    defer { prepared.discard() }
+    guard case .reused = try fixture.store.commitImport(prepared) else { return XCTFail("Expected duplicate reuse") }
+    let after = try GalaxySSIHealthRecords(owner: fixture.store.owner, secrets: fixture.store.secrets, isolatedFile: fixture.store.restoreRecordsFile).load()
+    XCTAssertEqual(before.restoreReceipts, after.restoreReceipts)
+    XCTAssertEqual(try fixture.store.list().originals, [fixture.original])
+  }
+
+  @MainActor
+  func testPreparedOriginalRepairsUnavailableDuplicateWithExactIdentity() async throws {
+    let fixture = try readerFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let bytes = try fixture.store.read(fixture.original)
+    try Data([0]).write(to: fixture.root.appendingPathComponent(fixture.original.id.uuidString))
+    let plan = try fixture.store.planImport(GalaxySSIHealthOriginalStore.prepareImportInput(bytes, name: "new.csv"))
+    let prepared = try await Task.detached { try plan.prepare() }.value
+    defer { prepared.discard() }
+    guard case .stored = try fixture.store.commitImport(prepared) else { return XCTFail("Expected repair") }
+    XCTAssertEqual(try fixture.store.list().originals, [fixture.original])
+    XCTAssertEqual(try fixture.store.read(fixture.original), bytes)
+  }
+
+  @MainActor
+  func testPreparedOriginalRejectsChangedDestinationAfterVerification() async throws {
+    let fixture = try readerFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let plan = try fixture.store.planImport(GalaxySSIHealthOriginalStore.prepareImportInput(
+      fixture.store.read(fixture.original), name: "source.csv"))
+    let prepared = try await Task.detached { try plan.prepare() }.value
+    defer { prepared.discard() }
+    try Data([0]).write(to: fixture.root.appendingPathComponent(fixture.original.id.uuidString))
+    XCTAssertThrowsError(try fixture.store.commitImport(prepared))
+  }
+
+  @MainActor
+  func testPreparedOriginalCannotCommitIntoAnotherOwnerOrDirectory() async throws {
+    let root = try fixtureRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let secrets = StructuredOriginalSecrets()
+    let store = GalaxySSIHealthOriginalStore(owner: "prepared-import", secrets: secrets, fixtureDirectory: root)
+    let plan = try store.planImport(GalaxySSIHealthOriginalStore.prepareImportInput(Data("a".utf8), name: "a.csv"))
+    let prepared = try await Task.detached { try plan.prepare() }.value
+    defer { prepared.discard() }
+    let otherOwner = GalaxySSIHealthOriginalStore(owner: "other-owner", secrets: secrets, fixtureDirectory: root)
+    let otherRoot = GalaxySSIHealthOriginalStore(owner: store.owner, secrets: secrets, fixtureDirectory: root.appendingPathComponent("other"))
+    XCTAssertThrowsError(try otherOwner.commitImport(prepared))
+    XCTAssertThrowsError(try otherRoot.commitImport(prepared))
+    XCTAssertTrue(try store.list().originals.isEmpty)
+  }
+
+  @MainActor
+  func testPreparedOriginalRejectsModifiedEncryptedPreparation() async throws {
+    let root = try fixtureRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = GalaxySSIHealthOriginalStore(owner: "prepared-import", secrets: StructuredOriginalSecrets(), fixtureDirectory: root)
+    let plan = try store.planImport(GalaxySSIHealthOriginalStore.prepareImportInput(Data("a".utf8), name: "a.csv"))
+    let prepared = try await Task.detached { try plan.prepare() }.value
+    defer { prepared.discard() }
+    let folders = try FileManager.default.contentsOfDirectory(at: root.appendingPathComponent("import-preparation"), includingPropertiesForKeys: nil)
+    let payload = try XCTUnwrap(folders.first).appendingPathComponent("payload")
+    try Data([0]).write(to: payload)
+    XCTAssertThrowsError(try store.commitImport(prepared))
+    XCTAssertTrue(try store.list().originals.isEmpty)
+  }
+
+  @MainActor
+  func testPreparedOriginalHonorsWorkerPreCancellation() async throws {
+    let root = try fixtureRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = GalaxySSIHealthOriginalStore(owner: "prepared-import", secrets: StructuredOriginalSecrets(), fixtureDirectory: root)
+    let plan = try store.planImport(GalaxySSIHealthOriginalStore.prepareImportInput(Data("a".utf8), name: "a.csv"))
+    let cancelled = await Task.detached { () -> Bool in
+      withUnsafeCurrentTask { $0?.cancel() }
+      do { _ = try plan.prepare(); return false }
+      catch is CancellationError { return true }
+      catch { return false }
+    }.value
+    XCTAssertTrue(cancelled)
+    XCTAssertTrue(try store.list().originals.isEmpty)
+  }
+
+  func testPreparedOriginalJanitorSkipsLockedArtifactAndRemovesAbandonedFolder() throws {
+    let root = try fixtureRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let artifact = try GalaxySSIHealthOriginalImportArtifact.make(in: root)
+    try Data([0]).write(to: artifact.file)
+    let abandoned = root.appendingPathComponent("import-preparation").appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: abandoned, withIntermediateDirectories: true)
+    GalaxySSIHealthOriginalImportArtifact.cleanup(in: root)
+    XCTAssertTrue(FileManager.default.fileExists(atPath: artifact.file.path))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: abandoned.path))
+    artifact.discard()
+    XCTAssertFalse(FileManager.default.fileExists(atPath: artifact.file.path))
+  }
+
   func testOriginalImportSourcePreservesExactBytesAcrossReadChunks() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

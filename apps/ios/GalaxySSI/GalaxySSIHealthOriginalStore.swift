@@ -147,6 +147,173 @@ struct GalaxySSIHealthOriginalStore {
     try store(readImport(url, allowsStructured: true), name: url.lastPathComponent)
   }
 
+  struct ImportInput: Sendable {
+    let data: Data
+    let name: String
+    fileprivate let kind: Kind
+    fileprivate let fileExtension: String
+    fileprivate let sha256: String
+    fileprivate init(data: Data, name: String, kind: Kind, fileExtension: String, sha256: String) {
+      self.data = data; self.name = name; self.kind = kind; self.fileExtension = fileExtension; self.sha256 = sha256
+    }
+  }
+
+  nonisolated static func prepareImportInput(_ data: Data, name: String) throws -> ImportInput {
+    try Task.checkCancellation()
+    guard !data.isEmpty, data.count <= maximumStructuredFileBytes else { throw Failure.limit }
+    let (kind, ext) = try format(of: data, fileExtension: URL(fileURLWithPath: name).pathExtension.lowercased())
+    guard data.count <= maximumBytes(for: kind) else { throw Failure.limit }
+    let hash = digest(data)
+    try Task.checkCancellation()
+    return .init(data: data, name: name, kind: kind, fileExtension: ext, sha256: hash)
+  }
+
+  struct ImportPlan: Sendable {
+    fileprivate let input: ImportInput
+    fileprivate let original: Original
+    fileprivate let existing: Original?
+    fileprivate let owner: String
+    fileprivate let dataset: URL?
+    fileprivate let root: URL
+    fileprivate let key: SymmetricKey
+    fileprivate let artifact: GalaxySSIHealthOriginalImportArtifact
+
+    func prepare() throws -> PreparedImport {
+      try Task.checkCancellation()
+      let current = root.appendingPathComponent(original.id.uuidString)
+      let before = try GalaxySSIHealthOriginalImportArtifact.optionalStamp(current)
+      guard existing != nil || before == nil else { throw Failure.stale }
+      var reused = false
+      if existing != nil {
+        do {
+          let handle = try FileHandle(forReadingFrom: current)
+          defer { try? handle.close() }
+          guard try GalaxySSIHealthOriginalStore.readHeader(handle, id: original.id, key: key, owner: owner) == original
+          else { throw Failure.stale }
+          _ = try GalaxySSIHealthOriginalStore.verifiedPayload(handle, original: original, key: key, owner: owner)
+          reused = true
+        } catch is CancellationError { throw CancellationError() }
+        catch { /* An unchanged unavailable duplicate is repaired using the selected source bytes. */ }
+      }
+      try Task.checkCancellation()
+      let after = try GalaxySSIHealthOriginalImportArtifact.optionalStamp(current)
+      guard before == after else { throw Failure.stale }
+      if reused {
+        guard after != nil else { throw Failure.stale }
+        return result(reused: true, previous: after, sealed: nil)
+      }
+      try GalaxySSIHealthOriginalStore.validateRestoreOriginal(original, data: input.data)
+      try Task.checkCancellation()
+      try GalaxySSIHealthOriginalStore.writeOriginal(original, data: input.data, to: artifact.file, key: key, owner: owner)
+      let handle = try FileHandle(forReadingFrom: artifact.file)
+      defer { try? handle.close() }
+      guard try GalaxySSIHealthOriginalStore.readHeader(handle, id: original.id, key: key, owner: owner) == original
+      else { throw Failure.invalid }
+      _ = try GalaxySSIHealthOriginalStore.verifiedPayload(handle, original: original, key: key, owner: owner)
+      let sealed = try GalaxySSIHealthOriginalImportArtifact.stamp(artifact.file)
+      try Task.checkCancellation()
+      return result(reused: false, previous: after, sealed: sealed)
+    }
+
+    private func result(reused: Bool, previous: GalaxySSIHealthOriginalImportArtifact.Stamp?,
+                        sealed: GalaxySSIHealthOriginalImportArtifact.Stamp?) -> PreparedImport {
+      .init(original: original, existing: existing, owner: owner, dataset: dataset, root: root,
+            artifact: artifact, reused: reused, previous: previous, sealed: sealed)
+    }
+  }
+
+  struct PreparedImport: Sendable {
+    fileprivate let original: Original
+    fileprivate let existing: Original?
+    fileprivate let owner: String
+    fileprivate let dataset: URL?
+    fileprivate let root: URL
+    fileprivate let artifact: GalaxySSIHealthOriginalImportArtifact
+    fileprivate let reused: Bool
+    fileprivate let previous: GalaxySSIHealthOriginalImportArtifact.Stamp?
+    fileprivate let sealed: GalaxySSIHealthOriginalImportArtifact.Stamp?
+    func discard() { artifact.discard() }
+  }
+
+  enum ImportOutcome { case stored, reused, pendingFiles }
+
+  func planImport(_ input: ImportInput) throws -> ImportPlan {
+    try Task.checkCancellation()
+    return try withRestoreLease { lease in
+      try reconcileRestores(lease: lease)
+      let root = try directory()
+      GalaxySSIHealthOriginalImportArtifact.cleanup(in: root)
+      let listing = try list(lease: lease)
+      let indexed = listing.originals + listing.unavailableOriginals
+      let existing = indexed.first { $0.sha256 == input.sha256 }
+      if existing == nil {
+        guard listing.originals.count + listing.unavailable < 500,
+              indexed.reduce(input.data.count, { $0 + $1.bytes }) <= 512 * 1024 * 1024 else { throw Failure.limit }
+      }
+      let original = existing ?? Original(id: UUID(), name: String(input.name.prefix(180)), kind: input.kind,
+        fileExtension: input.fileExtension, importedAt: Date(), bytes: input.data.count, sha256: input.sha256, acquisition: .uploaded)
+      return .init(input: input, original: original, existing: existing, owner: owner, dataset: restoreRecordsFile,
+                   root: root, key: try key(create: true), artifact: try .make(in: root))
+    }
+  }
+
+  func commitImport(_ prepared: PreparedImport) throws -> ImportOutcome {
+    try Task.checkCancellation()
+    let outcome = try withRestoreLease { lease -> ImportOutcome in
+      guard prepared.owner == owner, prepared.dataset == restoreRecordsFile, prepared.root == (try directory())
+      else { throw Failure.stale }
+      try reconcileRestores(lease: lease)
+      let listing = try list(lease: lease), item = prepared.original
+      let indexed = listing.originals + listing.unavailableOriginals
+      if let existing = prepared.existing {
+        guard item == existing, indexed.contains(existing) else { throw Failure.stale }
+      } else {
+        guard !indexed.contains(where: { $0.id == item.id || $0.sha256 == item.sha256 }),
+              listing.originals.count + listing.unavailable < 500,
+              indexed.reduce(item.bytes, { $0 + $1.bytes }) <= 512 * 1024 * 1024 else { throw Failure.stale }
+      }
+      let destination = try url(item.id)
+      guard try GalaxySSIHealthOriginalImportArtifact.optionalStamp(destination) == prepared.previous
+      else { throw Failure.stale }
+      let candidate = prepared.reused ? destination : prepared.artifact.file
+      if !prepared.reused {
+        guard prepared.sealed != nil, try GalaxySSIHealthOriginalImportArtifact.stamp(candidate) == prepared.sealed
+        else { throw Failure.stale }
+      }
+      let handle = try FileHandle(forReadingFrom: candidate)
+      defer { try? handle.close() }
+      guard try readHeader(handle, id: item.id, key: key(create: false)) == item else { throw Failure.stale }
+      let records = indexRecords
+      var archive = try records.load()
+      let promoted = archive.reviewOnlyReportOriginals?.remove(item.id) != nil
+      if prepared.reused {
+        if promoted { try records.persistQuickReport(archive) }
+        return .reused
+      }
+      let receipt = UUID(), folder = try restoreRoot().appendingPathComponent(receipt.uuidString, isDirectory: true)
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
+        attributes: [.protectionKey: FileProtectionType.complete])
+      let staged = folder.appendingPathComponent(item.id.uuidString)
+      try FileManager.default.moveItem(at: candidate, to: staged)
+      do { try records.commitRestore(archive, receipt: receipt, originals: [item], notify: false) }
+      catch {
+        if (try? records.load().restoreReceipts?.contains(receipt)) == true { return .pendingFiles }
+        throw error
+      }
+      let result = try staged.withUnsafeFileSystemRepresentation { source in
+        try destination.withUnsafeFileSystemRepresentation { target in
+          guard let source, let target else { throw Failure.invalid }
+          return Darwin.rename(source, target)
+        }
+      }
+      guard result == 0 else { return .pendingFiles }
+      try? FileManager.default.removeItem(at: folder)
+      return .stored
+    }
+    NotificationCenter.default.post(name: Self.indexChanged, object: owner)
+    return outcome
+  }
+
   func storeReportImage(_ data: Data, name: String, retainOriginal: Bool, batchID: UUID? = nil,
       modelFirst: Bool = false) throws -> GalaxySSIHealthRecognitionJobs.Job {
     guard try Self.format(of: data).0 == .image else { throw Failure.invalid }
@@ -317,7 +484,7 @@ struct GalaxySSIHealthOriginalStore {
     try? reconcileRestores(lease: lease)
   }
 
-  private static func format(of data: Data, fileExtension: String = "") throws -> (Kind, String) {
+  private nonisolated static func format(of data: Data, fileExtension: String = "") throws -> (Kind, String) {
     if data.starts(with: Data("%PDF-".utf8)),
        let provider = CGDataProvider(data: data as CFData),
        let pdf = CGPDFDocument(provider), pdf.numberOfPages > 0 || (pdf.isEncrypted && !pdf.isUnlocked) {
@@ -333,7 +500,7 @@ struct GalaxySSIHealthOriginalStore {
     } else { throw Failure.invalid }
   }
 
-  static func validateRestoreOriginal(_ item: Original, data: Data) throws {
+  nonisolated static func validateRestoreOriginal(_ item: Original, data: Data) throws {
     guard (1...Self.maximumBytes(for: item.kind)).contains(data.count) else { throw Failure.limit }
     let (kind, ext) = try format(of: data, fileExtension: item.fileExtension)
     guard item.kind == kind, item.fileExtension == ext, item.bytes == data.count,
@@ -341,11 +508,15 @@ struct GalaxySSIHealthOriginalStore {
   }
 
   private func writeOriginal(_ item: Original, data: Data, to destination: URL) throws {
-    let key = try key(create: true)
+    try Self.writeOriginal(item, data: data, to: destination, key: key(create: true), owner: owner)
+  }
+
+  private nonisolated static func writeOriginal(_ item: Original, data: Data, to destination: URL,
+                                               key: SymmetricKey, owner: String) throws {
     guard let header = try AES.GCM.seal(JSONEncoder().encode(item), using: key,
-                                       authenticating: binding(item.id, "header")).combined,
+                                       authenticating: binding(owner: owner, item.id, "header")).combined,
           header.count <= Self.maximumHeaderBytes,
-          let payload = try AES.GCM.seal(data, using: key, authenticating: binding(item.id, item.sha256)).combined
+          let payload = try AES.GCM.seal(data, using: key, authenticating: binding(owner: owner, item.id, item.sha256)).combined
     else { throw Failure.invalid }
     var length = UInt32(header.count).bigEndian
     var file = withUnsafeBytes(of: &length) { Data($0) }
