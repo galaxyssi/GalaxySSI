@@ -137,6 +137,8 @@ final class GalaxySSIHealthStructuredOriginalTests: XCTestCase {
     XCTAssertEqual(sample.rows[1][0], "{\"nested\": {\u{2026}}, \"array\": [\u{2026}]}")
     XCTAssertEqual(sample.rows[2][0], "[\u{2026}]")
     XCTAssertTrue(sample.limited)
+    let url = try GalaxySSIHealthStructuredOriginal.read(Data(#""https://example.test/a/b""#.utf8), fileExtension: "json")
+    XCTAssertEqual(url.sample.rows[0][0], #""https:\/\/example.test\/a\/b""#)
   }
 
   func testPreviewWorksheetNameBoundsDoNotChangeClinicalMetadata() throws {

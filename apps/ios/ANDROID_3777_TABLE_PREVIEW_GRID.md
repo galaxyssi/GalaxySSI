@@ -48,6 +48,8 @@ raw fragments rather than decoding numbers into floating-point display values.
 JSON cells now use Android's six-field object summaries, nested object/array
 placeholders and bounded decoded/quoted strings. Summary clipping propagates to
 the limited-preview state instead of disappearing when a long value becomes short.
+The encoder retains forward-slash escaping, matching the platform
+[Android SDK JSONStringer implementation](https://android.googlesource.com/platform/prebuilts/fullsdk/sources/+/88c7ff1cd72d6305ec59f97aadc2198cc2dc3592/android-34/org/json/JSONStringer.java).
 CSV reuses the existing parser in a separately bounded sample mode, including its
 first source record. Comma, semicolon and Tab candidates use that same parser;
 the most consistent multi-column candidate wins, with comma winning exact ties.

@@ -84,7 +84,7 @@ enum GalaxySSIHealthStructuredOriginal {
 
   private static func quote(_ text: String) throws -> String {
     let encoder = JSONEncoder()
-    encoder.outputFormatting = [.withoutEscapingSlashes]
+    // Keep slash escaping, matching Android's JSONObject.quote display.
     return String(decoding: try encoder.encode(GalaxySSIHealthStructuredText.clipped(text)), as: UTF8.self)
   }
 
