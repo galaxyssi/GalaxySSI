@@ -3,7 +3,7 @@ import UIKit
 import UniformTypeIdentifiers
 
 enum GalaxySSIHealthMeasurementExport {
-  enum Format: String, CaseIterable, Identifiable, Codable {
+  enum Format: String, CaseIterable, Identifiable, Codable, Sendable {
     case csv, json, xlsx
     var id: String { rawValue }
     var contentType: UTType {
@@ -40,7 +40,16 @@ enum GalaxySSIHealthMeasurementExport {
 
   static let maximumRows = 5_000
 
+  struct EncodingInput: Sendable {
+    fileprivate let columns: [String]
+    fileprivate let rows: [[String]]
+  }
+
   static func encode(_ readings: [GalaxySSIHealthReading], as format: Format, includeNotes: Bool) throws -> Data {
+    try encode(encodingInput(readings, includeNotes: includeNotes), as: format)
+  }
+
+  static func encodingInput(_ readings: [GalaxySSIHealthReading], includeNotes: Bool) throws -> EncodingInput {
     guard !readings.isEmpty, readings.count <= maximumRows else {
       throw CocoaError(.fileWriteUnknown)
     }
@@ -57,6 +66,11 @@ enum GalaxySSIHealthMeasurementExport {
       row += [reading.resultKind, reading.reportedNotation ?? reading.reported?.raw ?? "", reading.referenceInterval ?? ""]
       return row
     }
+    return .init(columns: columns, rows: rows)
+  }
+
+  static func encode(_ input: EncodingInput, as format: Format) throws -> Data {
+    let columns = input.columns, rows = input.rows
     switch format {
     case .csv:
       let body = rows.map { $0.map(csvCell).joined(separator: ",") }.joined(separator: "\r\n")
@@ -103,6 +117,7 @@ struct GalaxySSIHealthMeasurementExportView: View {
   @State private var pendingExport: GalaxySSIHealthOriginalStore.ScopedExport?
   @State private var saveRequest: GalaxySSIHealthMeasurementSave.Request?
   @State private var verification: GalaxySSIHealthMeasurementSave.Verification?
+  @State private var preparation: GalaxySSIHealthMeasurementSave.Preparation?
   @State private var saved = false
   @State private var manifestLimit = 30
   @State private var visible = false
@@ -139,11 +154,20 @@ struct GalaxySSIHealthMeasurementExportView: View {
           Toggle(t("include_uploaded", "Include uploaded originals and tables"), isOn: $originals.uploaded)
           Toggle(t("include_unknown", "Include older originals with unknown origin"), isOn: $originals.unknown)
         }
-        Button(t("prepare", "Prepare export"), action: prepare).disabled(metrics.isEmpty || saveRequest != nil)
+        Button(t("prepare", "Prepare export"), action: prepare).disabled(metrics.isEmpty || saveRequest != nil || preparation != nil)
         if let snapshot, snapshot.originals.enabled {
           manifestSection(snapshot)
         }
         Group {
+          if preparation != nil {
+            HStack {
+              ProgressView(t("preparing", "Preparing export"))
+              Spacer()
+              Button(action: invalidatePreparation) { Image(systemName: "xmark").frame(width: 44, height: 44) }
+                .accessibilityLabel(t("cancel_preparation", "Cancel export preparation"))
+                .help(t("cancel_preparation", "Cancel export preparation"))
+            }
+          }
           if verification != nil { ProgressView(t("verify", "Verifying saved file")) }
           if saved { Text(t("verified", "Saved file verified")) }
           if failure {
@@ -156,12 +180,12 @@ struct GalaxySSIHealthMeasurementExportView: View {
     .navigationTitle(t("title", "Export Measurements"))
     .galaxySSIHealthTheme()
     .onAppear { visible = true }
-    .onChange(of: originals) { _ in snapshot = nil }
-    .onChange(of: format) { _ in snapshot = nil }
-    .onChange(of: metrics) { _ in snapshot = nil }
-    .onChange(of: from) { _ in snapshot = nil }
-    .onChange(of: to) { _ in snapshot = nil }
-    .onChange(of: notes) { _ in snapshot = nil }
+    .onChange(of: originals) { _ in invalidatePreparation() }
+    .onChange(of: format) { _ in invalidatePreparation() }
+    .onChange(of: metrics) { _ in invalidatePreparation() }
+    .onChange(of: from) { _ in invalidatePreparation() }
+    .onChange(of: to) { _ in invalidatePreparation() }
+    .onChange(of: notes) { _ in invalidatePreparation() }
     .confirmationDialog(t("confirm", "Save an unencrypted file?"), isPresented: $confirming, titleVisibility: .visible) {
       Button(t("save", "Choose save location"), action: save)
     } message: {
@@ -178,6 +202,9 @@ struct GalaxySSIHealthMeasurementExportView: View {
     .task(id: activeVerification) { [input = activeVerification] in
       if let input { await verifySave(input) }
     }
+    .task(id: preparation) { [request = preparation] in
+      if let request { await encodeSave(request) }
+    }
     .onChange(of: records.owner) { _ in discardPendingExport(recordFailure: false) }
     .onChange(of: records.isolatedFile) { _ in discardPendingExport(recordFailure: false) }
     .onReceive(NotificationCenter.default.publisher(for: .galaxySSIRuntimePlaintextWillClear)) { _ in
@@ -189,7 +216,7 @@ struct GalaxySSIHealthMeasurementExportView: View {
     .onDisappear { visible = false; if !exporting { discardPendingExport() } }
     .onChange(of: scene) { phase in
       if phase != .active {
-        snapshot = nil
+        invalidatePreparation()
         confirming = false
         saved = false
         failure = false
@@ -199,7 +226,8 @@ struct GalaxySSIHealthMeasurementExportView: View {
   }
 
   private func prepare() {
-    guard visible, scene == .active, UIApplication.shared.isProtectedDataAvailable, saveRequest == nil else { return }
+    guard visible, scene == .active, UIApplication.shared.isProtectedDataAvailable,
+          saveRequest == nil, preparation == nil else { return }
     snapshot = nil
     failure = false
     saved = false
@@ -226,24 +254,42 @@ struct GalaxySSIHealthMeasurementExportView: View {
 
   private func save() {
     guard visible, scene == .active, UIApplication.shared.isProtectedDataAvailable, saveRequest == nil,
-          let snapshot, snapshot.context == saveScope else { return }
-    self.snapshot = nil
+          preparation == nil, let snapshot, snapshot.context == saveScope else { return }
+    preparation = .init(scope: saveScope)
+  }
+
+  private func encodeSave(_ request: GalaxySSIHealthMeasurementSave.Preparation) async {
+    guard ownsPreparation(request), !Task.isCancelled, let snapshot else { return }
     do {
       let archive = try records.load()
       let live = snapshot.scope.select(archive.current)
-      guard stamps(live) == snapshot.revisions else { failure = true; return }
-      let recordsData = try GalaxySSIHealthMeasurementExport.encode(live, as: snapshot.format,
-                                                              includeNotes: snapshot.scope.includeNotes)
-      let data: Data
-      let type: UTType
+      guard stamps(live) == snapshot.revisions else { throw GalaxySSIHealthOriginalStore.Failure.stale }
+      let input = try GalaxySSIHealthMeasurementExport.encodingInput(live, includeNotes: snapshot.scope.includeNotes)
+      let bundle: GalaxySSIHealthLinkedExport.EncodingInput?
       if snapshot.originals.enabled {
         let package = try linked(live, archive: archive, choices: snapshot.originals)
-        guard package.links == snapshot.manifest else { failure = true; return }
-        data = try package.zip(measurements: recordsData, format: snapshot.format)
-        type = .zip
-      } else { data = recordsData; type = snapshot.format.contentType }
+        guard package.links == snapshot.manifest else { throw GalaxySSIHealthOriginalStore.Failure.stale }
+        bundle = try package.encodingInput(format: snapshot.format)
+      } else { bundle = nil }
+      let cancellation = Progress.discreteProgress(totalUnitCount: 1), selectedFormat = snapshot.format
+      let worker = Task.detached(priority: .userInitiated) {
+        try GalaxySSIHealthMeasurementSave.encode(input, format: selectedFormat, bundle: bundle, cancellation: cancellation)
+      }
+      let data = try await withTaskCancellationHandler(operation: { try await worker.value },
+        onCancel: { cancellation.cancel(); worker.cancel() })
+      try Task.checkCancellation()
+      guard ownsPreparation(request) else { return }
+      let currentArchive = try records.load(), current = snapshot.scope.select(currentArchive.current)
+      guard stamps(current) == snapshot.revisions else { throw GalaxySSIHealthOriginalStore.Failure.stale }
+      if snapshot.originals.enabled {
+        guard try linked(current, archive: currentArchive, choices: snapshot.originals).links == snapshot.manifest
+        else { throw GalaxySSIHealthOriginalStore.Failure.stale }
+      }
+      try Task.checkCancellation()
       let artifact = try originalStore.stageScopedExport(data)
       do {
+        try Task.checkCancellation()
+        guard ownsPreparation(request) else { artifact.discard(); return }
         let receipt = try records.beginMeasurementExport(format: snapshot.format, rows: live.count,
                                                         includesOriginals: snapshot.originals.enabled)
         saveRequest = .init(scope: saveScope, receipt: receipt, format: snapshot.format.rawValue, rows: live.count,
@@ -253,9 +299,25 @@ struct GalaxySSIHealthMeasurementExportView: View {
         throw error
       }
       pendingExport = artifact
-      document = HealthMeasurementDocument(artifact: artifact, type: type)
+      document = HealthMeasurementDocument(artifact: artifact, type: snapshot.originals.enabled ? .zip : snapshot.format.contentType)
+      invalidatePreparation()
       exporting = true
-    } catch { failure = true }
+    } catch {
+      guard ownsPreparation(request), !Task.isCancelled else { return }
+      invalidatePreparation()
+      failure = true
+    }
+  }
+
+  private func ownsPreparation(_ request: GalaxySSIHealthMeasurementSave.Preparation) -> Bool {
+    snapshot?.context == request.scope && request.mayPublish(preparation, scope: saveScope,
+      active: visible && scene == .active, unlocked: UIApplication.shared.isProtectedDataAvailable)
+  }
+
+  private func invalidatePreparation() {
+    preparation = nil
+    snapshot = nil
+    confirming = false
   }
 
   private func stamps(_ readings: [GalaxySSIHealthReading]) -> [String] {
@@ -339,8 +401,7 @@ struct GalaxySSIHealthMeasurementExportView: View {
     pendingExport = nil
     document = nil
     exporting = false
-    snapshot = nil
-    confirming = false
+    invalidatePreparation()
     saved = false
     failure = false
   }

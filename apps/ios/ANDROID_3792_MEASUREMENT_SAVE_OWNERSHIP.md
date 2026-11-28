@@ -41,14 +41,35 @@ destination byte/digest verification and password-backup separation are retained
   prepared/unknown rather than claiming success. A callback failure clears only its
   own request; late or duplicate callbacks cannot replace a newer request.
 
+## Background Encoding
+
+Confirmed saves now create an owned preparation generation. The main actor builds
+immutable string columns/rows directly from the existing formatter, without a
+Codable/decimal round trip. Linked exports freeze their existing versioned manifest
+and exact file data into Sendable DTOs. A detached worker runs the shared CSV/JSON/
+XLSX encoder and ZIP builder; synchronous callers delegate to those same kernels.
+No records store, mutable health reading or restore lease crosses to the worker.
+The worker result is never stored as plaintext Data in view state.
+
+Before adoption, current owner/dataset, visible foreground/protected state and
+preparation generation must still match. Records are loaded again and both selected
+revision stamps and the full linked manifest are checked afresh. Cancel, changes to
+format/options/dates/notes, departure or scene/context/privacy changes invalidate
+preparation. Task cancellation and an explicit signal bracket encoding and ZIP work;
+individual encoders/builders are not forcibly interrupted. No receipt is created
+for a cancelled/stale worker. Encrypted artifacts are discarded if cancellation is
+observed before receipt creation.
+
 ## Evidence And Limits
 
-Eleven authored Swift fixtures cover request identity/scope/lifecycle predicates,
+Sixteen authored Swift fixtures cover request identity/scope/lifecycle predicates,
 same-receipt generation separation, exact/truncated/extra/corrupt destination bytes,
 pre-cancellation, durable completion/replay rejection, wrong context/missing receipt,
 changed/terminal receipt metadata and unreadable archive failure. Three additional
 cases describe mid-read cancellation/retry, pre-coordination cancellation, and an
 explicit signal without any current Swift task. They are not run.
+Five more describe all-format shared-kernel output, frozen row values/precision,
+exact bundle content/manifest, pre-encoding cancellation and preparation ownership.
 Source checks compare owned files and retained encoder/document/manifest helpers,
 reject negative mutations, and verify Xcode registration. These are source evidence,
 not execution of Swift or native UI/storage paths.
@@ -56,5 +77,8 @@ not execution of Swift or native UI/storage paths.
 No Swift build, XCTest execution, simulator/device, picker/provider acceptance,
 CI inspection, IPA or live acceptance is claimed. Native presentation ordering,
 file protection, cancellation, memory pressure and receipt write/read fault behavior
-remain unverified. Linked-source preparation, encoding and encrypted staging remain
-synchronous and whole-payload; this is not an asynchronous/streaming export rewrite.
+remain unverified. Linked-source loading/authentication, row/manifest construction,
+metadata/recovery and encrypted staging remain synchronous. Fresh manifest checking
+after await can read/decrypt sources again. Encoders/ZIP work now run on the worker,
+but all byte buffers remain resident; this is not a streaming or completely
+background export rewrite, nor native memory/responsiveness acceptance.

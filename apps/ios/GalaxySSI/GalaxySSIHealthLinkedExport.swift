@@ -35,6 +35,10 @@ enum GalaxySSIHealthLinkedExport {
     let files: [AgentRuntimeProjectArchiveEntry]
 
     func zip(measurements: Data, format: GalaxySSIHealthMeasurementExport.Format) throws -> Data {
+      try encodingInput(format: format).zip(measurements: measurements)
+    }
+
+    func encodingInput(format: GalaxySSIHealthMeasurementExport.Format) throws -> EncodingInput {
       struct Manifest: Encodable {
         let version = 1
         let dataFile: String
@@ -44,8 +48,19 @@ enum GalaxySSIHealthLinkedExport {
       let encoder = JSONEncoder()
       encoder.outputFormatting = [.sortedKeys]
       let manifest = try encoder.encode(Manifest(dataFile: path, links: links))
+      return .init(path: path, manifest: manifest, files: files.map { .init(path: $0.path, data: $0.data) })
+    }
+  }
+
+  struct EncodingInput: Sendable {
+    struct File: Sendable { let path: String; let data: Data }
+    fileprivate let path: String
+    fileprivate let manifest: Data
+    fileprivate let files: [File]
+
+    func zip(measurements: Data) throws -> Data {
       let entries = [AgentRuntimeProjectArchiveEntry(path: path, data: measurements),
-                     .init(path: "manifest.json", data: manifest)] + files
+                     .init(path: "manifest.json", data: manifest)] + files.map { AgentRuntimeProjectArchiveEntry(path: $0.path, data: $0.data) }
       guard entries.reduce(0, { $0 + $1.data.count }) <= 64 * 1024 * 1024 else {
         throw GalaxySSIHealthOriginalStore.Failure.limit
       }

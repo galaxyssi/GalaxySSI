@@ -34,11 +34,33 @@ enum GalaxySSIHealthMeasurementSave {
     let destination: URL
   }
 
-  static func verify(_ input: Verification, cancellation: Progress? = nil) throws -> Bool {
-    let check = {
-      if cancellation?.isCancelled == true { throw CancellationError() }
-      try Task.checkCancellation()
+  struct Preparation: Equatable, Sendable {
+    let token = UUID()
+    let scope: Scope
+
+    func mayPublish(_ current: Preparation?, scope: Scope, active: Bool, unlocked: Bool) -> Bool {
+      current == self && self.scope == scope && active && unlocked
     }
+  }
+
+  static func encode(_ records: GalaxySSIHealthMeasurementExport.EncodingInput,
+                     format: GalaxySSIHealthMeasurementExport.Format,
+                     bundle: GalaxySSIHealthLinkedExport.EncodingInput?, cancellation: Progress) throws -> Data {
+    try checkCancellation(cancellation)
+    let data = try GalaxySSIHealthMeasurementExport.encode(records, as: format)
+    try checkCancellation(cancellation)
+    let result = try bundle?.zip(measurements: data) ?? data
+    try checkCancellation(cancellation)
+    return result
+  }
+
+  private static func checkCancellation(_ cancellation: Progress?) throws {
+    if cancellation?.isCancelled == true { throw CancellationError() }
+    try Task.checkCancellation()
+  }
+
+  static func verify(_ input: Verification, cancellation: Progress? = nil) throws -> Bool {
+    let check = { try checkCancellation(cancellation) }
     try check()
     guard input.destination.isFileURL, (1...64 * 1024 * 1024).contains(input.request.bytes) else { return false }
     let matched = try GalaxySSIHealthOriginalStore.verifyDestination(input.destination,

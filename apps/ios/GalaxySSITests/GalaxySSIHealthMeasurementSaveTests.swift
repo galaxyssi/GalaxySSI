@@ -3,6 +3,65 @@ import XCTest
 @testable import GalaxySSI
 
 final class GalaxySSIHealthMeasurementSaveTests: XCTestCase {
+  func testBackgroundEncodingUsesTheSameThreeFormatKernels() throws {
+    var reading = GalaxySSIHealthReading(metric: .weight, value: Decimal(string: "65.123456789012345678")!)
+    reading.notes = " =1+1\nquoted,\"value\""
+    let input = try GalaxySSIHealthMeasurementExport.encodingInput([reading], includeNotes: true)
+    for format in GalaxySSIHealthMeasurementExport.Format.allCases {
+      let result = try GalaxySSIHealthMeasurementSave.encode(input, format: format, bundle: nil,
+        cancellation: Progress.discreteProgress(totalUnitCount: 1))
+      XCTAssertEqual(result, try GalaxySSIHealthMeasurementExport.encode([reading], as: format, includeNotes: true))
+      if format == .csv { XCTAssertNotNil(result.range(of: Data("65.123456789012345678".utf8))) }
+    }
+  }
+
+  func testBackgroundRowInputFreezesValuesWithoutCodableRoundTrip() throws {
+    var reading = GalaxySSIHealthReading(metric: .weight, value: 65)
+    reading.notes = "consented note"
+    let input = try GalaxySSIHealthMeasurementExport.encodingInput([reading], includeNotes: true)
+    let expected = try GalaxySSIHealthMeasurementExport.encode([reading], as: .json, includeNotes: true)
+    reading.notes = "later note"
+    reading.value = 70
+    XCTAssertEqual(try GalaxySSIHealthMeasurementExport.encode(input, as: .json), expected)
+    XCTAssertNotEqual(try GalaxySSIHealthMeasurementExport.encode([reading], as: .json, includeNotes: true), expected)
+    XCTAssertThrowsError(try GalaxySSIHealthMeasurementExport.encodingInput([], includeNotes: false))
+  }
+
+  func testBackgroundBundleRetainsExactFilesAndManifest() throws {
+    let original = Data("exact original".utf8)
+    let package = GalaxySSIHealthLinkedExport.Package(links: [], files: [.init(path: "originals/source.csv", data: original)])
+    let reading = GalaxySSIHealthReading(metric: .weight, value: 65)
+    let rows = try GalaxySSIHealthMeasurementExport.encodingInput([reading], includeNotes: false)
+    let bundle = try package.encodingInput(format: .csv)
+    let result = try GalaxySSIHealthMeasurementSave.encode(rows, format: .csv, bundle: bundle,
+      cancellation: Progress.discreteProgress(totalUnitCount: 1))
+    let records = try GalaxySSIHealthMeasurementExport.encode(rows, as: .csv)
+    XCTAssertEqual(result, try package.zip(measurements: records, format: .csv))
+    XCTAssertNotNil(result.range(of: original))
+    XCTAssertNotNil(result.range(of: Data("manifest.json".utf8)))
+    XCTAssertNotNil(result.range(of: Data("measurements.csv".utf8)))
+  }
+
+  func testBackgroundEncodingRejectsExplicitPreCancellation() throws {
+    let input = try GalaxySSIHealthMeasurementExport.encodingInput([.init(metric: .weight, value: 65)], includeNotes: false)
+    let cancellation = Progress.discreteProgress(totalUnitCount: 1)
+    cancellation.cancel()
+    XCTAssertThrowsError(try GalaxySSIHealthMeasurementSave.encode(input, format: .csv, bundle: nil, cancellation: cancellation)) {
+      XCTAssertTrue($0 is CancellationError)
+    }
+  }
+
+  func testPreparationGenerationRequiresVisibleUnlockedCurrentContext() {
+    let scope = GalaxySSIHealthMeasurementSave.Scope(owner: "owner", dataset: nil)
+    let request = GalaxySSIHealthMeasurementSave.Preparation(scope: scope)
+    XCTAssertTrue(request.mayPublish(request, scope: scope, active: true, unlocked: true))
+    XCTAssertFalse(request.mayPublish(nil, scope: scope, active: true, unlocked: true))
+    XCTAssertFalse(request.mayPublish(.init(scope: scope), scope: scope, active: true, unlocked: true))
+    XCTAssertFalse(request.mayPublish(request, scope: .init(owner: "other", dataset: nil), active: true, unlocked: true))
+    XCTAssertFalse(request.mayPublish(request, scope: scope, active: false, unlocked: true))
+    XCTAssertFalse(request.mayPublish(request, scope: scope, active: true, unlocked: false))
+  }
+
   func testDestinationVerificationCanCancelBetweenReadBlocksAndRetry() throws {
     let root = try fixtureRoot()
     defer { try? FileManager.default.removeItem(at: root) }

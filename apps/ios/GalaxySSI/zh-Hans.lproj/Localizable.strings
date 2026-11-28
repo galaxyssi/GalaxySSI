@@ -1311,6 +1311,8 @@
 "galaxyssi.health.export.notes" = "包含测量条件和备注";
 "galaxyssi.health.export.prepare" = "准备导出";
 "galaxyssi.health.export.failed" = "无法导出。请检查日期、缩小范围或重新准备。";
+"galaxyssi.health.export.preparing" = "正在准备导出";
+"galaxyssi.health.export.cancel_preparation" = "取消导出准备";
 "galaxyssi.health.export.linked_originals" = "关联原件";
 "galaxyssi.health.export.include_camera" = "包含相机原件";
 "galaxyssi.health.export.include_uploaded" = "包含上传原件和表格";
