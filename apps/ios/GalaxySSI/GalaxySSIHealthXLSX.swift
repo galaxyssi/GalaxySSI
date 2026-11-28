@@ -81,7 +81,7 @@ struct GalaxySSIHealthXLSX {
   func previewRows(_ id: String) throws -> [SheetRow] {
     guard let sheet = sheets.first(where: { $0.id == id }), let part = parts[sheet.path]
     else { throw GalaxySSIHealthTableImport.Failure.mapping }
-    let parser = SheetXML(strings: strings, sampleOnly: true)
+    let parser = SheetXML(strings: strings, sampleOnly: true, missingSharedStrings: parts["xl/sharedStrings.xml"] == nil)
     do { try AgentOfficeDocumentExtractor.parseXML(part, delegate: parser) }
     catch { if !parser.sampleComplete { throw error } }
     try Task.checkCancellation()
@@ -304,6 +304,7 @@ private final class SheetXML: NSObject, XMLParserDelegate {
   let strings: [String]
   var rows: [GalaxySSIHealthXLSX.SheetRow] = []
   let sampleOnly: Bool
+  private let missingSharedStrings: Bool
   private(set) var sampleComplete = false
   private var row = 0
   private var column = -1
@@ -318,7 +319,9 @@ private final class SheetXML: NSObject, XMLParserDelegate {
   private var collecting = false
   private var formula = false
 
-  init(strings: [String], sampleOnly: Bool = false) { self.strings = strings; self.sampleOnly = sampleOnly }
+  init(strings: [String], sampleOnly: Bool = false, missingSharedStrings: Bool = false) {
+    self.strings = strings; self.sampleOnly = sampleOnly; self.missingSharedStrings = missingSharedStrings
+  }
 
   func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?,
               qualifiedName: String?, attributes attrs: [String: String]) {
@@ -374,6 +377,11 @@ private final class SheetXML: NSObject, XMLParserDelegate {
     case "c":
       if sampleOnly, type == "s", text.isEmpty {
         cells[column] = ""
+      } else if sampleOnly, type == "s" {
+        guard let reference = Int32(text), missingSharedStrings || reference >= 0 else { parser.abortParsing(); return }
+        let index = Int(reference)
+        cells[column] = missingSharedStrings || !strings.indices.contains(index) ? "" :
+          GalaxySSIHealthXLSXExport.decodeCellEscapes(strings[index])
       } else if type == "s" {
         guard let index = Int(text), strings.indices.contains(index) else { parser.abortParsing(); return }
         cells[column] = GalaxySSIHealthXLSXExport.decodeCellEscapes(strings[index])

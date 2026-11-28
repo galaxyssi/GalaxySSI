@@ -21,13 +21,29 @@ final class GalaxySSIHealthStructuredOriginalTests: XCTestCase {
 
   func testXLSXOriginalNonemptyInvalidSharedStringIndexStillFails() throws {
     let strings = Data("<sst><si><t>first</t></si></sst>".utf8)
-    for index in [" ", "-1", "1", "x", "999999999999999999999999999999"] {
+    for index in [" ", "-1", "x", "2147483648", "-2147483649", "999999999999999999999999999999"] {
       let data = preflightFixture([.init(path: "xl/sharedStrings.xml", data: strings)],
         rows: "<row r=\"1\"><c r=\"A1\" t=\"s\"><v>" + index + "</v></c></row>")
       XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx"))
     }
-    let missing = preflightFixture(rows: #"<row r="1"><c r="A1" t="s"><v>0</v></c></row>"#)
+    let missing = preflightFixture(rows: #"<row r="1"><c r="A1" t="s"><v>x</v></c></row>"#)
     XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(missing, fileExtension: "xlsx"))
+  }
+
+  func testXLSXOriginalMissingSharedStringTableUsesBlankForValidIntegerReferences() throws {
+    for reference in ["0", "-1", "+01", "2147483647", "-2147483648"] {
+      let data = preflightFixture(rows: "<row r=\"1\"><c r=\"A1\" t=\"s\"><v>" + reference + "</v></c></row>")
+      XCTAssertEqual(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample.rows, [[""]])
+      XCTAssertThrowsError(try GalaxySSIHealthXLSX(data).rows("r1"))
+    }
+  }
+
+  func testXLSXOriginalSharedStringTableExhaustionIsBlankWithoutPaddingAllocation() throws {
+    let strings = Data("<sst><si><t>first</t></si></sst>".utf8)
+    let data = preflightFixture([.init(path: "xl/sharedStrings.xml", data: strings)],
+      rows: #"<row r="1"><c r="A1" t="s"><v>1</v></c><c r="B1" t="s"><v>2147483647</v></c><c r="C1" t="s"><v>+00</v></c></row>"#)
+    XCTAssertEqual(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample.rows, [["", "", "first"]])
+    XCTAssertThrowsError(try GalaxySSIHealthXLSX(data).rows("r1"))
   }
 
   func testClinicalEmptySharedStringRejectionRemainsUnchanged() throws {
