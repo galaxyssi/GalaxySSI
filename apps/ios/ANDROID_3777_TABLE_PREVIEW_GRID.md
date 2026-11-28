@@ -144,6 +144,33 @@ Foundation structural/string/depth rules, strict literal policy and physical
 buffering differ from the platform reader; full runtime parity is not claimed.
 Original decryption still materializes the whole authenticated payload.
 
+## Whole-package XLSX preflight
+
+Original XLSX previews now use the existing ZIP verifier before building any
+worksheet/string models. Read-only verification options allow 10,000 package
+entries and 64 MiB total expanded content. Declared aggregate expansion is bounded
+before extraction; every non-directory entry then passes the existing exact
+size/CRC checks. Package paths retain exact names while rejecting absolute Unix
+paths, parent traversal and backslashes. Exact duplicate names, including unused
+entries, fail rather than being hidden by selected-part filtering. No extraction
+to a filesystem destination is introduced. Other ZIP callers retain the prior
+500-entry/128 MiB defaults and extraction path sanitization.
+
+All XML/relationship parts, including unused worksheets and rows after the sample,
+are parsed with the existing safe XML helper. Macro binaries and macro-enabled
+content types are rejected. Metadata parts have a 4 MiB byte bound; physical row
+and cell addresses must remain increasing/in range (1,048,576 rows/256 columns),
+using the shared existing coordinate parser. Contiguous XML character/CDATA text
+is capped at 65,536 UTF-16 units across delegate callbacks. Only needed workbook,
+relationship, string and worksheet parts are retained after validation. Default
+clinical imports still use the prior Office reader and its limits.
+
+Cancellation is checked around per-entry extraction and by XML delegate events.
+The existing ZIP inflater and CRC loops are not forcibly preemptible. XML encoding
+and DOCTYPE policy remain those of the existing UTF-8 XML helper; no new ZIP64,
+compression-method or spreadsheet-cell engine is claimed. The whole-package read
+is in memory, not Android's authenticated seekable decryption channel.
+
 ## Background authenticated preview read
 
 The raw preview now prepares an immutable `Sendable` read capability from the
@@ -178,15 +205,18 @@ heap usage; native memory-pressure, responsiveness and fault acceptance remain
 unverified. Library aggregate, selected ZIP and backup aggregate/encoded budgets
 still apply, so an entire populated library is not guaranteed to fit one backup.
 The XLSX reader accepts up to 64 MiB archives for original previews and 256 sheets.
-Existing Office ZIP expansion/entry/shared-string/cell budgets still
-apply (24 MiB selected XML, 96 MiB declared aggregate expansion and 2,000 entries),
-not Android's full package preflight and authenticated seekable channel. The
-existing iOS ZIP/XML and cell-type/date formatting behavior is not a complete
-fastexcel implementation. Clinical XLSX remains limited to 1 MiB/64 sheets.
+Original preview now applies whole-package ZIP/XML preflight with 64 MiB expanded
+content and 10,000 entries. The legacy clinical Office reader retains its 24 MiB
+selected XML/96 MiB declared aggregate/2,000-entry bounds. Inherited shared-string
+and cell decoding limits still apply after preflight. The existing iOS ZIP/XML and
+cell-type/date formatting behavior is not a complete fastexcel implementation;
+ZIP64, non-stored/non-deflate methods and non-UTF-8 XML are still unsupported.
+Clinical XLSX remains limited to 1 MiB/64 sheets.
 CSV dialect detection reuses
 the local parser with deterministic candidate scoring, not Univocity's exact
-detector implementation. Preview-only CSV/XLSX tails
-after the lookahead are not validated or described as fully imported; original
+detector implementation. CSV tails after lookahead are not fully validated or
+described as imported. XLSX preflight validates all package CRC/XML/addresses, not
+full clinical cell semantics after preview lookahead; original
 bytes are kept intact. Foundation validates selected JSON prefix/values and
 lookahead tokens rather than the entire original after the sample is complete.
 Its structural/string/depth compatibility boundaries and buffering differences
@@ -202,7 +232,7 @@ Only JavaScript source contracts, negative source mutations, the existing iOS
 project-structure check and whitespace checks are permitted for this work.
 Four grid Swift fixtures cover limits, exact-boundary values, sparse source
 rows/formula caches and configuration bounds. They are authored and registered,
-not executed. Forty-nine authored raw-original fixtures cover JSON lexemes/roots,
+not executed. Fifty-eight authored raw-original fixtures cover JSON lexemes/roots,
 CSV quoted records, large sparse worksheet sampling, input rejection and encrypted
 storage/reopen/type/recognition exclusion, combining-sequence bounds, 2 MiB
 text/clinical separation, delimiter/column/cell limits, BOM/malformed encoding,
@@ -229,7 +259,10 @@ storage/race acceptance is claimed.
 Eight JSON-window cases cover larger arrays/objects, duplicate keys and numeric
 lexemes, UTF-16/BOM/selected Unicode, malformed selected syntax, token lookahead,
 exact-row document completion, budget exhaustion and stored-source preservation.
-Together with the four grid fixtures, 53 Swift fixtures are authored, not executed.
+Nine whole-package cases cover unused/late worksheet errors, unused-part CRC,
+macro rejection, duplicate/unsafe paths, metadata/CDATA limits, all addresses,
+more than legacy entry limits, pre-extraction expansion bounds and cancellation.
+Together with the four grid fixtures, 62 Swift fixtures are authored, not executed.
 No Swift compilation, XCTest execution, device, simulator, UI,
 storage fault, parser execution, picker, CI, IPA or live acceptance evidence is
 claimed. Source checks cannot establish Swift typing or visual/runtime correctness.

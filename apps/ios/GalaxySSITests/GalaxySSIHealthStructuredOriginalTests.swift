@@ -758,6 +758,109 @@ final class GalaxySSIHealthStructuredOriginalTests: XCTestCase {
     XCTAssertEqual(try store.read(item), data)
   }
 
+  func testXLSXPreflightRejectsMalformedUnselectedWorksheetsAndLateRows() {
+    let unselected = preflightFixture([.init(path: "xl/worksheets/unselected.xml", data: Data("<worksheet>".utf8))])
+    XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(unselected, fileExtension: "xlsx"))
+    let prefix = (1...21).map { "<row r=\"\($0)\"><c r=\"A\($0)\"><v>1</v></c></row>" }.joined()
+    for tail in ["<row r=\"22\">", "<row r=\"21\"/>"] {
+      let data = preflightFixture(rows: prefix + tail)
+      XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx"))
+    }
+  }
+
+  func testXLSXPreflightVerifiesCRCForUnselectedBinaryParts() throws {
+    let marker = Data("unselected-crc-fixture-body".utf8)
+    var data = preflightFixture([.init(path: "xl/media/extra.bin", data: marker)])
+    let range = try XCTUnwrap(data.range(of: marker))
+    data[range.lowerBound] ^= 1
+    XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx"))
+    XCTAssertNoThrow(try GalaxySSIHealthXLSX(data))
+  }
+
+  func testXLSXPreflightRejectsMacroBinaryAndContentTypeDeclarations() {
+    let binary = preflightFixture([.init(path: "xl/VbaProject.BIN", data: Data([0]))])
+    let types = preflightFixture([.init(path: "[Content_Types].xml", data: Data(#"<Types><Override ContentType="application/test.macroENABLED.main+xml"/></Types>"#.utf8))])
+    for data in [binary, types] {
+      XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx"))
+    }
+  }
+
+  func testXLSXPreflightRejectsDuplicateAndUnsafeUnselectedPaths() {
+    let entry = AgentRuntimeProjectArchiveEntry(path: "xl/media/extra.bin", data: Data([0]))
+    XCTAssertThrowsError(try GalaxySSIHealthXLSXPreflight.parts(preflightFixture([entry, entry])))
+    for path in ["../outside.xml", "/absolute.xml", "xl/../extra.xml"] {
+      let data = preflightFixture([.init(path: path, data: Data("<extra/>".utf8))])
+      XCTAssertThrowsError(try GalaxySSIHealthXLSXPreflight.parts(data))
+    }
+    // The normal ZIP builder canonicalizes backslashes; retain one in both headers.
+    var data = preflightFixture([.init(path: "xl/extra.xml", data: Data("<extra/>".utf8))])
+    let clean = Data("xl/extra.xml".utf8), unsafe = Data("xl\\extra.xml".utf8)
+    var cursor = 0
+    while let span = data.range(of: clean, in: cursor..<data.count) {
+      data.replaceSubrange(span, with: unsafe); cursor = span.upperBound
+    }
+    XCTAssertThrowsError(try GalaxySSIHealthXLSXPreflight.parts(data))
+  }
+
+  func testXLSXPreflightEnforcesMetadataAndContiguousTextBudgets() throws {
+    let metadata = Data(("<Properties>" + String(repeating: " ", count: GalaxySSIHealthXLSXPreflight.maximumMetadataBytes) + "</Properties>").utf8)
+    XCTAssertThrowsError(try GalaxySSIHealthXLSXPreflight.parts(preflightFixture([.init(path: "docProps/custom.xml", data: metadata)])))
+    let exact = "<row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>" + String(repeating: "x", count: 65_536) + "</t></is></c></row>"
+    XCTAssertNoThrow(try GalaxySSIHealthXLSXPreflight.parts(preflightFixture(rows: exact)))
+    let long = "<row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t><![CDATA[" + String(repeating: "x", count: 65_537) + "]]></t></is></c></row>"
+    XCTAssertThrowsError(try GalaxySSIHealthXLSXPreflight.parts(preflightFixture(rows: long)))
+  }
+
+  func testXLSXPreflightValidatesAllPhysicalRowAndCellAddresses() {
+    for rows in [#"<row r="1"/><row r="1"/>"#, #"<row r="0"/>"#,
+      #"<row r="1"><c r="IW1"/></row>"#, #"<row r="1"><c r="A2"/></row>"#,
+      #"<row r="1"><c r="B1"/><c r="A1"/></row>"#] {
+      let xml = Data(("<worksheet><sheetData>" + rows + "</sheetData></worksheet>").utf8)
+      XCTAssertThrowsError(try GalaxySSIHealthXLSXPreflight.parts(preflightFixture([.init(path: "xl/worksheets/unselected.xml", data: xml)])))
+    }
+  }
+
+  func testXLSXPreflightDoesNotInheritLegacy500Or2000EntryLimits() throws {
+    let extras = (0..<2_001).map { AgentRuntimeProjectArchiveEntry(path: "xl/media/\($0).bin", data: Data()) }
+    let data = preflightFixture(extras)
+    XCTAssertEqual(try GalaxySSIHealthXLSXPreflight.parts(data).count, 3)
+    XCTAssertThrowsError(try AgentDesktopArtifactActions.verifyZip(data: data))
+    XCTAssertThrowsError(try GalaxySSIHealthXLSX(data))
+  }
+
+  func testXLSXVerificationExpansionBudgetIsCheckedBeforeExtraction() throws {
+    var data = AgentRuntimeProjectArchiveBuilder.buildStoredZip(entries: [.init(path: "budget.bin", data: Data([1]))])
+    let central = try XCTUnwrap(data.range(of: Data([0x50, 0x4b, 0x01, 0x02])))
+    var declared = UInt32(64 * 1024 * 1024 + 1).littleEndian
+    let bytes = withUnsafeBytes(of: &declared) { Data($0) }
+    data.replaceSubrange((central.lowerBound + 24)..<(central.lowerBound + 28), with: bytes)
+    XCTAssertThrowsError(try AgentDesktopArtifactActions.verifyZip(data: data, maximumExpandedBytes: 64 * 1024 * 1024)) {
+      XCTAssertEqual($0 as? AgentDesktopArtifactActionError,
+        .unsafeArchive("Archive is over the expansion limit or missing required parts"))
+    }
+    XCTAssertThrowsError(try AgentDesktopArtifactActions.verifyZip(data: data, maximumEntries: 0))
+  }
+
+  func testPreCancelledXLSXPreflightRejectsBeforePackageWork() async {
+    let data = preflightFixture()
+    let worker = Task.detached { () throws -> [String: Data] in
+      withUnsafeCurrentTask { $0?.cancel() }
+      return try GalaxySSIHealthXLSXPreflight.parts(data)
+    }
+    let result = await worker.result
+    XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is CancellationError) }
+  }
+
+  private func preflightFixture(_ extras: [AgentRuntimeProjectArchiveEntry] = [],
+                                rows: String = #"<row r="1"><c r="A1"><v>1</v></c></row>"#) -> Data {
+    let entries: [AgentRuntimeProjectArchiveEntry] = [
+      .init(path: "xl/workbook.xml", data: Data(#"<workbook xmlns:r="urn:test"><sheets><sheet name="Fixture" r:id="r1"/></sheets></workbook>"#.utf8)),
+      .init(path: "xl/_rels/workbook.xml.rels", data: Data(#"<Relationships><Relationship Id="r1" Type="urn:test/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#.utf8)),
+      .init(path: "xl/worksheets/sheet1.xml", data: Data(("<worksheet><sheetData>" + rows + "</sheetData></worksheet>").utf8))
+    ]
+    return AgentRuntimeProjectArchiveBuilder.buildStoredZip(entries: entries + extras)
+  }
+
   @MainActor
   private func readerFixture() throws -> (root: URL, store: GalaxySSIHealthOriginalStore, original: GalaxySSIHealthOriginalStore.Original) {
     let root = try fixtureRoot()

@@ -1185,6 +1185,7 @@
     AC377700000000000000000F /* GalaxySSIHealthCSVInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3777000000000000000010 /* GalaxySSIHealthCSVInput.swift */; };
     AC3777000000000000000011 /* GalaxySSIHealthStructuredInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3777000000000000000012 /* GalaxySSIHealthStructuredInput.swift */; };
     AC3777000000000000000013 /* GalaxySSIHealthJSONPreviewWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3777000000000000000014 /* GalaxySSIHealthJSONPreviewWindow.swift */; };
+    AC3777000000000000000015 /* GalaxySSIHealthXLSXPreflight.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3777000000000000000016 /* GalaxySSIHealthXLSXPreflight.swift */; };
     A10000000000000000009807 /* GalaxySSIHealthProfileView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009807 /* GalaxySSIHealthProfileView.swift */; };
     A10000000000000000009876 /* GalaxySSIHealthCareProfileScope.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009876 /* GalaxySSIHealthCareProfileScope.swift */; };
     A10000000000000000009877 /* GalaxySSIHealthCareProfileScopeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009877 /* GalaxySSIHealthCareProfileScopeView.swift */; };
@@ -3619,6 +3620,7 @@
     AC3777000000000000000010 /* GalaxySSIHealthCSVInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthCSVInput.swift; sourceTree = "<group>"; };
     AC3777000000000000000012 /* GalaxySSIHealthStructuredInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthStructuredInput.swift; sourceTree = "<group>"; };
     AC3777000000000000000014 /* GalaxySSIHealthJSONPreviewWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthJSONPreviewWindow.swift; sourceTree = "<group>"; };
+    AC3777000000000000000016 /* GalaxySSIHealthXLSXPreflight.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthXLSXPreflight.swift; sourceTree = "<group>"; };
     A20000000000000000009807 /* GalaxySSIHealthProfileView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthProfileView.swift; sourceTree = "<group>"; };
     A20000000000000000009876 /* GalaxySSIHealthCareProfileScope.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthCareProfileScope.swift; sourceTree = "<group>"; };
     A20000000000000000009877 /* GalaxySSIHealthCareProfileScopeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthCareProfileScopeView.swift; sourceTree = "<group>"; };
@@ -6798,6 +6800,7 @@
         AC3777000000000000000010 /* GalaxySSIHealthCSVInput.swift */,
         AC3777000000000000000012 /* GalaxySSIHealthStructuredInput.swift */,
         AC3777000000000000000014 /* GalaxySSIHealthJSONPreviewWindow.swift */,
+        AC3777000000000000000016 /* GalaxySSIHealthXLSXPreflight.swift */,
         AC3777000000000000000008 /* GalaxySSIHealthStructuredOriginalView.swift */,
         A20000000000000000009807 /* GalaxySSIHealthProfileView.swift */,
         A20000000000000000009876 /* GalaxySSIHealthCareProfileScope.swift */,
@@ -9401,6 +9404,7 @@
         AC377700000000000000000F /* GalaxySSIHealthCSVInput.swift in Sources */,
         AC3777000000000000000011 /* GalaxySSIHealthStructuredInput.swift in Sources */,
         AC3777000000000000000013 /* GalaxySSIHealthJSONPreviewWindow.swift in Sources */,
+        AC3777000000000000000015 /* GalaxySSIHealthXLSXPreflight.swift in Sources */,
         AC3777000000000000000007 /* GalaxySSIHealthStructuredOriginalView.swift in Sources */,
         A10000000000000000009807 /* GalaxySSIHealthProfileView.swift in Sources */,
         A10000000000000000009876 /* GalaxySSIHealthCareProfileScope.swift in Sources */,

@@ -30,7 +30,8 @@ struct GalaxySSIHealthXLSX {
   init(_ data: Data, originalPreview: Bool = false) throws {
     let budget = originalPreview ? Self.maximumPreviewBytes : GalaxySSIHealthTableImport.maximumBytes
     guard data.count <= budget else { throw GalaxySSIHealthTableImport.Failure.limit }
-    parts = try AgentOfficeDocumentExtractor.readXlsxParts(data)
+    if originalPreview { parts = try GalaxySSIHealthXLSXPreflight.parts(data) }
+    else { parts = try AgentOfficeDocumentExtractor.readXlsxParts(data) }
     guard let workbook = parts["xl/workbook.xml"], let relationships = parts["xl/_rels/workbook.xml.rels"]
     else { throw GalaxySSIHealthTableImport.Failure.malformed }
     let manifest = WorkbookXML(originalPreview: originalPreview)
@@ -85,6 +86,12 @@ struct GalaxySSIHealthXLSX {
     catch { if !parser.sampleComplete { throw error } }
     try Task.checkCancellation()
     return parser.rows
+  }
+
+  static func column(_ reference: String, row: Int) -> Int? {
+    let letters = reference.utf8.prefix { (65...90).contains($0) }
+    guard (1...3).contains(letters.count), Int(reference.dropFirst(letters.count)) == row else { return nil }
+    return letters.reduce(0) { $0 * 26 + Int($1 - 64) } - 1
   }
 
   enum Timestamp {
@@ -361,8 +368,6 @@ private final class SheetXML: NSObject, XMLParserDelegate {
   }
 
   private static func column(_ reference: String, row: Int) -> Int? {
-    let letters = reference.utf8.prefix { (65...90).contains($0) }
-    guard (1...3).contains(letters.count), Int(reference.dropFirst(letters.count)) == row else { return nil }
-    return letters.reduce(0) { $0 * 26 + Int($1 - 64) } - 1
+    GalaxySSIHealthXLSX.column(reference, row: row)
   }
 }
