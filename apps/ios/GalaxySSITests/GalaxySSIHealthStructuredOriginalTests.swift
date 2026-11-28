@@ -59,11 +59,15 @@ final class GalaxySSIHealthStructuredOriginalTests: XCTestCase {
     XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx", sheetID: "missing"))
   }
 
-  func testUnsupportedAndOversizedSourcesFailClosed() {
+  func testUnsupportedAndOversizedSourcesFailClosed() throws {
     XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(Data("x".utf8), fileExtension: "exe"))
     XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(Data(repeating: 32,
       count: GalaxySSIHealthStructuredText.maximumBytes + 1), fileExtension: "csv"))
-    XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(Data([0xff, 0xfe]), fileExtension: "csv"))
+    for bom in [[UInt8(0xef), 0xbb, 0xbf], [0xff, 0xfe], [0xfe, 0xff]] {
+      let sample = try GalaxySSIHealthStructuredOriginal.read(Data(bom), fileExtension: "csv").sample
+      XCTAssertTrue(sample.rows.isEmpty)
+      XCTAssertFalse(sample.limited)
+    }
   }
 
   func testUnicodeCombiningSequencesCannotBypassCellBudget() throws {
