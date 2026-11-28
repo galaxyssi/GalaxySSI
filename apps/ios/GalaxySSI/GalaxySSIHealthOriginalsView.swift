@@ -184,6 +184,7 @@ struct GalaxySSIHealthOriginalsView: View {
     .onChange(of: store.restoreRecordsFile) { _ in cancelImport() }
     .onChange(of: store.fixtureDirectory) { _ in cancelImport() }
     .onReceive(NotificationCenter.default.publisher(for: .galaxySSIRuntimePlaintextWillClear)) { _ in cancelImport() }
+    .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in cancelImport() }
     .onReceive(NotificationCenter.default.publisher(for: GalaxySSIHealthRecords.recordsChanged)) { event in
       if event.object as? String == store.owner { searchGeneration = UUID() }
     }
@@ -347,7 +348,7 @@ struct GalaxySSIHealthOriginalsView: View {
       .navigationViewStyle(.stack)
     }
     .fileImporter(isPresented: $importing, allowedContentTypes: [.image, .pdf] + GalaxySSIHealthStructuredOriginal.contentTypes) { result in
-      guard let capturedImportScope, capturedImportScope == importScope, scene == .active,
+      guard let capturedImportScope, capturedImportScope == importScope, scene == .active, UIApplication.shared.isProtectedDataAvailable,
             capturedImportScope.matches(owner: store.owner, dataset: store.restoreRecordsFile, root: store.fixtureDirectory) else { return }
       importScope = nil
       do { importRequest = .init(scope: capturedImportScope, url: try result.get()) }
@@ -450,7 +451,7 @@ struct GalaxySSIHealthOriginalsView: View {
   }
 
   private func presentImport() {
-    guard scene == .active, importRequest == nil, !importing else { return }
+    guard scene == .active, UIApplication.shared.isProtectedDataAvailable, importRequest == nil, !importing else { return }
     importScope = .init(owner: store.owner, dataset: store.restoreRecordsFile, root: store.fixtureDirectory)
     importing = true
   }
@@ -476,7 +477,8 @@ struct GalaxySSIHealthOriginalsView: View {
   }
 
   private func ownsImport(_ request: GalaxySSIHealthOriginalImportSource.Request) -> Bool {
-    importRequest == request && scene == .active && request.scope.matches(owner: store.owner, dataset: store.restoreRecordsFile, root: store.fixtureDirectory)
+    importRequest == request && scene == .active && UIApplication.shared.isProtectedDataAvailable &&
+      request.scope.matches(owner: store.owner, dataset: store.restoreRecordsFile, root: store.fixtureDirectory)
   }
 
   private var searchField: some View {

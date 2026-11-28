@@ -396,9 +396,9 @@ dataset and isolated original directory. A detached source reader owns the selec
 URL's security-scoped access and handle, accumulates bounded 64 KiB reads to EOF,
 checks cancellation between reads and keeps exact bytes/name. The existing separate
 16/64 MiB source budgets apply. Progress/cancel controls retain no plaintext in
-view state. Navigation/scene/owner/dataset/directory/plaintext-clear events cancel
+view state. Navigation/scene/owner/dataset/directory/plaintext-clear/protected-data events cancel
 the owned request; captured picker context and fresh post-await ownership gate the
-existing synchronous `store.store` transaction. Late errors/results cannot commit
+existing synchronous `store.store` transaction, requiring protected data availability. Late errors/results cannot commit
 into another context, and document-picker user cancellation is not shown as failure.
 This is only background source I/O, NOT a complete background/streaming import:
 classification, duplicate verification, encryption, index/recovery work and writes
