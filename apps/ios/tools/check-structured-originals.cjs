@@ -1,7 +1,7 @@
 // Source contracts only. No Swift, JSON/CSV/XML execution, persistence, picker or runtime evidence.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
-const prior = '33af3d3ff', approved = 'bdc75c6e7', base = 'c6bad3465c673dfb2dcecb23b095185c129c7447';
+const prior = '33af3d3ff', approved = '01e369fef', base = 'c6bad3465c673dfb2dcecb23b095185c129c7447';
 const read = f => fs.readFileSync(path.join(root, f), 'utf8').replace(/\r\n/g, '\n'), memo = new Map();
 function show(ref, f) {
   const key = ref + ':' + f;
@@ -60,6 +60,12 @@ const pairs = {
     ['            entry.manifest.kind != .pdf || entry.manifest.fileExtension == "pdf" else { throw Failure.invalid }', '            entry.manifest.kind != .pdf || entry.manifest.fileExtension == "pdf",\n            entry.manifest.kind != .structured || GalaxySSIHealthStructuredOriginal.extensions.contains(entry.manifest.fileExtension)\n      else { throw Failure.invalid }']
   ],
   GalaxySSIHealthXLSX: [
+    ['      let parser = StringsXML()', '      let parser = StringsXML(originalPreview: originalPreview)'],
+    ['', '    if sampleOnly, Task.isCancelled { parser.abortParsing(); return }\n'],
+    ['if expression.utf8.count > 8_192', 'if !sampleOnly, expression.utf8.count > 8_192'],
+    ['if text.utf8.count > 8_192', 'if !sampleOnly, text.utf8.count > 8_192'],
+    ['', '  func parser(_ parser: XMLParser, foundCDATA data: Data) {\n    guard sampleOnly else { return }\n    guard let value = String(data: data, encoding: .utf8) else { parser.abortParsing(); return }\n    self.parser(parser, foundCharacters: value)\n  }\n\n'],
+    ['      } else if type != "e" || sampleOnly { cells[column] = text }', '      } else if sampleOnly, type == "b" {\n        cells[column] = text == "1" ? "true" : (text == "0" ? "false" : "")\n      } else if type != "e" || sampleOnly { cells[column] = text }'],
     ['    parts = try AgentOfficeDocumentExtractor.readXlsxParts(data)', '    if originalPreview { parts = try GalaxySSIHealthXLSXPreflight.parts(data) }\n    else { parts = try AgentOfficeDocumentExtractor.readXlsxParts(data) }'],
     ['  private static func column(_ reference: String, row: Int) -> Int? {\n    let letters = reference.utf8.prefix { (65...90).contains($0) }\n    guard (1...3).contains(letters.count), Int(reference.dropFirst(letters.count)) == row else { return nil }\n    return letters.reduce(0) { $0 * 26 + Int($1 - 64) } - 1\n  }', '  private static func column(_ reference: String, row: Int) -> Int? {\n    GalaxySSIHealthXLSX.column(reference, row: row)\n  }'],
     ['  init(_ data: Data) throws {', '  static let maximumPreviewBytes = 64 * 1024 * 1024\n\n  init(_ data: Data, originalPreview: Bool = false) throws {'],
@@ -87,7 +93,10 @@ function retained(file, source, required = false) {
       ['  private func verifiedPayload(', '  func previewRemoval(']
     ],
     GalaxySSIHealthTableImport: [['  private static func parseCSV(', '  private struct JSONRow:']],
-    GalaxySSIHealthXLSX: [['private final class WorkbookXML:', 'private final class RelationshipXML:']],
+    GalaxySSIHealthXLSX: [
+      ['private final class WorkbookXML:', 'private final class RelationshipXML:'],
+      ['private final class StringsXML:', 'private final class SheetXML:']
+    ],
     GalaxySSIHealthTableSourceView: [
       ['struct GalaxySSIHealthTableSourceSample: Sendable {', '@MainActor\nstruct GalaxySSIHealthTableSourceView: View {'],
       ['  private func loadPreview() async {', '  private func linkedReadings(']
@@ -308,7 +317,21 @@ if (require.main === module) {
     ['AgentDesktopArtifactActionModels', 'seen.insert(cleanPath).inserted', 'true'],
     ['AgentDesktopArtifactActionModels', 'Int64(content.count) == entry.sizeBytes', 'true'],
     ['AgentDesktopArtifactActionModels', '!rawPath.contains("\\\\")', 'true'],
-    ['AgentDesktopArtifactActionModels', 'try checkCancellation()\n      let bytes', 'let bytes']
+    ['AgentDesktopArtifactActionModels', 'try checkCancellation()\n      let bytes', 'let bytes'],
+    ['GalaxySSIHealthXLSX', 'StringsXML(originalPreview: originalPreview)', 'StringsXML(originalPreview: true)'],
+    ['GalaxySSIHealthXLSX', 'if !sampleOnly, expression.utf8.count > 8_192', 'if expression.utf8.count > 8_192'],
+    ['GalaxySSIHealthXLSX', 'if !sampleOnly, text.utf8.count > 8_192', 'if text.utf8.count > 8_192'],
+    ['GalaxySSIHealthXLSX', 'if !originalPreview, current.utf8.count > 8_192', 'if current.utf8.count > 8_192'],
+    ['GalaxySSIHealthXLSX', 'guard originalPreview || values.count < 32_000', 'guard values.count < 32_000'],
+    ['GalaxySSIHealthXLSX', 'private var phoneticDepth = 0\n  init(originalPreview: Bool = false)', 'private var phoneticDepth = 0\n  init(originalPreview: Bool = true)'],
+    ['GalaxySSIHealthXLSX', 'if tag(name) == "rPh"', 'if false'],
+    ['GalaxySSIHealthXLSX', 'guard collecting, !originalPreview || phoneticDepth == 0', 'guard collecting'],
+    ['GalaxySSIHealthXLSX', 'guard originalPreview else { return }', 'guard true else { return }'],
+    ['GalaxySSIHealthXLSX', 'guard sampleOnly else { return }', 'guard true else { return }'],
+    ['GalaxySSIHealthXLSX', 'self.parser(parser, foundCharacters: value)', '/* CDATA dropped */'],
+    ['GalaxySSIHealthXLSX', 'text == "1" ? "true"', 'text == "1" ? "1"'],
+    ['GalaxySSIHealthXLSX', '(text == "0" ? "false" : "")', '(text == "0" ? "false" : text)'],
+    ['GalaxySSIHealthXLSX', 'if originalPreview, Task.isCancelled', 'if false']
   ];
   for (const [name, from, to] of mutations) {
     const file = app + name + '.swift', s = read(file); assert(s.includes(from), from);
@@ -322,5 +345,5 @@ if (require.main === module) {
     '    @Synchronized fun importOriginal(', '    private fun mapImport(');
   assert(importer.includes('newEncryptingStream') && importer.includes('require(total > 0)'));
   assert(!importer.includes('HealthTableParser') && !importer.includes('HealthStructuredPreview'));
-  console.log('Structured original source contracts passed; ' + mutations.length + ' negative mutations. Fifty-eight authored native fixtures unexecuted.');
+  console.log('Structured original source contracts passed; ' + mutations.length + ' negative mutations. Sixty-six authored native fixtures unexecuted.');
 }
