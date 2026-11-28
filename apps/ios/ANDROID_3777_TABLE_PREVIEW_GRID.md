@@ -261,7 +261,7 @@ Only JavaScript source contracts, negative source mutations, the existing iOS
 project-structure check and whitespace checks are permitted for this work.
 Four grid Swift fixtures cover limits, exact-boundary values, sparse source
 rows/formula caches and configuration bounds. They are authored and registered,
-not executed. Eighty authored raw-original fixtures cover JSON lexemes/roots,
+not executed. Eighty-four authored raw-original fixtures cover JSON lexemes/roots,
 CSV quoted records, large sparse worksheet sampling, input rejection and encrypted
 storage/reopen/type/recognition exclusion, combining-sequence bounds, 2 MiB
 text/clinical separation, delimiter/column/cell limits, BOM/malformed encoding,
@@ -321,7 +321,14 @@ phonetic text, and ignore `v`/`t` text outside it, matching `parseInlineStr` and
 `SimpleXmlReader.getValueUntilEndElement`. Shared-string phonetic exclusion is
 unchanged. The clinical reader retains its former type admission, escape decoding
 and `t`-only inline collector. Six further fixtures cover these distinctions.
-Together with eight grid fixtures, 88 Swift fixtures are authored, not executed.
+Empty ordinary formula nodes now fall back to cached text rather than rendering
+`=` when no array formula has been resolved. Inline-string empty formulas remain
+present and render `=`; shared-string formulas are ignored by the preview path.
+Repeated ordinary/inline formula nodes use the final expression, not concatenation.
+The clinical formula flags/accumulation and formula-consent path are unchanged.
+Four added fixtures cover these rules, and the former empty-formula expectation
+now follows the pinned reader. This does not implement shared/array formula expansion.
+Together with eight grid fixtures, 92 Swift fixtures are authored, not executed.
 No Swift compilation, XCTest execution, device, simulator, UI,
 storage fault, parser execution, picker, CI, IPA or live acceptance evidence is
 claimed. Source checks cannot establish Swift typing or visual/runtime correctness.

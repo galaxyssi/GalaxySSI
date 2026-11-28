@@ -3,6 +3,50 @@ import XCTest
 @testable import GalaxySSI
 
 final class GalaxySSIHealthStructuredOriginalTests: XCTestCase {
+  func testXLSXOriginalEmptyNoninlineFormulasFallBackToCachedText() throws {
+    let rows = #"<row r="1"><c r="A1"><f/><v>12</v></c><c r="B1"><f/></c><c r="C1" t="b"><f/><v>1</v></c><c r="D1" t="e"><f/><v>#N/A</v></c><c r="E1" t="str"><f/><v>cached</v></c></row>"#
+    let data = preflightFixture(rows: rows)
+    let original = try GalaxySSIHealthXLSX(data, originalPreview: true).previewRows("r1")
+    XCTAssertTrue(original[0].formulas.isEmpty)
+    XCTAssertTrue(original[0].formulaText.isEmpty)
+    XCTAssertEqual(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample.rows,
+      [["12", "", "true", "#N/A", "cached"]])
+    let clinical = try GalaxySSIHealthXLSX(data).rows("r1")[0]
+    XCTAssertEqual(clinical.formulas, Set(0..<5))
+    XCTAssertEqual(clinical.formulaText[0], "")
+  }
+
+  func testXLSXOriginalEmptyInlineFormulaIsStillPresent() throws {
+    let rows = #"<row r="1"><c r="A1" t="inlineStr"><f/><is><t>cached</t></is></c><c r="B1" t="inlineStr"><is><t>cached</t></is><f/></c></row>"#
+    let data = preflightFixture(rows: rows)
+    XCTAssertEqual(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample.rows, [["=", "="]])
+    let original = try GalaxySSIHealthXLSX(data, originalPreview: true).previewRows("r1")[0]
+    XCTAssertEqual(original.formulas, Set([0, 1]))
+    XCTAssertEqual(original.formulaText[0], "")
+  }
+
+  func testXLSXOriginalSharedStringCellsIgnoreFormulaNodes() throws {
+    let strings = Data("<sst><si><t>source</t></si></sst>".utf8)
+    let rows = #"<row r="1"><c r="A1" t="s"><f>1+2</f><v>0</v></c><c r="B1" t="s"><v>0</v><f>3+4</f></c><c r="C1" t="s"><f>5+6</f><v/></c></row>"#
+    let data = preflightFixture([.init(path: "xl/sharedStrings.xml", data: strings)], rows: rows)
+    XCTAssertEqual(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample.rows,
+      [["source", "source", ""]])
+    let original = try GalaxySSIHealthXLSX(data, originalPreview: true).previewRows("r1")[0]
+    XCTAssertTrue(original.formulas.isEmpty)
+    XCTAssertTrue(original.formulaText.isEmpty)
+  }
+
+  func testXLSXOriginalLastFormulaWinsWithoutEvaluatingOrJoiningExpressions() throws {
+    let rows = #"<row r="1"><c r="A1"><f>1+2</f><f><![CDATA[3+4]]></f><v>7</v></c><c r="B1"><f>1+2</f><f/><v>3</v></c><c r="C1" t="inlineStr"><f>1+2</f><f/><is><t>cached</t></is></c><c r="D1"><f> </f><v>0</v></c></row>"#
+    let data = preflightFixture(rows: rows)
+    XCTAssertEqual(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample.rows,
+      [["=3+4", "3", "=", "= "]])
+    let clinical = try GalaxySSIHealthXLSX(data).rows("r1")[0]
+    XCTAssertEqual(clinical.formulaText[0], "1+2")
+    XCTAssertEqual(clinical.formulaText[1], "1+2")
+    XCTAssertEqual(clinical.formulaText[2], "1+2")
+  }
+
   func testXLSXOriginalStringEscapesRemainLiteralWhileClinicalDecodes() throws {
     let value = "_x0041_/_x000A_/_x005F_x0042_"
     let strings = Data(("<sst><si><t>" + value + "</t></si></sst>").utf8)
@@ -594,7 +638,7 @@ final class GalaxySSIHealthStructuredOriginalTests: XCTestCase {
     let data = workbookFixture(rows: rows)
     let original = data
     let sample = try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample
-    XCTAssertEqual(sample.rows, [["=1+60", "#DIV/0!", "="]])
+    XCTAssertEqual(sample.rows, [["=1+60", "#DIV/0!", "12"]])
     let clinicalRows = try GalaxySSIHealthXLSX(data).rows("r1")
     XCTAssertEqual(clinicalRows[0].cells[0], "61")
     XCTAssertNil(clinicalRows[0].cells[1])

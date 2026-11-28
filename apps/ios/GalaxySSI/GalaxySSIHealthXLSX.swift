@@ -351,7 +351,11 @@ private final class SheetXML: NSObject, XMLParserDelegate {
     case "is" where sampleOnly && type == "inlineStr": inlineDepth = 1; collecting = true
     case "v": if !sampleOnly || type != "inlineStr" { collecting = true }
     case "t" where type == "inlineStr" && !sampleOnly: collecting = true
-    case "f": formula = true; collectingFormula = true
+    case "f":
+      if !sampleOnly || type != "s" {
+        formula = true; collectingFormula = true
+        if sampleOnly { expression = "" }
+      }
     default: break
     }
   }
@@ -398,7 +402,7 @@ private final class SheetXML: NSObject, XMLParserDelegate {
       } else if sampleOnly, type == "b" {
         cells[column] = text == "1" ? "true" : (text == "0" ? "false" : "")
       } else if type != "e" || sampleOnly { cells[column] = text }
-      if formula {
+      if formula, !sampleOnly || type == "inlineStr" || !expression.isEmpty {
         formulas.insert(column)
         formulaText[column] = expression
       }
