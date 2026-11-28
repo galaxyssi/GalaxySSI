@@ -1181,6 +1181,7 @@
     AC3777000000000000000007 /* GalaxySSIHealthStructuredOriginalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3777000000000000000008 /* GalaxySSIHealthStructuredOriginalView.swift */; };
     AC3777000000000000000009 /* GalaxySSIHealthStructuredOriginalTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC377700000000000000000A /* GalaxySSIHealthStructuredOriginalTests.swift */; };
     AC377700000000000000000B /* GalaxySSIHealthStructuredText.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC377700000000000000000C /* GalaxySSIHealthStructuredText.swift */; };
+    AC377700000000000000000D /* GalaxySSIHealthStructuredJSON.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC377700000000000000000E /* GalaxySSIHealthStructuredJSON.swift */; };
     A10000000000000000009807 /* GalaxySSIHealthProfileView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009807 /* GalaxySSIHealthProfileView.swift */; };
     A10000000000000000009876 /* GalaxySSIHealthCareProfileScope.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009876 /* GalaxySSIHealthCareProfileScope.swift */; };
     A10000000000000000009877 /* GalaxySSIHealthCareProfileScopeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009877 /* GalaxySSIHealthCareProfileScopeView.swift */; };
@@ -3611,6 +3612,7 @@
     AC3777000000000000000008 /* GalaxySSIHealthStructuredOriginalView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthStructuredOriginalView.swift; sourceTree = "<group>"; };
     AC377700000000000000000A /* GalaxySSIHealthStructuredOriginalTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthStructuredOriginalTests.swift; sourceTree = "<group>"; };
     AC377700000000000000000C /* GalaxySSIHealthStructuredText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthStructuredText.swift; sourceTree = "<group>"; };
+    AC377700000000000000000E /* GalaxySSIHealthStructuredJSON.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthStructuredJSON.swift; sourceTree = "<group>"; };
     A20000000000000000009807 /* GalaxySSIHealthProfileView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthProfileView.swift; sourceTree = "<group>"; };
     A20000000000000000009876 /* GalaxySSIHealthCareProfileScope.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthCareProfileScope.swift; sourceTree = "<group>"; };
     A20000000000000000009877 /* GalaxySSIHealthCareProfileScopeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthCareProfileScopeView.swift; sourceTree = "<group>"; };
@@ -6786,6 +6788,7 @@
         AC3777000000000000000002 /* GalaxySSIHealthTablePreviewGrid.swift */,
         AC3777000000000000000006 /* GalaxySSIHealthStructuredOriginal.swift */,
         AC377700000000000000000C /* GalaxySSIHealthStructuredText.swift */,
+        AC377700000000000000000E /* GalaxySSIHealthStructuredJSON.swift */,
         AC3777000000000000000008 /* GalaxySSIHealthStructuredOriginalView.swift */,
         A20000000000000000009807 /* GalaxySSIHealthProfileView.swift */,
         A20000000000000000009876 /* GalaxySSIHealthCareProfileScope.swift */,
@@ -9385,6 +9388,7 @@
         AC3777000000000000000001 /* GalaxySSIHealthTablePreviewGrid.swift in Sources */,
         AC3777000000000000000005 /* GalaxySSIHealthStructuredOriginal.swift in Sources */,
         AC377700000000000000000B /* GalaxySSIHealthStructuredText.swift in Sources */,
+        AC377700000000000000000D /* GalaxySSIHealthStructuredJSON.swift in Sources */,
         AC3777000000000000000007 /* GalaxySSIHealthStructuredOriginalView.swift in Sources */,
         A10000000000000000009807 /* GalaxySSIHealthProfileView.swift in Sources */,
         A10000000000000000009876 /* GalaxySSIHealthCareProfileScope.swift in Sources */,

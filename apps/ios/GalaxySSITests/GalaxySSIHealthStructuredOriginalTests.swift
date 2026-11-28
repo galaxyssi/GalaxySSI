@@ -141,6 +141,69 @@ final class GalaxySSIHealthStructuredOriginalTests: XCTestCase {
     XCTAssertEqual(url.sample.rows[0][0], #""https:\/\/example.test\/a\/b""#)
   }
 
+  func testJSONNumericLexemesDoNotRequireMachineNumberRange() throws {
+    let values = ["1e99999", "-1E-99999", "-0", "0.123456789012345678901234567890123456789",
+      "9007199254740993", String(repeating: "9", count: 2_048)]
+    for value in values {
+      let sample = try GalaxySSIHealthStructuredOriginal.read(Data(value.utf8), fileExtension: "json").sample
+      let expected = value.count > 512 ? String(value.prefix(511)) + "\u{2026}" : value
+      XCTAssertEqual(sample.rows, [[expected]])
+      XCTAssertEqual(sample.limited, value.count > 512)
+    }
+    let nested = Data(#"{"n":1e99999,"object":{"v":-1E-99999},"array":[1e99999]}"#.utf8)
+    let sample = try GalaxySSIHealthStructuredOriginal.read(nested, fileExtension: "json").sample
+    XCTAssertEqual(sample.rows[0], ["n", "1e99999"])
+    XCTAssertEqual(sample.rows[1], ["object", "{\"v\": -1E-99999}"])
+  }
+
+  func testJSONNumericMaskNeverRewritesPreviewValuesOrStringKeys() throws {
+    let data = Data(#"[0,-0,1e99999,"01",true,false,null]"#.utf8)
+    let sample = try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "json").sample
+    XCTAssertEqual(sample.rows, ["0", "-0", "1e99999", "\"01\"", "true", "false", "null"].map { [$0] })
+    let keys = try GalaxySSIHealthStructuredOriginal.read(Data(#"{"123":4,"1e99999":5}"#.utf8), fileExtension: "json")
+    XCTAssertEqual(keys.sample.rows, [["123", "4"], ["1e99999", "5"]])
+    let strings = Data(#"["01","NaN","{1:2}","trailing,]","1e99999"]"#.utf8)
+    let previews = try GalaxySSIHealthStructuredOriginal.read(strings, fileExtension: "json").sample.rows
+    XCTAssertEqual(previews, ["\"01\"", "\"NaN\"", "\"{1:2}\"", "\"trailing,]\"", "\"1e99999\""].map { [$0] })
+  }
+
+  func testJSONNumericAndStructuralErrorsCannotBeRepairedByMasking() {
+    for invalid in ["01", "-01", "+1", ".1", "1.", "1e", "1e+", "--1", "0x10", "NaN", "Infinity",
+      "-Infinity", "1true", "True", "nul", "undefined", "{1:2}", "{0:true}", "{\"ok\":0,2:3}", "[{1:2}]",
+      "[1,]", "{\"x\":1,}", "[\"value,\",]", "{true:1}", "{null:1}", "{\"x\" 1}", "[1 2]",
+      "true false", "[1,,2]", "{\"x\":}", "\"bad\nstring\""] {
+      XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(Data(invalid.utf8), fileExtension: "json"), invalid)
+    }
+  }
+
+  func testJSONWhitespaceDocumentsUseOnlyJSONWhitespace() throws {
+    for empty in [" ", " \t\r\n"] {
+      let sample = try GalaxySSIHealthStructuredOriginal.read(Data(empty.utf8), fileExtension: "json").sample
+      XCTAssertTrue(sample.rows.isEmpty)
+      XCTAssertFalse(sample.limited)
+    }
+    let encodings: [(String.Encoding, [UInt8])] = [(.utf16LittleEndian, [0xff, 0xfe]), (.utf16BigEndian, [0xfe, 0xff])]
+    for (encoding, prefix) in encodings {
+      var data = Data(prefix)
+      data.append(try XCTUnwrap(" \r\n".data(using: encoding)))
+      XCTAssertTrue(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "json").sample.rows.isEmpty)
+    }
+    XCTAssertTrue(try GalaxySSIHealthStructuredOriginal.read(Data([0xef, 0xbb, 0xbf]), fileExtension: "json").sample.rows.isEmpty)
+    for invalid in ["\u{00a0}null", "null\u{00a0}", "[\u{000b}1]", "null\u{000c}"] {
+      XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(Data(invalid.utf8), fileExtension: "json"))
+    }
+    let quoted = try GalaxySSIHealthStructuredOriginal.read(Data("\"a\u{00a0}b\"".utf8), fileExtension: "json")
+    XCTAssertEqual(quoted.sample.rows, [["\"a\u{00a0}b\""]])
+  }
+
+  func testDenseIntegerArrayKeepsOriginalSampleLexemes() throws {
+    let value = "12345678901234567890"
+    let data = Data(("[" + Array(repeating: value, count: 10_000).joined(separator: ",") + "]").utf8)
+    let sample = try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "json").sample
+    XCTAssertEqual(sample.rows, Array(repeating: [value], count: 20))
+    XCTAssertTrue(sample.limited)
+  }
+
   func testPreviewWorksheetNameBoundsDoNotChangeClinicalMetadata() throws {
     let name = String(repeating: "n", count: 150)
     let data = workbook(name: name)

@@ -37,11 +37,9 @@ enum GalaxySSIHealthStructuredOriginal {
       rows = try csvSample(data)
       headers = Array(repeating: "", count: min(256, rows.map(\.count).max() ?? 1))
     } else {
-      // Foundation validates syntax; raw fragments retain numeric lexemes/order
-      // while bounded summaries render strings and nested containers for display.
-      let text = try GalaxySSIHealthStructuredText.decode(data).trimmingCharacters(in: .whitespacesAndNewlines)
-      _ = try JSONSerialization.jsonObject(with: Data(text.utf8), options: [.fragmentsAllowed])
-      if text.first == "{" {
+      let text = try GalaxySSIHealthStructuredJSON.validatedText(data)
+      if text.isEmpty { rows = []; headers = [jsonHeaders.last ?? "Value"] }
+      else if text.first == "{" {
         rows = try fragments(String(text.dropFirst().dropLast()), delimiter: 44, limit: 21).map { field in
           let pair = try fragments(field, delimiter: 58, limit: 2)
           guard pair.count == 2 else { throw GalaxySSIHealthTableImport.Failure.malformed }
@@ -118,7 +116,7 @@ enum GalaxySSIHealthStructuredOriginal {
 
   private static func fragments(_ text: String, delimiter: UInt8, limit: Int) throws -> [String] {
     let bytes = Array(text.utf8)
-    guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+    guard !text.trimmingCharacters(in: GalaxySSIHealthStructuredJSON.whitespace).isEmpty else { return [] }
     var result: [String] = [], start = 0, depth = 0, quoted = false, escaped = false
     for (index, byte) in bytes.enumerated() {
       if index.isMultiple(of: 4096) { try Task.checkCancellation() }
@@ -130,14 +128,14 @@ enum GalaxySSIHealthStructuredOriginal {
       else if byte == 123 || byte == 91 { depth += 1 }
       else if byte == 125 || byte == 93 { depth -= 1 }
       else if byte == delimiter, depth == 0, result.count < limit - 1 {
-        result.append(String(decoding: bytes[start..<index], as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+        result.append(String(decoding: bytes[start..<index], as: UTF8.self).trimmingCharacters(in: GalaxySSIHealthStructuredJSON.whitespace))
         start = index + 1
       } else if byte == delimiter, depth == 0, result.count == limit - 1, delimiter == 44 {
-        result.append(String(decoding: bytes[start..<index], as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+        result.append(String(decoding: bytes[start..<index], as: UTF8.self).trimmingCharacters(in: GalaxySSIHealthStructuredJSON.whitespace))
         return result
       }
     }
-    result.append(String(decoding: bytes[start...], as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+    result.append(String(decoding: bytes[start...], as: UTF8.self).trimmingCharacters(in: GalaxySSIHealthStructuredJSON.whitespace))
     return result
   }
 }

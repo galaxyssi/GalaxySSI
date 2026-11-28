@@ -43,8 +43,21 @@ its exact indexed selection before publishing, and clears on removal/index event
 The existing parent owns explicit raw-save/removal confirmation. Empty JSON roots
 and worksheets show an empty state. JSON root objects, arrays and scalars are
 supported, preserving raw numeric lexemes, duplicate key rows and source order.
-Foundation validates JSON syntax; a delimiter-aware scan extracts already-valid
-raw fragments rather than decoding numbers into floating-point display values.
+JSON number lexemes are checked against the
+[RFC 8259 number grammar](https://www.rfc-editor.org/rfc/rfc8259#section-6), without
+conversion to machine numeric types. Valid numbers are replaced by `null` only
+in transient validation data, then Foundation validates container/string/document
+structure. This avoids numeric range/rounding failures while retaining original
+lexemes for preview and exact-byte export. Null substitution cannot turn an
+invalid numeric object key into a valid string key. Integer validation has a
+conversion-free fast path; decimals/exponents use Foundation's regular-expression
+engine. A delimiter-aware scan extracts the original fragments after validation.
+The lexical preflight rejects non-JSON whitespace/literals, raw string controls
+and trailing commas, including the latter even on Foundation implementations
+[that permit them](https://github.com/swiftlang/swift-corelibs-foundation/blob/main/Sources/Foundation/JSONSerialization%2BParser.swift).
+Whitespace-only/BOM-only documents produce an empty sample like Android; the
+original library's existing nonempty-file policy is unchanged. Validation data
+is bounded to four times the text-input budget and is not used as source content.
 JSON cells now use Android's six-field object summaries, nested object/array
 placeholders and bounded decoded/quoted strings. Summary clipping propagates to
 the limited-preview state instead of disappearing when a long value becomes short.
@@ -81,10 +94,10 @@ still apply. CSV dialect detection reuses
 the local parser with deterministic candidate scoring, not Univocity's exact
 detector implementation. Preview-only CSV/XLSX tails
 after the lookahead are not validated or described as fully imported; original
-bytes are kept intact. JSON validation can reject Foundation-unrepresentable
-numbers despite valid JSON syntax. Foundation still validates the entire JSON
-input rather than streaming just the requested sample. Whitespace-only JSON is
-currently rejected rather than shown as an empty document. Current preview cells use Android's UTF-16 bound,
+bytes are kept intact. Foundation still validates the entire masked JSON input
+rather than streaming just the requested sample; its structural/string/depth
+compatibility boundaries remain, and no cross-platform runtime parity is claimed.
+Current preview cells use Android's UTF-16 bound,
 including long combining sequences (legacy default callers remain unchanged).
 Native parsing is not forcibly preemptible: cancellation
 prevents publishing after it returns; it is not instant interruption or heap erasure.
@@ -95,11 +108,14 @@ Only JavaScript source contracts, negative source mutations, the existing iOS
 project-structure check and whitespace checks are permitted for this work.
 Four grid Swift fixtures cover limits, exact-boundary values, sparse source
 rows/formula caches and configuration bounds. They are authored and registered,
-not executed. Twelve authored raw-original fixtures cover JSON lexemes/roots,
+not executed. Seventeen authored raw-original fixtures cover JSON lexemes/roots,
 CSV quoted records, large sparse worksheet sampling, input rejection and encrypted
 storage/reopen/type/recognition exclusion, combining-sequence bounds, 2 MiB
 text/clinical separation, delimiter/column/cell limits, BOM/malformed encoding,
-six-field summaries and worksheet-name metadata policy. They are also not executed.
+six-field summaries and worksheet-name metadata policy. Additional cases cover
+out-of-range numeric lexemes, masking/source separation, invalid numeric object
+keys/numbers/structure, strict/empty JSON whitespace and dense integer arrays.
+They are also not executed.
 No Swift compilation, XCTest execution, device, simulator, UI,
 storage fault, parser execution, picker, CI, IPA or live acceptance evidence is
 claimed. Source checks cannot establish Swift typing or visual/runtime correctness.
