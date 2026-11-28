@@ -1,7 +1,7 @@
 // Source contracts only; no Swift/parser, UI, task scheduling or native fixture execution.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
-const base = 'c6bad3465c673dfb2dcecb23b095185c129c7447', approved = 'dbbf69126';
+const base = 'c6bad3465c673dfb2dcecb23b095185c129c7447', approved = 'd5c1f1456';
 const view = app + 'GalaxySSIHealthTableSourceView.swift', grid = app + 'GalaxySSIHealthTablePreviewGrid.swift';
 const fixture = 'apps/ios/GalaxySSITests/GalaxySSIHealthTablePreviewGridTests.swift';
 const clean = s => s.replace(/\r\n/g, '\n'), memo = new Map();
@@ -19,7 +19,8 @@ function between(s, start, end) {
 function validate(file, source) {
   assert([view, grid, fixture].includes(file));
   if (file === view) source = structured(file, source);
-  assert.equal(source, show(approved, file), 'Exact bounded grid, owned worker/lifecycle and fixture source: ' + file);
+  const expected = file === view ? structured(file, show(approved, file)) : show(approved, file);
+  assert.equal(source, expected, 'Exact bounded grid, owned worker/lifecycle and fixture source: ' + file);
 }
 function structured(file, source) {
   const tool = path.join(__dirname, 'check-structured-originals.cjs');
@@ -69,12 +70,20 @@ if (require.main === module) {
     [view, '.galaxySSIRuntimePlaintextWillClear', 'Notification.Name("unused")'],
     [view, 'fresh == linked', 'true'],
     [grid, 'ScrollView([.horizontal, .vertical])', 'ScrollView(.vertical)'],
-    [grid, 'width: 156, height: 86', 'width: 44, height: 20'],
+    [grid, 'sample.columnWidth(column)', '44'],
     [grid, 'String(sample.rowNumbers[row])', 'String(row + 1)'],
     [grid, '.textSelection(.disabled)', '.textSelection(.enabled)'],
     [grid, '.onChange(of: scene) { if $0 != .active { selected = nil } }', '.onChange(of: scene) { _ in }'],
-    [grid, 'guard scene == .active, !text.isEmpty', 'guard !text.isEmpty'],
-    [grid, 'selected = nil }\n  }', '// clear removed\n  }']
+    [grid, 'guard scene == .active, !text.trimmingCharacters', 'guard !text.trimmingCharacters'],
+    [grid, 'selected = nil }\n    }', '// clear removed\n    }'],
+    [grid, 'header("#", width: 62)', 'header("#", width: 54)'],
+    [grid, 'sample.columnTitle(column)', 'sample.headers[column]'],
+    [grid, 'minHeight: 44', 'minHeight: 86'],
+    [grid, 'size: 14', 'size: 20'],
+    [grid, 'min(480, max(44, height))', 'height'],
+    [grid, 'sample.moreRows ? "preview_first_rows"', 'sample.limited ? "preview_first_rows"'],
+    [grid, 'guard sample.columnsClipped', 'guard sample.limited'],
+    [grid, '.disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)', '.disabled(false)']
   ];
   for (const [f, from, to] of mutations) {
     const s = f === view ? structured(f, read(f)) : read(f); assert(s.includes(from), from);

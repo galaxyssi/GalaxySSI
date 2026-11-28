@@ -1,7 +1,7 @@
 // Source contracts only. No Swift, JSON/CSV/XML execution, persistence, picker or runtime evidence.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
-const prior = '33af3d3ff', approved = '01e369fef', base = 'c6bad3465c673dfb2dcecb23b095185c129c7447';
+const prior = '33af3d3ff', approved = 'd5c1f1456', base = 'c6bad3465c673dfb2dcecb23b095185c129c7447';
 const read = f => fs.readFileSync(path.join(root, f), 'utf8').replace(/\r\n/g, '\n'), memo = new Map();
 function show(ref, f) {
   const key = ref + ':' + f;
@@ -14,6 +14,9 @@ function between(s, start, end) {
   assert(b > a, end); return s.slice(a, b);
 }
 const pairs = {
+  GalaxySSIHealthTableSourceView: [
+    ['          if sample.limited {\n            Text(t("grid_limited", "Preview limited to 20 rows, 12 columns and 512 characters per cell."))\n              .font(.footnote).foregroundColor(.secondary)\n          }', '          GalaxySSIHealthTablePreviewStatus(sample: sample)']
+  ],
   AgentDesktopArtifactActionModels: [
     ['  static func verifyZip(data: Data, requiredParts: Set<String> = [],\n                        validateEntry:', '  static func verifyZip(data: Data, requiredParts: Set<String> = [],\n                        maximumEntries: Int = maximumArchiveEntries,\n                        maximumExpandedBytes: Int64 = maximumExtractedBytes,\n                        packagePaths: Bool = false, checkCancellation: () throws -> Void = {},\n                        validateEntry:'],
     ['    let entries = try inspectZip(data: data, maximumEntries: maximumArchiveEntries)\n    guard !entries.isEmpty, entries.reduce(Int64(0), { $0 + $1.sizeBytes }) <= maximumExtractedBytes,', '    guard (1...10_000).contains(maximumEntries), (1...maximumExtractedBytes).contains(maximumExpandedBytes)\n    else { throw AgentDesktopArtifactActionError.unsafeArchive("Invalid ZIP verification budget") }\n    try checkCancellation()\n    let entries = try inspectZip(data: data, maximumEntries: maximumEntries, packagePaths: packagePaths)\n    guard !entries.isEmpty, entries.reduce(Int64(0), { $0 + $1.sizeBytes }) <= maximumExpandedBytes,'],
@@ -169,7 +172,7 @@ if (require.main === module) {
   const entries = show(approved, project).split('\n').filter(line => filenames.some(name => line.includes(name)));
   assert.equal(entries.length, 36); for (const line of entries) assert.equal(read(project).split(line).length, 2);
   const resources = app + 'zh-Hans.lproj/Localizable.strings';
-  for (const key of ['empty_source', 'json_key', 'json_value', 'preview_unavailable']) {
+  for (const key of ['empty_source', 'json_key', 'json_value', 'preview_unavailable', 'preview_first_rows', 'preview_rows', 'preview_columns']) {
     const lines = s => s.split('\n').filter(l => l.startsWith('"galaxyssi.health.table_source.' + key + '" = '));
     assert.equal(lines(read(resources)).length, 1); assert.deepEqual(lines(read(resources)), lines(show(approved, resources)));
   }
@@ -281,7 +284,12 @@ if (require.main === module) {
     ['GalaxySSIHealthStructuredOriginalView', 'original == expected, store.owner == owner', 'store.owner == owner'],
     ['GalaxySSIHealthStructuredOriginalView', 'scene == .active,\n         original == expected, store.owner == owner, store.restoreRecordsFile == dataset { failed = true }', 'scene == .active { failed = true }'],
     ['GalaxySSIHealthStructuredOriginal', 'case "json": budget = GalaxySSIHealthOriginalStore.maximumStructuredFileBytes', 'case "json": budget = GalaxySSIHealthStructuredText.maximumBytes'],
-    ['GalaxySSIHealthStructuredOriginal', 'contentLimited = window.more', 'contentLimited = false'],
+    ['GalaxySSIHealthStructuredOriginal', 'moreRows = window.more', 'moreRows = false'],
+    ['GalaxySSIHealthStructuredOriginal', 'rows.prefix(20).map(\\.count)', 'rows.map(\\.count)'],
+    ['GalaxySSIHealthStructuredOriginal', 'layout = text.first == "{" ? .jsonObject : .jsonValues', 'layout = .table'],
+    ['GalaxySSIHealthTableSourceView', 'self.moreRows = hasMoreRows', 'self.moreRows = false'],
+    ['GalaxySSIHealthTableSourceView', 'columnsClipped = table.headers.count > 12', 'columnsClipped = false'],
+    ['GalaxySSIHealthTableSourceView', 'case .jsonValues: return 260', 'case .jsonValues: return 132'],
     ['GalaxySSIHealthStructuredJSON', 'maximumBytes * 2', 'maximumBytes * 64'],
     ['GalaxySSIHealthJSONPreviewWindow', 'items == 20', 'items == 30'],
     ['GalaxySSIHealthJSONPreviewWindow', 'try lookahead(keys: root == 123)', '// lookahead removed'],
@@ -345,5 +353,5 @@ if (require.main === module) {
     '    @Synchronized fun importOriginal(', '    private fun mapImport(');
   assert(importer.includes('newEncryptingStream') && importer.includes('require(total > 0)'));
   assert(!importer.includes('HealthTableParser') && !importer.includes('HealthStructuredPreview'));
-  console.log('Structured original source contracts passed; ' + mutations.length + ' negative mutations. Sixty-six authored native fixtures unexecuted.');
+  console.log('Structured original source contracts passed; ' + mutations.length + ' negative mutations. Sixty-eight authored native fixtures unexecuted.');
 }
