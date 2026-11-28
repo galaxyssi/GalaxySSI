@@ -428,7 +428,7 @@ struct GalaxySSIHealthMeasurementExportView: View {
       if snapshot.manifest.count > manifestLimit {
         Button(t("manifest_more", "Show more source links")) { manifestLimit += 30 }
       }
-      Button(t("save", "Choose save location")) { confirming = true }.disabled(verifying)
+      Button(t("save", "Choose save location")) { confirming = true }.disabled(saveRequest != nil || preparation != nil)
     }
   }
 
