@@ -3,6 +3,59 @@ import XCTest
 @testable import GalaxySSI
 
 final class GalaxySSIHealthStructuredOriginalTests: XCTestCase {
+  func testXLSXOriginalStringEscapesRemainLiteralWhileClinicalDecodes() throws {
+    let value = "_x0041_/_x000A_/_x005F_x0042_"
+    let strings = Data(("<sst><si><t>" + value + "</t></si></sst>").utf8)
+    let rows = "<row r=\"1\"><c r=\"A1\" t=\"s\"><v>0</v></c>" +
+      "<c r=\"B1\" t=\"inlineStr\"><is><t>" + value + "</t></is></c>" +
+      "<c r=\"C1\" t=\"str\"><v>" + value + "</v></c></row>"
+    let data = preflightFixture([.init(path: "xl/sharedStrings.xml", data: strings)], rows: rows)
+    XCTAssertEqual(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample.rows,
+      [[value, value, value]])
+    let clinical = try GalaxySSIHealthXLSX(data).rows("r1")[0]
+    XCTAssertEqual((0..<3).map { clinical.cells[$0] ?? "" }, Array(repeating: "A/\n/_x0042_", count: 3))
+  }
+
+  func testXLSXOriginalXMLCharactersAndCDATAStillDecode() throws {
+    let rows = #"<row r="1"><c r="A1" t="inlineStr"><is>before&amp;<![CDATA[<text>]]><t>_x0041_</t></is></c></row>"#
+    let data = preflightFixture(rows: rows)
+    XCTAssertEqual(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample.rows,
+      [["before&<text>_x0041_"]])
+  }
+
+  func testXLSXOriginalInlineContainerRetainsMixedAndPhoneticText() throws {
+    let rows = #"<row r="1"><c r="A1" t="inlineStr"><is>before<r><t>A</t></r>mid<rPh><t>p</t></rPh><r><t>B</t></r>after</is></c></row>"#
+    let data = preflightFixture(rows: rows)
+    XCTAssertEqual(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample.rows,
+      [["beforeAmidpBafter"]])
+    XCTAssertEqual(try GalaxySSIHealthXLSX(data).rows("r1")[0].cells[0], "ApB")
+  }
+
+  func testXLSXOriginalInlineStringIgnoresValuesOutsideContainer() throws {
+    let rows = #"<row r="1"><c r="A1" t="inlineStr"><v>wrong</v><t>outside</t><is><t>inside</t></is><v>wrong</v></c><c r="B1" t="inlineStr"><v>wrong</v></c></row>"#
+    let data = preflightFixture(rows: rows)
+    XCTAssertEqual(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample.rows,
+      [["inside", ""]])
+  }
+
+  func testXLSXOriginalAdmitsReferenceReaderCellTypes() throws {
+    let rows = #"<row r="1"><c r="A1"><v>7</v></c><c r="B1" t="n"><v>8</v></c><c r="C1" t="b"><v>1</v></c><c r="D1" t="e"><v>#N/A</v></c><c r="E1" t="str"><v>cached</v></c><c r="F1" t="s"/><c r="G1" t="inlineStr"><is><t>inline</t></is></c></row>"#
+    let data = preflightFixture(rows: rows)
+    XCTAssertEqual(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample.rows,
+      [["7", "8", "true", "#N/A", "cached", "", "inline"]])
+  }
+
+  func testXLSXOriginalRejectsUnknownTypesWithoutChangingClinicalDates() throws {
+    for type in ["d", "", "N", "unknown"] {
+      let rows = "<row r=\"1\"><c r=\"A1\" t=\"" + type + "\"><v>2026-11-29</v></c></row>"
+      let data = preflightFixture(rows: rows)
+      XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx"))
+      let clinical = try GalaxySSIHealthXLSX(data).rows("r1")[0]
+      XCTAssertEqual(clinical.cells[0], "2026-11-29")
+      XCTAssertEqual(clinical.isoDates.contains(0), type == "d")
+    }
+  }
+
   func testXLSXOriginalEmptySharedStringWithoutTableIsBlank() throws {
     let data = preflightFixture(rows: #"<row r="3"><c r="A3" t="s"/><c r="B3" t="s"><v/></c><c r="C3" t="s"><v></v></c></row>"#)
     let sample = try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample

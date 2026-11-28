@@ -318,6 +318,7 @@ private final class SheetXML: NSObject, XMLParserDelegate {
   private var type = ""
   private var collecting = false
   private var formula = false
+  private var inlineDepth = 0
 
   init(strings: [String], sampleOnly: Bool = false, missingSharedStrings: Bool = false) {
     self.strings = strings; self.sampleOnly = sampleOnly; self.missingSharedStrings = missingSharedStrings
@@ -325,6 +326,7 @@ private final class SheetXML: NSObject, XMLParserDelegate {
 
   func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?,
               qualifiedName: String?, attributes attrs: [String: String]) {
+    if sampleOnly, inlineDepth > 0 { inlineDepth += 1; return }
     switch tag(name) {
     case "row":
       if sampleOnly, rows.count == 21 { sampleComplete = true; parser.abortParsing(); return }
@@ -342,11 +344,13 @@ private final class SheetXML: NSObject, XMLParserDelegate {
       guard next > column, next < (sampleOnly ? 256 : 64) else { parser.abortParsing(); return }
       column = next
       type = attrs["t", default: "n"]
+      if sampleOnly, !["n", "b", "e", "str", "s", "inlineStr"].contains(type) { parser.abortParsing(); return }
       text = ""
       formula = false
       expression = ""
-    case "v": collecting = true
-    case "t" where type == "inlineStr": collecting = true
+    case "is" where sampleOnly && type == "inlineStr": inlineDepth = 1; collecting = true
+    case "v": if !sampleOnly || type != "inlineStr" { collecting = true }
+    case "t" where type == "inlineStr" && !sampleOnly: collecting = true
     case "f": formula = true; collectingFormula = true
     default: break
     }
@@ -371,6 +375,11 @@ private final class SheetXML: NSObject, XMLParserDelegate {
   }
 
   func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
+    if sampleOnly, inlineDepth > 0 {
+      inlineDepth -= 1
+      if inlineDepth == 0 { collecting = false }
+      return
+    }
     switch tag(name) {
     case "f": collectingFormula = false
     case "v", "t": collecting = false
@@ -380,13 +389,12 @@ private final class SheetXML: NSObject, XMLParserDelegate {
       } else if sampleOnly, type == "s" {
         guard let reference = Int32(text), missingSharedStrings || reference >= 0 else { parser.abortParsing(); return }
         let index = Int(reference)
-        cells[column] = missingSharedStrings || !strings.indices.contains(index) ? "" :
-          GalaxySSIHealthXLSXExport.decodeCellEscapes(strings[index])
+        cells[column] = missingSharedStrings || !strings.indices.contains(index) ? "" : strings[index]
       } else if type == "s" {
         guard let index = Int(text), strings.indices.contains(index) else { parser.abortParsing(); return }
         cells[column] = GalaxySSIHealthXLSXExport.decodeCellEscapes(strings[index])
       } else if type == "inlineStr" || type == "str" {
-        cells[column] = GalaxySSIHealthXLSXExport.decodeCellEscapes(text)
+        cells[column] = sampleOnly ? text : GalaxySSIHealthXLSXExport.decodeCellEscapes(text)
       } else if sampleOnly, type == "b" {
         cells[column] = text == "1" ? "true" : (text == "0" ? "false" : "")
       } else if type != "e" || sampleOnly { cells[column] = text }

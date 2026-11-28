@@ -261,7 +261,7 @@ Only JavaScript source contracts, negative source mutations, the existing iOS
 project-structure check and whitespace checks are permitted for this work.
 Four grid Swift fixtures cover limits, exact-boundary values, sparse source
 rows/formula caches and configuration bounds. They are authored and registered,
-not executed. Seventy-four authored raw-original fixtures cover JSON lexemes/roots,
+not executed. Eighty authored raw-original fixtures cover JSON lexemes/roots,
 CSV quoted records, large sparse worksheet sampling, input rejection and encrypted
 storage/reopen/type/recognition exclusion, combining-sequence bounds, 2 MiB
 text/clinical separation, delimiter/column/cell limits, BOM/malformed encoding,
@@ -312,7 +312,16 @@ Malformed/overflow indices and negative indices into present tables still fail;
 clinical parsing keeps its previous behavior. Six new fixtures cover these
 distinctions. JSON numeric lexemes already match Android's
 `JsonReader.nextString()`; XLSX BigDecimal rendering remains a separate gap.
-Together with eight grid fixtures, 82 Swift fixtures are authored, not executed.
+Raw previews now admit the pinned reader's six cell types (`n`, `b`, `e`, `str`,
+`s`, `inlineStr`), rejecting unknown/date types only in the sampled preview path.
+Raw shared/inline/cached strings preserve `_xNNNN_` text instead of applying the
+clinical export escape decoder. XML entity and CDATA decoding still applies.
+Inline-string previews collect the entire `is` container, including inter-run and
+phonetic text, and ignore `v`/`t` text outside it, matching `parseInlineStr` and
+`SimpleXmlReader.getValueUntilEndElement`. Shared-string phonetic exclusion is
+unchanged. The clinical reader retains its former type admission, escape decoding
+and `t`-only inline collector. Six further fixtures cover these distinctions.
+Together with eight grid fixtures, 88 Swift fixtures are authored, not executed.
 No Swift compilation, XCTest execution, device, simulator, UI,
 storage fault, parser execution, picker, CI, IPA or live acceptance evidence is
 claimed. Source checks cannot establish Swift typing or visual/runtime correctness.
