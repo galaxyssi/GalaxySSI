@@ -60,23 +60,24 @@ struct GalaxySSIHealthStructuredOriginalView: View {
   }
   private func load() async {
     guard enabled, scene == .active, !Task.isCancelled, original.kind == .structured else { return }
-    let token = request, owner = store.owner, dataset = store.restoreRecordsFile, selected = sheetID
+    let token = request, owner = store.owner, dataset = store.restoreRecordsFile, selected = sheetID, expected = original
     loading = true
     do {
-      try store.validateOriginalSelection([original])
-      let data = try store.read(original)
+      let reader = try store.structuredPreviewReader(expected)
       let ext = original.fileExtension, headers = [t("json_key", "Key"), t("json_value", "Value")]
       let worker = Task.detached(priority: .userInitiated) {
-        try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: ext, sheetID: selected, jsonHeaders: headers)
+        let data = try reader.read()
+        return try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: ext, sheetID: selected, jsonHeaders: headers)
       }
       let loaded = try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
       guard request == token, !Task.isCancelled, scene == .active,
-            store.owner == owner, store.restoreRecordsFile == dataset else { return }
+            original == expected, store.owner == owner, store.restoreRecordsFile == dataset else { return }
       try store.validateOriginalSelection([original])
       sheetID = loaded.sheetID
       preview = loaded
     } catch {
-      if request == token, !Task.isCancelled, scene == .active { failed = true }
+      if request == token, !Task.isCancelled, scene == .active,
+         original == expected, store.owner == owner, store.restoreRecordsFile == dataset { failed = true }
     }
     if request == token { loading = false }
   }

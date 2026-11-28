@@ -576,6 +576,32 @@ struct GalaxySSIHealthOriginalStore {
     return (try? withFile(id, { try readHeader($0, id: id, key: key) })) == item ? item : nil
   }
 
+  func structuredPreviewReader(_ original: Original) throws -> StructuredPreviewReader {
+    guard original.kind == .structured else { throw Failure.invalid }
+    try validateOriginalSelection([original])
+    return StructuredPreviewReader(file: try url(original.id), owner: owner,
+      key: try key(create: false), original: original)
+  }
+
+  struct StructuredPreviewReader: Sendable {
+    fileprivate let file: URL
+    fileprivate let owner: String
+    fileprivate let key: SymmetricKey
+    fileprivate let original: Original
+
+    func read() throws -> Data {
+      try Task.checkCancellation()
+      let handle = try FileHandle(forReadingFrom: file)
+      defer { try? handle.close() }
+      guard try GalaxySSIHealthOriginalStore.readHeader(handle, id: original.id, key: key, owner: owner) == original
+      else { throw Failure.stale }
+      try Task.checkCancellation()
+      let data = try GalaxySSIHealthOriginalStore.verifiedPayload(handle, original: original, key: key, owner: owner)
+      try Task.checkCancellation()
+      return data
+    }
+  }
+
   func read(_ original: Original) throws -> Data {
     try withRestoreLease { lease in
       try reconcileRestores(lease: lease)
@@ -594,10 +620,15 @@ struct GalaxySSIHealthOriginalStore {
   }
 
   private func verifiedPayload(_ file: FileHandle, original: Original, key: SymmetricKey) throws -> Data {
+    try Self.verifiedPayload(file, original: original, key: key, owner: owner)
+  }
+
+  private nonisolated static func verifiedPayload(_ file: FileHandle, original: Original,
+                                                 key: SymmetricKey, owner: String) throws -> Data {
     guard let payload = try file.read(upToCount: original.bytes + 29), payload.count == original.bytes + 28
     else { throw Failure.invalid }
     let data = try AES.GCM.open(AES.GCM.SealedBox(combined: payload), using: key,
-                                authenticating: binding(original.id, original.sha256))
+                                authenticating: binding(owner: owner, original.id, original.sha256))
     guard data.count == original.bytes, Self.digest(data) == original.sha256 else { throw Failure.invalid }
     return data
   }

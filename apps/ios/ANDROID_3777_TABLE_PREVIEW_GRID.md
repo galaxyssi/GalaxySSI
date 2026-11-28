@@ -117,6 +117,28 @@ validation, not the bounded preview parser. Invalid syntax, unsupported workshee
 content or preview-size limits do not discard the original. Unsupported file
 extensions, empty/oversized payloads and mismatched manifests remain rejected.
 
+## Background authenticated preview read
+
+The raw preview now prepares an immutable `Sendable` read capability from the
+current structured selection on the main actor, then opens/reads/authenticates
+and decrypts the payload on the same detached worker that parses the preview.
+It does not capture the Store, secret-provider object, mutable index or a restore
+lease in that worker. Each call owns and closes its own file handle. The shared
+existing payload verifier retains exact byte count, owner/ID/digest AEAD binding
+and SHA-256 checks; the encrypted header must equal the entire expected Original.
+Cancellation is checked before open, after header verification and after payload
+verification. This follows the repo's immutable-reader pattern and
+[Swift's global-actor boundaries](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0316-global-actors.md).
+
+The capability is not permission to publish stale data. Completion and failure
+must still match the request, foreground scene, owner, dataset and entire expected
+Original; completion freshly validates current indexed selection. Removal/index
+events and plaintext/lifecycle invalidation keep clearing the preview. No restore
+lock is held across an await. A read already in flight can finish after removal,
+but stale results cannot be published through this route. Metadata/index reads
+and restore reconciliation remain on their existing main-actor path. There is
+no promise of instant AES cancellation, memory erasure or streaming decryption.
+
 ## Remaining differences and verification limits
 
 JSON preview accepts at most 2 MiB of whole input, not Android's streaming 2 MiB
@@ -153,7 +175,7 @@ Only JavaScript source contracts, negative source mutations, the existing iOS
 project-structure check and whitespace checks are permitted for this work.
 Four grid Swift fixtures cover limits, exact-boundary values, sparse source
 rows/formula caches and configuration bounds. They are authored and registered,
-not executed. Thirty-six authored raw-original fixtures cover JSON lexemes/roots,
+not executed. Forty-one authored raw-original fixtures cover JSON lexemes/roots,
 CSV quoted records, large sparse worksheet sampling, input rejection and encrypted
 storage/reopen/type/recognition exclusion, combining-sequence bounds, 2 MiB
 text/clinical separation, delimiter/column/cell limits, BOM/malformed encoding,
@@ -173,7 +195,11 @@ import/reopen/exact exports, a 37 MiB original through backup/restore beyond the
 former source/encoded limits, and rejection of native kinds using a larger
 document budget. Fixture setup now creates temporary storage directories before
 opening leases. These large-data cases are authored only, not memory acceptance.
-Together with the four grid fixtures, 40 Swift fixtures are authored, not executed.
+Five async reader fixtures cover detached exact-byte reads, stale/native/removal
+rejection, pre-cancelled reads, authenticated header/payload tampering and concurrent
+independent handles. They are authored, not executed; no actor scheduling or native
+storage/race acceptance is claimed.
+Together with the four grid fixtures, 45 Swift fixtures are authored, not executed.
 No Swift compilation, XCTest execution, device, simulator, UI,
 storage fault, parser execution, picker, CI, IPA or live acceptance evidence is
 claimed. Source checks cannot establish Swift typing or visual/runtime correctness.

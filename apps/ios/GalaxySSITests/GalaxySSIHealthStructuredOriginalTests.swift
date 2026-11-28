@@ -587,6 +587,94 @@ final class GalaxySSIHealthStructuredOriginalTests: XCTestCase {
     }
   }
 
+  @MainActor
+  func testDetachedStructuredReaderReturnsAuthenticatedOriginalBytes() async throws {
+    let fixture = try readerFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let reader = try fixture.store.structuredPreviewReader(fixture.original)
+    let result = await Task.detached { try reader.read() }.result
+    XCTAssertEqual(try result.get(), Data("a,b\n1,2\n".utf8))
+    try fixture.store.validateOriginalSelection([fixture.original])
+  }
+
+  @MainActor
+  func testStructuredReaderRequiresCurrentExactSelectionAndRejectsRemoval() async throws {
+    let fixture = try readerFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let item = fixture.original
+    let changed = GalaxySSIHealthOriginalStore.Original(id: item.id, name: "changed.csv", kind: item.kind,
+      fileExtension: item.fileExtension, importedAt: item.importedAt, bytes: item.bytes, sha256: item.sha256)
+    XCTAssertThrowsError(try fixture.store.structuredPreviewReader(changed))
+    let native = GalaxySSIHealthOriginalStore.Original(id: item.id, name: item.name, kind: .pdf,
+      fileExtension: "pdf", importedAt: item.importedAt, bytes: item.bytes, sha256: item.sha256)
+    XCTAssertThrowsError(try fixture.store.structuredPreviewReader(native))
+    let reader = try fixture.store.structuredPreviewReader(item)
+    _ = try fixture.store.remove(fixture.store.previewRemoval(item))
+    XCTAssertThrowsError(try fixture.store.structuredPreviewReader(item))
+    let result = await Task.detached { try reader.read() }.result
+    XCTAssertThrowsError(try result.get())
+    XCTAssertThrowsError(try fixture.store.validateOriginalSelection([item]))
+  }
+
+  @MainActor
+  func testCancelledStructuredReaderDoesNotReturnPlaintext() async throws {
+    let fixture = try readerFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let reader = try fixture.store.structuredPreviewReader(fixture.original)
+    let worker = Task.detached { () throws -> Data in
+      withUnsafeCurrentTask { $0?.cancel() }
+      return try reader.read()
+    }
+    let result = await worker.result
+    XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is CancellationError) }
+    XCTAssertEqual(try fixture.store.read(fixture.original), Data("a,b\n1,2\n".utf8))
+  }
+
+  @MainActor
+  func testStructuredReaderRejectsHeaderAndPayloadTampering() async throws {
+    let fixture = try readerFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let reader = try fixture.store.structuredPreviewReader(fixture.original)
+    let file = fixture.root.appendingPathComponent(fixture.original.id.uuidString)
+    let encrypted = try Data(contentsOf: file)
+    for offset in [4, encrypted.count - 1] {
+      var corrupted = encrypted
+      corrupted[offset] ^= 1
+      try corrupted.write(to: file, options: .atomic)
+      let result = await Task.detached { try reader.read() }.result
+      XCTAssertThrowsError(try result.get())
+    }
+    try encrypted.write(to: file, options: .atomic)
+    let result = await Task.detached { try reader.read() }.result
+    XCTAssertEqual(try result.get(), Data("a,b\n1,2\n".utf8))
+  }
+
+  @MainActor
+  func testConcurrentStructuredReadsUseIndependentFileHandles() async throws {
+    let fixture = try readerFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let reader = try fixture.store.structuredPreviewReader(fixture.original)
+    let first = Task.detached { try reader.read() }
+    let second = Task.detached { try reader.read() }
+    let a = await first.result, b = await second.result
+    XCTAssertEqual(try a.get(), Data("a,b\n1,2\n".utf8))
+    XCTAssertEqual(try b.get(), try a.get())
+  }
+
+  @MainActor
+  private func readerFixture() throws -> (root: URL, store: GalaxySSIHealthOriginalStore, original: GalaxySSIHealthOriginalStore.Original) {
+    let root = try fixtureRoot()
+    do {
+      let store = GalaxySSIHealthOriginalStore(owner: "reader-fixture", secrets: StructuredOriginalSecrets(),
+        fixtureDirectory: root, restoreRecordsFile: root.appendingPathComponent("records"))
+      try store.store(Data("a,b\n1,2\n".utf8), name: "source.csv")
+      return (root, store, try XCTUnwrap(store.list().originals.first))
+    } catch {
+      try? FileManager.default.removeItem(at: root)
+      throw error
+    }
+  }
+
   private func fixtureRoot() throws -> URL {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
