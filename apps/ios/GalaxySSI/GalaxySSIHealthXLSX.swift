@@ -322,6 +322,8 @@ private final class SheetXML: NSObject, XMLParserDelegate {
   private var sharedValueSeen = false
   private var pendingArrayRange: ArrayRange?
   private var arrayFormulas: [ArrayRange: String] = [:]
+  private var pendingShared: (index: SharedIndex, definition: Bool)?
+  private var sharedFormulas: [SharedIndex: GalaxySSIHealthXLSXSharedFormula.Base] = [:]
 
   init(strings: [String], sampleOnly: Bool = false, missingSharedStrings: Bool = false) {
     self.strings = strings; self.sampleOnly = sampleOnly; self.missingSharedStrings = missingSharedStrings
@@ -353,6 +355,7 @@ private final class SheetXML: NSObject, XMLParserDelegate {
       expression = ""
       if sampleOnly { sharedValueSeen = false }
       if sampleOnly { pendingArrayRange = nil }
+      if sampleOnly { pendingShared = nil }
     case "is" where sampleOnly && type == "inlineStr":
       text = ""; inlineDepth = 1; collecting = true
     case "v":
@@ -374,6 +377,16 @@ private final class SheetXML: NSObject, XMLParserDelegate {
           if type != "inlineStr", attrs["t"] == "array", let reference = attrs["ref"] {
             guard let range = ArrayRange(reference) else { parser.abortParsing(); return }
             pendingArrayRange = range
+          }
+          pendingShared = nil
+          if type != "inlineStr", attrs["t"] == "shared" {
+            let index: SharedIndex
+            if let raw = attrs["si"] {
+              guard let value = Int32(raw) else { parser.abortParsing(); return }
+              index = .value(value)
+            } else { index = .missing }
+            if let reference = attrs["ref"], ArrayRange(reference) == nil { parser.abortParsing(); return }
+            pendingShared = (index, attrs["ref"] != nil)
           }
         }
       }
@@ -413,6 +426,17 @@ private final class SheetXML: NSObject, XMLParserDelegate {
         arrayFormulas[range] = expression
         pendingArrayRange = nil
       }
+      if sampleOnly, let shared = pendingShared {
+        if shared.definition {
+          guard sharedFormulas[shared.index] != nil || sharedFormulas.count < 21 * 256 else { parser.abortParsing(); return }
+          sharedFormulas[shared.index] = .init(expression: expression, row: row, column: column)
+        } else {
+          guard let base = sharedFormulas[shared.index] else { parser.abortParsing(); return }
+          do { expression = try GalaxySSIHealthXLSXSharedFormula.translated(base, row: row, column: column) }
+          catch { parser.abortParsing(); return }
+        }
+        pendingShared = nil
+      }
     case "v", "t": collecting = false
     case "c":
       var inheritedArray = false
@@ -447,6 +471,8 @@ private final class SheetXML: NSObject, XMLParserDelegate {
     default: break
     }
   }
+
+  private enum SharedIndex: Hashable { case missing, value(Int32) }
 
   private struct ArrayRange: Hashable {
     let firstRow: Int

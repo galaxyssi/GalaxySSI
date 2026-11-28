@@ -192,7 +192,7 @@ The legacy clinical path keeps prior CDATA/phonetic/raw-boolean behavior; this i
 not a change to measurement interpretation or formula consent.
 
 This does not implement all fastexcel behavior: numeric BigDecimal text/scale,
-shared-formula translation, overlapping-array precedence, Unicode-digit shared-string indices, style/format
+full Excel formula grammar, overlapping-array precedence, Unicode-digit shared-string indices, style/format
 admission and malformed cell-container handling still have compatibility differences. Missing
 tables, exhausted tables and ordinary signed-32-bit string references now follow
 the reference display policy, without its reference-sized padding allocation. Eager
@@ -261,7 +261,7 @@ Only JavaScript source contracts, negative source mutations, the existing iOS
 project-structure check and whitespace checks are permitted for this work.
 Four grid Swift fixtures cover limits, exact-boundary values, sparse source
 rows/formula caches and configuration bounds. They are authored and registered,
-not executed. Ninety-nine authored raw-original fixtures cover JSON lexemes/roots,
+not executed. One hundred ten authored raw-original fixtures cover JSON lexemes/roots,
 CSV quoted records, large sparse worksheet sampling, input rejection and encrypted
 storage/reopen/type/recognition exclusion, combining-sequence bounds, 2 MiB
 text/clinical separation, delimiter/column/cell limits, BOM/malformed encoding,
@@ -327,8 +327,8 @@ present and render `=`; shared-string formulas are ignored by the preview path.
 Repeated ordinary/inline formula nodes use the final expression, not concatenation.
 The clinical formula flags/accumulation and formula-consent path are unchanged.
 Four added fixtures cover these rules, and the former empty-formula expectation
-now follows the pinned reader. Shared-formula translation and overlapping-array
-precedence remain incomplete; the bounded array-range support below is separate.
+now follows the pinned reader. Shared-formula conversion and bounded array-range
+support are described below; overlapping-array precedence remains incomplete.
 Repeated well-typed ordinary cached values now replace prior text; repeated inline
 `is` containers likewise use the final container, including an empty final one.
 Shared-string cells use only the first `v`, even when empty, and reset that state
@@ -354,7 +354,29 @@ not claimed equivalent to Java HashMap iteration. Clinical parsing remains uncha
 Nine new fixtures cover range propagation, priorities/exclusions, empty expressions,
 large sparse/absolute/lowercase bounds, redefinition, worksheet isolation, invalid
 ranges, missing/single-cell ranges and cache-independent clipping/source bytes.
-Together with eight grid fixtures, 107 Swift fixtures are authored, not executed.
+Shared declarations now save their index, expression and base cell in the sampled
+worksheet reader. Followers translate the base expression using their row/column
+offset, not cached text or follower text. Reusing an index updates subsequent
+followers, missing-index declarations/followers share a distinct key, and orphan
+or malformed/overflow index references fail preview. As in the pinned reader, the
+declared shared range is validated but does not restrict follower lookup. The map
+is worksheet-local and retains at most 21*256 distinct indices. Shared-string and
+inline-string cell types bypass shared metadata. Empty translated expressions may
+fall back to an existing array formula or cached value. Clinical parsing is unchanged.
+`GalaxySSIHealthXLSXSharedFormula` is a separate non-evaluating Swift adapter of the
+fastexcel 0.20.2 scanner, with Apache-2.0 provenance. It preserves quoted text and
+absolute dimensions while converting uppercase A1 references, including ranges.
+Pre/periodic/post cancellation checks remain in the worker. Canonical rows and
+three-letter columns are bounds checked before/after shifting rather than generating
+invalid references. This is stricter than the reference for malformed/out-of-bounds
+addresses. The pinned scanner is not a complete Excel parser: lowercase references,
+names/digit-bearing function identifiers, quoted sheet names and structured-table
+references retain its limitations. Arbitrary-precision number rendering remains separate.
+Eleven new fixtures cover dimension shifts, quoted/Unicode text, real shared-node
+reads, orphan/invalid/missing/signed indices, redefinition/outside-range lookup,
+cache-independent clipping/source preservation, array/cache fallback, bounds,
+worksheet isolation and pre-cancellation. They have not been executed.
+Together with eight grid fixtures, 118 Swift fixtures are authored, not executed.
 No Swift compilation, XCTest execution, device, simulator, UI,
 storage fault, parser execution, picker, CI, IPA or live acceptance evidence is
 claimed. Source checks cannot establish Swift typing or visual/runtime correctness.

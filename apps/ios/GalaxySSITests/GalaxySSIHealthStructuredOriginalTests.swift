@@ -3,6 +3,101 @@ import XCTest
 @testable import GalaxySSI
 
 final class GalaxySSIHealthStructuredOriginalTests: XCTestCase {
+  func testXLSXSharedFormulaTranslatesRelativeAndAbsoluteDimensions() throws {
+    let base = GalaxySSIHealthXLSXSharedFormula.Base(expression: "SUM(A1,$B2,C$3,$D$4)", row: 1, column: 0)
+    XCTAssertEqual(try GalaxySSIHealthXLSXSharedFormula.translated(base, row: 2, column: 1), "SUM(B2,$B3,D$3,$D$4)")
+    XCTAssertEqual(base.expression, "SUM(A1,$B2,C$3,$D$4)")
+  }
+
+  func testXLSXSharedFormulaPreservesQuotedUnicodeAndPinnedLowercaseBehavior() throws {
+    let text = "A1&\"B2\"&\"a\"\"C3\"&a1&\u{1f642}&C3"
+    let base = GalaxySSIHealthXLSXSharedFormula.Base(expression: text, row: 1, column: 0)
+    XCTAssertEqual(try GalaxySSIHealthXLSXSharedFormula.translated(base, row: 2, column: 1),
+      "B2&\"B2\"&\"a\"\"C3\"&a1&\u{1f642}&D4")
+  }
+
+  func testXLSXOriginalSharedFormulaUsesBaseAddressRatherThanCachedText() throws {
+    let rows = #"<row r="1"><c r="A1"><f t="shared" si="0" ref="A1:B2">A1+$B$1</f><v>2</v></c><c r="B1"><f t="shared" si="0"/><v>3</v></c></row><row r="2"><c r="A2"><f t="shared" si="0">ignored</f><v>4</v></c><c r="B2"><f t="shared" si="0"/><v>5</v></c></row>"#
+    let data = preflightFixture(rows: rows), original = data
+    XCTAssertEqual(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample.rows,
+      [["=A1+$B$1", "=B1+$B$1"], ["=A2+$B$1", "=B2+$B$1"]])
+    let clinical = try GalaxySSIHealthXLSX(data).rows("r1")
+    XCTAssertEqual(clinical[0].formulaText[1], "")
+    XCTAssertEqual(clinical[1].formulaText[0], "ignored")
+    XCTAssertEqual(data, original)
+  }
+
+  func testXLSXOriginalSharedFormulaRejectsOrphanAndMalformedIndex() throws {
+    for attributes in [#"si="0""#, #"si="x""#, #"si="2147483648""#, ""] {
+      let data = preflightFixture(rows: "<row r=\"1\"><c r=\"A1\"><f t=\"shared\" " + attributes + "/><v>1</v></c></row>")
+      XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx"))
+      XCTAssertNoThrow(try GalaxySSIHealthXLSX(data).rows("r1"))
+    }
+  }
+
+  func testXLSXOriginalSharedFormulaSupportsMissingAndSignedIndexes() throws {
+    for attribute in ["", #"si="-1""#, #"si="+01""#] {
+      let rows = "<row r=\"1\"><c r=\"A1\"><f t=\"shared\" ref=\"A1:B1\" " + attribute +
+        ">A1</f><v>1</v></c><c r=\"B1\"><f t=\"shared\" " + attribute + "/><v>2</v></c></row>"
+      XCTAssertEqual(try GalaxySSIHealthStructuredOriginal.read(preflightFixture(rows: rows), fileExtension: "xlsx").sample.rows,
+        [["=A1", "=B1"]])
+    }
+  }
+
+  func testXLSXOriginalSharedFormulaRedefinitionAndOutOfDeclaredRangeFollower() throws {
+    let rows = #"<row r="1"><c r="A1"><f t="shared" si="1" ref="A1">A1</f><v>1</v></c><c r="B1"><f t="shared" si="1"/><v>2</v></c></row><row r="2"><c r="A2"><f t="shared" si="1" ref="A2:B2">C2</f><v>3</v></c><c r="B2"><f t="shared" si="1"/><v>4</v></c></row>"#
+    XCTAssertEqual(try GalaxySSIHealthStructuredOriginal.read(preflightFixture(rows: rows), fileExtension: "xlsx").sample.rows,
+      [["=A1", "=B1"], ["=C2", "=D2"]])
+  }
+
+  func testXLSXOriginalSharedFormulaClippingIgnoresUnshownCachedText() throws {
+    let rows = "<row r=\"1\"><c r=\"A1\"><f t=\"shared\" si=\"0\" ref=\"A1:B1\">A1</f><v>1</v></c>" +
+      "<c r=\"B1\"><f t=\"shared\" si=\"0\"/><v>" + String(repeating: "9", count: 600) + "</v></c></row>"
+    let sample = try GalaxySSIHealthStructuredOriginal.read(preflightFixture(rows: rows), fileExtension: "xlsx").sample
+    XCTAssertEqual(sample.rows, [["=A1", "=B1"]])
+    XCTAssertFalse(sample.limited)
+  }
+
+  func testXLSXOriginalEmptySharedBaseFallsBackToArrayThenCacheWithoutChangingBase() throws {
+    let rows = #"<row r="1"><c r="A1"><f t="array" ref="A1:C1">9</f><f t="shared" si="0" ref="A1:B1"/><v>1</v></c><c r="B1"><f t="shared" si="0"/><v>2</v></c><c r="C1"><v>3</v></c></row><row r="2"><c r="A2"><f t="shared" si="0"/><v>4</v></c></row>"#
+    XCTAssertEqual(try GalaxySSIHealthStructuredOriginal.read(preflightFixture(rows: rows), fileExtension: "xlsx").sample.rows,
+      [["=9", "=9", "=9"], ["4", "", ""]])
+  }
+
+  func testXLSXSharedFormulaRejectsOutOfBoundsShiftRatherThanInventingReference() {
+    let base = GalaxySSIHealthXLSXSharedFormula.Base(expression: "A1", row: 2, column: 1)
+    XCTAssertThrowsError(try GalaxySSIHealthXLSXSharedFormula.translated(base, row: 1, column: 0))
+  }
+
+  func testXLSXOriginalSharedFormulaStateDoesNotLeakBetweenWorksheets() throws {
+    let manifest = #"<workbook xmlns:r="urn:test"><sheets><sheet name="First" r:id="r1"/><sheet name="Second" r:id="r2"/></sheets></workbook>"#
+    let relationships = #"<Relationships><Relationship Id="r1" Type="urn:test/worksheet" Target="worksheets/first.xml"/><Relationship Id="r2" Type="urn:test/worksheet" Target="worksheets/second.xml"/></Relationships>"#
+    let first = #"<worksheet><sheetData><row r="1"><c r="A1"><f t="shared" si="0" ref="A1">A1</f><v>1</v></c></row></sheetData></worksheet>"#
+    let second = #"<worksheet><sheetData><row r="1"><c r="A1"><f t="shared" si="0"/><v>2</v></c></row></sheetData></worksheet>"#
+    let data = AgentRuntimeProjectArchiveBuilder.buildStoredZip(entries: [
+      .init(path: "xl/workbook.xml", data: Data(manifest.utf8)),
+      .init(path: "xl/_rels/workbook.xml.rels", data: Data(relationships.utf8)),
+      .init(path: "xl/worksheets/first.xml", data: Data(first.utf8)),
+      .init(path: "xl/worksheets/second.xml", data: Data(second.utf8))])
+    let workbook = try GalaxySSIHealthXLSX(data, originalPreview: true)
+    XCTAssertNoThrow(try workbook.previewRows("r1"))
+    XCTAssertThrowsError(try workbook.previewRows("r2"))
+    XCTAssertNoThrow(try workbook.previewRows("r1"))
+  }
+
+  func testXLSXSharedFormulaHonorsPreCancellation() async {
+    let task = Task.detached { () -> Bool in
+      withUnsafeCurrentTask { $0?.cancel() }
+      do {
+        _ = try GalaxySSIHealthXLSXSharedFormula.translated(.init(expression: "A1", row: 1, column: 0), row: 2, column: 1)
+        return false
+      } catch is CancellationError { return true }
+      catch { return false }
+    }
+    let cancelled = await task.value
+    XCTAssertTrue(cancelled)
+  }
+
   func testXLSXOriginalArrayFormulaPropagatesToExistingRangeMembersOnly() throws {
     let rows = #"<row r="1"><c r="A1"><f t="array" ref="A1:B2">SUM(C1:C2)</f><v>3</v></c><c r="B1"><v>4</v></c><c r="C1"><v>5</v></c></row><row r="2"><c r="A2"><v>6</v></c><c r="B2"><v>7</v></c><c r="C2"><v>8</v></c></row>"#
     let data = preflightFixture(rows: rows)
