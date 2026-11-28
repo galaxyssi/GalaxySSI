@@ -293,7 +293,15 @@ Eight cell-text cases cover long inline/formula/shared strings, shared reference
 beyond 32,000 entries, mixed CDATA, phonetic exclusion, boolean conversion, the
 retained clinical byte boundary and multi-node rich text. Clinical expectations
 are authored as well, not demonstrated by source checks.
-Together with the four grid fixtures, 70 Swift fixtures are authored, not executed.
+The grid now uses Android's 132-point table/key columns, 260-point JSON value
+columns, 62-point row numbers, 14-point text and a 44-point minimum row height.
+Rows grow with wrapped text; measured scrolling remains bounded to 480 points.
+Table headers use letters, JSON headers use localized Key/Value, blank cells stay
+blank and whitespace-only cells do not open details. Status separates lookahead
+rows from clipped columns and clipped cell text. A CSV lookahead-only wide row
+does not widen the displayed sample; empty raw XLSX rows keep row numbers only.
+These are source-level layout changes, not measured native visual acceptance.
+Together with eight grid fixtures, 76 Swift fixtures are authored, not executed.
 No Swift compilation, XCTest execution, device, simulator, UI,
 storage fault, parser execution, picker, CI, IPA or live acceptance evidence is
 claimed. Source checks cannot establish Swift typing or visual/runtime correctness.

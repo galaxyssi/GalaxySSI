@@ -22,10 +22,7 @@ struct GalaxySSIHealthStructuredOriginalView: View {
               ForEach(preview.sheets) { Text($0.name).tag($0.id) }
             }
           }
-          if preview.sample.limited {
-            Text(t("grid_limited", "Preview limited to 20 rows, 12 columns and 512 characters per cell."))
-              .font(.footnote).foregroundColor(.secondary)
-          }
+          GalaxySSIHealthTablePreviewStatus(sample: preview.sample)
           if preview.sample.rows.isEmpty { Text(t("empty_source", "No source rows.")).foregroundColor(.secondary) }
           else { GalaxySSIHealthTablePreviewGrid(sample: preview.sample).id(request) }
         }

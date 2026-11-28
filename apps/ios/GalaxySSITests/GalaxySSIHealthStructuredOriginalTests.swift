@@ -3,6 +3,26 @@ import XCTest
 @testable import GalaxySSI
 
 final class GalaxySSIHealthStructuredOriginalTests: XCTestCase {
+  func testJSONPreviewLayoutAndLookaheadStatus() throws {
+    let object = try GalaxySSIHealthStructuredOriginal.read(Data(#"{"a":1}"#.utf8), fileExtension: "json")
+    XCTAssertEqual(object.sample.layout, .jsonObject)
+    XCTAssertFalse(object.sample.moreRows)
+    let array = "[" + (0..<21).map(String.init).joined(separator: ",") + "]"
+    let values = try GalaxySSIHealthStructuredOriginal.read(Data(array.utf8), fileExtension: "json")
+    XCTAssertEqual(values.sample.layout, .jsonValues)
+    XCTAssertTrue(values.sample.moreRows)
+    XCTAssertFalse(values.sample.columnsClipped)
+  }
+
+  func testCSVLookaheadDoesNotWidenDisplayedColumns() throws {
+    let csv = Array(repeating: "a,b", count: 20).joined(separator: "\n") + "\n" +
+      Array(repeating: "c", count: 13).joined(separator: ",")
+    let preview = try GalaxySSIHealthStructuredOriginal.read(Data(csv.utf8), fileExtension: "csv")
+    XCTAssertEqual(preview.sample.headers.count, 2)
+    XCTAssertTrue(preview.sample.moreRows)
+    XCTAssertFalse(preview.sample.columnsClipped)
+  }
+
   func testJSONPreservesRawNumbersOrderAndNestedDelimiters() throws {
     let data = Data(#"{"id":12345678901234567890123456789012345678901234567890,"n":1.2300e+04,"nested":{"s":"a,b:c","a":[1,2]},"flag":true}"#.utf8)
     let result = try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "json")
@@ -458,7 +478,7 @@ final class GalaxySSIHealthStructuredOriginalTests: XCTestCase {
     let preview = try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx")
     XCTAssertEqual(preview.sample.rows.count, 20)
     XCTAssertEqual(preview.sample.rowNumbers, (1...20).map { $0 * 3 })
-    XCTAssertTrue(preview.sample.rows.allSatisfy { $0 == [""] })
+    XCTAssertTrue(preview.sample.rows.allSatisfy { $0.isEmpty })
     XCTAssertTrue(preview.sample.limited)
     XCTAssertThrowsError(try GalaxySSIHealthXLSX(data).rows("r1"))
     XCTAssertTrue(try GalaxySSIHealthStructuredOriginal.read(workbookFixture(rows: ""),

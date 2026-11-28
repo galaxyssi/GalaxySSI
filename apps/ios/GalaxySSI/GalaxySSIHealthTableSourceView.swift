@@ -2,20 +2,29 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct GalaxySSIHealthTableSourceSample: Sendable {
+  enum Layout: Equatable, Sendable { case table, jsonObject, jsonValues }
   let headers: [String]
   let rows: [[String]]
   let rowNumbers: [Int]
   let limited: Bool
+  let layout: Layout
+  let moreRows: Bool
+  let columnsClipped: Bool
 
-  init(_ table: GalaxySSIHealthTableImport.Table, rowLimit: Int = 30, cellLimit: Int = 256, contentLimited: Bool = false) {
+  init(_ table: GalaxySSIHealthTableImport.Table, rowLimit: Int = 30, cellLimit: Int = 256, contentLimited: Bool = false,
+       layout: Layout = .table, moreRows: Bool = false) {
     let rowLimit = min(30, max(1, rowLimit)), cellLimit = min(512, max(1, cellLimit))
+    self.layout = layout
+    let hasMoreRows = moreRows || table.rows.count > rowLimit
+    self.moreRows = hasMoreRows
+    columnsClipped = table.headers.count > 12
     let columns = table.headers.prefix(12).map { Self.clip($0, limit: cellLimit) }
     headers = columns
     rows = table.rows.prefix(rowLimit).map { row in
       columns.indices.map { row.indices.contains($0) ? Self.clip(row[$0], limit: cellLimit) : "" }
     }
     rowNumbers = (0..<min(table.rows.count, rowLimit)).map { $0 + 1 }
-    limited = contentLimited || table.headers.count > 12 || table.rows.count > rowLimit ||
+    limited = contentLimited || table.headers.count > 12 || hasMoreRows ||
       table.headers.prefix(12).contains(where: { Self.length($0, limit: cellLimit) > cellLimit }) ||
       table.rows.prefix(rowLimit).contains(where: { $0.prefix(12).contains { Self.length($0, limit: cellLimit) > cellLimit } })
   }
@@ -23,8 +32,11 @@ struct GalaxySSIHealthTableSourceSample: Sendable {
   init(sheetRows: [GalaxySSIHealthXLSX.SheetRow], rowLimit: Int = 30, cellLimit: Int = 256, formulaOnly: Bool = false) {
     let rowLimit = min(30, max(1, rowLimit)), cellLimit = min(512, max(1, cellLimit))
     let firstRows = sheetRows.prefix(rowLimit)
-    let lastColumn = firstRows.flatMap { Array($0.cells.keys) + Array($0.formulas) }.max() ?? 0
-    let columns = 0...min(lastColumn, 11)
+    layout = .table
+    moreRows = sheetRows.count > rowLimit
+    let lastColumn = firstRows.flatMap { Array($0.cells.keys) + Array($0.formulas) }.max() ?? (formulaOnly ? -1 : 0)
+    columnsClipped = lastColumn > 11
+    let columns = Array(0..<max(0, min(lastColumn + 1, 12)))
     headers = columns.map { _ in "" }
     rowNumbers = firstRows.map(\.number)
     rows = firstRows.map { row in
@@ -46,6 +58,20 @@ struct GalaxySSIHealthTableSourceSample: Sendable {
           (formula.isEmpty ? 0 : Self.length(formula, limit: cellLimit) + 2) > cellLimit
       }
     }
+  }
+
+  func columnWidth(_ column: Int) -> Int {
+    switch layout {
+    case .table: return 132
+    case .jsonObject: return column == 0 ? 132 : 260
+    case .jsonValues: return 260
+    }
+  }
+
+  func columnTitle(_ column: Int) -> String {
+    guard headers.indices.contains(column) else { return "" }
+    if layout == .table { return String("ABCDEFGHIJKL".dropFirst(column).prefix(1)) }
+    return headers[column]
   }
 
   private static func clip(_ text: String, limit: Int) -> String {
@@ -108,10 +134,7 @@ struct GalaxySSIHealthTableSourceView: View {
           }
         }
         if let sample {
-          if sample.limited {
-            Text(t("grid_limited", "Preview limited to 20 rows, 12 columns and 512 characters per cell."))
-              .font(.footnote).foregroundColor(.secondary)
-          }
+          GalaxySSIHealthTablePreviewStatus(sample: sample)
           GalaxySSIHealthTablePreviewGrid(sample: sample).id(requestID)
         }
         if loading {

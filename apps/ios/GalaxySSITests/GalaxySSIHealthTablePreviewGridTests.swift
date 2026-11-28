@@ -2,6 +2,47 @@ import XCTest
 @testable import GalaxySSI
 
 final class GalaxySSIHealthTablePreviewGridTests: XCTestCase {
+  func testAndroidColumnGeometryAndTitles() {
+    let table = GalaxySSIHealthTableImport.Table(headers: ["source", "time"], rows: [["a", "b"]])
+    let sample = GalaxySSIHealthTableSourceSample(table)
+    XCTAssertEqual(sample.columnTitle(0), "A")
+    XCTAssertEqual(sample.columnTitle(1), "B")
+    XCTAssertEqual(sample.columnTitle(2), "")
+    XCTAssertEqual(sample.columnWidth(0), 132)
+    let object = GalaxySSIHealthTableSourceSample(table, layout: .jsonObject)
+    XCTAssertEqual(object.columnTitle(0), "source")
+    XCTAssertEqual(object.columnWidth(0), 132)
+    XCTAssertEqual(object.columnWidth(1), 260)
+    let values = GalaxySSIHealthTableSourceSample(table, layout: .jsonValues)
+    XCTAssertEqual(values.columnWidth(0), 260)
+  }
+
+  func testTextClippingDoesNotImplyMoreRowsOrColumns() {
+    let table = GalaxySSIHealthTableImport.Table(headers: ["value"], rows: [[String(repeating: "x", count: 600)]])
+    let sample = GalaxySSIHealthTableSourceSample(table, rowLimit: 20, cellLimit: 512)
+    XCTAssertTrue(sample.limited)
+    XCTAssertFalse(sample.moreRows)
+    XCTAssertFalse(sample.columnsClipped)
+  }
+
+  func testRowAndColumnLimitsAreReportedIndependently() {
+    let table = GalaxySSIHealthTableImport.Table(headers: Array(repeating: "c", count: 13), rows: [["a"]])
+    let sample = GalaxySSIHealthTableSourceSample(table)
+    XCTAssertTrue(sample.columnsClipped)
+    XCTAssertFalse(sample.moreRows)
+    let lookahead = GalaxySSIHealthTableSourceSample(table, moreRows: true)
+    XCTAssertTrue(lookahead.moreRows)
+  }
+
+  func testEmptyPhysicalRowsKeepLegacyAndRawColumnPoliciesSeparate() {
+    let row = GalaxySSIHealthXLSX.SheetRow(number: 7, cells: [:], formulas: [], isoDates: [], formulaText: [:])
+    let raw = GalaxySSIHealthTableSourceSample(sheetRows: [row], formulaOnly: true)
+    XCTAssertEqual(raw.rows, [[]])
+    XCTAssertEqual(raw.rowNumbers, [7])
+    XCTAssertTrue(raw.headers.isEmpty)
+    XCTAssertEqual(GalaxySSIHealthTableSourceSample(sheetRows: [row]).rows, [[""]])
+  }
+
   func testGridBoundsAndEllipsisLeaveSourceUnchanged() {
     let text = String(repeating: "x", count: 600)
     let table = GalaxySSIHealthTableImport.Table(headers: (0..<13).map { "c\($0)" },

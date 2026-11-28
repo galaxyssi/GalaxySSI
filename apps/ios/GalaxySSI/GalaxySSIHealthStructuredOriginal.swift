@@ -39,13 +39,16 @@ enum GalaxySSIHealthStructuredOriginal {
     }
     let rows: [[String]], headers: [String]
     var contentLimited = false
+    var layout = GalaxySSIHealthTableSourceSample.Layout.table
+    var moreRows = false
     if fileExtension == "csv" {
       rows = try csvSample(data)
-      headers = Array(repeating: "", count: min(256, rows.map(\.count).max() ?? 1))
+      headers = Array(repeating: "", count: min(256, rows.prefix(20).map(\.count).max() ?? 1))
     } else {
       let window = try GalaxySSIHealthJSONPreviewWindow.read(data)
       let text = window.text
-      contentLimited = window.more
+      moreRows = window.more
+      layout = text.first == "{" ? .jsonObject : .jsonValues
       if text.isEmpty { rows = []; headers = [jsonHeaders.last ?? "Value"] }
       else if text.first == "{" {
         rows = try fragments(String(text.dropFirst().dropLast()), delimiter: 44, limit: 21).map { field in
@@ -62,7 +65,7 @@ enum GalaxySSIHealthStructuredOriginal {
     }
     try Task.checkCancellation()
     let sample = GalaxySSIHealthTableSourceSample(.init(headers: headers, rows: rows), rowLimit: 20, cellLimit: 512,
-      contentLimited: contentLimited)
+      contentLimited: contentLimited, layout: layout, moreRows: moreRows)
     return Preview(sheets: [], sheetID: "", sample: sample)
   }
 
