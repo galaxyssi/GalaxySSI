@@ -1,7 +1,7 @@
 // Source contracts only. No Swift, JSON/CSV/XML execution, persistence, picker or runtime evidence.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
-const prior = '33af3d3ff', approved = '12bdf5a53', base = 'c6bad3465c673dfb2dcecb23b095185c129c7447';
+const prior = '33af3d3ff', approved = '2b6bf58d2', base = 'c6bad3465c673dfb2dcecb23b095185c129c7447';
 const read = f => fs.readFileSync(path.join(root, f), 'utf8').replace(/\r\n/g, '\n'), memo = new Map();
 function show(ref, f) {
   const key = ref + ':' + f;
@@ -86,7 +86,7 @@ function optional(tool, method, ...args) {
 }
 function validate(file, source) {
   const name = path.basename(file, '.swift');
-  if (['GalaxySSIHealthStructuredOriginal', 'GalaxySSIHealthStructuredOriginalView', 'GalaxySSIHealthStructuredText', 'GalaxySSIHealthStructuredOriginalTests'].includes(name)) {
+  if (['GalaxySSIHealthStructuredOriginal', 'GalaxySSIHealthStructuredOriginalView', 'GalaxySSIHealthStructuredText', 'GalaxySSIHealthStructuredJSON', 'GalaxySSIHealthStructuredOriginalTests'].includes(name)) {
     assert.equal(source, show(approved, file)); return;
   }
   source = retained(file, source, true);
@@ -101,13 +101,13 @@ function validate(file, source) {
 }
 module.exports = {retained, validate};
 if (require.main === module) {
-  const own = ['GalaxySSIHealthStructuredOriginal', 'GalaxySSIHealthStructuredOriginalView', 'GalaxySSIHealthStructuredText', 'GalaxySSIHealthTableSourceView', 'GalaxySSIHealthTableImport', ...Object.keys(pairs)];
+  const own = ['GalaxySSIHealthStructuredOriginal', 'GalaxySSIHealthStructuredOriginalView', 'GalaxySSIHealthStructuredText', 'GalaxySSIHealthStructuredJSON', 'GalaxySSIHealthTableSourceView', 'GalaxySSIHealthTableImport', ...Object.keys(pairs)];
   for (const name of own) validate(app + name + '.swift', read(app + name + '.swift'));
   const fixture = 'apps/ios/GalaxySSITests/GalaxySSIHealthStructuredOriginalTests.swift'; validate(fixture, read(fixture));
   const project = 'apps/ios/GalaxySSI.xcodeproj/project.pbxproj';
-  const filenames = ['GalaxySSIHealthStructuredOriginal.swift', 'GalaxySSIHealthStructuredOriginalView.swift', 'GalaxySSIHealthStructuredText.swift', 'GalaxySSIHealthStructuredOriginalTests.swift'];
+  const filenames = ['GalaxySSIHealthStructuredOriginal.swift', 'GalaxySSIHealthStructuredOriginalView.swift', 'GalaxySSIHealthStructuredText.swift', 'GalaxySSIHealthStructuredJSON.swift', 'GalaxySSIHealthStructuredOriginalTests.swift'];
   const entries = show(approved, project).split('\n').filter(line => filenames.some(name => line.includes(name)));
-  assert.equal(entries.length, 16); for (const line of entries) assert.equal(read(project).split(line).length, 2);
+  assert.equal(entries.length, 20); for (const line of entries) assert.equal(read(project).split(line).length, 2);
   const resources = app + 'zh-Hans.lproj/Localizable.strings';
   for (const key of ['empty_source', 'json_key', 'json_value']) {
     const lines = s => s.split('\n').filter(l => l.startsWith('"galaxyssi.health.table_source.' + key + '" = '));
@@ -115,7 +115,7 @@ if (require.main === module) {
   }
   const mutations = [
     ['GalaxySSIHealthStructuredOriginal', 'data.count <= budget', 'true'],
-    ['GalaxySSIHealthStructuredOriginal', 'JSONSerialization.jsonObject(with: Data(text.utf8), options: [.fragmentsAllowed])', 'String(data: data, encoding: .utf8)'],
+    ['GalaxySSIHealthStructuredJSON', 'JSONSerialization.jsonObject(with: masked, options: [.fragmentsAllowed])', 'String(data: masked, encoding: .utf8)'],
     ['GalaxySSIHealthStructuredOriginal', 'limit: 21', 'limit: 1000'],
     ['GalaxySSIHealthStructuredOriginal', 'rowLimit: 20, cellLimit: 512', 'rowLimit: 30, cellLimit: 8192'],
     ['GalaxySSIHealthStructuredOriginalView', 'request == token, !Task.isCancelled', 'true'],
@@ -147,7 +147,20 @@ if (require.main === module) {
     ['GalaxySSIHealthStructuredOriginal', 'let encoder = JSONEncoder()', 'let encoder = JSONEncoder(); encoder.outputFormatting = [.withoutEscapingSlashes]'],
     ['GalaxySSIHealthTableImport', '!sampleOnly || value.utf16.count <= GalaxySSIHealthStructuredText.maximumCellUnits', 'true'],
     ['GalaxySSIHealthTableImport', 'index - lastCancellationCheck >= 4096', 'index.isMultiple(of: 4096)'],
-    ['GalaxySSIHealthXLSX', 'name.utf16.count > 200', 'name.count > 200']
+    ['GalaxySSIHealthXLSX', 'name.utf16.count > 200', 'name.count > 200'],
+    ['GalaxySSIHealthStructuredOriginal', 'GalaxySSIHealthStructuredJSON.validatedText(data)', 'GalaxySSIHealthStructuredText.decode(data)'],
+    ['GalaxySSIHealthStructuredOriginal', 'if text.isEmpty { rows = []', 'if false { rows = []'],
+    ['GalaxySSIHealthStructuredJSON', 'trimmingCharacters(in: whitespace)', 'trimmingCharacters(in: .whitespacesAndNewlines)'],
+    ['GalaxySSIHealthStructuredJSON', 'if text.isEmpty { return text }', 'if false { return text }'],
+    ['GalaxySSIHealthStructuredJSON', 'maximumBytes * 4', 'maximumBytes * 64'],
+    ['GalaxySSIHealthStructuredJSON', 'validNumber(token)', 'true'],
+    ['GalaxySSIHealthStructuredJSON', 'digits.count == 1 || digits.first != 48', 'true'],
+    ['GalaxySSIHealthStructuredJSON', '[1-9]', '[0-9]'],
+    ['GalaxySSIHealthStructuredJSON', 'result.append(contentsOf: "null".utf8)', 'result.append(contentsOf: String(reflecting: "key").utf8)'],
+    ['GalaxySSIHealthStructuredJSON', 'previous == 44', 'false'],
+    ['GalaxySSIHealthStructuredJSON', 'guard byte >= 32', 'guard true'],
+    ['GalaxySSIHealthStructuredJSON', '    return text\n  }', '    return String(decoding: masked, as: UTF8.self)\n  }'],
+    ['GalaxySSIHealthStructuredJSON', 'try Task.checkCancellation()', '// cancellation removed']
   ];
   for (const [name, from, to] of mutations) {
     const file = app + name + '.swift', s = read(file); assert(s.includes(from), from);
@@ -157,5 +170,5 @@ if (require.main === module) {
   const parser = show('69c58da3a', 'apps/android/app/src/main/java/com/galaxyssi/chat/HealthTableParser.kt');
   assert(android.includes('TEXT_BUDGET = 2 * 1024 * 1024') && android.includes('sample.size < 6'));
   assert(parser.includes("setDelimiterDetectionEnabled(true, ',', ';', '\\t')") && parser.includes('Charsets.UTF_16LE'));
-  console.log('Structured original source contracts passed; ' + mutations.length + ' negative mutations. Twelve authored native fixtures unexecuted.');
+  console.log('Structured original source contracts passed; ' + mutations.length + ' negative mutations. Seventeen authored native fixtures unexecuted.');
 }
