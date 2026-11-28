@@ -1,7 +1,7 @@
 // Source contracts, not Swift execution or native picker/storage acceptance.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
-const base = 'c6bad3465c673dfb2dcecb23b095185c129c7447', approved = '71d572a06';
+const base = 'c6bad3465c673dfb2dcecb23b095185c129c7447', approved = 'f500075a8';
 const view = app + 'GalaxySSIHealthMeasurementExport.swift', model = app + 'GalaxySSIHealthMeasurementSave.swift';
 const fixture = 'apps/ios/GalaxySSITests/GalaxySSIHealthMeasurementSaveTests.swift';
 const store = app + 'GalaxySSIHealthOriginalStore.swift';
@@ -50,6 +50,7 @@ if (require.main === module) {
   assert.equal(restored, verifier(show(base, store)),
     'Default hook preserves exact prior coordination, scoped access, handles, bounded read loop, byte count and SHA comparison');
   const current = read(view), previous = show(base, view);
+  assert(!/\bverifying\b/.test(current), 'Removed verifying state has no dangling UI references');
   const marker = 'struct GalaxySSIHealthMeasurementExportView: View {';
   let encoder = current.slice(0, current.indexOf(marker)).replace('import UIKit\n', '').replace('Codable, Sendable {', 'Codable {');
   encoder = encoder.replace(between(encoder, '  struct EncodingInput: Sendable {', '  static func encode(_ readings:'), '');
@@ -63,7 +64,8 @@ if (require.main === module) {
   assert.equal(current.slice(current.indexOf(document)), previous.slice(previous.indexOf(document)), 'Encrypted FileDocument behavior remains unchanged');
   assert.equal(between(current, '  private func stamps(', '  private var saveScope:'),
     between(previous, '  private func stamps(', '  private func discardPendingExport('), 'Record revision, linked manifest and original-store helpers remain unchanged');
-  assert.equal(between(current, '  private func confirmationText(', 'private struct MeasurementSavePresenter:'),
+  assert.equal(between(current, '  private func confirmationText(', 'private struct MeasurementSavePresenter:')
+    .replace('.disabled(saveRequest != nil || preparation != nil)', '.disabled(verifying)'),
     between(previous, '  private func confirmationText(', document), 'Confirmation, manifest disclosures and existing localization remain unchanged');
   const project = 'apps/ios/GalaxySSI.xcodeproj/project.pbxproj';
   const entries = show(approved, project).split('\n').filter(line => /GalaxySSIHealthMeasurementSave(?:Tests)?\.swift/.test(line));
@@ -83,6 +85,7 @@ if (require.main === module) {
     assert.equal(lines(read(resources)).length, 1); assert.deepEqual(lines(read(resources)), lines(show(approved, resources)));
   }
   const mutations = [
+    [view, '.disabled(saveRequest != nil || preparation != nil)', '.disabled(verifying)'],
     [model, 'current == self && self.scope == scope && active && unlocked', 'true'],
     [model, 'let result = try bundle?.zip(measurements: data) ?? data', 'let result = data'],
     [view, '.task(id: preparation)', '.task(id: 1)'],

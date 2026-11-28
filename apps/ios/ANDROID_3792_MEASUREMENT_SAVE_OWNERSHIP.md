@@ -50,6 +50,9 @@ and exact file data into Sendable DTOs. A detached worker runs the shared CSV/JS
 XLSX encoder and ZIP builder; synchronous callers delegate to those same kernels.
 No records store, mutable health reading or restore lease crosses to the worker.
 The worker result is never stored as plaintext Data in view state.
+The manifest save button also uses current request/preparation state; its stale
+reference to the removed verifying variable was found in source review and removed.
+The source contract explicitly rejects that dangling identifier.
 
 Before adoption, current owner/dataset, visible foreground/protected state and
 preparation generation must still match. Records are loaded again and both selected
