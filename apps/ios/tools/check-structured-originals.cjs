@@ -1,7 +1,7 @@
 // Source contracts only. No Swift, JSON/CSV/XML execution, persistence, picker or runtime evidence.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
-const prior = '33af3d3ff', approved = '620dc28b6', base = 'c6bad3465c673dfb2dcecb23b095185c129c7447';
+const prior = '33af3d3ff', approved = '1b25f78af', base = 'c6bad3465c673dfb2dcecb23b095185c129c7447';
 const read = f => fs.readFileSync(path.join(root, f), 'utf8').replace(/\r\n/g, '\n'), memo = new Map();
 function show(ref, f) {
   const key = ref + ':' + f;
@@ -39,6 +39,19 @@ const pairs = {
     ['      !removed.contains(item.id) && (cursor.map {', '      item.kind.isReport && !removed.contains(item.id) && (cursor.map {']
   ],
   GalaxySSIHealthOriginalsView: [
+    ['', '  @State private var importScope: GalaxySSIHealthOriginalImportSource.Scope?\n  @State private var importRequest: GalaxySSIHealthOriginalImportSource.Request?\n'],
+    ['        importing = true\n', '        presentImport()\n'],
+    ['', '    .task(id: importRequest) { [request = importRequest] in\n      if let request { await readImport(request) }\n    }\n'],
+    ['', '    .onDisappear(perform: cancelImport)\n'],
+    ['', '    .onChange(of: store.owner) { _ in cancelImport() }\n'],
+    ['', '    .onChange(of: store.restoreRecordsFile) { _ in cancelImport() }\n'],
+    ['', '    .onChange(of: store.fixtureDirectory) { _ in cancelImport() }\n'],
+    ['', '    .onReceive(NotificationCenter.default.publisher(for: .galaxySSIRuntimePlaintextWillClear)) { _ in cancelImport() }\n'],
+    ['', '    .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in cancelImport() }\n'],
+    ['', '        cancelImport()\n'],
+    ['          Button { importing = true } label: { Label(t("import", "Import original"), systemImage: "plus") }', '          Button(action: presentImport) { Label(t("import", "Import original"), systemImage: "plus") }\n            .disabled(importRequest != nil)\n          if importRequest != nil {\n            HStack {\n              ProgressView(t("reading_import", "Reading original"))\n              Spacer()\n              Button(action: cancelImport) { Image(systemName: "xmark").frame(width: 44, height: 44) }\n                .buttonStyle(.borderless).accessibilityLabel(t("cancel_import", "Cancel import"))\n                .help(t("cancel_import", "Cancel import"))\n            }\n          }'],
+    ['  private func destinationActions<Content: View>(_ content: Content) -> some View {\n    content', '  private func destinationActions<Content: View>(_ content: Content) -> some View {\n    let capturedImportScope = importScope\n    return content'],
+    ['      guard scene == .active else { return }\n      do { try store.importFile(result.get()); reload() }\n      catch { error = true }', '      guard let capturedImportScope, capturedImportScope == importScope, scene == .active, UIApplication.shared.isProtectedDataAvailable,\n            capturedImportScope.matches(owner: store.owner, dataset: store.restoreRecordsFile, root: store.fixtureDirectory) else { return }\n      importScope = nil\n      do { importRequest = .init(scope: capturedImportScope, url: try result.get()) }\n      catch {\n        let failure = error as NSError\n        if failure.domain != NSCocoaErrorDomain || failure.code != NSUserCancelledError { self.error = true }\n      }'],
     ['Label(item.name, systemImage: item.kind == .pdf ? "doc.text" : "photo")', 'Label(item.name, systemImage: item.kind == .image ? "photo" : "doc.text")'],
     ['count: available.count - photos).tag("pdf")', 'count: available.count - photos).tag("file")'],
     ['allowedContentTypes: [.image, .pdf]) { result in', 'allowedContentTypes: [.image, .pdf] + GalaxySSIHealthStructuredOriginal.contentTypes) { result in'],
@@ -141,6 +154,11 @@ function retained(file, source, required = false) {
     if (required) assert(source.includes(current), 'Required immutable background read capability');
     if (source.includes('  func structuredPreviewReader(')) source = once(source, current, '');
   }
+  if (name === 'GalaxySSIHealthOriginalsView') {
+    const start = '  private func presentImport() {';
+    if (required) assert(source.includes(start), 'Required owned import source lifecycle');
+    if (source.includes(start)) source = once(source, between(show(approved, file), start, '  private var searchField:'), '');
+  }
   if (name === 'GalaxySSIHealthXLSX') {
     const helperStart = '  private struct ArrayRange: Hashable {';
     if (required) assert(source.includes(helperStart), 'Required bounded array range metadata reader');
@@ -160,7 +178,7 @@ function optional(tool, method, ...args) {
 }
 function validate(file, source) {
   const name = path.basename(file, '.swift');
-  if (['GalaxySSIHealthStructuredOriginal', 'GalaxySSIHealthStructuredOriginalView', 'GalaxySSIHealthStructuredText', 'GalaxySSIHealthStructuredJSON', 'GalaxySSIHealthCSVInput', 'GalaxySSIHealthStructuredInput', 'GalaxySSIHealthJSONPreviewWindow', 'GalaxySSIHealthXLSXPreflight', 'GalaxySSIHealthXLSXSharedFormula', 'GalaxySSIHealthXLSXPreviewNumber', 'GalaxySSIHealthStructuredOriginalTests'].includes(name)) {
+  if (['GalaxySSIHealthStructuredOriginal', 'GalaxySSIHealthStructuredOriginalView', 'GalaxySSIHealthStructuredText', 'GalaxySSIHealthStructuredJSON', 'GalaxySSIHealthCSVInput', 'GalaxySSIHealthStructuredInput', 'GalaxySSIHealthJSONPreviewWindow', 'GalaxySSIHealthXLSXPreflight', 'GalaxySSIHealthXLSXSharedFormula', 'GalaxySSIHealthXLSXPreviewNumber', 'GalaxySSIHealthOriginalImportSource', 'GalaxySSIHealthStructuredOriginalTests'].includes(name)) {
     assert.equal(source, show(approved, file)); return;
   }
   source = retained(file, source, true);
@@ -175,7 +193,7 @@ function validate(file, source) {
 }
 module.exports = {retained, validate};
 if (require.main === module) {
-  const own = ['GalaxySSIHealthStructuredOriginal', 'GalaxySSIHealthStructuredOriginalView', 'GalaxySSIHealthStructuredText', 'GalaxySSIHealthStructuredJSON', 'GalaxySSIHealthCSVInput', 'GalaxySSIHealthStructuredInput', 'GalaxySSIHealthJSONPreviewWindow', 'GalaxySSIHealthXLSXPreflight', 'GalaxySSIHealthXLSXSharedFormula', 'GalaxySSIHealthXLSXPreviewNumber', 'GalaxySSIHealthTableSourceView', 'GalaxySSIHealthTableImport', ...Object.keys(pairs)];
+  const own = ['GalaxySSIHealthStructuredOriginal', 'GalaxySSIHealthStructuredOriginalView', 'GalaxySSIHealthStructuredText', 'GalaxySSIHealthStructuredJSON', 'GalaxySSIHealthCSVInput', 'GalaxySSIHealthStructuredInput', 'GalaxySSIHealthJSONPreviewWindow', 'GalaxySSIHealthXLSXPreflight', 'GalaxySSIHealthXLSXSharedFormula', 'GalaxySSIHealthXLSXPreviewNumber', 'GalaxySSIHealthOriginalImportSource', 'GalaxySSIHealthTableSourceView', 'GalaxySSIHealthTableImport', ...Object.keys(pairs)];
   for (const name of own) validate(app + name + '.swift', read(app + name + '.swift'));
   const xlsxFile = app + 'GalaxySSIHealthXLSX.swift';
   const columnBody = (s, declaration) => between(s, declaration, '\n  }\n').slice(declaration.length);
@@ -198,15 +216,36 @@ if (require.main === module) {
     'Shared payload verifier preserves exact prior count, AEAD and digest behavior');
   const fixture = 'apps/ios/GalaxySSITests/GalaxySSIHealthStructuredOriginalTests.swift'; validate(fixture, read(fixture));
   const project = 'apps/ios/GalaxySSI.xcodeproj/project.pbxproj';
-  const filenames = ['GalaxySSIHealthStructuredOriginal.swift', 'GalaxySSIHealthStructuredOriginalView.swift', 'GalaxySSIHealthStructuredText.swift', 'GalaxySSIHealthStructuredJSON.swift', 'GalaxySSIHealthCSVInput.swift', 'GalaxySSIHealthStructuredInput.swift', 'GalaxySSIHealthJSONPreviewWindow.swift', 'GalaxySSIHealthXLSXPreflight.swift', 'GalaxySSIHealthXLSXSharedFormula.swift', 'GalaxySSIHealthXLSXPreviewNumber.swift', 'GalaxySSIHealthStructuredOriginalTests.swift'];
+  const filenames = ['GalaxySSIHealthStructuredOriginal.swift', 'GalaxySSIHealthStructuredOriginalView.swift', 'GalaxySSIHealthStructuredText.swift', 'GalaxySSIHealthStructuredJSON.swift', 'GalaxySSIHealthCSVInput.swift', 'GalaxySSIHealthStructuredInput.swift', 'GalaxySSIHealthJSONPreviewWindow.swift', 'GalaxySSIHealthXLSXPreflight.swift', 'GalaxySSIHealthXLSXSharedFormula.swift', 'GalaxySSIHealthXLSXPreviewNumber.swift', 'GalaxySSIHealthOriginalImportSource.swift', 'GalaxySSIHealthStructuredOriginalTests.swift'];
   const entries = show(approved, project).split('\n').filter(line => filenames.some(name => line.includes(name)));
-  assert.equal(entries.length, 44); for (const line of entries) assert.equal(read(project).split(line).length, 2);
+  assert.equal(entries.length, 48); for (const line of entries) assert.equal(read(project).split(line).length, 2);
   const resources = app + 'zh-Hans.lproj/Localizable.strings';
   for (const key of ['empty_source', 'json_key', 'json_value', 'preview_unavailable', 'preview_first_rows', 'preview_rows', 'preview_columns']) {
     const lines = s => s.split('\n').filter(l => l.startsWith('"galaxyssi.health.table_source.' + key + '" = '));
     assert.equal(lines(read(resources)).length, 1); assert.deepEqual(lines(read(resources)), lines(show(approved, resources)));
   }
+  for (const key of ['reading_import', 'cancel_import']) {
+    const lines = s => s.split('\n').filter(l => l.startsWith('"galaxyssi.health.originals.' + key + '" = '));
+    assert.equal(lines(read(resources)).length, 1); assert.deepEqual(lines(read(resources)), lines(show(approved, resources)));
+  }
   const mutations = [
+    ['GalaxySSIHealthOriginalsView', 'UIApplication.shared.isProtectedDataAvailable &&', 'true &&'],
+    ['GalaxySSIHealthOriginalsView', 'UIApplication.protectedDataWillBecomeUnavailableNotification', 'UIApplication.didBecomeActiveNotification'],
+    ['GalaxySSIHealthOriginalImportSource', 'self.owner == owner && self.dataset == dataset && self.root == root', 'true'],
+    ['GalaxySSIHealthOriginalImportSource', 'guard url.isFileURL', 'guard true'],
+    ['GalaxySSIHealthOriginalImportSource', 'min(64 * 1024, budget + 1 - data.count)', '64 * 1024'],
+    ['GalaxySSIHealthOriginalImportSource', '!data.isEmpty, data.count <= budget', '!data.isEmpty'],
+    ['GalaxySSIHealthOriginalImportSource', 'while data.count <= budget', 'if data.count <= budget'],
+    ['GalaxySSIHealthOriginalImportSource', 'try Task.checkCancellation()', '// cancellation removed'],
+    ['GalaxySSIHealthOriginalImportSource', 'defer { if scoped { url.stopAccessingSecurityScopedResource() } }', '// scope release removed'],
+    ['GalaxySSIHealthOriginalsView', 'capturedImportScope == importScope', 'true'],
+    ['GalaxySSIHealthOriginalsView', 'guard ownsImport(request) else', 'guard true else'],
+    ['GalaxySSIHealthOriginalsView', 'onCancel: { worker.cancel() }', 'onCancel: {}'],
+    ['GalaxySSIHealthOriginalsView', '.onDisappear(perform: cancelImport)', '.onDisappear {}'],
+    ['GalaxySSIHealthOriginalsView', 'importRequest == request && scene == .active', 'scene == .active'],
+    ['GalaxySSIHealthOriginalsView', 'if importRequest == request { importRequest = nil }', 'importRequest = nil'],
+    ['GalaxySSIHealthOriginalsView', 'Task.detached(priority: .userInitiated) { try GalaxySSIHealthOriginalImportSource.read(url) }', 'Task(priority: .userInitiated) { try GalaxySSIHealthOriginalImportSource.read(url) }'],
+    ['GalaxySSIHealthOriginalsView', 'if ownsImport(request), !Task.isCancelled { error = true }', 'error = true'],
     ['GalaxySSIHealthXLSX', 'if sampleOnly { previewValue = "" }', 'previewValue = ""'],
     ['GalaxySSIHealthXLSX', 'if sampleOnly, type == "n"', 'if type == "n"'],
     ['GalaxySSIHealthXLSX', 'previewValue = rendered', 'previewValue = text'],
@@ -452,5 +491,5 @@ if (require.main === module) {
     '    @Synchronized fun importOriginal(', '    private fun mapImport(');
   assert(importer.includes('newEncryptingStream') && importer.includes('require(total > 0)'));
   assert(!importer.includes('HealthTableParser') && !importer.includes('HealthStructuredPreview'));
-  console.log('Structured original source contracts passed; ' + mutations.length + ' negative mutations. One hundred twenty-one authored native fixtures unexecuted.');
+  console.log('Structured original source contracts passed; ' + mutations.length + ' negative mutations. One hundred twenty-seven authored native fixtures unexecuted.');
 }
