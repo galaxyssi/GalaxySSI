@@ -192,7 +192,7 @@ The legacy clinical path keeps prior CDATA/phonetic/raw-boolean behavior; this i
 not a change to measurement interpretation or formula consent.
 
 This does not implement all fastexcel behavior: numeric BigDecimal text/scale,
-full Excel formula grammar, overlapping-array precedence, Unicode-digit shared-string indices, style/format
+malformed/out-of-bounds shared-formula references, overlapping-array precedence, Unicode-digit shared-string indices, style/format
 admission and malformed cell-container handling still have compatibility differences. Missing
 tables, exhausted tables and ordinary signed-32-bit string references now follow
 the reference display policy, without its reference-sized padding allocation. Eager
