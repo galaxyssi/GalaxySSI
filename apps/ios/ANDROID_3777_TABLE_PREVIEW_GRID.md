@@ -171,6 +171,32 @@ and DOCTYPE policy remain those of the existing UTF-8 XML helper; no new ZIP64,
 compression-method or spreadsheet-cell engine is claimed. The whole-package read
 is in memory, not Android's authenticated seekable decryption channel.
 
+## Preview-only XLSX text decoding
+
+Original preview no longer inherits the clinical 8,192-byte cell/formula/shared
+string cap or the 32,000 shared-string entry count. These preview values remain
+bounded by the preceding 64 MiB package, 4 MiB metadata and 65,536-unit XML text-node
+preflight budgets. Rich text can span multiple individually bounded text nodes;
+the 512-unit display cap is applied after decoding rather than rejecting the source.
+Default clinical callers retain their existing byte/count limits and raw values.
+
+CDATA is routed through the same character collectors for preview inline/shared
+strings, cached values and formulas. Shared-string phonetic `rPh` subtrees are
+excluded from preview text, following the pinned reader's
+[SST policy](https://github.com/dhatim/fastexcel/blob/0.20.2/fastexcel-reader/src/main/java/org/dhatim/fastexcel/reader/SST.java).
+Preview boolean cells show `true`/`false` for `1`/`0` and blank for empty/invalid
+values. This follows the boolean parser plus parse-error-as-empty-value behavior
+of Android's `ReadingOptions(false, true)` and
+[cell text conversion](https://github.com/dhatim/fastexcel/blob/0.20.2/fastexcel-reader/src/main/java/org/dhatim/fastexcel/reader/RowSpliterator.java).
+The legacy clinical path keeps prior CDATA/phonetic/raw-boolean behavior; this is
+not a change to measurement interpretation or formula consent.
+
+This does not implement all fastexcel behavior: numeric BigDecimal text/scale,
+shared/array formula expansion, missing/invalid shared-string references, cell-type
+admission and date/escape behavior still have compatibility differences. Eager
+in-memory shared-string loading is not the reference's lazy table reader. Native
+parsing, scheduling and memory behavior are unverified.
+
 ## Background authenticated preview read
 
 The raw preview now prepares an immutable `Sendable` read capability from the
@@ -207,8 +233,9 @@ still apply, so an entire populated library is not guaranteed to fit one backup.
 The XLSX reader accepts up to 64 MiB archives for original previews and 256 sheets.
 Original preview now applies whole-package ZIP/XML preflight with 64 MiB expanded
 content and 10,000 entries. The legacy clinical Office reader retains its 24 MiB
-selected XML/96 MiB declared aggregate/2,000-entry bounds. Inherited shared-string
-and cell decoding limits still apply after preflight. The existing iOS ZIP/XML and
+selected XML/96 MiB declared aggregate/2,000-entry bounds. Default clinical
+shared-string/cell limits remain; original previews use the preflight-derived text
+budgets described above. The existing iOS ZIP/XML and
 cell-type/date formatting behavior is not a complete fastexcel implementation;
 ZIP64, non-stored/non-deflate methods and non-UTF-8 XML are still unsupported.
 Clinical XLSX remains limited to 1 MiB/64 sheets.
@@ -232,7 +259,7 @@ Only JavaScript source contracts, negative source mutations, the existing iOS
 project-structure check and whitespace checks are permitted for this work.
 Four grid Swift fixtures cover limits, exact-boundary values, sparse source
 rows/formula caches and configuration bounds. They are authored and registered,
-not executed. Fifty-eight authored raw-original fixtures cover JSON lexemes/roots,
+not executed. Sixty-six authored raw-original fixtures cover JSON lexemes/roots,
 CSV quoted records, large sparse worksheet sampling, input rejection and encrypted
 storage/reopen/type/recognition exclusion, combining-sequence bounds, 2 MiB
 text/clinical separation, delimiter/column/cell limits, BOM/malformed encoding,
@@ -262,7 +289,11 @@ exact-row document completion, budget exhaustion and stored-source preservation.
 Nine whole-package cases cover unused/late worksheet errors, unused-part CRC,
 macro rejection, duplicate/unsafe paths, metadata/CDATA limits, all addresses,
 more than legacy entry limits, pre-extraction expansion bounds and cancellation.
-Together with the four grid fixtures, 62 Swift fixtures are authored, not executed.
+Eight cell-text cases cover long inline/formula/shared strings, shared references
+beyond 32,000 entries, mixed CDATA, phonetic exclusion, boolean conversion, the
+retained clinical byte boundary and multi-node rich text. Clinical expectations
+are authored as well, not demonstrated by source checks.
+Together with the four grid fixtures, 70 Swift fixtures are authored, not executed.
 No Swift compilation, XCTest execution, device, simulator, UI,
 storage fault, parser execution, picker, CI, IPA or live acceptance evidence is
 claimed. Source checks cannot establish Swift typing or visual/runtime correctness.

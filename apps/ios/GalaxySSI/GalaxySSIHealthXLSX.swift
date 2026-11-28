@@ -47,7 +47,7 @@ struct GalaxySSIHealthXLSX {
     else { throw GalaxySSIHealthTableImport.Failure.malformed }
     date1904 = manifest.date1904
     if let raw = parts["xl/sharedStrings.xml"] {
-      let parser = StringsXML()
+      let parser = StringsXML(originalPreview: originalPreview)
       try AgentOfficeDocumentExtractor.parseXML(raw, delegate: parser)
       strings = parser.values
     } else { strings = [] }
@@ -263,20 +263,38 @@ private final class StringsXML: NSObject, XMLParserDelegate {
   var values: [String] = []
   private var current = ""
   private var collecting = false
+  private let originalPreview: Bool
+  private var phoneticDepth = 0
+  init(originalPreview: Bool = false) { self.originalPreview = originalPreview }
   func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?,
               qualifiedName: String?, attributes: [String: String]) {
+    if originalPreview {
+      if Task.isCancelled { parser.abortParsing(); return }
+      if phoneticDepth > 0 { phoneticDepth += 1; return }
+      if tag(name) == "rPh" { phoneticDepth = 1; return }
+    }
     if tag(name) == "si" { current = "" }
     if tag(name) == "t" { collecting = true }
   }
   func parser(_ parser: XMLParser, foundCharacters text: String) {
-    guard collecting else { return }
+    if originalPreview, Task.isCancelled { parser.abortParsing(); return }
+    guard collecting, !originalPreview || phoneticDepth == 0 else { return }
     current += text
-    if current.utf8.count > 8_192 { parser.abortParsing() }
+    if !originalPreview, current.utf8.count > 8_192 { parser.abortParsing() }
+  }
+  func parser(_ parser: XMLParser, foundCDATA data: Data) {
+    guard originalPreview else { return }
+    guard let text = String(data: data, encoding: .utf8) else { parser.abortParsing(); return }
+    self.parser(parser, foundCharacters: text)
   }
   func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
+    if originalPreview {
+      if Task.isCancelled { parser.abortParsing(); return }
+      if phoneticDepth > 0 { phoneticDepth -= 1; return }
+    }
     if tag(name) == "t" { collecting = false }
     if tag(name) == "si" {
-      guard values.count < 32_000 else { parser.abortParsing(); return }
+      guard originalPreview || values.count < 32_000 else { parser.abortParsing(); return }
       values.append(current)
     }
   }
@@ -332,14 +350,21 @@ private final class SheetXML: NSObject, XMLParserDelegate {
   }
 
   func parser(_ parser: XMLParser, foundCharacters value: String) {
+    if sampleOnly, Task.isCancelled { parser.abortParsing(); return }
     if collectingFormula {
       expression += value
-      if expression.utf8.count > 8_192 { parser.abortParsing() }
+      if !sampleOnly, expression.utf8.count > 8_192 { parser.abortParsing() }
       return
     }
     guard collecting else { return }
     text += value
-    if text.utf8.count > 8_192 { parser.abortParsing() }
+    if !sampleOnly, text.utf8.count > 8_192 { parser.abortParsing() }
+  }
+
+  func parser(_ parser: XMLParser, foundCDATA data: Data) {
+    guard sampleOnly else { return }
+    guard let value = String(data: data, encoding: .utf8) else { parser.abortParsing(); return }
+    self.parser(parser, foundCharacters: value)
   }
 
   func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
@@ -352,6 +377,8 @@ private final class SheetXML: NSObject, XMLParserDelegate {
         cells[column] = GalaxySSIHealthXLSXExport.decodeCellEscapes(strings[index])
       } else if type == "inlineStr" || type == "str" {
         cells[column] = GalaxySSIHealthXLSXExport.decodeCellEscapes(text)
+      } else if sampleOnly, type == "b" {
+        cells[column] = text == "1" ? "true" : (text == "0" ? "false" : "")
       } else if type != "e" || sampleOnly { cells[column] = text }
       if formula {
         formulas.insert(column)

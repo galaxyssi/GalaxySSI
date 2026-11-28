@@ -851,6 +851,99 @@ final class GalaxySSIHealthStructuredOriginalTests: XCTestCase {
     XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is CancellationError) }
   }
 
+  func testXLSXOriginalPreviewAllowsLongInlineTextAndFormulaWithoutChangingClinicalCaps() throws {
+    let value = String(repeating: "\u{4e2d}", count: 4_000)
+    let text = "<row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>" + value + "</t></is></c></row>"
+    let formula = "<row r=\"1\"><c r=\"A1\"><f>" + String(repeating: "A1+", count: 4_000) + "1</f><v>0</v></c></row>"
+    for rows in [text, formula] {
+      let data = preflightFixture(rows: rows), original = data
+      let sample = try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample
+      XCTAssertEqual(sample.rows[0][0].utf16.count, 512)
+      XCTAssertTrue(sample.rows[0][0].hasSuffix("\u{2026}"))
+      XCTAssertTrue(sample.limited)
+      XCTAssertThrowsError(try GalaxySSIHealthXLSX(data).rows("r1"))
+      XCTAssertEqual(data, original)
+    }
+  }
+
+  func testXLSXOriginalSharedStringBudgetIsSeparateFromClinicalBytes() throws {
+    let value = String(repeating: "\u{1f642}", count: 4_000)
+    let strings = Data(("<sst><si><t>" + value + "</t></si></sst>").utf8)
+    let data = preflightFixture([.init(path: "xl/sharedStrings.xml", data: strings)],
+      rows: #"<row r="1"><c r="A1" t="s"><v>0</v></c></row>"#)
+    let sample = try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample
+    XCTAssertEqual(sample.rows[0][0].utf16.count, 512)
+    XCTAssertTrue(sample.limited)
+    XCTAssertThrowsError(try GalaxySSIHealthXLSX(data))
+  }
+
+  func testXLSXOriginalPreviewCanSelectSharedStringsBeyond32000Entries() throws {
+    let values = (0..<33_000).map { "<si><t>value\($0)</t></si>" }.joined()
+    let strings = Data(("<sst>" + values + "</sst>").utf8)
+    XCTAssertLessThan(strings.count, GalaxySSIHealthXLSXPreflight.maximumMetadataBytes)
+    let data = preflightFixture([.init(path: "xl/sharedStrings.xml", data: strings)],
+      rows: #"<row r="1"><c r="A1" t="s"><v>32999</v></c></row>"#)
+    let sample = try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample
+    XCTAssertEqual(sample.rows, [["value32999"]])
+    XCTAssertFalse(sample.limited)
+    XCTAssertThrowsError(try GalaxySSIHealthXLSX(data))
+  }
+
+  func testXLSXOriginalPreviewIncludesCDATAForStringsAndFormula() throws {
+    let strings = Data("<sst><si><t><![CDATA[shared<text>]]></t></si></sst>".utf8)
+    let rows = #"<row r="1"><c r="A1" t="inlineStr"><is><t>before<![CDATA[a<b>]]>after</t></is></c><c r="B1" t="s"><v>0</v></c><c r="C1"><f><![CDATA[SUM(A1:B1)]]></f><v>1</v></c></row>"#
+    let data = preflightFixture([.init(path: "xl/sharedStrings.xml", data: strings)], rows: rows)
+    let sample = try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample
+    XCTAssertEqual(sample.rows, [["beforea<b>after", "shared<text>", "=SUM(A1:B1)"]])
+    let clinical = try GalaxySSIHealthXLSX(data).rows("r1")
+    XCTAssertEqual(clinical[0].cells[0], "beforeafter")
+    XCTAssertEqual(clinical[0].cells[1], "")
+    XCTAssertEqual(clinical[0].formulaText[2], "")
+  }
+
+  func testXLSXOriginalSharedStringPreviewExcludesPhoneticAnnotations() throws {
+    let strings = Data("<sst><si><r><t>He</t></r><rPh><t>phonetic</t></rPh><r><t>llo</t></r></si></sst>".utf8)
+    let data = preflightFixture([.init(path: "xl/sharedStrings.xml", data: strings)],
+      rows: #"<row r="1"><c r="A1" t="s"><v>0</v></c></row>"#)
+    XCTAssertEqual(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample.rows, [["Hello"]])
+    XCTAssertEqual(try GalaxySSIHealthXLSX(data).rows("r1")[0].cells[0], "Hephoneticllo")
+  }
+
+  func testXLSXOriginalBooleanPreviewUsesTextAndBlankForInvalidValues() throws {
+    let rows = #"<row r="1"><c r="A1" t="b"><v>1</v></c><c r="B1" t="b"><v>0</v></c><c r="C1" t="b"><v>2</v></c><c r="D1" t="b"><v>true</v></c><c r="E1" t="b"><v/></c><c r="F1" t="b"/></row>"#
+    let data = preflightFixture(rows: rows)
+    let sample = try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample
+    XCTAssertEqual(sample.rows, [["true", "false", "", "", "", ""]])
+    XCTAssertFalse(sample.limited)
+    let clinical = try GalaxySSIHealthXLSX(data).rows("r1")[0]
+    XCTAssertEqual((0..<6).map { clinical.cells[$0] ?? "" }, ["1", "0", "2", "true", "", ""])
+  }
+
+  func testClinicalInlineByteBoundaryRemains8192WhileOriginalPreviewClips() throws {
+    for count in [8_192, 8_193] {
+      let rows = "<row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>" + String(repeating: "x", count: count) + "</t></is></c></row>"
+      let data = preflightFixture(rows: rows)
+      let sample = try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample
+      XCTAssertEqual(sample.rows[0][0].utf16.count, 512)
+      XCTAssertTrue(sample.limited)
+      if count == 8_192 { XCTAssertNoThrow(try GalaxySSIHealthXLSX(data).rows("r1")) }
+      else { XCTAssertThrowsError(try GalaxySSIHealthXLSX(data).rows("r1")) }
+    }
+  }
+
+  func testXLSXOriginalRichTextCanSpanMultipleBoundedNodes() throws {
+    let run = "<r><t>" + String(repeating: "x", count: 40_000) + "</t></r>"
+    let strings = Data(("<sst><si>" + run + run + "</si></sst>").utf8)
+    let shared = preflightFixture([.init(path: "xl/sharedStrings.xml", data: strings)],
+      rows: #"<row r="1"><c r="A1" t="s"><v>0</v></c></row>"#)
+    let inline = preflightFixture(rows: "<row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is>" + run + run + "</is></c></row>")
+    for data in [shared, inline] {
+      let sample = try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample
+      XCTAssertEqual(sample.rows[0][0].utf16.count, 512)
+      XCTAssertTrue(sample.limited)
+    }
+  }
+
   private func preflightFixture(_ extras: [AgentRuntimeProjectArchiveEntry] = [],
                                 rows: String = #"<row r="1"><c r="A1"><v>1</v></c></row>"#) -> Data {
     let entries: [AgentRuntimeProjectArchiveEntry] = [
