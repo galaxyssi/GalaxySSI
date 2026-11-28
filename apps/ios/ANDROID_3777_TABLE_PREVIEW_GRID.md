@@ -327,7 +327,8 @@ present and render `=`; shared-string formulas are ignored by the preview path.
 Repeated ordinary/inline formula nodes use the final expression, not concatenation.
 The clinical formula flags/accumulation and formula-consent path are unchanged.
 Four added fixtures cover these rules, and the former empty-formula expectation
-now follows the pinned reader. This does not implement shared/array formula expansion.
+now follows the pinned reader. Shared-formula translation and overlapping-array
+precedence remain incomplete; the bounded array-range support below is separate.
 Repeated well-typed ordinary cached values now replace prior text; repeated inline
 `is` containers likewise use the final container, including an empty final one.
 Shared-string cells use only the first `v`, even when empty, and reset that state
