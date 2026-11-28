@@ -1,7 +1,7 @@
 // Source contracts only. No Swift, JSON/CSV/XML execution, persistence, picker or runtime evidence.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
-const prior = '33af3d3ff', approved = 'fdfeeffbb', base = 'c6bad3465c673dfb2dcecb23b095185c129c7447';
+const prior = '33af3d3ff', approved = 'bdc75c6e7', base = 'c6bad3465c673dfb2dcecb23b095185c129c7447';
 const read = f => fs.readFileSync(path.join(root, f), 'utf8').replace(/\r\n/g, '\n'), memo = new Map();
 function show(ref, f) {
   const key = ref + ':' + f;
@@ -14,6 +14,13 @@ function between(s, start, end) {
   assert(b > a, end); return s.slice(a, b);
 }
 const pairs = {
+  AgentDesktopArtifactActionModels: [
+    ['  static func verifyZip(data: Data, requiredParts: Set<String> = [],\n                        validateEntry:', '  static func verifyZip(data: Data, requiredParts: Set<String> = [],\n                        maximumEntries: Int = maximumArchiveEntries,\n                        maximumExpandedBytes: Int64 = maximumExtractedBytes,\n                        packagePaths: Bool = false, checkCancellation: () throws -> Void = {},\n                        validateEntry:'],
+    ['    let entries = try inspectZip(data: data, maximumEntries: maximumArchiveEntries)\n    guard !entries.isEmpty, entries.reduce(Int64(0), { $0 + $1.sizeBytes }) <= maximumExtractedBytes,', '    guard (1...10_000).contains(maximumEntries), (1...maximumExtractedBytes).contains(maximumExpandedBytes)\n    else { throw AgentDesktopArtifactActionError.unsafeArchive("Invalid ZIP verification budget") }\n    try checkCancellation()\n    let entries = try inspectZip(data: data, maximumEntries: maximumEntries, packagePaths: packagePaths)\n    guard !entries.isEmpty, entries.reduce(Int64(0), { $0 + $1.sizeBytes }) <= maximumExpandedBytes,'],
+    ['    for entry in entries {\n      let bytes = try extract(entry, from: data)\n      try validateEntry(entry.path, bytes)', '    for entry in entries {\n      try checkCancellation()\n      let bytes = try extract(entry, from: data)\n      try checkCancellation()\n      try validateEntry(entry.path, bytes)'],
+    ['  private static func inspectZip(data: Data, maximumEntries: Int) throws -> [StoredZipEntry]', '  private static func inspectZip(data: Data, maximumEntries: Int, packagePaths: Bool = false) throws -> [StoredZipEntry]'],
+    ['      let cleanPath = try safeArchiveParts(rawPath).joined(separator: "/")', '      let cleanPath: String\n      if packagePaths {\n        guard !rawPath.isEmpty, !rawPath.hasPrefix("/"), !rawPath.contains("\\\\"),\n              !rawPath.split(separator: "/", omittingEmptySubsequences: false).contains("..") else {\n          throw AgentDesktopArtifactActionError.unsafeArchive("Office package entry uses an unsafe path")\n        }\n        cleanPath = rawPath\n      } else { cleanPath = try safeArchiveParts(rawPath).joined(separator: "/") }']
+  ],
   GalaxySSIHealthOriginalStore: [
     ['  enum Kind: String, Codable, CaseIterable, Sendable { case image, pdf }', '  enum Kind: String, Codable, CaseIterable, Sendable {\n    case image, pdf, structured\n    var isReport: Bool { self == .image || self == .pdf }\n  }'],
     ['  nonisolated static let maximumFileBytes = 16 * 1024 * 1024\n', '  nonisolated static let maximumFileBytes = 16 * 1024 * 1024\n  nonisolated static let maximumStructuredFileBytes = 64 * 1024 * 1024\n  nonisolated static func maximumBytes(for kind: Kind) -> Int {\n    kind == .structured ? maximumStructuredFileBytes : maximumFileBytes\n  }\n'],
@@ -53,6 +60,8 @@ const pairs = {
     ['            entry.manifest.kind != .pdf || entry.manifest.fileExtension == "pdf" else { throw Failure.invalid }', '            entry.manifest.kind != .pdf || entry.manifest.fileExtension == "pdf",\n            entry.manifest.kind != .structured || GalaxySSIHealthStructuredOriginal.extensions.contains(entry.manifest.fileExtension)\n      else { throw Failure.invalid }']
   ],
   GalaxySSIHealthXLSX: [
+    ['    parts = try AgentOfficeDocumentExtractor.readXlsxParts(data)', '    if originalPreview { parts = try GalaxySSIHealthXLSXPreflight.parts(data) }\n    else { parts = try AgentOfficeDocumentExtractor.readXlsxParts(data) }'],
+    ['  private static func column(_ reference: String, row: Int) -> Int? {\n    let letters = reference.utf8.prefix { (65...90).contains($0) }\n    guard (1...3).contains(letters.count), Int(reference.dropFirst(letters.count)) == row else { return nil }\n    return letters.reduce(0) { $0 * 26 + Int($1 - 64) } - 1\n  }', '  private static func column(_ reference: String, row: Int) -> Int? {\n    GalaxySSIHealthXLSX.column(reference, row: row)\n  }'],
     ['  init(_ data: Data) throws {', '  static let maximumPreviewBytes = 64 * 1024 * 1024\n\n  init(_ data: Data, originalPreview: Bool = false) throws {'],
     ['    guard data.count <= GalaxySSIHealthTableImport.maximumBytes else', '    let budget = originalPreview ? Self.maximumPreviewBytes : GalaxySSIHealthTableImport.maximumBytes\n    guard data.count <= budget else'],
     ['sheets.count <= 64, Set(sheets.map(\\.id))', 'sheets.count <= (originalPreview ? 256 : 64), Set(sheets.map(\\.id))'],
@@ -109,7 +118,7 @@ function optional(tool, method, ...args) {
 }
 function validate(file, source) {
   const name = path.basename(file, '.swift');
-  if (['GalaxySSIHealthStructuredOriginal', 'GalaxySSIHealthStructuredOriginalView', 'GalaxySSIHealthStructuredText', 'GalaxySSIHealthStructuredJSON', 'GalaxySSIHealthCSVInput', 'GalaxySSIHealthStructuredInput', 'GalaxySSIHealthJSONPreviewWindow', 'GalaxySSIHealthStructuredOriginalTests'].includes(name)) {
+  if (['GalaxySSIHealthStructuredOriginal', 'GalaxySSIHealthStructuredOriginalView', 'GalaxySSIHealthStructuredText', 'GalaxySSIHealthStructuredJSON', 'GalaxySSIHealthCSVInput', 'GalaxySSIHealthStructuredInput', 'GalaxySSIHealthJSONPreviewWindow', 'GalaxySSIHealthXLSXPreflight', 'GalaxySSIHealthStructuredOriginalTests'].includes(name)) {
     assert.equal(source, show(approved, file)); return;
   }
   source = retained(file, source, true);
@@ -124,8 +133,13 @@ function validate(file, source) {
 }
 module.exports = {retained, validate};
 if (require.main === module) {
-  const own = ['GalaxySSIHealthStructuredOriginal', 'GalaxySSIHealthStructuredOriginalView', 'GalaxySSIHealthStructuredText', 'GalaxySSIHealthStructuredJSON', 'GalaxySSIHealthCSVInput', 'GalaxySSIHealthStructuredInput', 'GalaxySSIHealthJSONPreviewWindow', 'GalaxySSIHealthTableSourceView', 'GalaxySSIHealthTableImport', ...Object.keys(pairs)];
+  const own = ['GalaxySSIHealthStructuredOriginal', 'GalaxySSIHealthStructuredOriginalView', 'GalaxySSIHealthStructuredText', 'GalaxySSIHealthStructuredJSON', 'GalaxySSIHealthCSVInput', 'GalaxySSIHealthStructuredInput', 'GalaxySSIHealthJSONPreviewWindow', 'GalaxySSIHealthXLSXPreflight', 'GalaxySSIHealthTableSourceView', 'GalaxySSIHealthTableImport', ...Object.keys(pairs)];
   for (const name of own) validate(app + name + '.swift', read(app + name + '.swift'));
+  const xlsxFile = app + 'GalaxySSIHealthXLSX.swift';
+  const columnBody = (s, declaration) => between(s, declaration, '\n  }\n').slice(declaration.length);
+  assert.equal(columnBody(read(xlsxFile), '  static func column(_ reference: String, row: Int) -> Int? {'),
+    columnBody(show(prior, xlsxFile), '  private static func column(_ reference: String, row: Int) -> Int? {'),
+    'Shared coordinate parser retains prior clinical address behavior');
   assert.equal(once(read(app + 'GalaxySSIHealthStructuredInput.swift'), 'struct GalaxySSIHealthStructuredInput {', 'struct GalaxySSIHealthCSVInput {'),
     show('264f71d08', app + 'GalaxySSIHealthCSVInput.swift'), 'Shared BOM input retains prior CSV input byte/encoding behavior');
   assert.equal(read(app + 'GalaxySSIHealthCSVInput.swift'), 'typealias GalaxySSIHealthCSVInput = GalaxySSIHealthStructuredInput\n');
@@ -142,9 +156,9 @@ if (require.main === module) {
     'Shared payload verifier preserves exact prior count, AEAD and digest behavior');
   const fixture = 'apps/ios/GalaxySSITests/GalaxySSIHealthStructuredOriginalTests.swift'; validate(fixture, read(fixture));
   const project = 'apps/ios/GalaxySSI.xcodeproj/project.pbxproj';
-  const filenames = ['GalaxySSIHealthStructuredOriginal.swift', 'GalaxySSIHealthStructuredOriginalView.swift', 'GalaxySSIHealthStructuredText.swift', 'GalaxySSIHealthStructuredJSON.swift', 'GalaxySSIHealthCSVInput.swift', 'GalaxySSIHealthStructuredInput.swift', 'GalaxySSIHealthJSONPreviewWindow.swift', 'GalaxySSIHealthStructuredOriginalTests.swift'];
+  const filenames = ['GalaxySSIHealthStructuredOriginal.swift', 'GalaxySSIHealthStructuredOriginalView.swift', 'GalaxySSIHealthStructuredText.swift', 'GalaxySSIHealthStructuredJSON.swift', 'GalaxySSIHealthCSVInput.swift', 'GalaxySSIHealthStructuredInput.swift', 'GalaxySSIHealthJSONPreviewWindow.swift', 'GalaxySSIHealthXLSXPreflight.swift', 'GalaxySSIHealthStructuredOriginalTests.swift'];
   const entries = show(approved, project).split('\n').filter(line => filenames.some(name => line.includes(name)));
-  assert.equal(entries.length, 32); for (const line of entries) assert.equal(read(project).split(line).length, 2);
+  assert.equal(entries.length, 36); for (const line of entries) assert.equal(read(project).split(line).length, 2);
   const resources = app + 'zh-Hans.lproj/Localizable.strings';
   for (const key of ['empty_source', 'json_key', 'json_value', 'preview_unavailable']) {
     const lines = s => s.split('\n').filter(l => l.startsWith('"galaxyssi.health.table_source.' + key + '" = '));
@@ -270,7 +284,31 @@ if (require.main === module) {
     ['GalaxySSIHealthJSONPreviewWindow', 'budget: GalaxySSIHealthStructuredText.maximumBytes', 'budget: GalaxySSIHealthOriginalStore.maximumStructuredFileBytes'],
     ['GalaxySSIHealthJSONPreviewWindow', 'data.count <= GalaxySSIHealthOriginalStore.maximumStructuredFileBytes', 'true'],
     ['GalaxySSIHealthJSONPreviewWindow', 'try Task.checkCancellation()', '// cancellation removed'],
-    ['GalaxySSIHealthJSONPreviewWindow', 'root != 123 && root != 91', 'false']
+    ['GalaxySSIHealthJSONPreviewWindow', 'root != 123 && root != 91', 'false'],
+    ['GalaxySSIHealthXLSX', 'if originalPreview { parts = try GalaxySSIHealthXLSXPreflight.parts(data) }', 'if originalPreview { parts = try AgentOfficeDocumentExtractor.readXlsxParts(data) }'],
+    ['GalaxySSIHealthXLSXPreflight', 'maximumMetadataBytes = 4 * 1024 * 1024', 'maximumMetadataBytes = 64 * 1024 * 1024'],
+    ['GalaxySSIHealthXLSXPreflight', 'maximumEntries: 10_000', 'maximumEntries: 500'],
+    ['GalaxySSIHealthXLSXPreflight', 'maximumExpandedBytes: Int64(GalaxySSIHealthXLSX.maximumPreviewBytes)', 'maximumExpandedBytes: 128 * 1024 * 1024'],
+    ['GalaxySSIHealthXLSXPreflight', 'packagePaths: true', 'packagePaths: false'],
+    ['GalaxySSIHealthXLSXPreflight', 'checkCancellation: { try Task.checkCancellation() }', 'checkCancellation: {}'],
+    ['GalaxySSIHealthXLSXPreflight', '!lower.hasSuffix("vbaproject.bin")', 'true'],
+    ['GalaxySSIHealthXLSXPreflight', 'try AgentOfficeDocumentExtractor.parseXML(content, delegate: part)', '/* XML skipped */'],
+    ['GalaxySSIHealthXLSXPreflight', 'range(of: "macroEnabled", options: .caseInsensitive) != nil', 'range(of: "macroEnabled", options: .caseInsensitive) == nil'],
+    ['GalaxySSIHealthXLSXPreflight', 'bytes > GalaxySSIHealthXLSXPreflight.maximumMetadataBytes', 'false'],
+    ['GalaxySSIHealthXLSXPreflight', 'next <= 1_048_576', 'true'],
+    ['GalaxySSIHealthXLSXPreflight', 'next < 256', 'next < 16_384'],
+    ['GalaxySSIHealthXLSXPreflight', 'units <= 65_536 - textUnits', 'true'],
+    ['GalaxySSIHealthXLSXPreflight', 'Task.isCancelled || failure != nil', 'false'],
+    ['GalaxySSIHealthXLSXPreflight', 'if let failure = part.failure { throw failure }', '/* failure ignored */'],
+    ['AgentDesktopArtifactActionModels', 'maximumEntries: Int = maximumArchiveEntries', 'maximumEntries: Int = 10_000'],
+    ['AgentDesktopArtifactActionModels', 'maximumExpandedBytes: Int64 = maximumExtractedBytes', 'maximumExpandedBytes: Int64 = 64 * 1024 * 1024'],
+    ['AgentDesktopArtifactActionModels', 'packagePaths: Bool = false', 'packagePaths: Bool = true'],
+    ['AgentDesktopArtifactActionModels', 'entries.reduce(Int64(0), { $0 + $1.sizeBytes }) <= maximumExpandedBytes', 'true'],
+    ['AgentDesktopArtifactActionModels', 'crc32(content) == entry.crc32', 'true'],
+    ['AgentDesktopArtifactActionModels', 'seen.insert(cleanPath).inserted', 'true'],
+    ['AgentDesktopArtifactActionModels', 'Int64(content.count) == entry.sizeBytes', 'true'],
+    ['AgentDesktopArtifactActionModels', '!rawPath.contains("\\\\")', 'true'],
+    ['AgentDesktopArtifactActionModels', 'try checkCancellation()\n      let bytes', 'let bytes']
   ];
   for (const [name, from, to] of mutations) {
     const file = app + name + '.swift', s = read(file); assert(s.includes(from), from);
@@ -284,5 +322,5 @@ if (require.main === module) {
     '    @Synchronized fun importOriginal(', '    private fun mapImport(');
   assert(importer.includes('newEncryptingStream') && importer.includes('require(total > 0)'));
   assert(!importer.includes('HealthTableParser') && !importer.includes('HealthStructuredPreview'));
-  console.log('Structured original source contracts passed; ' + mutations.length + ' negative mutations. Forty-nine authored native fixtures unexecuted.');
+  console.log('Structured original source contracts passed; ' + mutations.length + ' negative mutations. Fifty-eight authored native fixtures unexecuted.');
 }
