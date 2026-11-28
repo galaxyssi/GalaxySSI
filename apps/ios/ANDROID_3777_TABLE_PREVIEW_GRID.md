@@ -191,7 +191,7 @@ of Android's `ReadingOptions(false, true)` and
 The legacy clinical path keeps prior CDATA/phonetic/raw-boolean behavior; this is
 not a change to measurement interpretation or formula consent.
 
-This does not implement all fastexcel behavior: numeric BigDecimal text/scale,
+This does not implement all fastexcel behavior: Unicode-version-dependent digit admission,
 malformed/out-of-bounds shared-formula references, overlapping-array precedence, Unicode-digit shared-string indices, style/format
 admission and malformed cell-container handling still have compatibility differences. Missing
 tables, exhausted tables and ordinary signed-32-bit string references now follow
@@ -261,7 +261,7 @@ Only JavaScript source contracts, negative source mutations, the existing iOS
 project-structure check and whitespace checks are permitted for this work.
 Four grid Swift fixtures cover limits, exact-boundary values, sparse source
 rows/formula caches and configuration bounds. They are authored and registered,
-not executed. One hundred ten authored raw-original fixtures cover JSON lexemes/roots,
+not executed. One hundred twenty-one authored raw-original fixtures cover JSON lexemes/roots,
 CSV quoted records, large sparse worksheet sampling, input rejection and encrypted
 storage/reopen/type/recognition exclusion, combining-sequence bounds, 2 MiB
 text/clinical separation, delimiter/column/cell limits, BOM/malformed encoding,
@@ -311,7 +311,7 @@ indices past the end resolve blank without allocating reference-sized padding.
 Malformed/overflow indices and negative indices into present tables still fail;
 clinical parsing keeps its previous behavior. Six new fixtures cover these
 distinctions. JSON numeric lexemes already match Android's
-`JsonReader.nextString()`; XLSX BigDecimal rendering remains a separate gap.
+`JsonReader.nextString()`; the separate XLSX decimal display adapter is described below.
 Raw previews now admit the pinned reader's six cell types (`n`, `b`, `e`, `str`,
 `s`, `inlineStr`), rejecting unknown/date types only in the sampled preview path.
 Raw shared/inline/cached strings preserve `_xNNNN_` text instead of applying the
@@ -334,8 +334,8 @@ Repeated well-typed ordinary cached values now replace prior text; repeated inli
 Shared-string cells use only the first `v`, even when empty, and reset that state
 between cells. A later shared value cannot repair a malformed first reference.
 Superseded text does not drive displayed-cell clipping. Clinical concatenation
-remains unchanged. Six further fixtures cover these rules; invalid-number parsing
-and retained prior values after a repeated parse error still differ from fastexcel.
+remains unchanged. Six further fixtures cover these rules; numeric parsing and
+retained prior values after repeated parse errors are handled by the adapter below.
 Array declarations now register normalized rectangular ranges in the sampled
 worksheet reader. Existing later ordinary cells with absent/empty formulas inherit
 the declared expression; explicit nonempty formulas win and shared/inline strings
@@ -371,12 +371,27 @@ three-letter columns are bounds checked before/after shifting rather than genera
 invalid references. This is stricter than the reference for malformed/out-of-bounds
 addresses. The pinned scanner is not a complete Excel parser: lowercase references,
 names/digit-bearing function identifiers, quoted sheet names and structured-table
-references retain its limitations. Arbitrary-precision number rendering remains separate.
+references retain its limitations. Decimal rendering uses the separate adapter below.
 Eleven new fixtures cover dimension shifts, quoted/Unicode text, real shared-node
 reads, orphan/invalid/missing/signed indices, redefinition/outside-range lookup,
 cache-independent clipping/source preservation, array/cache fallback, bounds,
 worksheet isolation and pre-cancellation. They have not been executed.
-Together with eight grid fixtures, 118 Swift fixtures are authored, not executed.
+`GalaxySSIHealthXLSXPreviewNumber` independently implements the documented
+[decimal string representation](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/math/BigDecimal.html#toString())
+for display, not arithmetic. Foundation regex validates normalized tokens;
+coefficients stay digit strings, with no floating-point/Decimal conversion or
+rounding. Signed 32-bit exponent/scale bounds, trailing scale, unsigned zero and
+plain/scientific layout are preserved. Large exponents do not allocate expanded
+zero runs. BMP decimal digits normalize using Swift Unicode properties; runtime
+Unicode-table version differences remain unverified. No JVM source is vendored.
+Only numeric original-preview cells use this adapter. Invalid initial numeric or
+boolean values stay blank; invalid repeated values retain the prior parsed text,
+and empty values clear it. String/error cells, clinical raw caches and JSON number
+lexemes retain their policies. Cancellation checks bracket conversion/layout.
+Eleven new fixtures cover scale/notation, large coefficients, exponent/scale limits,
+invalid grammar, BMP digit mapping, typed/clinical separation, initial/repeated
+errors, clipping/source bytes, JSON isolation and pre-cancellation. Unexecuted.
+Together with eight grid fixtures, 129 Swift fixtures are authored, not executed.
 No Swift compilation, XCTest execution, device, simulator, UI,
 storage fault, parser execution, picker, CI, IPA or live acceptance evidence is
 claimed. Source checks cannot establish Swift typing or visual/runtime correctness.

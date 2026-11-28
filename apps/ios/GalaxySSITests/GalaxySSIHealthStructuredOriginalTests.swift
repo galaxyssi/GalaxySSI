@@ -3,6 +3,98 @@ import XCTest
 @testable import GalaxySSI
 
 final class GalaxySSIHealthStructuredOriginalTests: XCTestCase {
+  func testXLSXPreviewNumbersPreserveScaleAndCanonicalNotation() throws {
+    for (raw, expected) in [
+      ("+0001.2300e+2", "123.00"), ("001.2300", "1.2300"), (".5", "0.5"), ("1.", "1"),
+      ("-0.00", "0.00"), ("-0E+2", "0E+2"), ("0.000000", "0.000000"), ("0.0000000", "0E-7"),
+      ("0.000001", "0.000001"), ("0.0000001", "1E-7"), ("1.2300E+5", "1.2300E+5"),
+      ("1.2300E+4", "12300"), ("000", "0"), ("-0012", "-12")
+    ] { XCTAssertEqual(try GalaxySSIHealthXLSXPreviewNumber.render(raw), expected, raw) }
+  }
+
+  func testXLSXPreviewNumbersDoNotRoundLargeCoefficients() throws {
+    let digits = String(repeating: "1234567890", count: 20)
+    XCTAssertEqual(try GalaxySSIHealthXLSXPreviewNumber.render("+000" + digits + ".2300"), digits + ".2300")
+    XCTAssertEqual(try GalaxySSIHealthXLSXPreviewNumber.render("1e999999"), "1E+999999")
+    XCTAssertEqual(try GalaxySSIHealthXLSXPreviewNumber.render("1e-999999"), "1E-999999")
+  }
+
+  func testXLSXPreviewNumbersCheckSignedExponentAndScaleBounds() throws {
+    for (raw, expected) in [("1E+2147483647", "1E+2147483647"), ("1E-2147483647", "1E-2147483647"),
+                            ("1.0E+2147483647", "1.0E+2147483647")] {
+      XCTAssertEqual(try GalaxySSIHealthXLSXPreviewNumber.render(raw), expected)
+    }
+    for raw in ["1E2147483648", "1E-2147483648", "1.0E-2147483647", "1E999999999999999999999"] {
+      XCTAssertNil(try GalaxySSIHealthXLSXPreviewNumber.render(raw))
+    }
+    XCTAssertEqual(try GalaxySSIHealthXLSXPreviewNumber.render("1E+" + String(repeating: "0", count: 1_000) + "5"), "1E+5")
+  }
+
+  func testXLSXPreviewNumbersRejectNonDecimalGrammar() throws {
+    for raw in ["", ".", "+", "-", "e1", "1e", "1e+", "1 0", " 1", "1\n", "NaN", "Infinity", "0x1", "1_000", "1,2", "\u{00a0}1"] {
+      XCTAssertNil(try GalaxySSIHealthXLSXPreviewNumber.render(raw), raw)
+    }
+  }
+
+  func testXLSXPreviewNumbersNormalizeBMPDecimalDigitsOnly() throws {
+    XCTAssertEqual(try GalaxySSIHealthXLSXPreviewNumber.render("\u{ff11}\u{ff12}.\u{ff13}\u{ff10}\u{ff10}e\u{0662}"), "1230.0")
+    XCTAssertEqual(try GalaxySSIHealthXLSXPreviewNumber.render("-\u{0660}\u{0660}\u{0661}.\u{0662}\u{0660}"), "-1.20")
+    for raw in ["\u{00b2}", "\u{2460}", "\u{00bc}", "\u{1d7cf}", "\u{ff0b}1"] {
+      XCTAssertNil(try GalaxySSIHealthXLSXPreviewNumber.render(raw))
+    }
+  }
+
+  func testXLSXOriginalNumberFormattingDoesNotChangeStringCellsOrClinicalInput() throws {
+    let rows = #"<row r="1"><c r="A1"><v>+0001.2300e+2</v></c><c r="B1" t="n"><v>-0.00</v></c><c r="C1" t="str"><v>+0001.2300e+2</v></c></row>"#
+    let data = preflightFixture(rows: rows)
+    XCTAssertEqual(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample.rows,
+      [["123.00", "0.00", "+0001.2300e+2"]])
+    let clinical = try GalaxySSIHealthXLSX(data).rows("r1")[0]
+    XCTAssertEqual(clinical.cells[0], "+0001.2300e+2")
+    XCTAssertEqual(clinical.cells[1], "-0.00")
+  }
+
+  func testXLSXOriginalMalformedInitialNumericCachesDisplayBlank() throws {
+    let rows = #"<row r="1"><c r="A1"><v>NaN</v></c><c r="B1"><v>1e999999999999</v></c><c r="C1" t="b"><v>2</v></c><c r="D1" t="e"><v>#N/A</v></c></row>"#
+    let data = preflightFixture(rows: rows)
+    XCTAssertEqual(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample.rows, [["", "", "", "#N/A"]])
+  }
+
+  func testXLSXOriginalMalformedRepeatedCacheRetainsPriorParsedValue() throws {
+    let rows = #"<row r="1"><c r="A1"><v>1.20</v><v>bad</v></c><c r="B1"><v>bad</v><v>+003</v></c><c r="C1" t="b"><v>1</v><v>2</v></c><c r="D1"><v>1.20</v><v/></c></row>"#
+    let data = preflightFixture(rows: rows)
+    XCTAssertEqual(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample.rows, [["1.20", "3", "true", ""]])
+    XCTAssertEqual(try GalaxySSIHealthXLSX(data).rows("r1")[0].cells[0], "1.20bad")
+  }
+
+  func testXLSXOriginalCanonicalNumberClippingLeavesStoredSourceUnchanged() throws {
+    let rows = "<row r=\"1\"><c r=\"A1\"><v>" + String(repeating: "0", count: 600) + "123</v></c>" +
+      "<c r=\"B1\"><v>" + String(repeating: "9", count: 600) + "</v></c></row>"
+    let data = preflightFixture(rows: rows), original = data
+    let sample = try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample
+    XCTAssertEqual(sample.rows[0][0], "123")
+    XCTAssertEqual(sample.rows[0][1].utf16.count, 512)
+    XCTAssertTrue(sample.limited)
+    XCTAssertFalse(sample.moreRows)
+    XCTAssertEqual(data, original)
+  }
+
+  func testJSONOriginalNumberLexemesRemainUnchangedByXLSXFormatting() throws {
+    let data = Data("[1.2300e+4,-0.00]".utf8)
+    XCTAssertEqual(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "json").sample.rows, [["1.2300e+4"], ["-0.00"]])
+  }
+
+  func testXLSXPreviewNumberHonorsPreCancellation() async {
+    let task = Task.detached { () -> Bool in
+      withUnsafeCurrentTask { $0?.cancel() }
+      do { _ = try GalaxySSIHealthXLSXPreviewNumber.render("1.2300"); return false }
+      catch is CancellationError { return true }
+      catch { return false }
+    }
+    let cancelled = await task.value
+    XCTAssertTrue(cancelled)
+  }
+
   func testXLSXSharedFormulaTranslatesRelativeAndAbsoluteDimensions() throws {
     let base = GalaxySSIHealthXLSXSharedFormula.Base(expression: "SUM(A1,$B2,C$3,$D$4)", row: 1, column: 0)
     XCTAssertEqual(try GalaxySSIHealthXLSXSharedFormula.translated(base, row: 2, column: 1), "SUM(B2,$B3,D$3,$D$4)")

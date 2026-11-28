@@ -320,6 +320,7 @@ private final class SheetXML: NSObject, XMLParserDelegate {
   private var formula = false
   private var inlineDepth = 0
   private var sharedValueSeen = false
+  private var previewValue = ""
   private var pendingArrayRange: ArrayRange?
   private var arrayFormulas: [ArrayRange: String] = [:]
   private var pendingShared: (index: SharedIndex, definition: Bool)?
@@ -354,6 +355,7 @@ private final class SheetXML: NSObject, XMLParserDelegate {
       formula = false
       expression = ""
       if sampleOnly { sharedValueSeen = false }
+      if sampleOnly { previewValue = "" }
       if sampleOnly { pendingArrayRange = nil }
       if sampleOnly { pendingShared = nil }
     case "is" where sampleOnly && type == "inlineStr":
@@ -437,7 +439,19 @@ private final class SheetXML: NSObject, XMLParserDelegate {
         }
         pendingShared = nil
       }
-    case "v", "t": collecting = false
+    case "v":
+      collecting = false
+      if sampleOnly, type == "n" {
+        if text.isEmpty { previewValue = "" }
+        else {
+          do { if let rendered = try GalaxySSIHealthXLSXPreviewNumber.render(text) { previewValue = rendered } }
+          catch { parser.abortParsing(); return }
+        }
+      } else if sampleOnly, type == "b" {
+        if text.isEmpty { previewValue = "" }
+        else if text == "0" || text == "1" { previewValue = text == "1" ? "true" : "false" }
+      }
+    case "t": collecting = false
     case "c":
       var inheritedArray = false
       if sampleOnly, type != "s", type != "inlineStr", !formula || expression.isEmpty,
@@ -455,8 +469,8 @@ private final class SheetXML: NSObject, XMLParserDelegate {
         cells[column] = GalaxySSIHealthXLSXExport.decodeCellEscapes(strings[index])
       } else if type == "inlineStr" || type == "str" {
         cells[column] = sampleOnly ? text : GalaxySSIHealthXLSXExport.decodeCellEscapes(text)
-      } else if sampleOnly, type == "b" {
-        cells[column] = text == "1" ? "true" : (text == "0" ? "false" : "")
+      } else if sampleOnly, type == "b" || type == "n" {
+        cells[column] = previewValue
       } else if type != "e" || sampleOnly { cells[column] = text }
       if formula, !sampleOnly || type == "inlineStr" || !expression.isEmpty || inheritedArray {
         formulas.insert(column)
