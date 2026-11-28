@@ -17,13 +17,13 @@ final class GalaxySSIHealthStructuredOriginalTests: XCTestCase {
   }
 
   func testXLSXOriginalSharedFormulaUsesBaseAddressRatherThanCachedText() throws {
-    let rows = #"<row r="1"><c r="A1"><f t="shared" si="0" ref="A1:B2">A1+$B$1</f><v>2</v></c><c r="B1"><f t="shared" si="0"/><v>3</v></c></row><row r="2"><c r="A2"><f t="shared" si="0">ignored</f><v>4</v></c><c r="B2"><f t="shared" si="0"/><v>5</v></c></row>"#
+    let rows = #"<row r="2"><c r="B2"><f t="shared" si="0" ref="B2:C3">A1+$B$1</f><v>2</v></c><c r="C2"><f t="shared" si="0"/><v>3</v></c></row><row r="3"><c r="B3"><f t="shared" si="0">ignored</f><v>4</v></c><c r="C3"><f t="shared" si="0"/><v>5</v></c></row>"#
     let data = preflightFixture(rows: rows), original = data
     XCTAssertEqual(try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "xlsx").sample.rows,
-      [["=A1+$B$1", "=B1+$B$1"], ["=A2+$B$1", "=B2+$B$1"]])
+      [["", "=A1+$B$1", "=B1+$B$1"], ["", "=A2+$B$1", "=B2+$B$1"]])
     let clinical = try GalaxySSIHealthXLSX(data).rows("r1")
-    XCTAssertEqual(clinical[0].formulaText[1], "")
-    XCTAssertEqual(clinical[1].formulaText[0], "ignored")
+    XCTAssertEqual(clinical[0].formulaText[2], "")
+    XCTAssertEqual(clinical[1].formulaText[1], "ignored")
     XCTAssertEqual(data, original)
   }
 
