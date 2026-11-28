@@ -20,7 +20,7 @@ enum GalaxySSIHealthStructuredOriginal {
                    jsonHeaders: [String] = ["Key", "Value"]) throws -> Preview {
     let budget: Int
     switch fileExtension {
-    case "csv": budget = GalaxySSIHealthOriginalStore.maximumFileBytes
+    case "csv": budget = GalaxySSIHealthOriginalStore.maximumStructuredFileBytes
     case "xlsx": budget = GalaxySSIHealthXLSX.maximumPreviewBytes
     default: budget = GalaxySSIHealthStructuredText.maximumBytes
     }

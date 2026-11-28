@@ -34,8 +34,17 @@ CSV, JSON and XLSX can now be selected in the original library without clinical
 mapping. They use the existing authenticated/encrypted original index and files,
 removal, exact-byte single-save, ZIP export and portable backup paths. A new
 `structured` kind records a supported declared document extension, not a guarantee
-of parseable content. Storage and restore retain nonempty originals up to the
-existing 16 MiB file ceiling independently of preview success. Canonical extension,
+of parseable content. Storage and restore retain nonempty structured originals up
+to 64 MiB independently of preview success; images/PDFs retain their existing
+16 MiB ceiling. The file picker grants the larger read budget only to supported
+document extensions, then actual native image/PDF classification still enforces
+the smaller native limit. Encrypted headers, restore staging/promotion and backup
+manifests use the same kind-specific limit. The existing 512 MiB library aggregate
+and 64 MiB selected-ZIP source limits remain. Portable backups now allow 64 MiB
+of source payloads and a 96 MiB encoded/encrypted archive, accommodating base64
+JSON overhead without silently omitting larger originals. AEAD and backup wire
+formats are unchanged. Older readers with smaller archive limits need upgrading.
+Canonical extension,
 kind classification, byte count and SHA-256 are still checked; authenticated
 owner-bound storage and restore transactions are unchanged. Native image/PDF
 classification still takes precedence. Truncated display names are not used to recover the
@@ -78,7 +87,7 @@ The chosen dialect is limited to 256 columns and 16,384 UTF-16 units per cell.
 An over-limit probe cannot silently fall back to a single-column interpretation.
 Text input accepts strict UTF-8 or BOM-selected UTF-16LE/BE, with lossless
 round-trip validation. CSV uses a physical-byte read window of at most 2 MiB
-from an authenticated resident original (up to the existing 16 MiB storage cap),
+from an authenticated resident structured original (up to the 64 MiB storage cap),
 not a whole-file size cutoff. The shared CSV state machine reads byte/code units
 from a BOM-aware bounded input and decodes each completed selected/lookahead
 field; unselected invalid tails do not poison the sample. It requires a complete
@@ -88,8 +97,8 @@ inside fields remain content. Clinical CSV retains full-input UTF-8 validation
 and its original import limits. JSON still has a 2 MiB whole-input ceiling.
 XLSX uses the existing ZIP/XML readers with a preview-only 64 MiB archive input
 ceiling, up to 256 selectable worksheets, 21-physical-row lookahead and 256-column
-bound. These match Android's archive/sheet/column limits but do not remove the
-original library's separate 16 MiB storage limit. Preview includes physical empty
+bound. These match Android's archive/sheet/column limits and the structured
+original-library file limit. Preview includes physical empty
 rows, displays formula text without the cache, and retains error-cell text.
 Only displayed formula text contributes to preview clipping; an unshown long
 cache cannot set the limited flag. Clinical import still has its 1 MiB archive,
@@ -113,11 +122,15 @@ extensions, empty/oversized payloads and mismatched manifests remain rejected.
 JSON preview accepts at most 2 MiB of whole input, not Android's streaming 2 MiB
 read budget from a larger stored original. CSV parsing consumes a bounded window,
 but authenticated original reads still materialize the whole stored payload;
-this is not streaming decryption or streaming disk I/O. Original retention still has a 16 MiB
-per-file ceiling and uses existing whole-payload encryption, unlike Android's
-streaming encrypted import. The XLSX reader accepts up to 64 MiB archives for
-original previews and 256 sheets, but the current library cannot store files
-above 16 MiB. Existing Office ZIP expansion/entry/shared-string/cell budgets still
+this is not streaming decryption or streaming disk I/O. Structured retention has a
+64 MiB per-file ceiling, while native reports remain at 16 MiB. Retention/export
+still use whole-payload encryption and portable backups still encode whole JSON,
+unlike Android's streaming encrypted import. The higher bounds increase potential
+heap usage; native memory-pressure, responsiveness and fault acceptance remain
+unverified. Library aggregate, selected ZIP and backup aggregate/encoded budgets
+still apply, so an entire populated library is not guaranteed to fit one backup.
+The XLSX reader accepts up to 64 MiB archives for original previews and 256 sheets.
+Existing Office ZIP expansion/entry/shared-string/cell budgets still
 apply (24 MiB selected XML, 96 MiB declared aggregate expansion and 2,000 entries),
 not Android's full package preflight and authenticated seekable channel. The
 existing iOS ZIP/XML and cell-type/date formatting behavior is not a complete
@@ -140,7 +153,7 @@ Only JavaScript source contracts, negative source mutations, the existing iOS
 project-structure check and whitespace checks are permitted for this work.
 Four grid Swift fixtures cover limits, exact-boundary values, sparse source
 rows/formula caches and configuration bounds. They are authored and registered,
-not executed. Thirty-two authored raw-original fixtures cover JSON lexemes/roots,
+not executed. Thirty-six authored raw-original fixtures cover JSON lexemes/roots,
 CSV quoted records, large sparse worksheet sampling, input rejection and encrypted
 storage/reopen/type/recognition exclusion, combining-sequence bounds, 2 MiB
 text/clinical separation, delimiter/column/cell limits, BOM/malformed encoding,
@@ -155,7 +168,12 @@ errors, clinical quoted-EOF compatibility and stored-source byte preservation.
 Six XLSX cases cover archive/clinical budget separation, 256-sheet selection and
 257-sheet rejection, physical empty-row lookahead, formula/error presentation,
 cache-independent clipping and preview/clinical column bounds.
-Together with the four grid fixtures, 36 Swift fixtures are authored, not executed.
+Four typed-size cases cover distinct native/document budgets, larger file-picker
+import/reopen/exact exports, a 37 MiB original through backup/restore beyond the
+former source/encoded limits, and rejection of native kinds using a larger
+document budget. Fixture setup now creates temporary storage directories before
+opening leases. These large-data cases are authored only, not memory acceptance.
+Together with the four grid fixtures, 40 Swift fixtures are authored, not executed.
 No Swift compilation, XCTest execution, device, simulator, UI,
 storage fault, parser execution, picker, CI, IPA or live acceptance evidence is
 claimed. Source checks cannot establish Swift typing or visual/runtime correctness.

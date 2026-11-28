@@ -230,7 +230,7 @@ final class GalaxySSIHealthStructuredOriginalTests: XCTestCase {
 
   @MainActor
   func testRawStorageDoesNotCreateMeasurementsOrRecognitionJobs() throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let root = try fixtureRoot()
     defer { try? FileManager.default.removeItem(at: root) }
     let secrets = StructuredOriginalSecrets(), file = root.appendingPathComponent("records")
     let records = GalaxySSIHealthRecords(owner: "structured-fixture", secrets: secrets, isolatedFile: file)
@@ -257,7 +257,7 @@ final class GalaxySSIHealthStructuredOriginalTests: XCTestCase {
 
   @MainActor
   func testOpaqueOriginalCanExceedPreviewBudgetWithoutLosingBytes() throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let root = try fixtureRoot()
     defer { try? FileManager.default.removeItem(at: root) }
     let secrets = StructuredOriginalSecrets(), file = root.appendingPathComponent("records")
     let records = GalaxySSIHealthRecords(owner: "opaque-fixture", secrets: secrets, isolatedFile: file)
@@ -277,7 +277,7 @@ final class GalaxySSIHealthStructuredOriginalTests: XCTestCase {
 
   @MainActor
   func testUnpreviewableOriginalsSurviveEncryptedBackupRestore() throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let root = try fixtureRoot()
     defer { try? FileManager.default.removeItem(at: root) }
     let source = root.appendingPathComponent("source"), target = root.appendingPathComponent("target")
     for folder in [source, target] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
@@ -315,7 +315,7 @@ final class GalaxySSIHealthStructuredOriginalTests: XCTestCase {
 
   @MainActor
   func testOpaqueRestoreStillRejectsTamperedMetadataAndPayloadBounds() throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let root = try fixtureRoot()
     defer { try? FileManager.default.removeItem(at: root) }
     let store = GalaxySSIHealthOriginalStore(owner: "opaque-fixture", secrets: StructuredOriginalSecrets(), fixtureDirectory: root)
     let data = Data("unpreviewable".utf8)
@@ -335,18 +335,18 @@ final class GalaxySSIHealthStructuredOriginalTests: XCTestCase {
     }
     XCTAssertThrowsError(try GalaxySSIHealthOriginalStore.validateRestoreOriginal(original, data: Data()))
     XCTAssertThrowsError(try GalaxySSIHealthOriginalStore.validateRestoreOriginal(original,
-      data: Data(repeating: 32, count: GalaxySSIHealthOriginalStore.maximumFileBytes + 1)))
+      data: Data(repeating: 32, count: GalaxySSIHealthOriginalStore.maximumStructuredFileBytes + 1)))
   }
 
   @MainActor
-  func testOpaqueStorageKeepsExistingFileAndTypeLimits() throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  func testOpaqueStorageKeepsTypedFileAndTypeLimits() throws {
+    let root = try fixtureRoot()
     defer { try? FileManager.default.removeItem(at: root) }
     let store = GalaxySSIHealthOriginalStore(owner: "opaque-fixture", secrets: StructuredOriginalSecrets(), fixtureDirectory: root)
     XCTAssertThrowsError(try store.store(Data(), name: "empty.json"))
     XCTAssertThrowsError(try store.store(Data("opaque".utf8), name: "unknown.exe"))
     XCTAssertThrowsError(try store.store(Data(repeating: 32,
-      count: GalaxySSIHealthOriginalStore.maximumFileBytes + 1), name: "oversized.csv"))
+      count: GalaxySSIHealthOriginalStore.maximumStructuredFileBytes + 1), name: "oversized.csv"))
     XCTAssertTrue(try store.list().originals.isEmpty)
   }
 
@@ -411,7 +411,7 @@ final class GalaxySSIHealthStructuredOriginalTests: XCTestCase {
 
   @MainActor
   func testStoredLargeCSVCanPreviewWithoutChangingItsSource() throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let root = try fixtureRoot()
     defer { try? FileManager.default.removeItem(at: root) }
     let store = GalaxySSIHealthOriginalStore(owner: "csv-window-fixture", secrets: StructuredOriginalSecrets(), fixtureDirectory: root)
     var data = Data(String(repeating: "a,b\n", count: 21).utf8)
@@ -503,6 +503,94 @@ final class GalaxySSIHealthStructuredOriginalTests: XCTestCase {
     XCTAssertThrowsError(try GalaxySSIHealthXLSX(allowed).rows("r1"))
     let beyond = workbookFixture(rows: #"<row r="1"><c r="IW1"><v>5</v></c></row>"#)
     XCTAssertThrowsError(try GalaxySSIHealthStructuredOriginal.read(beyond, fileExtension: "xlsx"))
+  }
+
+  func testStructuredAndReportFileBudgetsRemainDistinct() {
+    XCTAssertEqual(GalaxySSIHealthOriginalStore.maximumFileBytes, 16 * 1024 * 1024)
+    XCTAssertEqual(GalaxySSIHealthOriginalStore.maximumStructuredFileBytes, 64 * 1024 * 1024)
+    XCTAssertEqual(GalaxySSIHealthOriginalStore.maximumBytes(for: .image), 16 * 1024 * 1024)
+    XCTAssertEqual(GalaxySSIHealthOriginalStore.maximumBytes(for: .pdf), 16 * 1024 * 1024)
+    XCTAssertEqual(GalaxySSIHealthOriginalStore.maximumBytes(for: .structured), 64 * 1024 * 1024)
+    XCTAssertEqual(GalaxySSIHealthPortableBackup.maximumFileBytes, 96 * 1024 * 1024)
+  }
+
+  @MainActor
+  func testLargeStructuredFileImportReopensAndExportsExactBytes() throws {
+    let root = try fixtureRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root.appendingPathComponent("originals"), withIntermediateDirectories: true)
+    let secrets = StructuredOriginalSecrets()
+    let store = GalaxySSIHealthOriginalStore(owner: "large-original-fixture", secrets: secrets,
+      fixtureDirectory: root.appendingPathComponent("originals"))
+    var data = Data(repeating: 32, count: GalaxySSIHealthOriginalStore.maximumFileBytes + 1)
+    let prefix = Data(String(repeating: "a,b\n", count: 21).utf8)
+    data.replaceSubrange(0..<prefix.count, with: prefix)
+    let source = root.appendingPathComponent("large.CSV")
+    try data.write(to: source)
+    try store.importFile(source)
+    let item = try XCTUnwrap(store.list().originals.first)
+    XCTAssertEqual(item.kind, .structured)
+    XCTAssertEqual(item.fileExtension, "csv")
+    XCTAssertEqual(item.bytes, data.count)
+    let reopened = GalaxySSIHealthOriginalStore(owner: store.owner, secrets: secrets, fixtureDirectory: store.fixtureDirectory)
+    XCTAssertEqual(try reopened.read(item), data)
+    let sample = try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: "csv").sample
+    XCTAssertEqual(sample.rows.count, 20)
+    XCTAssertTrue(sample.limited)
+    let (zip, attempt) = try reopened.prepareExport([item])
+    XCTAssertEqual(try reopened.readShareArtifact(attempt), zip)
+    let scoped = try reopened.stageScopedExport(data)
+    defer { scoped.discard() }
+    XCTAssertEqual(try scoped.read(), data)
+  }
+
+  @MainActor
+  func testLargeStructuredEncryptedBackupRestoreCrossesFormerLimits() throws {
+    let root = try fixtureRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = root.appendingPathComponent("source"), target = root.appendingPathComponent("target")
+    for folder in [source, target] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+    let secrets = StructuredOriginalSecrets()
+    let records = GalaxySSIHealthRecords(owner: "large-backup-fixture", secrets: secrets, isolatedFile: source.appendingPathComponent("records"))
+    let destination = GalaxySSIHealthRecords(owner: records.owner, secrets: secrets, isolatedFile: target.appendingPathComponent("records"))
+    let store = GalaxySSIHealthOriginalStore(owner: records.owner, secrets: secrets, fixtureDirectory: source, restoreRecordsFile: records.isolatedFile)
+    let restored = GalaxySSIHealthOriginalStore(owner: records.owner, secrets: secrets, fixtureDirectory: target, restoreRecordsFile: destination.isolatedFile)
+    let data = Data(repeating: 32, count: 37 * 1024 * 1024)
+    try store.store(data, name: "opaque.json")
+    let original = try XCTUnwrap(store.list().originals.first)
+    let plan = try GalaxySSIHealthPortableBackup.plan(records: records, originals: store)
+    XCTAssertEqual(plan.summary.estimatedBytes, data.count)
+    let (plain, summary) = try GalaxySSIHealthPortableBackup.prepare(plan, records: records, originals: store)
+    XCTAssertEqual(summary.originals, 1)
+    XCTAssertEqual(summary.missing, 0)
+    XCTAssertGreaterThan(plain.count, 48 * 1024 * 1024)
+    let package = try GalaxySSIHealthPortableBackup.seal(plain, password: "large-backup-fixture")
+    let input = try GalaxySSIHealthPortableBackup.unlock(package, password: "large-backup-fixture")
+    let preview = try GalaxySSIHealthPortableBackup.previewRestore(input, records: destination, originals: restored)
+    try GalaxySSIHealthPortableBackup.restore(input, expected: preview, records: destination, originals: restored)
+    let item = try XCTUnwrap(restored.list().originals.first)
+    XCTAssertEqual(item, original)
+    XCTAssertEqual(try restored.read(item), data)
+    XCTAssertTrue(try destination.load().current.isEmpty)
+    XCTAssertTrue(try destination.load().recognitionJobs?.isEmpty ?? true)
+  }
+
+  @MainActor
+  func testRestoreCannotUseStructuredBudgetForNativeReportKind() throws {
+    let data = Data(repeating: 32, count: GalaxySSIHealthOriginalStore.maximumFileBytes + 1)
+    let hash = GalaxySSIHealthTableImport.digest(data)
+    for kind in GalaxySSIHealthOriginalStore.Kind.allCases {
+      let item = GalaxySSIHealthOriginalStore.Original(id: UUID(), name: "budget.csv", kind: kind,
+        fileExtension: "csv", importedAt: Date(), bytes: data.count, sha256: hash)
+      if kind == .structured { XCTAssertNoThrow(try GalaxySSIHealthOriginalStore.validateRestoreOriginal(item, data: data)) }
+      else { XCTAssertThrowsError(try GalaxySSIHealthOriginalStore.validateRestoreOriginal(item, data: data)) }
+    }
+  }
+
+  private func fixtureRoot() throws -> URL {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    return root
   }
 
   private func workbookFixture(rows: String, sheets: Int = 1, padding: Int = 0) -> Data {

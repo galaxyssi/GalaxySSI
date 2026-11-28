@@ -122,6 +122,10 @@ struct GalaxySSIHealthOriginalStore {
   }
 
   nonisolated static let maximumFileBytes = 16 * 1024 * 1024
+  nonisolated static let maximumStructuredFileBytes = 64 * 1024 * 1024
+  nonisolated static func maximumBytes(for kind: Kind) -> Int {
+    kind == .structured ? maximumStructuredFileBytes : maximumFileBytes
+  }
   private static let maximumZIPBytes = 64 * 1024 * 1024
   private nonisolated static let maximumHeaderBytes = 4_096
   static let indexChanged = Notification.Name("galaxyssi.health.originals.index.changed")
@@ -140,7 +144,7 @@ struct GalaxySSIHealthOriginalStore {
   }
 
   func importFile(_ url: URL) throws {
-    try store(readImport(url), name: url.lastPathComponent)
+    try store(readImport(url, allowsStructured: true), name: url.lastPathComponent)
   }
 
   func storeReportImage(_ data: Data, name: String, retainOriginal: Bool, batchID: UUID? = nil,
@@ -209,13 +213,15 @@ struct GalaxySSIHealthOriginalStore {
     }
   }
 
-  private func readImport(_ url: URL) throws -> Data {
+  private func readImport(_ url: URL, allowsStructured: Bool = false) throws -> Data {
     let scoped = url.startAccessingSecurityScopedResource()
     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
     let input = try FileHandle(forReadingFrom: url)
     defer { try? input.close() }
-    let data = try input.read(upToCount: Self.maximumFileBytes + 1) ?? Data()
-    guard data.count <= Self.maximumFileBytes else { throw Failure.limit }
+    let budget = allowsStructured && GalaxySSIHealthStructuredOriginal.extensions.contains(url.pathExtension.lowercased())
+      ? Self.maximumStructuredFileBytes : Self.maximumFileBytes
+    let data = try input.read(upToCount: budget + 1) ?? Data()
+    guard data.count <= budget else { throw Failure.limit }
     return data
   }
 
@@ -269,8 +275,9 @@ struct GalaxySSIHealthOriginalStore {
                      draftVersion: UUID? = nil,
                      reportUpdate: Bool = false,
                      updateDraft: ((inout GalaxySSIHealthRecords.Archive, Original) throws -> Void)? = nil) throws {
-    guard !data.isEmpty, data.count <= Self.maximumFileBytes else { throw Failure.limit }
+    guard !data.isEmpty, data.count <= Self.maximumStructuredFileBytes else { throw Failure.limit }
     let (kind, fileExtension) = try Self.format(of: data, fileExtension: URL(fileURLWithPath: name).pathExtension.lowercased())
+    guard data.count <= Self.maximumBytes(for: kind) else { throw Failure.limit }
     let listing = try list(lease: lease)
     let digest = Self.digest(data)
     let indexed = listing.originals + listing.unavailableOriginals
@@ -327,7 +334,7 @@ struct GalaxySSIHealthOriginalStore {
   }
 
   static func validateRestoreOriginal(_ item: Original, data: Data) throws {
-    guard (1...Self.maximumFileBytes).contains(data.count) else { throw Failure.limit }
+    guard (1...Self.maximumBytes(for: item.kind)).contains(data.count) else { throw Failure.limit }
     let (kind, ext) = try format(of: data, fileExtension: item.fileExtension)
     guard item.kind == kind, item.fileExtension == ext, item.bytes == data.count,
           item.sha256 == digest(data) else { throw Failure.invalid }
@@ -437,7 +444,7 @@ struct GalaxySSIHealthOriginalStore {
     _ = try verifiedPayload(handle, original: original, key: key)
     let length = try handle.offset()
     try handle.seek(toOffset: 0)
-    guard length <= UInt64(Self.maximumFileBytes + Self.maximumHeaderBytes + 32),
+    guard length <= UInt64(Self.maximumBytes(for: original.kind) + Self.maximumHeaderBytes + 32),
           let data = try handle.read(upToCount: Int(length)), data.count == Int(length)
     else { throw Failure.invalid }
     try data.write(to: url(id), options: [.atomic, .completeFileProtection])
@@ -927,7 +934,7 @@ struct GalaxySSIHealthOriginalStore {
     let decoded = try AES.GCM.open(AES.GCM.SealedBox(combined: header), using: key,
                                    authenticating: binding(owner: owner, id, "header"))
     let item = try JSONDecoder().decode(Original.self, from: decoded)
-    guard item.id == id, (1...Self.maximumFileBytes).contains(item.bytes) else { throw Failure.invalid }
+    guard item.id == id, (1...Self.maximumBytes(for: item.kind)).contains(item.bytes) else { throw Failure.invalid }
     return item
   }
 

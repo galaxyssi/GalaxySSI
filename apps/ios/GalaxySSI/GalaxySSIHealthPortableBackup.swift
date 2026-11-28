@@ -3,8 +3,9 @@ import Foundation
 import Security
 
 enum GalaxySSIHealthPortableBackup {
-  static let maximumFileBytes = 48 * 1024 * 1024
-  private static let maximumSourceBytes = 32 * 1024 * 1024
+  // Leave room for base64 JSON and metadata around the bounded source payloads.
+  static let maximumFileBytes = 96 * 1024 * 1024
+  private static let maximumSourceBytes = 64 * 1024 * 1024
   private static let magicV1 = Data("GalaxySSI-Health-Backup-v1\n".utf8)
   private static let magic = Data("GalaxySSI-Health-Backup-v2\n".utf8)
   private static let maximumLinks = 20_000
@@ -186,7 +187,7 @@ enum GalaxySSIHealthPortableBackup {
     var missing = payload.unreadableOriginals
     for entry in payload.originals {
       let ext = entry.manifest.fileExtension.utf8
-      guard (1...GalaxySSIHealthOriginalStore.maximumFileBytes).contains(entry.manifest.bytes),
+      guard (1...GalaxySSIHealthOriginalStore.maximumBytes(for: entry.manifest.kind)).contains(entry.manifest.bytes),
             entry.manifest.name.count <= 180, (1...8).contains(ext.count),
             ext.allSatisfy({ (48...57).contains($0) || (97...122).contains($0) }),
             entry.manifest.kind != .pdf || entry.manifest.fileExtension == "pdf",

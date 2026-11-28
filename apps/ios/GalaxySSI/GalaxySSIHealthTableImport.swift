@@ -300,7 +300,7 @@ enum GalaxySSIHealthTableImport {
 
   static func csvRecords(_ data: Data, sampleOnly: Bool = false, delimiter: UInt8 = 44) throws -> [[String]] {
     let budget = sampleOnly ? GalaxySSIHealthStructuredText.maximumBytes : maximumBytes
-    let sourceLimit = sampleOnly ? GalaxySSIHealthOriginalStore.maximumFileBytes : maximumBytes
+    let sourceLimit = sampleOnly ? GalaxySSIHealthOriginalStore.maximumStructuredFileBytes : maximumBytes
     guard !data.isEmpty, data.count <= sourceLimit, [UInt8(44), 59, 9].contains(delimiter), sampleOnly || delimiter == 44
     else { throw Failure.limit }
     try Task.checkCancellation()
