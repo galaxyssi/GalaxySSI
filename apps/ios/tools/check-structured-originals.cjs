@@ -1,7 +1,7 @@
 // Source contracts only. No Swift, JSON/CSV/XML execution, persistence, picker or runtime evidence.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
-const prior = '33af3d3ff', approved = '2b6bf58d2', base = 'c6bad3465c673dfb2dcecb23b095185c129c7447';
+const prior = '33af3d3ff', approved = '25e40c620', base = 'c6bad3465c673dfb2dcecb23b095185c129c7447';
 const read = f => fs.readFileSync(path.join(root, f), 'utf8').replace(/\r\n/g, '\n'), memo = new Map();
 function show(ref, f) {
   const key = ref + ':' + f;
@@ -18,7 +18,8 @@ const pairs = {
     ['  enum Kind: String, Codable, CaseIterable, Sendable { case image, pdf }', '  enum Kind: String, Codable, CaseIterable, Sendable {\n    case image, pdf, structured\n    var isReport: Bool { self == .image || self == .pdf }\n  }'],
     ['    let (kind, fileExtension) = try Self.format(of: data)', '    let (kind, fileExtension) = try Self.format(of: data, fileExtension: URL(fileURLWithPath: name).pathExtension.lowercased())'],
     ['  private static func format(of data: Data) throws -> (Kind, String)', '  private static func format(of data: Data, fileExtension: String = "") throws -> (Kind, String)'],
-    ['      return (.image, ext)\n    } else { throw Failure.invalid }', '      return (.image, ext)\n    } else if GalaxySSIHealthStructuredOriginal.extensions.contains(fileExtension) {\n      _ = try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: fileExtension)\n      return (.structured, fileExtension)\n    } else { throw Failure.invalid }'],
+    ['      return (.image, ext)\n    } else { throw Failure.invalid }', '      return (.image, ext)\n    } else if GalaxySSIHealthStructuredOriginal.extensions.contains(fileExtension) {\n      // A declared document type is not a promise that its preview can parse it.\n      return (.structured, fileExtension)\n    } else { throw Failure.invalid }'],
+    ['  static func validateRestoreOriginal(_ item: Original, data: Data) throws {\n', '  static func validateRestoreOriginal(_ item: Original, data: Data) throws {\n    guard (1...Self.maximumFileBytes).contains(data.count) else { throw Failure.limit }\n'],
     ['    let (kind, ext) = try format(of: data)', '    let (kind, ext) = try format(of: data, fileExtension: item.fileExtension)'],
     ['      !removed.contains(item.id) && (cursor.map {', '      item.kind.isReport && !removed.contains(item.id) && (cursor.map {']
   ],
@@ -109,7 +110,7 @@ if (require.main === module) {
   const entries = show(approved, project).split('\n').filter(line => filenames.some(name => line.includes(name)));
   assert.equal(entries.length, 20); for (const line of entries) assert.equal(read(project).split(line).length, 2);
   const resources = app + 'zh-Hans.lproj/Localizable.strings';
-  for (const key of ['empty_source', 'json_key', 'json_value']) {
+  for (const key of ['empty_source', 'json_key', 'json_value', 'preview_unavailable']) {
     const lines = s => s.split('\n').filter(l => l.startsWith('"galaxyssi.health.table_source.' + key + '" = '));
     assert.equal(lines(read(resources)).length, 1); assert.deepEqual(lines(read(resources)), lines(show(approved, resources)));
   }
@@ -160,7 +161,15 @@ if (require.main === module) {
     ['GalaxySSIHealthStructuredJSON', 'previous == 44', 'false'],
     ['GalaxySSIHealthStructuredJSON', 'guard byte >= 32', 'guard true'],
     ['GalaxySSIHealthStructuredJSON', '    return text\n  }', '    return String(decoding: masked, as: UTF8.self)\n  }'],
-    ['GalaxySSIHealthStructuredJSON', 'try Task.checkCancellation()', '// cancellation removed']
+    ['GalaxySSIHealthStructuredJSON', 'try Task.checkCancellation()', '// cancellation removed'],
+    ['GalaxySSIHealthOriginalStore', '      return (.structured, fileExtension)', '      _ = try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: fileExtension)\n      return (.structured, fileExtension)'],
+    ['GalaxySSIHealthOriginalStore', '    guard (1...Self.maximumFileBytes).contains(data.count) else { throw Failure.limit }\n', ''],
+    ['GalaxySSIHealthOriginalStore', 'item.sha256 == digest(data)', 'true'],
+    ['GalaxySSIHealthOriginalStore', 'item.bytes == data.count', 'true'],
+    ['GalaxySSIHealthOriginalStore', 'item.kind == kind', 'true'],
+    ['GalaxySSIHealthOriginalStore', 'item.fileExtension == ext', 'true'],
+    ['GalaxySSIHealthOriginalStore', 'GalaxySSIHealthStructuredOriginal.extensions.contains(fileExtension)', 'true'],
+    ['GalaxySSIHealthStructuredOriginalView', 't("preview_unavailable", "Preview unavailable.")', 't("unavailable", "The original or its preview is unavailable.")']
   ];
   for (const [name, from, to] of mutations) {
     const file = app + name + '.swift', s = read(file); assert(s.includes(from), from);
@@ -170,5 +179,9 @@ if (require.main === module) {
   const parser = show('69c58da3a', 'apps/android/app/src/main/java/com/galaxyssi/chat/HealthTableParser.kt');
   assert(android.includes('TEXT_BUDGET = 2 * 1024 * 1024') && android.includes('sample.size < 6'));
   assert(parser.includes("setDelimiterDetectionEnabled(true, ',', ';', '\\t')") && parser.includes('Charsets.UTF_16LE'));
-  console.log('Structured original source contracts passed; ' + mutations.length + ' negative mutations. Seventeen authored native fixtures unexecuted.');
+  const importer = between(show('69c58da3a', 'apps/android/app/src/main/java/com/galaxyssi/chat/HealthOriginalStore.kt'),
+    '    @Synchronized fun importOriginal(', '    private fun mapImport(');
+  assert(importer.includes('newEncryptingStream') && importer.includes('require(total > 0)'));
+  assert(!importer.includes('HealthTableParser') && !importer.includes('HealthStructuredPreview'));
+  console.log('Structured original source contracts passed; ' + mutations.length + ' negative mutations. Twenty-one authored native fixtures unexecuted.');
 }
