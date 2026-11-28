@@ -1,7 +1,7 @@
 // Source contracts only. No Swift, JSON/CSV/XML execution, persistence, picker or runtime evidence.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
-const prior = '33af3d3ff', approved = '2513ce13a', base = 'c6bad3465c673dfb2dcecb23b095185c129c7447';
+const prior = '33af3d3ff', approved = '1c5f49ed6', base = 'c6bad3465c673dfb2dcecb23b095185c129c7447';
 const read = f => fs.readFileSync(path.join(root, f), 'utf8').replace(/\r\n/g, '\n'), memo = new Map();
 function show(ref, f) {
   const key = ref + ':' + f;
@@ -16,11 +16,16 @@ function between(s, start, end) {
 const pairs = {
   GalaxySSIHealthOriginalStore: [
     ['  enum Kind: String, Codable, CaseIterable, Sendable { case image, pdf }', '  enum Kind: String, Codable, CaseIterable, Sendable {\n    case image, pdf, structured\n    var isReport: Bool { self == .image || self == .pdf }\n  }'],
-    ['    let (kind, fileExtension) = try Self.format(of: data)', '    let (kind, fileExtension) = try Self.format(of: data, fileExtension: URL(fileURLWithPath: name).pathExtension.lowercased())'],
+    ['  nonisolated static let maximumFileBytes = 16 * 1024 * 1024\n', '  nonisolated static let maximumFileBytes = 16 * 1024 * 1024\n  nonisolated static let maximumStructuredFileBytes = 64 * 1024 * 1024\n  nonisolated static func maximumBytes(for kind: Kind) -> Int {\n    kind == .structured ? maximumStructuredFileBytes : maximumFileBytes\n  }\n'],
+    ['try store(readImport(url), name: url.lastPathComponent)', 'try store(readImport(url, allowsStructured: true), name: url.lastPathComponent)'],
+    ['guard !data.isEmpty, data.count <= Self.maximumFileBytes else', 'guard !data.isEmpty, data.count <= Self.maximumStructuredFileBytes else'],
+    ['    let (kind, fileExtension) = try Self.format(of: data)', '    let (kind, fileExtension) = try Self.format(of: data, fileExtension: URL(fileURLWithPath: name).pathExtension.lowercased())\n    guard data.count <= Self.maximumBytes(for: kind) else { throw Failure.limit }'],
     ['  private static func format(of data: Data) throws -> (Kind, String)', '  private static func format(of data: Data, fileExtension: String = "") throws -> (Kind, String)'],
     ['      return (.image, ext)\n    } else { throw Failure.invalid }', '      return (.image, ext)\n    } else if GalaxySSIHealthStructuredOriginal.extensions.contains(fileExtension) {\n      // A declared document type is not a promise that its preview can parse it.\n      return (.structured, fileExtension)\n    } else { throw Failure.invalid }'],
-    ['  static func validateRestoreOriginal(_ item: Original, data: Data) throws {\n', '  static func validateRestoreOriginal(_ item: Original, data: Data) throws {\n    guard (1...Self.maximumFileBytes).contains(data.count) else { throw Failure.limit }\n'],
+    ['  static func validateRestoreOriginal(_ item: Original, data: Data) throws {\n', '  static func validateRestoreOriginal(_ item: Original, data: Data) throws {\n    guard (1...Self.maximumBytes(for: item.kind)).contains(data.count) else { throw Failure.limit }\n'],
     ['    let (kind, ext) = try format(of: data)', '    let (kind, ext) = try format(of: data, fileExtension: item.fileExtension)'],
+    ['length <= UInt64(Self.maximumFileBytes + Self.maximumHeaderBytes + 32)', 'length <= UInt64(Self.maximumBytes(for: original.kind) + Self.maximumHeaderBytes + 32)'],
+    ['item.id == id, (1...Self.maximumFileBytes).contains(item.bytes)', 'item.id == id, (1...Self.maximumBytes(for: item.kind)).contains(item.bytes)'],
     ['      !removed.contains(item.id) && (cursor.map {', '      item.kind.isReport && !removed.contains(item.id) && (cursor.map {']
   ],
   GalaxySSIHealthOriginalsView: [
@@ -42,7 +47,11 @@ const pairs = {
   ],
   GalaxySSIHealthEncounterDocument: [['    switch kind {\n', '    switch kind {\n    case .structured: throw GalaxySSIHealthRecords.Failure.stale\n']],
   GalaxySSIHealthLinkedExport: [['else if original.sha256 != report.sha256 ||', 'else if !original.kind.isReport || original.sha256 != report.sha256 ||']],
-  GalaxySSIHealthPortableBackup: [['            entry.manifest.kind != .pdf || entry.manifest.fileExtension == "pdf" else { throw Failure.invalid }', '            entry.manifest.kind != .pdf || entry.manifest.fileExtension == "pdf",\n            entry.manifest.kind != .structured || GalaxySSIHealthStructuredOriginal.extensions.contains(entry.manifest.fileExtension)\n      else { throw Failure.invalid }']],
+  GalaxySSIHealthPortableBackup: [
+    ['  static let maximumFileBytes = 48 * 1024 * 1024\n  private static let maximumSourceBytes = 32 * 1024 * 1024', '  // Leave room for base64 JSON and metadata around the bounded source payloads.\n  static let maximumFileBytes = 96 * 1024 * 1024\n  private static let maximumSourceBytes = 64 * 1024 * 1024'],
+    ['(1...GalaxySSIHealthOriginalStore.maximumFileBytes).contains(entry.manifest.bytes)', '(1...GalaxySSIHealthOriginalStore.maximumBytes(for: entry.manifest.kind)).contains(entry.manifest.bytes)'],
+    ['            entry.manifest.kind != .pdf || entry.manifest.fileExtension == "pdf" else { throw Failure.invalid }', '            entry.manifest.kind != .pdf || entry.manifest.fileExtension == "pdf",\n            entry.manifest.kind != .structured || GalaxySSIHealthStructuredOriginal.extensions.contains(entry.manifest.fileExtension)\n      else { throw Failure.invalid }']
+  ],
   GalaxySSIHealthXLSX: [
     ['  init(_ data: Data) throws {', '  static let maximumPreviewBytes = 64 * 1024 * 1024\n\n  init(_ data: Data, originalPreview: Bool = false) throws {'],
     ['    guard data.count <= GalaxySSIHealthTableImport.maximumBytes else', '    let budget = originalPreview ? Self.maximumPreviewBytes : GalaxySSIHealthTableImport.maximumBytes\n    guard data.count <= budget else'],
@@ -64,6 +73,7 @@ function retained(file, source, required = false) {
     else assert(source.includes(old), 'Unknown hook variant: ' + file);
   }
   const ranges = {
+    GalaxySSIHealthOriginalStore: [['  private func readImport(', '  func repairRecognitionOriginal(']],
     GalaxySSIHealthTableImport: [['  private static func parseCSV(', '  private struct JSONRow:']],
     GalaxySSIHealthXLSX: [['private final class WorkbookXML:', 'private final class RelationshipXML:']],
     GalaxySSIHealthTableSourceView: [
@@ -167,7 +177,7 @@ if (require.main === module) {
     ['GalaxySSIHealthStructuredJSON', '    return text\n  }', '    return String(decoding: masked, as: UTF8.self)\n  }'],
     ['GalaxySSIHealthStructuredJSON', 'try Task.checkCancellation()', '// cancellation removed'],
     ['GalaxySSIHealthOriginalStore', '      return (.structured, fileExtension)', '      _ = try GalaxySSIHealthStructuredOriginal.read(data, fileExtension: fileExtension)\n      return (.structured, fileExtension)'],
-    ['GalaxySSIHealthOriginalStore', '    guard (1...Self.maximumFileBytes).contains(data.count) else { throw Failure.limit }\n', ''],
+    ['GalaxySSIHealthOriginalStore', '    guard (1...Self.maximumBytes(for: item.kind)).contains(data.count) else { throw Failure.limit }\n', ''],
     ['GalaxySSIHealthOriginalStore', 'item.sha256 == digest(data)', 'true'],
     ['GalaxySSIHealthOriginalStore', 'item.bytes == data.count', 'true'],
     ['GalaxySSIHealthOriginalStore', 'item.kind == kind', 'true'],
@@ -183,9 +193,9 @@ if (require.main === module) {
     ['GalaxySSIHealthCSVInput', 'width = 2; littleEndian = true', 'width = 2; littleEndian = false'],
     ['GalaxySSIHealthCSVInput', 'budget <= GalaxySSIHealthStructuredText.maximumBytes', 'true'],
     ['GalaxySSIHealthTableImport', 'if sampleOnly, rows.count == 21 { return rows }', 'if sampleOnly, rows.count == 20 { return rows }'],
-    ['GalaxySSIHealthTableImport', 'let sourceLimit = sampleOnly ? GalaxySSIHealthOriginalStore.maximumFileBytes : maximumBytes', 'let sourceLimit = budget'],
+    ['GalaxySSIHealthTableImport', 'let sourceLimit = sampleOnly ? GalaxySSIHealthOriginalStore.maximumStructuredFileBytes : maximumBytes', 'let sourceLimit = budget'],
     ['GalaxySSIHealthTableImport', 'guard String(data: data, encoding: .utf8) != nil', 'guard true'],
-    ['GalaxySSIHealthStructuredOriginal', 'case "csv": budget = GalaxySSIHealthOriginalStore.maximumFileBytes', 'case "csv": budget = GalaxySSIHealthStructuredText.maximumBytes'],
+    ['GalaxySSIHealthStructuredOriginal', 'case "csv": budget = GalaxySSIHealthOriginalStore.maximumStructuredFileBytes', 'case "csv": budget = GalaxySSIHealthStructuredText.maximumBytes'],
     ['GalaxySSIHealthXLSX', 'maximumPreviewBytes = 64 * 1024 * 1024', 'maximumPreviewBytes = 512 * 1024 * 1024'],
     ['GalaxySSIHealthXLSX', 'originalPreview ? Self.maximumPreviewBytes : GalaxySSIHealthTableImport.maximumBytes', 'Self.maximumPreviewBytes'],
     ['GalaxySSIHealthXLSX', 'sheets.count <= (originalPreview ? 256 : 64)', 'sheets.count <= 1024'],
@@ -198,7 +208,21 @@ if (require.main === module) {
     ['GalaxySSIHealthTableSourceView', 'formulaOnly: Bool = false', 'formulaOnly: Bool = true'],
     ['GalaxySSIHealthTableSourceView', 'formulaOnly || !formula.isEmpty', '!formula.isEmpty'],
     ['GalaxySSIHealthTableSourceView', 'formulaOnly || cached.isEmpty', 'cached.isEmpty'],
-    ['GalaxySSIHealthTableSourceView', 'if formulaOnly, let formula = row.formulaText[column]', 'if false, let formula = row.formulaText[column]']
+    ['GalaxySSIHealthTableSourceView', 'if formulaOnly, let formula = row.formulaText[column]', 'if false, let formula = row.formulaText[column]'],
+    ['GalaxySSIHealthOriginalStore', 'maximumFileBytes = 16 * 1024 * 1024', 'maximumFileBytes = 64 * 1024 * 1024'],
+    ['GalaxySSIHealthOriginalStore', 'maximumStructuredFileBytes = 64 * 1024 * 1024', 'maximumStructuredFileBytes = 128 * 1024 * 1024'],
+    ['GalaxySSIHealthOriginalStore', 'kind == .structured ? maximumStructuredFileBytes : maximumFileBytes', 'maximumStructuredFileBytes'],
+    ['GalaxySSIHealthOriginalStore', '    guard data.count <= Self.maximumBytes(for: kind) else { throw Failure.limit }\n', ''],
+    ['GalaxySSIHealthOriginalStore', 'allowsStructured: Bool = false', 'allowsStructured: Bool = true'],
+    ['GalaxySSIHealthOriginalStore', 'allowsStructured && GalaxySSIHealthStructuredOriginal.extensions.contains(url.pathExtension.lowercased())', 'allowsStructured'],
+    ['GalaxySSIHealthOriginalStore', 'try store(readImport(url, allowsStructured: true)', 'try store(readImport(url, allowsStructured: false)'],
+    ['GalaxySSIHealthOriginalStore', 'item.id == id, (1...Self.maximumBytes(for: item.kind)).contains(item.bytes)', 'item.id == id, (1...Self.maximumFileBytes).contains(item.bytes)'],
+    ['GalaxySSIHealthOriginalStore', 'Self.maximumBytes(for: original.kind) + Self.maximumHeaderBytes + 32', 'Self.maximumFileBytes + Self.maximumHeaderBytes + 32'],
+    ['GalaxySSIHealthOriginalStore', 'guard !data.isEmpty, data.count <= Self.maximumStructuredFileBytes', 'guard !data.isEmpty'],
+    ['GalaxySSIHealthPortableBackup', 'maximumFileBytes = 96 * 1024 * 1024', 'maximumFileBytes = 48 * 1024 * 1024'],
+    ['GalaxySSIHealthPortableBackup', 'maximumSourceBytes = 64 * 1024 * 1024', 'maximumSourceBytes = 32 * 1024 * 1024'],
+    ['GalaxySSIHealthPortableBackup', 'maximumBytes(for: entry.manifest.kind)', 'maximumFileBytes'],
+    ['GalaxySSIHealthPortableBackup', 'maximumBytes(for: entry.manifest.kind)', 'maximumStructuredFileBytes']
   ];
   for (const [name, from, to] of mutations) {
     const file = app + name + '.swift', s = read(file); assert(s.includes(from), from);
@@ -212,5 +236,5 @@ if (require.main === module) {
     '    @Synchronized fun importOriginal(', '    private fun mapImport(');
   assert(importer.includes('newEncryptingStream') && importer.includes('require(total > 0)'));
   assert(!importer.includes('HealthTableParser') && !importer.includes('HealthStructuredPreview'));
-  console.log('Structured original source contracts passed; ' + mutations.length + ' negative mutations. Thirty-two authored native fixtures unexecuted.');
+  console.log('Structured original source contracts passed; ' + mutations.length + ' negative mutations. Thirty-six authored native fixtures unexecuted.');
 }
