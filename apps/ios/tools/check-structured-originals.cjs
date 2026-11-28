@@ -1,7 +1,7 @@
 // Source contracts only. No Swift, JSON/CSV/XML execution, persistence, picker or runtime evidence.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
-const prior = '33af3d3ff', approved = '043e6dca5', base = 'c6bad3465c673dfb2dcecb23b095185c129c7447';
+const prior = '33af3d3ff', approved = '620dc28b6', base = 'c6bad3465c673dfb2dcecb23b095185c129c7447';
 const read = f => fs.readFileSync(path.join(root, f), 'utf8').replace(/\r\n/g, '\n'), memo = new Map();
 function show(ref, f) {
   const key = ref + ':' + f;
@@ -63,6 +63,9 @@ const pairs = {
     ['            entry.manifest.kind != .pdf || entry.manifest.fileExtension == "pdf" else { throw Failure.invalid }', '            entry.manifest.kind != .pdf || entry.manifest.fileExtension == "pdf",\n            entry.manifest.kind != .structured || GalaxySSIHealthStructuredOriginal.extensions.contains(entry.manifest.fileExtension)\n      else { throw Failure.invalid }']
   ],
   GalaxySSIHealthXLSX: [
+    ['', '  private var previewValue = ""\n'],
+    ['', '      if sampleOnly { previewValue = "" }\n'],
+    ['    case "v", "t": collecting = false', '    case "v":\n      collecting = false\n      if sampleOnly, type == "n" {\n        if text.isEmpty { previewValue = "" }\n        else {\n          do { if let rendered = try GalaxySSIHealthXLSXPreviewNumber.render(text) { previewValue = rendered } }\n          catch { parser.abortParsing(); return }\n        }\n      } else if sampleOnly, type == "b" {\n        if text.isEmpty { previewValue = "" }\n        else if text == "0" || text == "1" { previewValue = text == "1" ? "true" : "false" }\n      }\n    case "t": collecting = false'],
     ['', '  private var pendingShared: (index: SharedIndex, definition: Bool)?\n  private var sharedFormulas: [SharedIndex: GalaxySSIHealthXLSXSharedFormula.Base] = [:]\n'],
     ['', '      if sampleOnly { pendingShared = nil }\n'],
     ['', '          pendingShared = nil\n          if type != "inlineStr", attrs["t"] == "shared" {\n            let index: SharedIndex\n            if let raw = attrs["si"] {\n              guard let value = Int32(raw) else { parser.abortParsing(); return }\n              index = .value(value)\n            } else { index = .missing }\n            if let reference = attrs["ref"], ArrayRange(reference) == nil { parser.abortParsing(); return }\n            pendingShared = (index, attrs["ref"] != nil)\n          }\n'],
@@ -89,7 +92,7 @@ const pairs = {
     ['if expression.utf8.count > 8_192', 'if !sampleOnly, expression.utf8.count > 8_192'],
     ['if text.utf8.count > 8_192', 'if !sampleOnly, text.utf8.count > 8_192'],
     ['', '  func parser(_ parser: XMLParser, foundCDATA data: Data) {\n    guard sampleOnly else { return }\n    guard let value = String(data: data, encoding: .utf8) else { parser.abortParsing(); return }\n    self.parser(parser, foundCharacters: value)\n  }\n\n'],
-    ['      } else if type != "e" || sampleOnly { cells[column] = text }', '      } else if sampleOnly, type == "b" {\n        cells[column] = text == "1" ? "true" : (text == "0" ? "false" : "")\n      } else if type != "e" || sampleOnly { cells[column] = text }'],
+    ['      } else if type != "e" || sampleOnly { cells[column] = text }', '      } else if sampleOnly, type == "b" || type == "n" {\n        cells[column] = previewValue\n      } else if type != "e" || sampleOnly { cells[column] = text }'],
     ['    parts = try AgentOfficeDocumentExtractor.readXlsxParts(data)', '    if originalPreview { parts = try GalaxySSIHealthXLSXPreflight.parts(data) }\n    else { parts = try AgentOfficeDocumentExtractor.readXlsxParts(data) }'],
     ['  private static func column(_ reference: String, row: Int) -> Int? {\n    let letters = reference.utf8.prefix { (65...90).contains($0) }\n    guard (1...3).contains(letters.count), Int(reference.dropFirst(letters.count)) == row else { return nil }\n    return letters.reduce(0) { $0 * 26 + Int($1 - 64) } - 1\n  }', '  private static func column(_ reference: String, row: Int) -> Int? {\n    GalaxySSIHealthXLSX.column(reference, row: row)\n  }'],
     ['  init(_ data: Data) throws {', '  static let maximumPreviewBytes = 64 * 1024 * 1024\n\n  init(_ data: Data, originalPreview: Bool = false) throws {'],
@@ -157,7 +160,7 @@ function optional(tool, method, ...args) {
 }
 function validate(file, source) {
   const name = path.basename(file, '.swift');
-  if (['GalaxySSIHealthStructuredOriginal', 'GalaxySSIHealthStructuredOriginalView', 'GalaxySSIHealthStructuredText', 'GalaxySSIHealthStructuredJSON', 'GalaxySSIHealthCSVInput', 'GalaxySSIHealthStructuredInput', 'GalaxySSIHealthJSONPreviewWindow', 'GalaxySSIHealthXLSXPreflight', 'GalaxySSIHealthXLSXSharedFormula', 'GalaxySSIHealthStructuredOriginalTests'].includes(name)) {
+  if (['GalaxySSIHealthStructuredOriginal', 'GalaxySSIHealthStructuredOriginalView', 'GalaxySSIHealthStructuredText', 'GalaxySSIHealthStructuredJSON', 'GalaxySSIHealthCSVInput', 'GalaxySSIHealthStructuredInput', 'GalaxySSIHealthJSONPreviewWindow', 'GalaxySSIHealthXLSXPreflight', 'GalaxySSIHealthXLSXSharedFormula', 'GalaxySSIHealthXLSXPreviewNumber', 'GalaxySSIHealthStructuredOriginalTests'].includes(name)) {
     assert.equal(source, show(approved, file)); return;
   }
   source = retained(file, source, true);
@@ -172,7 +175,7 @@ function validate(file, source) {
 }
 module.exports = {retained, validate};
 if (require.main === module) {
-  const own = ['GalaxySSIHealthStructuredOriginal', 'GalaxySSIHealthStructuredOriginalView', 'GalaxySSIHealthStructuredText', 'GalaxySSIHealthStructuredJSON', 'GalaxySSIHealthCSVInput', 'GalaxySSIHealthStructuredInput', 'GalaxySSIHealthJSONPreviewWindow', 'GalaxySSIHealthXLSXPreflight', 'GalaxySSIHealthXLSXSharedFormula', 'GalaxySSIHealthTableSourceView', 'GalaxySSIHealthTableImport', ...Object.keys(pairs)];
+  const own = ['GalaxySSIHealthStructuredOriginal', 'GalaxySSIHealthStructuredOriginalView', 'GalaxySSIHealthStructuredText', 'GalaxySSIHealthStructuredJSON', 'GalaxySSIHealthCSVInput', 'GalaxySSIHealthStructuredInput', 'GalaxySSIHealthJSONPreviewWindow', 'GalaxySSIHealthXLSXPreflight', 'GalaxySSIHealthXLSXSharedFormula', 'GalaxySSIHealthXLSXPreviewNumber', 'GalaxySSIHealthTableSourceView', 'GalaxySSIHealthTableImport', ...Object.keys(pairs)];
   for (const name of own) validate(app + name + '.swift', read(app + name + '.swift'));
   const xlsxFile = app + 'GalaxySSIHealthXLSX.swift';
   const columnBody = (s, declaration) => between(s, declaration, '\n  }\n').slice(declaration.length);
@@ -195,15 +198,28 @@ if (require.main === module) {
     'Shared payload verifier preserves exact prior count, AEAD and digest behavior');
   const fixture = 'apps/ios/GalaxySSITests/GalaxySSIHealthStructuredOriginalTests.swift'; validate(fixture, read(fixture));
   const project = 'apps/ios/GalaxySSI.xcodeproj/project.pbxproj';
-  const filenames = ['GalaxySSIHealthStructuredOriginal.swift', 'GalaxySSIHealthStructuredOriginalView.swift', 'GalaxySSIHealthStructuredText.swift', 'GalaxySSIHealthStructuredJSON.swift', 'GalaxySSIHealthCSVInput.swift', 'GalaxySSIHealthStructuredInput.swift', 'GalaxySSIHealthJSONPreviewWindow.swift', 'GalaxySSIHealthXLSXPreflight.swift', 'GalaxySSIHealthXLSXSharedFormula.swift', 'GalaxySSIHealthStructuredOriginalTests.swift'];
+  const filenames = ['GalaxySSIHealthStructuredOriginal.swift', 'GalaxySSIHealthStructuredOriginalView.swift', 'GalaxySSIHealthStructuredText.swift', 'GalaxySSIHealthStructuredJSON.swift', 'GalaxySSIHealthCSVInput.swift', 'GalaxySSIHealthStructuredInput.swift', 'GalaxySSIHealthJSONPreviewWindow.swift', 'GalaxySSIHealthXLSXPreflight.swift', 'GalaxySSIHealthXLSXSharedFormula.swift', 'GalaxySSIHealthXLSXPreviewNumber.swift', 'GalaxySSIHealthStructuredOriginalTests.swift'];
   const entries = show(approved, project).split('\n').filter(line => filenames.some(name => line.includes(name)));
-  assert.equal(entries.length, 40); for (const line of entries) assert.equal(read(project).split(line).length, 2);
+  assert.equal(entries.length, 44); for (const line of entries) assert.equal(read(project).split(line).length, 2);
   const resources = app + 'zh-Hans.lproj/Localizable.strings';
   for (const key of ['empty_source', 'json_key', 'json_value', 'preview_unavailable', 'preview_first_rows', 'preview_rows', 'preview_columns']) {
     const lines = s => s.split('\n').filter(l => l.startsWith('"galaxyssi.health.table_source.' + key + '" = '));
     assert.equal(lines(read(resources)).length, 1); assert.deepEqual(lines(read(resources)), lines(show(approved, resources)));
   }
   const mutations = [
+    ['GalaxySSIHealthXLSX', 'if sampleOnly { previewValue = "" }', 'previewValue = ""'],
+    ['GalaxySSIHealthXLSX', 'if sampleOnly, type == "n"', 'if type == "n"'],
+    ['GalaxySSIHealthXLSX', 'previewValue = rendered', 'previewValue = text'],
+    ['GalaxySSIHealthXLSX', 'if let rendered = try GalaxySSIHealthXLSXPreviewNumber.render(text) { previewValue = rendered }', 'if let rendered = try GalaxySSIHealthXLSXPreviewNumber.render(text) { previewValue = rendered } else { previewValue = "" }'],
+    ['GalaxySSIHealthXLSX', 'type == "b" || type == "n"', 'type == "b"'],
+    ['GalaxySSIHealthXLSXPreviewNumber', 'Int32(exactly: scale)', 'Int64(exactly: scale)'],
+    ['GalaxySSIHealthXLSXPreviewNumber', 'let parsed = Int32(', 'let parsed = Int64('],
+    ['GalaxySSIHealthXLSXPreviewNumber', 'adjusted >= -6', 'adjusted >= -7'],
+    ['GalaxySSIHealthXLSXPreviewNumber', ' && coefficient != "0"', ''],
+    ['GalaxySSIHealthXLSXPreviewNumber', 'scalar.properties.numericType == .decimal', 'scalar.properties.numericType != nil'],
+    ['GalaxySSIHealthXLSXPreviewNumber', 'mantissa + "E"', 'mantissa + "e"'],
+    ['GalaxySSIHealthXLSXPreviewNumber', 'try Task.checkCancellation()', '// cancellation removed'],
+    ['GalaxySSIHealthXLSXPreviewNumber', 'let coefficient = digits.isEmpty ? "0" : String(digits)', 'let coefficient = "0"'],
     ['GalaxySSIHealthXLSX', 'sharedFormulas.count < 21 * 256', 'true'],
     ['GalaxySSIHealthXLSX', 'if sampleOnly, let shared = pendingShared', 'if let shared = pendingShared'],
     ['GalaxySSIHealthXLSX', 'if sampleOnly { pendingShared = nil }', '// reset removed'],
@@ -421,7 +437,7 @@ if (require.main === module) {
     ['GalaxySSIHealthXLSX', 'guard sampleOnly else { return }', 'guard true else { return }'],
     ['GalaxySSIHealthXLSX', 'self.parser(parser, foundCharacters: value)', '/* CDATA dropped */'],
     ['GalaxySSIHealthXLSX', 'text == "1" ? "true"', 'text == "1" ? "1"'],
-    ['GalaxySSIHealthXLSX', '(text == "0" ? "false" : "")', '(text == "0" ? "false" : text)'],
+    ['GalaxySSIHealthXLSX', 'else if text == "0" || text == "1"', 'else if true'],
     ['GalaxySSIHealthXLSX', 'if originalPreview, Task.isCancelled', 'if false']
   ];
   for (const [name, from, to] of mutations) {
@@ -436,5 +452,5 @@ if (require.main === module) {
     '    @Synchronized fun importOriginal(', '    private fun mapImport(');
   assert(importer.includes('newEncryptingStream') && importer.includes('require(total > 0)'));
   assert(!importer.includes('HealthTableParser') && !importer.includes('HealthStructuredPreview'));
-  console.log('Structured original source contracts passed; ' + mutations.length + ' negative mutations. One hundred ten authored native fixtures unexecuted.');
+  console.log('Structured original source contracts passed; ' + mutations.length + ' negative mutations. One hundred twenty-one authored native fixtures unexecuted.');
 }
