@@ -1,7 +1,7 @@
 // Source contracts only. No Swift, JSON/CSV/XML execution, persistence, picker or runtime evidence.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
-const prior = '33af3d3ff', approved = 'd7f3ce562', base = 'c6bad3465c673dfb2dcecb23b095185c129c7447';
+const prior = '33af3d3ff', approved = 'fedabb6da', base = 'c6bad3465c673dfb2dcecb23b095185c129c7447';
 const read = f => fs.readFileSync(path.join(root, f), 'utf8').replace(/\r\n/g, '\n'), memo = new Map();
 function show(ref, f) {
   const key = ref + ':' + f;
@@ -63,13 +63,15 @@ const pairs = {
     ['            entry.manifest.kind != .pdf || entry.manifest.fileExtension == "pdf" else { throw Failure.invalid }', '            entry.manifest.kind != .pdf || entry.manifest.fileExtension == "pdf",\n            entry.manifest.kind != .structured || GalaxySSIHealthStructuredOriginal.extensions.contains(entry.manifest.fileExtension)\n      else { throw Failure.invalid }']
   ],
   GalaxySSIHealthXLSX: [
+    ['', '  private var sharedValueSeen = false\n'],
+    ['', '      if sampleOnly { sharedValueSeen = false }\n'],
     ['    case "f": formula = true; collectingFormula = true', '    case "f":\n      if !sampleOnly || type != "s" {\n        formula = true; collectingFormula = true\n        if sampleOnly { expression = "" }\n      }'],
     ['      if formula {', '      if formula, !sampleOnly || type == "inlineStr" || !expression.isEmpty {'],
     ['', '  private var inlineDepth = 0\n'],
     ['', '    if sampleOnly, inlineDepth > 0 { inlineDepth += 1; return }\n'],
     ['', '    if sampleOnly, inlineDepth > 0 {\n      inlineDepth -= 1\n      if inlineDepth == 0 { collecting = false }\n      return\n    }\n'],
     ['', '      if sampleOnly, !["n", "b", "e", "str", "s", "inlineStr"].contains(type) { parser.abortParsing(); return }\n'],
-    ['    case "v": collecting = true\n    case "t" where type == "inlineStr": collecting = true', '    case "is" where sampleOnly && type == "inlineStr": inlineDepth = 1; collecting = true\n    case "v": if !sampleOnly || type != "inlineStr" { collecting = true }\n    case "t" where type == "inlineStr" && !sampleOnly: collecting = true'],
+    ['    case "v": collecting = true\n    case "t" where type == "inlineStr": collecting = true', '    case "is" where sampleOnly && type == "inlineStr":\n      text = ""; inlineDepth = 1; collecting = true\n    case "v":\n      if !sampleOnly || type != "inlineStr" {\n        if sampleOnly {\n          if type == "s", sharedValueSeen { collecting = false; return }\n          if type == "s" { sharedValueSeen = true }\n          text = ""\n        }\n        collecting = true\n      }\n    case "t" where type == "inlineStr" && !sampleOnly: collecting = true'],
     ['        cells[column] = GalaxySSIHealthXLSXExport.decodeCellEscapes(text)', '        cells[column] = sampleOnly ? text : GalaxySSIHealthXLSXExport.decodeCellEscapes(text)'],
     ['      if type == "s" {', '      if sampleOnly, type == "s", text.isEmpty {\n        cells[column] = ""\n      } else if sampleOnly, type == "s" {\n        guard let reference = Int32(text), missingSharedStrings || reference >= 0 else { parser.abortParsing(); return }\n        let index = Int(reference)\n        cells[column] = missingSharedStrings || !strings.indices.contains(index) ? "" : strings[index]\n      } else if type == "s" {'],
     ['      let parser = StringsXML()', '      let parser = StringsXML(originalPreview: originalPreview)'],
@@ -186,6 +188,12 @@ if (require.main === module) {
     assert.equal(lines(read(resources)).length, 1); assert.deepEqual(lines(read(resources)), lines(show(approved, resources)));
   }
   const mutations = [
+    ['GalaxySSIHealthXLSX', 'if sampleOnly { sharedValueSeen = false }', 'if sampleOnly { sharedValueSeen = true }'],
+    ['GalaxySSIHealthXLSX', 'if type == "s", sharedValueSeen { collecting = false; return }', 'if false { collecting = false; return }'],
+    ['GalaxySSIHealthXLSX', 'if type == "s" { sharedValueSeen = true }', 'if type == "s" { sharedValueSeen = false }'],
+    ['GalaxySSIHealthXLSX', '          text = ""\n', '          // value reset removed\n'],
+    ['GalaxySSIHealthXLSX', 'text = ""; inlineDepth = 1', 'inlineDepth = 1'],
+    ['GalaxySSIHealthXLSX', 'if sampleOnly {\n          if type == "s", sharedValueSeen', 'if true {\n          if type == "s", sharedValueSeen'],
     ['GalaxySSIHealthXLSX', 'if !sampleOnly || type != "s"', 'if true'],
     ['GalaxySSIHealthXLSX', 'if sampleOnly { expression = "" }', 'if false { expression = "" }'],
     ['GalaxySSIHealthXLSX', 'if formula, !sampleOnly || type == "inlineStr" || !expression.isEmpty', 'if formula'],
@@ -198,7 +206,7 @@ if (require.main === module) {
     ['GalaxySSIHealthXLSX', 'inlineDepth -= 1', 'inlineDepth = 0'],
     ['GalaxySSIHealthXLSX', 'if inlineDepth == 0 { collecting = false }', 'collecting = false'],
     ['GalaxySSIHealthXLSX', 'case "is" where sampleOnly && type == "inlineStr"', 'case "is" where type == "inlineStr"'],
-    ['GalaxySSIHealthXLSX', 'case "v": if !sampleOnly || type != "inlineStr"', 'case "v": if true'],
+    ['GalaxySSIHealthXLSX', 'if !sampleOnly || type != "inlineStr"', 'if true'],
     ['GalaxySSIHealthXLSX', 'case "t" where type == "inlineStr" && !sampleOnly', 'case "t" where type == "inlineStr"'],
     ['GalaxySSIHealthXLSX', 'sampleOnly ? text : GalaxySSIHealthXLSXExport.decodeCellEscapes(text)', 'GalaxySSIHealthXLSXExport.decodeCellEscapes(text)'],
     ['GalaxySSIHealthXLSX', '? "" : strings[index]', '? "" : GalaxySSIHealthXLSXExport.decodeCellEscapes(strings[index])'],
@@ -386,5 +394,5 @@ if (require.main === module) {
     '    @Synchronized fun importOriginal(', '    private fun mapImport(');
   assert(importer.includes('newEncryptingStream') && importer.includes('require(total > 0)'));
   assert(!importer.includes('HealthTableParser') && !importer.includes('HealthStructuredPreview'));
-  console.log('Structured original source contracts passed; ' + mutations.length + ' negative mutations. Eighty-four authored native fixtures unexecuted.');
+  console.log('Structured original source contracts passed; ' + mutations.length + ' negative mutations. Ninety authored native fixtures unexecuted.');
 }
