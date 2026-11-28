@@ -840,28 +840,34 @@ struct GalaxySSIHealthOriginalStore {
     try verifyDestination(url, bytes: attempt.bytes, sha256: attempt.sha256)
   }
 
-  nonisolated static func verifyDestination(_ url: URL, bytes: Int, sha256: String) throws -> Bool {
+  nonisolated static func verifyDestination(_ url: URL, bytes: Int, sha256: String,
+                                          checkCancellation: @escaping () throws -> Void = {}) throws -> Bool {
+    try checkCancellation()
     let scoped = url.startAccessingSecurityScopedResource()
     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
     var coordinationError: NSError?
     var verification: Result<Bool, Error>?
     NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinationError) { resolved in
       verification = Result {
+        try checkCancellation()
         let file = try FileHandle(forReadingFrom: resolved)
         defer { try? file.close() }
         var count = 0
         var hash = SHA256()
         while let block = try file.read(upToCount: 128 * 1024), !block.isEmpty {
+          try checkCancellation()
           count += block.count
           guard count <= bytes else { return false }
           hash.update(data: block)
         }
+        try checkCancellation()
         return count == bytes &&
           hash.finalize().map { String(format: "%02x", $0) }.joined() == sha256
       }
     }
     if let coordinationError { throw coordinationError }
     guard let verification else { throw Failure.invalid }
+    try checkCancellation()
     return try verification.get()
   }
 

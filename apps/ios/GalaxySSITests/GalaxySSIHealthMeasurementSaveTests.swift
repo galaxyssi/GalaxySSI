@@ -3,6 +3,41 @@ import XCTest
 @testable import GalaxySSI
 
 final class GalaxySSIHealthMeasurementSaveTests: XCTestCase {
+  func testDestinationVerificationCanCancelBetweenReadBlocksAndRetry() throws {
+    let root = try fixtureRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let bytes = Data(repeating: 37, count: 512 * 1024), url = root.appendingPathComponent("export.csv")
+    try bytes.write(to: url)
+    var checks = 0
+    XCTAssertThrowsError(try GalaxySSIHealthOriginalStore.verifyDestination(url, bytes: bytes.count,
+      sha256: GalaxySSIHealthLinkedExport.digest(bytes), checkCancellation: {
+        checks += 1
+        if checks == 4 { throw CancellationError() }
+      })) { XCTAssertTrue($0 is CancellationError) }
+    XCTAssertEqual(checks, 4)
+    XCTAssertEqual(try Data(contentsOf: url), bytes)
+    XCTAssertTrue(try GalaxySSIHealthOriginalStore.verifyDestination(url, bytes: bytes.count,
+      sha256: GalaxySSIHealthLinkedExport.digest(bytes)))
+  }
+
+  func testDestinationCancellationRunsBeforeCoordinationOrFileOpen() {
+    var checks = 0
+    XCTAssertThrowsError(try GalaxySSIHealthOriginalStore.verifyDestination(
+      FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString), bytes: 1, sha256: "invalid",
+      checkCancellation: { checks += 1; throw CancellationError() })) { XCTAssertTrue($0 is CancellationError) }
+    XCTAssertEqual(checks, 1)
+  }
+
+  func testExplicitCancellationSignalDoesNotDependOnCurrentTask() throws {
+    let cancellation = Progress.discreteProgress(totalUnitCount: 1)
+    cancellation.cancel()
+    let input = GalaxySSIHealthMeasurementSave.Verification(request: makeRequest(scope: .init(owner: "owner", dataset: nil)),
+      destination: URL(fileURLWithPath: "/tmp/missing-export"))
+    XCTAssertThrowsError(try GalaxySSIHealthMeasurementSave.verify(input, cancellation: cancellation)) {
+      XCTAssertTrue($0 is CancellationError)
+    }
+  }
+
   func testSaveRequestRejectsOtherGenerationScopeAndUnavailablePresentation() {
     let scope = GalaxySSIHealthMeasurementSave.Scope(owner: "owner", dataset: URL(fileURLWithPath: "/tmp/records"))
     let request = makeRequest(scope: scope)

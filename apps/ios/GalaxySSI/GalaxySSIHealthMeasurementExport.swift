@@ -303,8 +303,9 @@ struct GalaxySSIHealthMeasurementExportView: View {
   private func verifySave(_ input: GalaxySSIHealthMeasurementSave.Verification) async {
     guard ownsVerification(input), !Task.isCancelled else { return }
     do {
-      let worker = Task.detached(priority: .utility) { try GalaxySSIHealthMeasurementSave.verify(input) }
-      let match = try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
+      let cancellation = Progress.discreteProgress(totalUnitCount: 1)
+      let worker = Task.detached(priority: .utility) { try GalaxySSIHealthMeasurementSave.verify(input, cancellation: cancellation) }
+      let match = try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { cancellation.cancel(); worker.cancel() })
       try Task.checkCancellation()
       guard ownsVerification(input) else { return }
       let recorded = try GalaxySSIHealthMeasurementSave.finish(input.request, records: records, verified: match)
