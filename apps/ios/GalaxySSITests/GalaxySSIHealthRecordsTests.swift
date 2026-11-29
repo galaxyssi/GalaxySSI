@@ -3991,6 +3991,83 @@ final class GalaxySSIHealthRecordsTests: XCTestCase {
     XCTAssertThrowsError(try reopened.undoMeasurementDeletion(deletion))
   }
 
+  @MainActor
+  func testUndoDeletionRejectsPrimaryAndSecondarySourceClaimsWithoutWriting() throws {
+    for report in [true, false] {
+      for ownPrimary in [true, false] {
+        for claimPrimary in [true, false] {
+          let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+          defer { try? FileManager.default.removeItem(at: file) }
+          let records = GalaxySSIHealthRecords(owner: "fixture", secrets: HealthFixtureSecrets(), isolatedFile: file)
+          let reportSource = GalaxySSIHealthReportReview.Source(original: UUID(), sha256: String(repeating: "a", count: 64),
+            page: 0, region: 1, fromOCR: true)
+          let tableSource = GalaxySSIHealthTableImport.Source(batch: UUID(), row: 1, sha256: String(repeating: "b", count: 64))
+          var initial = GalaxySSIHealthReading(metric: .weight, measuredAt: Date(timeIntervalSince1970: 1_700_000_000), value: 60)
+          if ownPrimary {
+            if report { initial.reportSource = reportSource } else { initial.tableSource = tableSource }
+          }
+          try records.write(initial)
+          var archive = try records.load()
+          let original = try XCTUnwrap(archive.current.first)
+          if !ownPrimary {
+            if report {
+              archive.reportEvidence = [.init(target: .init(record: original.id, revision: original.revision),
+                source: reportSource, excerpt: "fixture report")]
+            } else {
+              archive.tableEvidence = [.init(target: .init(record: original.id, revision: original.revision), source: tableSource)]
+            }
+            try records.persistQuickReport(archive)
+          }
+          var removed = original
+          removed.deleted = true
+          try records.write(removed, rememberDeletion: true)
+          let deletion = try XCTUnwrap(records.load().lastMeasurementDeletion)
+          var other = GalaxySSIHealthReading(metric: .weight, measuredAt: original.measuredAt.addingTimeInterval(600), value: 61)
+          if claimPrimary {
+            if report { other.reportSource = reportSource } else { other.tableSource = tableSource }
+          }
+          try records.write(other)
+          archive = try records.load()
+          let competitor = try XCTUnwrap(archive.current.first)
+          if !claimPrimary {
+            if report {
+              archive.reportEvidence = (archive.reportEvidence ?? []) + [.init(
+                target: .init(record: competitor.id, revision: competitor.revision), source: reportSource, excerpt: "fixture claim")]
+            } else {
+              archive.tableEvidence = (archive.tableEvidence ?? []) + [.init(
+                target: .init(record: competitor.id, revision: competitor.revision), source: tableSource)]
+            }
+            try records.persistQuickReport(archive)
+          }
+          let before = try Data(contentsOf: file)
+          XCTAssertThrowsError(try records.undoMeasurementDeletion(deletion)) {
+            guard case GalaxySSIHealthRecords.Failure.duplicate = $0 else { return XCTFail("Expected source ownership conflict") }
+          }
+          XCTAssertEqual(try Data(contentsOf: file), before)
+          XCTAssertEqual(try records.load().lastMeasurementDeletion, deletion)
+          XCTAssertEqual(try records.load().current.map(\.id), [competitor.id])
+          var retired = competitor
+          retired.deleted = true
+          try records.write(retired)
+          let restored = try records.undoMeasurementDeletion(deletion)
+          XCTAssertEqual(restored.id, original.id)
+          XCTAssertEqual(restored.revision, 3)
+          XCTAssertEqual(restored.reportSource, original.reportSource)
+          XCTAssertEqual(restored.tableSource, original.tableSource)
+          let after = try records.load()
+          if !ownPrimary {
+            XCTAssertTrue(report ? after.reportEvidence?.contains(where: {
+              $0.target.record == original.id && $0.target.revision == 1 && $0.source == reportSource
+            }) == true : after.tableEvidence?.contains(where: {
+              $0.target.record == original.id && $0.target.revision == 1 && $0.source == tableSource
+            }) == true)
+          }
+          XCTAssertThrowsError(try records.undoMeasurementDeletion(deletion))
+        }
+      }
+    }
+  }
+
   func testSavedBluetoothHistoryKeepsExactDeviceAndBothDates() throws {
     let packet = try XCTUnwrap(GalaxySSIHealthBluetoothPacket.decode(Data([0, 120, 0, 80, 0, 90, 0])))
     let now = Date()
