@@ -13,6 +13,12 @@
     C46980000000000000000005 /* AgentPinnedDesktopTeamTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46980000000000000000006 /* AgentPinnedDesktopTeamTests.swift */; };
     C46980000000000000000007 /* AgentPinnedDesktopOutboxTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46980000000000000000008 /* AgentPinnedDesktopOutboxTests.swift */; };
     C46960000000000000000003 /* AgentPinnedDesktopCodexCapabilityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46960000000000000000004 /* AgentPinnedDesktopCodexCapabilityTests.swift */; };
+    C46940000000000000000005 /* CloudToolInvocationDatabase.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46940000000000000000006 /* CloudToolInvocationDatabase.swift */; };
+    C46940000000000000000001 /* CloudToolInvocationJournal.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46940000000000000000002 /* CloudToolInvocationJournal.swift */; };
+    C46940000000000000000003 /* CloudToolInvocationJournalTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46940000000000000000004 /* CloudToolInvocationJournalTests.swift */; };
+    C46690000000000000000001 /* AgentTeamWriterFormatSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46690000000000000000002 /* AgentTeamWriterFormatSession.swift */; };
+    C46690000000000000000003 /* CloudTextServerObservation.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46690000000000000000004 /* CloudTextServerObservation.swift */; };
+    C46690000000000000000005 /* AgentTeamWriterFormatSessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46690000000000000000006 /* AgentTeamWriterFormatSessionTests.swift */; };
     F30050000000000000000001 /* GalaxySSIMemory in Frameworks */ = {isa = PBXBuildFile; fileRef = F30050000000000000000003 /* GalaxySSIMemory.framework */; };
     F30050000000000000000002 /* GalaxySSIMemory in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = F30050000000000000000003 /* GalaxySSIMemory.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy,); }; };
     C31190000000000000000001 /* AgentIOSConnectorDispatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = C31190000000000000000002 /* AgentIOSConnectorDispatch.swift */; };
@@ -941,9 +947,13 @@
     C3007BD00000000000000001 /* AgentIOSWebSearchRetentionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3007BD00000000000000002 /* AgentIOSWebSearchRetentionTests.swift */; };
     C3007BE00000000000000001 /* AgentIOSEncodedWebRequestTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3007BE00000000000000002 /* AgentIOSEncodedWebRequestTests.swift */; };
     C3007BF00000000000000001 /* AgentSequentialPlanNodeDispatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3007BF00000000000000002 /* AgentSequentialPlanNodeDispatch.swift */; };
+    C3007D000000000000000001 /* AgentUnplannedNativeDispatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3007D000000000000000002 /* AgentUnplannedNativeDispatch.swift */; };
     C3007C100000000000000001 /* AgentApprovedCaptureDispatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3007C100000000000000002 /* AgentApprovedCaptureDispatch.swift */; };
+    C46910000000000000000001 /* AgentParallelNativeDispatchScope.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46910000000000000000002 /* AgentParallelNativeDispatchScope.swift */; };
+    C46910000000000000000003 /* AgentParallelNativeDispatchScopeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46910000000000000000004 /* AgentParallelNativeDispatchScopeTests.swift */; };
     C3007C100000000000000003 /* AgentApprovedCaptureDispatchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3007C100000000000000004 /* AgentApprovedCaptureDispatchTests.swift */; };
     C3007BF00000000000000003 /* AgentSequentialPlanNodeDispatchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3007BF00000000000000004 /* AgentSequentialPlanNodeDispatchTests.swift */; };
+    C3007D000000000000000003 /* AgentUnplannedNativeDispatchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3007D000000000000000004 /* AgentUnplannedNativeDispatchTests.swift */; };
     C3007C000000000000000001 /* CloudWebFallbackTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3007C000000000000000002 /* CloudWebFallbackTests.swift */; };
     C3007C100000000000000001 /* CloudWebToolFailurePolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3007C100000000000000002 /* CloudWebToolFailurePolicy.swift */; };
     C3007C100000000000000003 /* CloudWebToolFailurePolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3007C100000000000000004 /* CloudWebToolFailurePolicyTests.swift */; };
@@ -954,6 +964,8 @@
     C3007C300000000000000003 /* AgentPlanningContextTimingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3007C300000000000000004 /* AgentPlanningContextTimingTests.swift */; };
     C3007C400000000000000001 /* GlobalRealtimePrewarmTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3007C400000000000000002 /* GlobalRealtimePrewarmTests.swift */; };
     C3007C500000000000000001 /* GlobalAgentDashboardLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3007C500000000000000002 /* GlobalAgentDashboardLoader.swift */; };
+    C46810000000000000000001 /* AgentHomeNativeCatalogLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46810000000000000000002 /* AgentHomeNativeCatalogLoader.swift */; };
+    C46810000000000000000003 /* AgentHomeNativeCatalogLoaderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46810000000000000000004 /* AgentHomeNativeCatalogLoaderTests.swift */; };
     C3007C500000000000000003 /* GlobalAgentDashboardLoaderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3007C500000000000000004 /* GlobalAgentDashboardLoaderTests.swift */; };
     C45610000000000000000001 /* AgentModelPickerPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = C45610000000000000000002 /* AgentModelPickerPolicy.swift */; };
     C45610000000000000000003 /* GalaxySSIAgentModelPickerContent.swift in Sources */ = {isa = PBXBuildFile; fileRef = C45610000000000000000004 /* GalaxySSIAgentModelPickerContent.swift */; };
@@ -1811,6 +1823,7 @@
     A10000000000000000000666 /* DefaultVoiceLocalWhisperRuntimeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000666 /* DefaultVoiceLocalWhisperRuntimeTests.swift */; };
     A10000000000000000000643 /* VoiceWhisperModelManagerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000643 /* VoiceWhisperModelManagerTests.swift */; };
     A10000000000000000000647 /* VoiceWhisperModelSettingsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000647 /* VoiceWhisperModelSettingsTests.swift */; };
+    C46800000000000000000001 /* GalaxySSISettingsRuntimeSummaryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46800000000000000000002 /* GalaxySSISettingsRuntimeSummaryTests.swift */; };
     A10000000000000000000650 /* VoiceASRProviderRoutingPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000650 /* VoiceASRProviderRoutingPolicyTests.swift */; };
     A10000000000000000000655 /* VoiceMicrosoftEdgeTTSTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000655 /* VoiceMicrosoftEdgeTTSTests.swift */; };
     A10000000000000000000658 /* VoiceWhisperModelStorageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000658 /* VoiceWhisperModelStorageTests.swift */; };
@@ -1826,6 +1839,7 @@
     A10000000000000000002003 /* UserDefaultsAgentManagedResponseLedger.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000002003 /* UserDefaultsAgentManagedResponseLedger.swift */; };
     A10000000000000000003274 /* AgentManagedResponseDatabase.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000003274 /* AgentManagedResponseDatabase.swift */; };
     A10000000000000000002001 /* AgentConnectorResponseResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000002001 /* AgentConnectorResponseResolver.swift */; };
+    C46870000000000000000001 /* AgentNativeConnectorObservationExpiry.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46870000000000000000002 /* AgentNativeConnectorObservationExpiry.swift */; };
     A10000000000000000000402 /* AgentReputationModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000402 /* AgentReputationModels.swift */; };
     A10000000000000000000403 /* AgentResourceProfileModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000403 /* AgentResourceProfileModels.swift */; };
     A10000000000000000000404 /* AgentProviderProfileCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000404 /* AgentProviderProfileCatalog.swift */; };
@@ -1878,6 +1892,7 @@
     A10000000000000000000110 /* AgentNativeToolExecutionModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000110 /* AgentNativeToolExecutionModels.swift */; };
     F12698000000000000000001 /* AgentNativeToolResourceLocks.swift in Sources */ = {isa = PBXBuildFile; fileRef = F22698000000000000000001 /* AgentNativeToolResourceLocks.swift */; };
     A10000000000000000000311 /* AgentNativeToolAuditStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000311 /* AgentNativeToolAuditStore.swift */; };
+    C46820000000000000000001 /* AgentHomeAuditLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46820000000000000000002 /* AgentHomeAuditLoader.swift */; };
     A10000000000000000000312 /* AgentNativeToolReplayFileStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000312 /* AgentNativeToolReplayFileStore.swift */; };
     A10000000000000000000313 /* AgentNativeToolDefaultStores.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000313 /* AgentNativeToolDefaultStores.swift */; };
     A10000000000000000000314 /* AgentPhoneNativeToolCatalogDefaults.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000314 /* AgentPhoneNativeToolCatalogDefaults.swift */; };
@@ -1939,6 +1954,7 @@
     A1000000000000000000B120 /* AgentConnectorAliasResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000B120 /* AgentConnectorAliasResolver.swift */; };
     A10000000000000000000117 /* AgentPlanRunModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000117 /* AgentPlanRunModels.swift */; };
     ED3518000000000000000003 /* AgentSupervisedBrowserWait.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED3518000000000000000004 /* AgentSupervisedBrowserWait.swift */; };
+    C3525F000000000000000001 /* AgentBrowserViewLease.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3525F000000000000000002 /* AgentBrowserViewLease.swift */; };
     A10000000000000000000671 /* AgentTaskCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000671 /* AgentTaskCenter.swift */; };
     A10000000000000000000118 /* AgentAutomationModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000118 /* AgentAutomationModels.swift */; };
     A10000000000000000002008 /* AgentWorkflowTriggers.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000002008 /* AgentWorkflowTriggers.swift */; };
@@ -2065,6 +2081,8 @@
     A10000000000000000009B35 /* AgentModelObservationHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009B35 /* AgentModelObservationHistory.swift */; };
     B10000000000000000000297 /* AgentModelLoopJournal.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000297 /* AgentModelLoopJournal.swift */; };
     B10000000000000000000298 /* AgentInitialPlanningJournal.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000298 /* AgentInitialPlanningJournal.swift */; };
+    C46930000000000000000001 /* AgentPlanningRecoveryScope.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46930000000000000000002 /* AgentPlanningRecoveryScope.swift */; };
+    C46930000000000000000003 /* AgentPlanningRecoveryScopeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46930000000000000000004 /* AgentPlanningRecoveryScopeTests.swift */; };
     B10000000000000000000299 /* AgentPlannerModelSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000299 /* AgentPlannerModelSnapshot.swift */; };
     A10000000000000000000157 /* AgentModelPlanParserModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000157 /* AgentModelPlanParserModels.swift */; };
     A10000000000000000000158 /* AgentModelPlanParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000158 /* AgentModelPlanParser.swift */; };
@@ -2263,7 +2281,10 @@
     E36490000000000000000007 /* PublicScienceKnowledgeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E36490000000000000000008 /* PublicScienceKnowledgeTests.swift */; };
     A10000000000000000000590 /* VoiceLatencyTracerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000590 /* VoiceLatencyTracerTests.swift */; };
     A10000000000000000000203 /* AgentIOSNativeToolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000203 /* AgentIOSNativeToolTests.swift */; };
+    C3525F000000000000000003 /* AgentBrowserViewLeaseTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3525F000000000000000004 /* AgentBrowserViewLeaseTests.swift */; };
     A10000000000000000000204 /* AgentWorkspacePlanTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000204 /* AgentWorkspacePlanTests.swift */; };
+    C46840000000000000000001 /* AgentWorkspacePreparationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46840000000000000000002 /* AgentWorkspacePreparationTests.swift */; };
+    C46840000000000000000003 /* AgentWorkspacePersistenceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46840000000000000000004 /* AgentWorkspacePersistenceTests.swift */; };
     A10000000000000000000205 /* AgentTeamDelegationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000205 /* AgentTeamDelegationTests.swift */; };
     A10000000000000000000206 /* AgentRunPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000206 /* AgentRunPolicyTests.swift */; };
     A100000000000000000099C8 /* AgentOwnedOperationContextTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000099C8 /* AgentOwnedOperationContextTests.swift */; };
@@ -2288,6 +2309,7 @@
     A10000000000000000000210 /* GlobalMemoryContextTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000210 /* GlobalMemoryContextTests.swift */; };
     A10000000000000000000211 /* GlobalMemoryEvolutionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000211 /* GlobalMemoryEvolutionTests.swift */; };
     A10000000000000000000212 /* GlobalMemoryAuditTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000212 /* GlobalMemoryAuditTests.swift */; };
+    C46820000000000000000003 /* AgentHomeAuditLoaderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46820000000000000000004 /* AgentHomeAuditLoaderTests.swift */; };
     A10000000000000000000213 /* GlobalMemoryEvolutionStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000213 /* GlobalMemoryEvolutionStoreTests.swift */; };
     A10000000000000000000214 /* LocalModelRuntimePreflightTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000214 /* LocalModelRuntimePreflightTests.swift */; };
     A10000000000000000000215 /* LocalModelAcceleratorCapabilityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000215 /* LocalModelAcceleratorCapabilityTests.swift */; };
@@ -2325,6 +2347,7 @@
     A10000000000000000000240 /* AgentConnectorTaskStatusRecorderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000240 /* AgentConnectorTaskStatusRecorderTests.swift */; };
     A10000000000000000000241 /* AgentConnectorTransportReceiptRecorderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000241 /* AgentConnectorTransportReceiptRecorderTests.swift */; };
     A10000000000000000000242 /* AgentConnectorTimeoutResolverTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000242 /* AgentConnectorTimeoutResolverTests.swift */; };
+    C46870000000000000000003 /* AgentNativeConnectorObservationExpiryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46870000000000000000004 /* AgentNativeConnectorObservationExpiryTests.swift */; };
     A10000000000000000000243 /* AgentConnectorSteeredResultResolverTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000243 /* AgentConnectorSteeredResultResolverTests.swift */; };
     A10000000000000000000244 /* AgentTaskWatchdogTimeoutResolverTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000244 /* AgentTaskWatchdogTimeoutResolverTests.swift */; };
     A10000000000000000000245 /* AgentTaskLivenessTranscriptPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000245 /* AgentTaskLivenessTranscriptPolicyTests.swift */; };
@@ -2375,6 +2398,7 @@
     C3007000000000000000000F /* AgentMarkdownImageStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C30070000000000000000010 /* AgentMarkdownImageStoreTests.swift */; };
     C30070000000000000000015 /* AgentIOSImageSearchAdapterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C30070000000000000000016 /* AgentIOSImageSearchAdapterTests.swift */; };
     C3007D000000000000000005 /* AgentIOSIndexedWebSourceCatalogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3007D000000000000000006 /* AgentIOSIndexedWebSourceCatalogTests.swift */; };
+    C46750000000000000000001 /* AgentImmutableWebSourceRoutingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46750000000000000000002 /* AgentImmutableWebSourceRoutingTests.swift */; };
     C3007E000000000000000003 /* AgentIOSJSONWebSearchAdapterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3007E000000000000000004 /* AgentIOSJSONWebSearchAdapterTests.swift */; };
     C3007F000000000000000007 /* AgentIOSAdditionalWebSearchAdapterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3007F000000000000000008 /* AgentIOSAdditionalWebSearchAdapterTests.swift */; };
     C3007A100000000000000003 /* AgentIOSWebSearchFusionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3007A100000000000000004 /* AgentIOSWebSearchFusionTests.swift */; };
@@ -2453,7 +2477,9 @@
     A10000000000000000000295 /* AgentIOSWebMediaNativeToolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000295 /* AgentIOSWebMediaNativeToolTests.swift */; };
     A10000000000000000000296 /* AgentIOSDesktopRemoteNativeToolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000296 /* AgentIOSDesktopRemoteNativeToolTests.swift */; };
     A10000000000000000000297 /* AgentIOSMcpNativeToolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000297 /* AgentIOSMcpNativeToolTests.swift */; };
+    C46850000000000000000001 /* AgentMcpReadinessPreparationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46850000000000000000002 /* AgentMcpReadinessPreparationTests.swift */; };
     A10000000000000000000298 /* AgentIOSOnDeviceRuntimeNativeToolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000298 /* AgentIOSOnDeviceRuntimeNativeToolTests.swift */; };
+    C46860000000000000000001 /* AgentRuntimeToolReadinessTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46860000000000000000002 /* AgentRuntimeToolReadinessTests.swift */; };
     BD68373A70EC821C60758ECF /* GalaxySSIHealthAtlasPhysiology.swift in Sources */ = {isa = PBXBuildFile; fileRef = 05EA412281059396FCCFC26D /* GalaxySSIHealthAtlasPhysiology.swift */; };
     2ECF4259194968FFE9A65DA6 /* GalaxySSIHealthAtlasPhysiologyText.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE041305DEF774444B2536EE /* GalaxySSIHealthAtlasPhysiologyText.swift */; };
     BF37730E4012C7208E81DC84 /* GalaxySSIHealthAtlasPhysiologyPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BEF2B56A05F06056BCC4CF5 /* GalaxySSIHealthAtlasPhysiologyPanel.swift */; };
@@ -2467,6 +2493,12 @@
     C46980000000000000000006 /* AgentPinnedDesktopTeamTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentPinnedDesktopTeamTests.swift; sourceTree = "<group>"; };
     C46980000000000000000008 /* AgentPinnedDesktopOutboxTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentPinnedDesktopOutboxTests.swift; sourceTree = "<group>"; };
     C46960000000000000000004 /* AgentPinnedDesktopCodexCapabilityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentPinnedDesktopCodexCapabilityTests.swift; sourceTree = "<group>"; };
+    C46940000000000000000006 /* CloudToolInvocationDatabase.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudToolInvocationDatabase.swift; sourceTree = "<group>"; };
+    C46940000000000000000002 /* CloudToolInvocationJournal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudToolInvocationJournal.swift; sourceTree = "<group>"; };
+    C46940000000000000000004 /* CloudToolInvocationJournalTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudToolInvocationJournalTests.swift; sourceTree = "<group>"; };
+    C46690000000000000000002 /* AgentTeamWriterFormatSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentTeamWriterFormatSession.swift; sourceTree = "<group>"; };
+    C46690000000000000000004 /* CloudTextServerObservation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudTextServerObservation.swift; sourceTree = "<group>"; };
+    C46690000000000000000006 /* AgentTeamWriterFormatSessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentTeamWriterFormatSessionTests.swift; sourceTree = "<group>"; };
     F30050000000000000000003 /* GalaxySSIMemory.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; path = GalaxySSIMemory.framework; sourceTree = BUILT_PRODUCTS_DIR; };
     C31190000000000000000002 /* AgentIOSConnectorDispatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentIOSConnectorDispatch.swift; sourceTree = "<group>"; };
     A20000000000000000003E3A /* AgentConnectorModelFailureEvidence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentConnectorModelFailureEvidence.swift; sourceTree = "<group>"; };
@@ -4171,6 +4203,7 @@
     A20000000000000000002003 /* UserDefaultsAgentManagedResponseLedger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserDefaultsAgentManagedResponseLedger.swift; sourceTree = "<group>"; };
     A20000000000000000003274 /* AgentManagedResponseDatabase.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentManagedResponseDatabase.swift; sourceTree = "<group>"; };
     A20000000000000000002001 /* AgentConnectorResponseResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentConnectorResponseResolver.swift; sourceTree = "<group>"; };
+    C46870000000000000000002 /* AgentNativeConnectorObservationExpiry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentNativeConnectorObservationExpiry.swift; sourceTree = "<group>"; };
     A20000000000000000000402 /* AgentReputationModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentReputationModels.swift; sourceTree = "<group>"; };
     A20000000000000000000403 /* AgentResourceProfileModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentResourceProfileModels.swift; sourceTree = "<group>"; };
     A20000000000000000000404 /* AgentProviderProfileCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentProviderProfileCatalog.swift; sourceTree = "<group>"; };
@@ -4223,6 +4256,7 @@
     A20000000000000000000110 /* AgentNativeToolExecutionModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentNativeToolExecutionModels.swift; sourceTree = "<group>"; };
     F22698000000000000000001 /* AgentNativeToolResourceLocks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentNativeToolResourceLocks.swift; sourceTree = "<group>"; };
     A20000000000000000000311 /* AgentNativeToolAuditStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentNativeToolAuditStore.swift; sourceTree = "<group>"; };
+    C46820000000000000000002 /* AgentHomeAuditLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentHomeAuditLoader.swift; sourceTree = "<group>"; };
     A20000000000000000000312 /* AgentNativeToolReplayFileStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentNativeToolReplayFileStore.swift; sourceTree = "<group>"; };
     A20000000000000000000313 /* AgentNativeToolDefaultStores.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentNativeToolDefaultStores.swift; sourceTree = "<group>"; };
     A20000000000000000000314 /* AgentPhoneNativeToolCatalogDefaults.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentPhoneNativeToolCatalogDefaults.swift; sourceTree = "<group>"; };
@@ -4283,6 +4317,7 @@
     A2000000000000000000B120 /* AgentConnectorAliasResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentConnectorAliasResolver.swift; sourceTree = "<group>"; };
     A20000000000000000000117 /* AgentPlanRunModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentPlanRunModels.swift; sourceTree = "<group>"; };
     ED3518000000000000000004 /* AgentSupervisedBrowserWait.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentSupervisedBrowserWait.swift; sourceTree = "<group>"; };
+    C3525F000000000000000002 /* AgentBrowserViewLease.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentBrowserViewLease.swift; sourceTree = "<group>"; };
     A20000000000000000000671 /* AgentTaskCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentTaskCenter.swift; sourceTree = "<group>"; };
     A20000000000000000000118 /* AgentAutomationModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentAutomationModels.swift; sourceTree = "<group>"; };
     A20000000000000000002008 /* AgentWorkflowTriggers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentWorkflowTriggers.swift; sourceTree = "<group>"; };
@@ -4479,6 +4514,8 @@
     A20000000000000000009B35 /* AgentModelObservationHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentModelObservationHistory.swift; sourceTree = "<group>"; };
     B20000000000000000000297 /* AgentModelLoopJournal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentModelLoopJournal.swift; sourceTree = "<group>"; };
     B20000000000000000000298 /* AgentInitialPlanningJournal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentInitialPlanningJournal.swift; sourceTree = "<group>"; };
+    C46930000000000000000002 /* AgentPlanningRecoveryScope.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentPlanningRecoveryScope.swift; sourceTree = "<group>"; };
+    C46930000000000000000004 /* AgentPlanningRecoveryScopeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentPlanningRecoveryScopeTests.swift; sourceTree = "<group>"; };
     B20000000000000000000299 /* AgentPlannerModelSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentPlannerModelSnapshot.swift; sourceTree = "<group>"; };
     A20000000000000000000157 /* AgentModelPlanParserModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentModelPlanParserModels.swift; sourceTree = "<group>"; };
     A20000000000000000000158 /* AgentModelPlanParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentModelPlanParser.swift; sourceTree = "<group>"; };
@@ -4608,9 +4645,13 @@
     C3007BD00000000000000002 /* AgentIOSWebSearchRetentionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentIOSWebSearchRetentionTests.swift; sourceTree = "<group>"; };
     C3007BE00000000000000002 /* AgentIOSEncodedWebRequestTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentIOSEncodedWebRequestTests.swift; sourceTree = "<group>"; };
     C3007BF00000000000000002 /* AgentSequentialPlanNodeDispatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentSequentialPlanNodeDispatch.swift; sourceTree = "<group>"; };
+    C3007D000000000000000002 /* AgentUnplannedNativeDispatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentUnplannedNativeDispatch.swift; sourceTree = "<group>"; };
     C3007C100000000000000002 /* AgentApprovedCaptureDispatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentApprovedCaptureDispatch.swift; sourceTree = "<group>"; };
+    C46910000000000000000002 /* AgentParallelNativeDispatchScope.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentParallelNativeDispatchScope.swift; sourceTree = "<group>"; };
+    C46910000000000000000004 /* AgentParallelNativeDispatchScopeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentParallelNativeDispatchScopeTests.swift; sourceTree = "<group>"; };
     C3007C100000000000000004 /* AgentApprovedCaptureDispatchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentApprovedCaptureDispatchTests.swift; sourceTree = "<group>"; };
     C3007BF00000000000000004 /* AgentSequentialPlanNodeDispatchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentSequentialPlanNodeDispatchTests.swift; sourceTree = "<group>"; };
+    C3007D000000000000000004 /* AgentUnplannedNativeDispatchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentUnplannedNativeDispatchTests.swift; sourceTree = "<group>"; };
     C3007C000000000000000002 /* CloudWebFallbackTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudWebFallbackTests.swift; sourceTree = "<group>"; };
     C3007C100000000000000002 /* CloudWebToolFailurePolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudWebToolFailurePolicy.swift; sourceTree = "<group>"; };
     C3007C100000000000000004 /* CloudWebToolFailurePolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudWebToolFailurePolicyTests.swift; sourceTree = "<group>"; };
@@ -4621,6 +4662,8 @@
     C3007C300000000000000004 /* AgentPlanningContextTimingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentPlanningContextTimingTests.swift; sourceTree = "<group>"; };
     C3007C400000000000000002 /* GlobalRealtimePrewarmTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalRealtimePrewarmTests.swift; sourceTree = "<group>"; };
     C3007C500000000000000002 /* GlobalAgentDashboardLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalAgentDashboardLoader.swift; sourceTree = "<group>"; };
+    C46810000000000000000002 /* AgentHomeNativeCatalogLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentHomeNativeCatalogLoader.swift; sourceTree = "<group>"; };
+    C46810000000000000000004 /* AgentHomeNativeCatalogLoaderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentHomeNativeCatalogLoaderTests.swift; sourceTree = "<group>"; };
     C3007C500000000000000004 /* GlobalAgentDashboardLoaderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalAgentDashboardLoaderTests.swift; sourceTree = "<group>"; };
     C45610000000000000000002 /* AgentModelPickerPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentModelPickerPolicy.swift; sourceTree = "<group>"; };
     C45610000000000000000004 /* GalaxySSIAgentModelPickerContent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIAgentModelPickerContent.swift; sourceTree = "<group>"; };
@@ -4745,13 +4788,17 @@
     A20000000000000000000666 /* DefaultVoiceLocalWhisperRuntimeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DefaultVoiceLocalWhisperRuntimeTests.swift; sourceTree = "<group>"; };
     A20000000000000000000643 /* VoiceWhisperModelManagerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceWhisperModelManagerTests.swift; sourceTree = "<group>"; };
     A20000000000000000000647 /* VoiceWhisperModelSettingsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceWhisperModelSettingsTests.swift; sourceTree = "<group>"; };
+    C46800000000000000000002 /* GalaxySSISettingsRuntimeSummaryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSISettingsRuntimeSummaryTests.swift; sourceTree = "<group>"; };
     A20000000000000000000650 /* VoiceASRProviderRoutingPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceASRProviderRoutingPolicyTests.swift; sourceTree = "<group>"; };
     A20000000000000000000655 /* VoiceMicrosoftEdgeTTSTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceMicrosoftEdgeTTSTests.swift; sourceTree = "<group>"; };
     A20000000000000000000658 /* VoiceWhisperModelStorageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceWhisperModelStorageTests.swift; sourceTree = "<group>"; };
     A20000000000000000000660 /* VoiceWhisperModelDownloadPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceWhisperModelDownloadPolicyTests.swift; sourceTree = "<group>"; };
     A20000000000000000000662 /* VoiceWhisperLegacyMigrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceWhisperLegacyMigrationTests.swift; sourceTree = "<group>"; };
     A20000000000000000000203 /* AgentIOSNativeToolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentIOSNativeToolTests.swift; sourceTree = "<group>"; };
+    C3525F000000000000000004 /* AgentBrowserViewLeaseTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentBrowserViewLeaseTests.swift; sourceTree = "<group>"; };
     A20000000000000000000204 /* AgentWorkspacePlanTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentWorkspacePlanTests.swift; sourceTree = "<group>"; };
+    C46840000000000000000002 /* AgentWorkspacePreparationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentWorkspacePreparationTests.swift; sourceTree = "<group>"; };
+    C46840000000000000000004 /* AgentWorkspacePersistenceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentWorkspacePersistenceTests.swift; sourceTree = "<group>"; };
     A20000000000000000000205 /* AgentTeamDelegationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentTeamDelegationTests.swift; sourceTree = "<group>"; };
     A20000000000000000000206 /* AgentRunPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentRunPolicyTests.swift; sourceTree = "<group>"; };
     A200000000000000000099C8 /* AgentOwnedOperationContextTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentOwnedOperationContextTests.swift; sourceTree = "<group>"; };
@@ -4776,6 +4823,7 @@
     A20000000000000000000210 /* GlobalMemoryContextTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalMemoryContextTests.swift; sourceTree = "<group>"; };
     A20000000000000000000211 /* GlobalMemoryEvolutionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalMemoryEvolutionTests.swift; sourceTree = "<group>"; };
     A20000000000000000000212 /* GlobalMemoryAuditTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalMemoryAuditTests.swift; sourceTree = "<group>"; };
+    C46820000000000000000004 /* AgentHomeAuditLoaderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentHomeAuditLoaderTests.swift; sourceTree = "<group>"; };
     A20000000000000000000213 /* GlobalMemoryEvolutionStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalMemoryEvolutionStoreTests.swift; sourceTree = "<group>"; };
     A20000000000000000000214 /* LocalModelRuntimePreflightTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalModelRuntimePreflightTests.swift; sourceTree = "<group>"; };
     A20000000000000000000215 /* LocalModelAcceleratorCapabilityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalModelAcceleratorCapabilityTests.swift; sourceTree = "<group>"; };
@@ -4813,6 +4861,7 @@
     A20000000000000000000240 /* AgentConnectorTaskStatusRecorderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentConnectorTaskStatusRecorderTests.swift; sourceTree = "<group>"; };
     A20000000000000000000241 /* AgentConnectorTransportReceiptRecorderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentConnectorTransportReceiptRecorderTests.swift; sourceTree = "<group>"; };
     A20000000000000000000242 /* AgentConnectorTimeoutResolverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentConnectorTimeoutResolverTests.swift; sourceTree = "<group>"; };
+    C46870000000000000000004 /* AgentNativeConnectorObservationExpiryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentNativeConnectorObservationExpiryTests.swift; sourceTree = "<group>"; };
     A20000000000000000000243 /* AgentConnectorSteeredResultResolverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentConnectorSteeredResultResolverTests.swift; sourceTree = "<group>"; };
     A20000000000000000000244 /* AgentTaskWatchdogTimeoutResolverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentTaskWatchdogTimeoutResolverTests.swift; sourceTree = "<group>"; };
     A20000000000000000000245 /* AgentTaskLivenessTranscriptPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentTaskLivenessTranscriptPolicyTests.swift; sourceTree = "<group>"; };
@@ -4863,6 +4912,7 @@
     C30070000000000000000010 /* AgentMarkdownImageStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentMarkdownImageStoreTests.swift; sourceTree = "<group>"; };
     C30070000000000000000016 /* AgentIOSImageSearchAdapterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentIOSImageSearchAdapterTests.swift; sourceTree = "<group>"; };
     C3007D000000000000000006 /* AgentIOSIndexedWebSourceCatalogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentIOSIndexedWebSourceCatalogTests.swift; sourceTree = "<group>"; };
+    C46750000000000000000002 /* AgentImmutableWebSourceRoutingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentImmutableWebSourceRoutingTests.swift; sourceTree = "<group>"; };
     C3007E000000000000000004 /* AgentIOSJSONWebSearchAdapterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentIOSJSONWebSearchAdapterTests.swift; sourceTree = "<group>"; };
     C3007F000000000000000008 /* AgentIOSAdditionalWebSearchAdapterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentIOSAdditionalWebSearchAdapterTests.swift; sourceTree = "<group>"; };
     C3007A100000000000000004 /* AgentIOSWebSearchFusionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentIOSWebSearchFusionTests.swift; sourceTree = "<group>"; };
@@ -4941,7 +4991,9 @@
     A20000000000000000000295 /* AgentIOSWebMediaNativeToolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentIOSWebMediaNativeToolTests.swift; sourceTree = "<group>"; };
     A20000000000000000000296 /* AgentIOSDesktopRemoteNativeToolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentIOSDesktopRemoteNativeToolTests.swift; sourceTree = "<group>"; };
     A20000000000000000000297 /* AgentIOSMcpNativeToolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentIOSMcpNativeToolTests.swift; sourceTree = "<group>"; };
+    C46850000000000000000002 /* AgentMcpReadinessPreparationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentMcpReadinessPreparationTests.swift; sourceTree = "<group>"; };
     A20000000000000000000298 /* AgentIOSOnDeviceRuntimeNativeToolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentIOSOnDeviceRuntimeNativeToolTests.swift; sourceTree = "<group>"; };
+    C46860000000000000000002 /* AgentRuntimeToolReadinessTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentRuntimeToolReadinessTests.swift; sourceTree = "<group>"; };
     A20000000000000000000350 /* AgentProviderHealth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentProviderHealth.swift; sourceTree = "<group>"; };
     05EA412281059396FCCFC26D /* GalaxySSIHealthAtlasPhysiology.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthAtlasPhysiology.swift; sourceTree = "<group>"; };
     FE041305DEF774444B2536EE /* GalaxySSIHealthAtlasPhysiologyText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthAtlasPhysiologyText.swift; sourceTree = "<group>"; };
@@ -5831,6 +5883,7 @@
         A20000000000000000002003 /* UserDefaultsAgentManagedResponseLedger.swift */,
         A20000000000000000003274 /* AgentManagedResponseDatabase.swift */,
         A20000000000000000002001 /* AgentConnectorResponseResolver.swift */,
+        C46870000000000000000002 /* AgentNativeConnectorObservationExpiry.swift */,
         A20000000000000000000402 /* AgentReputationModels.swift */,
         A20000000000000000000403 /* AgentResourceProfileModels.swift */,
         A20000000000000000000404 /* AgentProviderProfileCatalog.swift */,
@@ -5859,7 +5912,9 @@
         C3007BB00000000000000002 /* AgentIOSWebPageDiff.swift */,
         C3007BC00000000000000002 /* AgentIOSWebWatchPolicy.swift */,
         C3007BF00000000000000002 /* AgentSequentialPlanNodeDispatch.swift */,
+        C3007D000000000000000002 /* AgentUnplannedNativeDispatch.swift */,
         C3007C100000000000000002 /* AgentApprovedCaptureDispatch.swift */,
+        C46910000000000000000002 /* AgentParallelNativeDispatchScope.swift */,
         C3007C100000000000000002 /* CloudWebToolFailurePolicy.swift */,
         C3007C300000000000000002 /* AgentPlanningContextTiming.swift */,
         C3007B700000000000000004 /* IndexedAgentWorkspaceStore.swift */,
@@ -5950,6 +6005,7 @@
         A20000000000000000000110 /* AgentNativeToolExecutionModels.swift */,
         F22698000000000000000001 /* AgentNativeToolResourceLocks.swift */,
         A20000000000000000000311 /* AgentNativeToolAuditStore.swift */,
+        C46820000000000000000002 /* AgentHomeAuditLoader.swift */,
         A20000000000000000000312 /* AgentNativeToolReplayFileStore.swift */,
         A20000000000000000000550 /* AgentPlanNodeJournal.swift */,
         A20000000000000000000313 /* AgentNativeToolDefaultStores.swift */,
@@ -6011,6 +6067,7 @@
         A2000000000000000000B120 /* AgentConnectorAliasResolver.swift */,
         A20000000000000000000117 /* AgentPlanRunModels.swift */,
         ED3518000000000000000004 /* AgentSupervisedBrowserWait.swift */,
+        C3525F000000000000000002 /* AgentBrowserViewLease.swift */,
         A20000000000000000000671 /* AgentTaskCenter.swift */,
         A20000000000000000000427 /* AgentExecutionContinuity.swift */,
         A20000000000000000000118 /* AgentAutomationModels.swift */,
@@ -6063,6 +6120,7 @@
         C3007C700000000000000002 /* GlobalRealtimePlanningScope.swift */,
         C3007C800000000000000002 /* GlobalBackgroundCognitionScope.swift */,
         C3007C500000000000000002 /* GlobalAgentDashboardLoader.swift */,
+        C46810000000000000000002 /* AgentHomeNativeCatalogLoader.swift */,
         C45610000000000000000002 /* AgentModelPickerPolicy.swift */,
         C45610000000000000000004 /* GalaxySSIAgentModelPickerContent.swift */,
         A20000000000000000000539 /* GlobalAgentEvidenceLifecycle.swift */,
@@ -6258,6 +6316,9 @@
         C46960000000000000000002 /* AgentPinnedDesktopCodexCapability.swift */,
         C46980000000000000000002 /* AgentPinnedDesktopTeam.swift */,
         C46980000000000000000004 /* GalaxySSIPinnedDesktopTeamView.swift */,
+        C46940000000000000000002 /* CloudToolInvocationJournal.swift */,
+        C46940000000000000000006 /* CloudToolInvocationDatabase.swift */,
+        C46930000000000000000002 /* AgentPlanningRecoveryScope.swift */,
         B20000000000000000000299 /* AgentPlannerModelSnapshot.swift */,
         A20000000000000000000157 /* AgentModelPlanParserModels.swift */,
         A20000000000000000000158 /* AgentModelPlanParser.swift */,
@@ -6544,6 +6605,8 @@
         C46440000000000000000002 /* AgentTeamComparisonSheet.swift */,
         C46440000000000000000004 /* AgentTeamDraftAudit.swift */,
         C46660000000000000000002 /* AgentTeamPredictionContrast.swift */,
+        C46690000000000000000002 /* AgentTeamWriterFormatSession.swift */,
+        C46690000000000000000004 /* CloudTextServerObservation.swift */,
         C46490000000000000000002 /* AgentTeamPlanWire.swift */,
         C46490000000000000000004 /* AgentTeamPlanJSONPreflight.swift */,
         C46460000000000000000002 /* AgentPinnedCloudTeamOffer.swift */,
@@ -7057,9 +7120,13 @@
         A20000000000000000000573 /* GlobalAutonomousReplanPolicyTests.swift */,
         A20000000000000000000575 /* GlobalAgentDeliberationStoreTests.swift */,
         A20000000000000000000203 /* AgentIOSNativeToolTests.swift */,
+        C3525F000000000000000004 /* AgentBrowserViewLeaseTests.swift */,
         A20000000000000000000204 /* AgentWorkspacePlanTests.swift */,
+        C46840000000000000000002 /* AgentWorkspacePreparationTests.swift */,
+        C46840000000000000000004 /* AgentWorkspacePersistenceTests.swift */,
         A20000000000000000000205 /* AgentTeamDelegationTests.swift */,
         A20000000000000000000206 /* AgentRunPolicyTests.swift */,
+        C46930000000000000000004 /* AgentPlanningRecoveryScopeTests.swift */,
         A200000000000000000099C8 /* AgentOwnedOperationContextTests.swift */,
         A20000000000000000000672 /* AgentTaskCenterTests.swift */,
         A20000000000000000000674 /* AgentWorkspaceStoreTests.swift */,
@@ -7114,6 +7181,7 @@
         A20000000000000000000210 /* GlobalMemoryContextTests.swift */,
         A20000000000000000000211 /* GlobalMemoryEvolutionTests.swift */,
         A20000000000000000000212 /* GlobalMemoryAuditTests.swift */,
+        C46820000000000000000004 /* AgentHomeAuditLoaderTests.swift */,
         A20000000000000000000213 /* GlobalMemoryEvolutionStoreTests.swift */,
         A20000000000000000000214 /* LocalModelRuntimePreflightTests.swift */,
         A20000000000000000000883 /* GalaxySSIEmbeddingRuntimeTests.swift */,
@@ -7167,6 +7235,7 @@
         A20000000000000000000666 /* DefaultVoiceLocalWhisperRuntimeTests.swift */,
         A20000000000000000000643 /* VoiceWhisperModelManagerTests.swift */,
         A20000000000000000000647 /* VoiceWhisperModelSettingsTests.swift */,
+        C46800000000000000000002 /* GalaxySSISettingsRuntimeSummaryTests.swift */,
         A20000000000000000000650 /* VoiceASRProviderRoutingPolicyTests.swift */,
         A20000000000000000000655 /* VoiceMicrosoftEdgeTTSTests.swift */,
         A20000000000000000000658 /* VoiceWhisperModelStorageTests.swift */,
@@ -7222,7 +7291,9 @@
         C3007BD00000000000000002 /* AgentIOSWebSearchRetentionTests.swift */,
         C3007BE00000000000000002 /* AgentIOSEncodedWebRequestTests.swift */,
         C3007BF00000000000000004 /* AgentSequentialPlanNodeDispatchTests.swift */,
+        C3007D000000000000000004 /* AgentUnplannedNativeDispatchTests.swift */,
         C3007C100000000000000004 /* AgentApprovedCaptureDispatchTests.swift */,
+        C46910000000000000000004 /* AgentParallelNativeDispatchScopeTests.swift */,
         C3007C000000000000000002 /* CloudWebFallbackTests.swift */,
         C3007C100000000000000004 /* CloudWebToolFailurePolicyTests.swift */,
         C3007C200000000000000002 /* CloudWebFastSearchTests.swift */,
@@ -7231,6 +7302,7 @@
         C3007C300000000000000004 /* AgentPlanningContextTimingTests.swift */,
         C3007C400000000000000002 /* GlobalRealtimePrewarmTests.swift */,
         C3007C500000000000000004 /* GlobalAgentDashboardLoaderTests.swift */,
+        C46810000000000000000004 /* AgentHomeNativeCatalogLoaderTests.swift */,
         C45610000000000000000006 /* AgentModelPickerPolicyTests.swift */,
         C3007C600000000000000002 /* AgentLocalWorkspaceDeviceTests.swift */,
         C3007C700000000000000004 /* GlobalRealtimePlanningScopeTests.swift */,
@@ -7243,10 +7315,12 @@
         C46960000000000000000004 /* AgentPinnedDesktopCodexCapabilityTests.swift */,
         C46980000000000000000006 /* AgentPinnedDesktopTeamTests.swift */,
         C46980000000000000000008 /* AgentPinnedDesktopOutboxTests.swift */,
+        C46940000000000000000004 /* CloudToolInvocationJournalTests.swift */,
         A20000000000000000000239 /* AgentConnectorTerminalStatusResolverTests.swift */,
         A20000000000000000000240 /* AgentConnectorTaskStatusRecorderTests.swift */,
         A20000000000000000000241 /* AgentConnectorTransportReceiptRecorderTests.swift */,
         A20000000000000000000242 /* AgentConnectorTimeoutResolverTests.swift */,
+        C46870000000000000000004 /* AgentNativeConnectorObservationExpiryTests.swift */,
         A20000000000000000003E3B /* AgentConnectorModelFailureEvidenceTests.swift */,
         A20000000000000000000243 /* AgentConnectorSteeredResultResolverTests.swift */,
         A20000000000000000000244 /* AgentTaskWatchdogTimeoutResolverTests.swift */,
@@ -7345,6 +7419,7 @@
         C46510000000000000000002 /* AgentModelAuthoredFinalReviewTests.swift */,
         C46590000000000000000002 /* AgentTeamHandbackTests.swift */,
         C46660000000000000000004 /* AgentTeamPredictionContrastTests.swift */,
+        C46690000000000000000006 /* AgentTeamWriterFormatSessionTests.swift */,
         C46470000000000000000002 /* AgentTeamPublicObjectionTests.swift */,
         C46460000000000000000006 /* AgentPinnedCloudTeamOfferTests.swift */,
         C46140000000000000000004 /* GalaxySSIHealthAtlasDiscussionTests.swift */,
@@ -7393,6 +7468,7 @@
         C30070000000000000000010 /* AgentMarkdownImageStoreTests.swift */,
         C30070000000000000000016 /* AgentIOSImageSearchAdapterTests.swift */,
         C3007D000000000000000006 /* AgentIOSIndexedWebSourceCatalogTests.swift */,
+        C46750000000000000000002 /* AgentImmutableWebSourceRoutingTests.swift */,
         C3007E000000000000000004 /* AgentIOSJSONWebSearchAdapterTests.swift */,
         C3007B100000000000000004 /* AgentIOSHTMLSearchRequestTests.swift */,
         C3007F000000000000000008 /* AgentIOSAdditionalWebSearchAdapterTests.swift */,
@@ -7427,7 +7503,9 @@
         A20000000000000000000295 /* AgentIOSWebMediaNativeToolTests.swift */,
         A20000000000000000000296 /* AgentIOSDesktopRemoteNativeToolTests.swift */,
         A20000000000000000000297 /* AgentIOSMcpNativeToolTests.swift */,
+        C46850000000000000000002 /* AgentMcpReadinessPreparationTests.swift */,
         A20000000000000000000298 /* AgentIOSOnDeviceRuntimeNativeToolTests.swift */,
+        C46860000000000000000002 /* AgentRuntimeToolReadinessTests.swift */,
         A20000000000000000000795 /* AgentIOSNativeToolDefaultStoreTests.swift */,
         A20000000000000000000796 /* AgentIOSNativeActionExecutorTests.swift */,
         A20000000000000000000797 /* AgentRuntimePackInstallerTests.swift */,
@@ -8374,6 +8452,7 @@
         A1000000000000000000E351 /* GalaxySSIRuntimeCache.swift in Sources */,
         A10000000000000000002002 /* UserDefaultsAgentConnectorResponseStore.swift in Sources */,
         A10000000000000000002001 /* AgentConnectorResponseResolver.swift in Sources */,
+        C46870000000000000000001 /* AgentNativeConnectorObservationExpiry.swift in Sources */,
         A10000000000000000000402 /* AgentReputationModels.swift in Sources */,
         A10000000000000000000403 /* AgentResourceProfileModels.swift in Sources */,
         A10000000000000000000404 /* AgentProviderProfileCatalog.swift in Sources */,
@@ -8398,6 +8477,7 @@
         A10000000000000000000110 /* AgentNativeToolExecutionModels.swift in Sources */,
         F12698000000000000000001 /* AgentNativeToolResourceLocks.swift in Sources */,
         A10000000000000000000311 /* AgentNativeToolAuditStore.swift in Sources */,
+        C46820000000000000000001 /* AgentHomeAuditLoader.swift in Sources */,
         A10000000000000000000312 /* AgentNativeToolReplayFileStore.swift in Sources */,
         A10000000000000000000550 /* AgentPlanNodeJournal.swift in Sources */,
         A10000000000000000000313 /* AgentNativeToolDefaultStores.swift in Sources */,
@@ -8459,6 +8539,7 @@
         A1000000000000000000B120 /* AgentConnectorAliasResolver.swift in Sources */,
         A10000000000000000000117 /* AgentPlanRunModels.swift in Sources */,
         ED3518000000000000000003 /* AgentSupervisedBrowserWait.swift in Sources */,
+        C3525F000000000000000001 /* AgentBrowserViewLease.swift in Sources */,
         A10000000000000000000671 /* AgentTaskCenter.swift in Sources */,
         A10000000000000000000427 /* AgentExecutionContinuity.swift in Sources */,
         A10000000000000000000118 /* AgentAutomationModels.swift in Sources */,
@@ -8510,6 +8591,7 @@
         C3007C700000000000000001 /* GlobalRealtimePlanningScope.swift in Sources */,
         C3007C800000000000000001 /* GlobalBackgroundCognitionScope.swift in Sources */,
         C3007C500000000000000001 /* GlobalAgentDashboardLoader.swift in Sources */,
+        C46810000000000000000001 /* AgentHomeNativeCatalogLoader.swift in Sources */,
         C45610000000000000000001 /* AgentModelPickerPolicy.swift in Sources */,
         C45610000000000000000003 /* GalaxySSIAgentModelPickerContent.swift in Sources */,
         A10000000000000000000539 /* GlobalAgentEvidenceLifecycle.swift in Sources */,
@@ -8742,6 +8824,9 @@
         C46960000000000000000001 /* AgentPinnedDesktopCodexCapability.swift in Sources */,
         C46980000000000000000001 /* AgentPinnedDesktopTeam.swift in Sources */,
         C46980000000000000000003 /* GalaxySSIPinnedDesktopTeamView.swift in Sources */,
+        C46940000000000000000001 /* CloudToolInvocationJournal.swift in Sources */,
+        C46940000000000000000005 /* CloudToolInvocationDatabase.swift in Sources */,
+        C46930000000000000000001 /* AgentPlanningRecoveryScope.swift in Sources */,
         B10000000000000000000299 /* AgentPlannerModelSnapshot.swift in Sources */,
         A10000000000000000000157 /* AgentModelPlanParserModels.swift in Sources */,
         A10000000000000000000158 /* AgentModelPlanParser.swift in Sources */,
@@ -8895,7 +8980,9 @@
         C3007BB00000000000000001 /* AgentIOSWebPageDiff.swift in Sources */,
         C3007BC00000000000000001 /* AgentIOSWebWatchPolicy.swift in Sources */,
         C3007BF00000000000000001 /* AgentSequentialPlanNodeDispatch.swift in Sources */,
+        C3007D000000000000000001 /* AgentUnplannedNativeDispatch.swift in Sources */,
         C3007C100000000000000001 /* AgentApprovedCaptureDispatch.swift in Sources */,
+        C46910000000000000000001 /* AgentParallelNativeDispatchScope.swift in Sources */,
         C3007C100000000000000001 /* CloudWebToolFailurePolicy.swift in Sources */,
         C3007C300000000000000001 /* AgentPlanningContextTiming.swift in Sources */,
         C3007B700000000000000003 /* IndexedAgentWorkspaceStore.swift in Sources */,
@@ -9148,6 +9235,8 @@
         C46440000000000000000001 /* AgentTeamComparisonSheet.swift in Sources */,
         C46440000000000000000003 /* AgentTeamDraftAudit.swift in Sources */,
         C46660000000000000000001 /* AgentTeamPredictionContrast.swift in Sources */,
+        C46690000000000000000001 /* AgentTeamWriterFormatSession.swift in Sources */,
+        C46690000000000000000003 /* CloudTextServerObservation.swift in Sources */,
         C46490000000000000000001 /* AgentTeamPlanWire.swift in Sources */,
         C46490000000000000000003 /* AgentTeamPlanJSONPreflight.swift in Sources */,
         C46460000000000000000001 /* AgentPinnedCloudTeamOffer.swift in Sources */,
@@ -9646,9 +9735,13 @@
         A10000000000000000000535 /* GlobalCapabilityObservationsTests.swift in Sources */,
         A10000000000000000000533 /* GlobalAgentObservationsTests.swift in Sources */,
         A10000000000000000000203 /* AgentIOSNativeToolTests.swift in Sources */,
+        C3525F000000000000000003 /* AgentBrowserViewLeaseTests.swift in Sources */,
         A10000000000000000000204 /* AgentWorkspacePlanTests.swift in Sources */,
+        C46840000000000000000001 /* AgentWorkspacePreparationTests.swift in Sources */,
+        C46840000000000000000003 /* AgentWorkspacePersistenceTests.swift in Sources */,
         A10000000000000000000205 /* AgentTeamDelegationTests.swift in Sources */,
         A10000000000000000000206 /* AgentRunPolicyTests.swift in Sources */,
+        C46930000000000000000003 /* AgentPlanningRecoveryScopeTests.swift in Sources */,
         A100000000000000000099C8 /* AgentOwnedOperationContextTests.swift in Sources */,
         A10000000000000000000672 /* AgentTaskCenterTests.swift in Sources */,
         A10000000000000000000674 /* AgentWorkspaceStoreTests.swift in Sources */,
@@ -9703,6 +9796,7 @@
         A10000000000000000000210 /* GlobalMemoryContextTests.swift in Sources */,
         A10000000000000000000211 /* GlobalMemoryEvolutionTests.swift in Sources */,
         A10000000000000000000212 /* GlobalMemoryAuditTests.swift in Sources */,
+        C46820000000000000000003 /* AgentHomeAuditLoaderTests.swift in Sources */,
         A10000000000000000000213 /* GlobalMemoryEvolutionStoreTests.swift in Sources */,
         A10000000000000000000214 /* LocalModelRuntimePreflightTests.swift in Sources */,
         A10000000000000000000883 /* GalaxySSIEmbeddingRuntimeTests.swift in Sources */,
@@ -9756,6 +9850,7 @@
         A10000000000000000000666 /* DefaultVoiceLocalWhisperRuntimeTests.swift in Sources */,
         A10000000000000000000643 /* VoiceWhisperModelManagerTests.swift in Sources */,
         A10000000000000000000647 /* VoiceWhisperModelSettingsTests.swift in Sources */,
+        C46800000000000000000001 /* GalaxySSISettingsRuntimeSummaryTests.swift in Sources */,
         A10000000000000000000650 /* VoiceASRProviderRoutingPolicyTests.swift in Sources */,
         A10000000000000000000655 /* VoiceMicrosoftEdgeTTSTests.swift in Sources */,
         A10000000000000000000658 /* VoiceWhisperModelStorageTests.swift in Sources */,
@@ -9811,7 +9906,9 @@
         C3007BD00000000000000001 /* AgentIOSWebSearchRetentionTests.swift in Sources */,
         C3007BE00000000000000001 /* AgentIOSEncodedWebRequestTests.swift in Sources */,
         C3007BF00000000000000003 /* AgentSequentialPlanNodeDispatchTests.swift in Sources */,
+        C3007D000000000000000003 /* AgentUnplannedNativeDispatchTests.swift in Sources */,
         C3007C100000000000000003 /* AgentApprovedCaptureDispatchTests.swift in Sources */,
+        C46910000000000000000003 /* AgentParallelNativeDispatchScopeTests.swift in Sources */,
         C3007C000000000000000001 /* CloudWebFallbackTests.swift in Sources */,
         C3007C100000000000000003 /* CloudWebToolFailurePolicyTests.swift in Sources */,
         C3007C200000000000000001 /* CloudWebFastSearchTests.swift in Sources */,
@@ -9820,6 +9917,7 @@
         C3007C300000000000000003 /* AgentPlanningContextTimingTests.swift in Sources */,
         C3007C400000000000000001 /* GlobalRealtimePrewarmTests.swift in Sources */,
         C3007C500000000000000003 /* GlobalAgentDashboardLoaderTests.swift in Sources */,
+        C46810000000000000000003 /* AgentHomeNativeCatalogLoaderTests.swift in Sources */,
         C45610000000000000000005 /* AgentModelPickerPolicyTests.swift in Sources */,
         C3007C600000000000000001 /* AgentLocalWorkspaceDeviceTests.swift in Sources */,
         C3007C700000000000000003 /* GlobalRealtimePlanningScopeTests.swift in Sources */,
@@ -9832,10 +9930,12 @@
         C46960000000000000000003 /* AgentPinnedDesktopCodexCapabilityTests.swift in Sources */,
         C46980000000000000000005 /* AgentPinnedDesktopTeamTests.swift in Sources */,
         C46980000000000000000007 /* AgentPinnedDesktopOutboxTests.swift in Sources */,
+        C46940000000000000000003 /* CloudToolInvocationJournalTests.swift in Sources */,
         A10000000000000000000239 /* AgentConnectorTerminalStatusResolverTests.swift in Sources */,
         A10000000000000000000240 /* AgentConnectorTaskStatusRecorderTests.swift in Sources */,
         A10000000000000000000241 /* AgentConnectorTransportReceiptRecorderTests.swift in Sources */,
         A10000000000000000000242 /* AgentConnectorTimeoutResolverTests.swift in Sources */,
+        C46870000000000000000003 /* AgentNativeConnectorObservationExpiryTests.swift in Sources */,
         A10000000000000000003E3B /* AgentConnectorModelFailureEvidenceTests.swift in Sources */,
         A10000000000000000000243 /* AgentConnectorSteeredResultResolverTests.swift in Sources */,
         A10000000000000000000244 /* AgentTaskWatchdogTimeoutResolverTests.swift in Sources */,
@@ -9943,6 +10043,7 @@
         C46510000000000000000001 /* AgentModelAuthoredFinalReviewTests.swift in Sources */,
         C46590000000000000000001 /* AgentTeamHandbackTests.swift in Sources */,
         C46660000000000000000003 /* AgentTeamPredictionContrastTests.swift in Sources */,
+        C46690000000000000000005 /* AgentTeamWriterFormatSessionTests.swift in Sources */,
         C46470000000000000000001 /* AgentTeamPublicObjectionTests.swift in Sources */,
         C46460000000000000000005 /* AgentPinnedCloudTeamOfferTests.swift in Sources */,
         C46140000000000000000003 /* GalaxySSIHealthAtlasDiscussionTests.swift in Sources */,
@@ -9991,6 +10092,7 @@
         C3007000000000000000000F /* AgentMarkdownImageStoreTests.swift in Sources */,
         C30070000000000000000015 /* AgentIOSImageSearchAdapterTests.swift in Sources */,
         C3007D000000000000000005 /* AgentIOSIndexedWebSourceCatalogTests.swift in Sources */,
+        C46750000000000000000001 /* AgentImmutableWebSourceRoutingTests.swift in Sources */,
         C3007E000000000000000003 /* AgentIOSJSONWebSearchAdapterTests.swift in Sources */,
         C3007B100000000000000003 /* AgentIOSHTMLSearchRequestTests.swift in Sources */,
         C3007F000000000000000007 /* AgentIOSAdditionalWebSearchAdapterTests.swift in Sources */,
@@ -10025,7 +10127,9 @@
         A10000000000000000000295 /* AgentIOSWebMediaNativeToolTests.swift in Sources */,
         A10000000000000000000296 /* AgentIOSDesktopRemoteNativeToolTests.swift in Sources */,
         A10000000000000000000297 /* AgentIOSMcpNativeToolTests.swift in Sources */,
+        C46850000000000000000001 /* AgentMcpReadinessPreparationTests.swift in Sources */,
         A10000000000000000000298 /* AgentIOSOnDeviceRuntimeNativeToolTests.swift in Sources */,
+        C46860000000000000000001 /* AgentRuntimeToolReadinessTests.swift in Sources */,
         A10000000000000000000795 /* AgentIOSNativeToolDefaultStoreTests.swift in Sources */,
         A10000000000000000000796 /* AgentIOSNativeActionExecutorTests.swift in Sources */,
         A10000000000000000000797 /* AgentRuntimePackInstallerTests.swift in Sources */,
