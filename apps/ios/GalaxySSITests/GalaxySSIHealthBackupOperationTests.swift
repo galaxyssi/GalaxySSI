@@ -76,10 +76,14 @@ final class GalaxySSIHealthBackupOperationTests: XCTestCase {
   func testPreparedSaveCancellationAtEveryReadBoundaryPreservesHistory() throws {
     let fixture = try Fixture()
     defer { fixture.cleanup() }
-    let plan = try fixture.history.savePlan(fixture.ready()), before = try fixture.history.entries()
+    let bytes = Data(repeating: 0x37, count: 64 * 1024 + 5)
+    let generation = try fixture.history.beginGeneration()
+    try fixture.history.publish(bytes, request: generation)
+    let entry = try XCTUnwrap(fixture.history.entries().first)
+    let plan = try fixture.history.savePlan(entry), before = try fixture.history.entries()
     var boundaries = 0
     _ = try plan.read(checkCancellation: { boundaries += 1 })
-    XCTAssertGreaterThan(boundaries, 2)
+    XCTAssertGreaterThan(boundaries, 4)
     for stop in 1...boundaries {
       var count = 0
       XCTAssertThrowsError(try plan.read(checkCancellation: {
@@ -93,8 +97,11 @@ final class GalaxySSIHealthBackupOperationTests: XCTestCase {
   func testBackupDestinationVerifierCancellationDoesNotMakeVerifiedReceipt() throws {
     let fixture = try Fixture()
     defer { fixture.cleanup() }
-    let entry = try fixture.ready(), file = fixture.root.appendingPathComponent("destination")
-    try fixture.data.write(to: file)
+    let bytes = Data(repeating: 0x42, count: 128 * 1024 + 5)
+    let generation = try fixture.history.beginGeneration()
+    try fixture.history.publish(bytes, request: generation)
+    let entry = try XCTUnwrap(fixture.history.entries().first), file = fixture.root.appendingPathComponent("destination")
+    try bytes.write(to: file)
     var boundaries = 0
     XCTAssertTrue(try GalaxySSIHealthBackupHistory.verifyDestination(file, entry: entry,
       checkCancellation: { boundaries += 1 }))
@@ -107,9 +114,9 @@ final class GalaxySSIHealthBackupOperationTests: XCTestCase {
       }
     }
     XCTAssertNil(try fixture.history.entries().first?.latestSave)
-    try (fixture.data + Data([0])).write(to: file)
+    try (bytes + Data([0])).write(to: file)
     XCTAssertFalse(try GalaxySSIHealthBackupHistory.verifyDestination(file, entry: entry))
-    try Data(repeating: 0, count: fixture.data.count).write(to: file)
+    try Data(repeating: 0, count: bytes.count).write(to: file)
     XCTAssertFalse(try GalaxySSIHealthBackupHistory.verifyDestination(file, entry: entry))
   }
 
