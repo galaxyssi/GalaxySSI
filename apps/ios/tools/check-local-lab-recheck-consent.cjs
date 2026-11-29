@@ -22,10 +22,28 @@ function retained(source) {
   return source;
 }
 function validate(source) { assert.equal(retained(source), old(file), 'All other local read/write/reminder policies retained'); }
-module.exports = {retained, validate};
+const viewChanges = [
+  ['  @State private var reminders: [String: GalaxySSIHealthCareFollowUp.Reminder] = [:]\n',
+    '  @State private var reminders: [String: GalaxySSIHealthCareFollowUp.Reminder] = [:]\n  @State private var reminderReplacements: [String: UUID] = [:]\n'],
+  ['    replacing = reminders["local-lab-review:" + row.id.uuidString]?.id',
+    '    replacing = reminderReplacements["local-lab-review:" + row.id.uuidString]'],
+  ['      let archive = try records.load()\n',
+    '      let archive = try records.load()\n      reminderReplacements = (archive.localCareFollowUps ?? [:]).filter { $0.value.labReview != nil }.mapValues(\\.id)\n'],
+  ['    reminders = [:]; replacing = nil; confirming = false; limit = 30',
+    '    reminders = [:]; reminderReplacements = [:]; replacing = nil; confirming = false; limit = 30']
+];
+function validateView(source) {
+  for (const [before, after] of [...viewChanges].reverse()) {
+    assert.equal(source.split(after).length, 2, after); source = source.replace(after, before);
+  }
+  assert.equal(source, old(app + 'GalaxySSIHealthAgentLabView.swift'), 'UI retains exact confirmed replacement CAS and filtered display');
+}
+module.exports = {retained, validate, validateView};
 if (require.main === module) {
   const source = read(file); validate(source);
   let negatives = 0;
+  const view = read(app + 'GalaxySSIHealthAgentLabView.swift'); validateView(view);
+  for (const [before, after] of viewChanges) { assert.throws(() => validateView(view.replace(after, before))); negatives++; }
   for (const [before, after] of changes) { assert.throws(() => validate(source.replace(after, before))); negatives++; }
   for (const [before, after] of [
     ['policy.allowed && overviewConsent != nil && overviewConsent == policy.event', 'policy.allowed'],

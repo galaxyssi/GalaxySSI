@@ -14,7 +14,13 @@ it never substitutes a newer grant. Legacy reminders remain decodable but do
 not gain inferred consent. They remain stored and require explicit user
 rescheduling. This change does not delete reminders or grant notifications.
 
-Existing UI, notification delivery and agenda paths already call the shared
+The UI retains only UUID replacement tokens from stored lab reminders separately
+from the filtered valid-reminder display. Explicit confirmation can replace an
+ineligible legacy reminder using the existing expected-token comparison; a changed
+token still rejects the save. Titles, dates and reminder content are not displayed
+from this replacement map, and clearing the view destroys it with the other state.
+
+Existing notification delivery and agenda paths already call the shared
 validator. Notes, one-time reads, public Agent routing, cloud payloads, records
 storage and privacy setters are unchanged. Two additional Swift fixture methods
 cover revocation/regrant and missing legacy consent; all ten methods are source

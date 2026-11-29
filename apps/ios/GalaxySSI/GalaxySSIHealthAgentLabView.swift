@@ -37,6 +37,7 @@ struct GalaxySSIHealthAgentLabView: View {
   @State private var condition = ""
   @State private var due = Date().addingTimeInterval(86_400)
   @State private var reminders: [String: GalaxySSIHealthCareFollowUp.Reminder] = [:]
+  @State private var reminderReplacements: [String: UUID] = [:]
   @State private var replacing: UUID?
   @State private var confirming = false
   private var records: GalaxySSIHealthRecords { .init(owner: launch.owner, secrets: store.secrets) }
@@ -169,7 +170,7 @@ struct GalaxySSIHealthAgentLabView: View {
     selected = row; editingReminder = reminder; condition = ""
     note = launch.mode == .note ? launch.supplement : ""
     if launch.mode == .note { condition = GalaxySSIHealthAgentLab.suggestedCondition(launch.supplement) ?? "" }
-    replacing = reminders["local-lab-review:" + row.id.uuidString]?.id
+    replacing = reminderReplacements["local-lab-review:" + row.id.uuidString]
     due = reminders["local-lab-review:" + row.id.uuidString]?.requestedAt ??
       GalaxySSIHealthAgentLab.suggestedDay(launch.supplement, now: Date(), calendar: localCalendar) ?? Date().addingTimeInterval(86_400)
     status = ""
@@ -195,6 +196,7 @@ struct GalaxySSIHealthAgentLabView: View {
     do {
       snapshot = try records.localLabMeasurements(through: through, once: once, calendar: localCalendar)
       let archive = try records.load()
+      reminderReplacements = (archive.localCareFollowUps ?? [:]).filter { $0.value.labReview != nil }.mapValues(\.id)
       reminders = (archive.localCareFollowUps ?? [:]).filter { records.localLabRecheckIsCurrent($0.value, archive: archive) }
     } catch GalaxySSIHealthRecords.Failure.permission {
       if let archive = try? records.load() { blocked = .init(archive) } else { failed = true }
@@ -202,7 +204,7 @@ struct GalaxySSIHealthAgentLabView: View {
   }
   private func clear() {
     snapshot = nil; blocked = nil; failed = false; selected = nil; note = ""; condition = ""; status = ""
-    reminders = [:]; replacing = nil; confirming = false; limit = 30
+    reminders = [:]; reminderReplacements = [:]; replacing = nil; confirming = false; limit = 30
   }
   private func direction(_ value: GalaxySSIHealthOverviewRange.Position?) -> String {
     switch value { case .above: return "Above range"; case .below: return "Below range"; case .within: return "Within range"; default: return "Unknown" }
