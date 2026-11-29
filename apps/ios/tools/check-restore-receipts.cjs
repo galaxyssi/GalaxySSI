@@ -25,6 +25,8 @@ function replaceBlock(source, file, start, end, oldStart = start) {
   return once(source, block, between(show(prior, file), oldStart, end));
 }
 function retainedBackup(source) {
+  const generation = path.join(__dirname, 'check-backup-generation-scope.cjs');
+  if (fs.existsSync(generation)) source = require(generation).retained(backup, source);
   if (!source.includes('let (fresh, proposed, files, context)')) {
     assert(!source.includes('receiptDetail: detail') && !source.includes('private struct RestoreContext')); return source;
   }
