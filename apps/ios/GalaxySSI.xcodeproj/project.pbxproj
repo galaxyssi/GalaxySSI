@@ -1732,6 +1732,7 @@
     A10000000000000000000494 /* AgentOcrLayoutAnalyzer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000494 /* AgentOcrLayoutAnalyzer.swift */; };
     A10000000000000000000495 /* AgentOcrLayoutAnalyzerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000495 /* AgentOcrLayoutAnalyzerTests.swift */; };
     A10000000000000000009803 /* GalaxySSIHealthRecordsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009803 /* GalaxySSIHealthRecordsTests.swift */; };
+    A10000000000000000009A12 /* GalaxySSIHealthSourcesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009A12 /* GalaxySSIHealthSourcesTests.swift */; };
     AC3797000000000000000001 /* GalaxySSIHealthOriginalExportSaveTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3797000000000000000002 /* GalaxySSIHealthOriginalExportSaveTests.swift */; };
     AC3797000000000000000003 /* GalaxySSIHealthOriginalExportSave.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3797000000000000000004 /* GalaxySSIHealthOriginalExportSave.swift */; };
     AC3797000000000000000005 /* GalaxySSIHealthOriginalExportSaveControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3797000000000000000006 /* GalaxySSIHealthOriginalExportSaveControl.swift */; };
@@ -4243,6 +4244,7 @@
     A20000000000000000000494 /* AgentOcrLayoutAnalyzer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentOcrLayoutAnalyzer.swift; sourceTree = "<group>"; };
     A20000000000000000000495 /* AgentOcrLayoutAnalyzerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentOcrLayoutAnalyzerTests.swift; sourceTree = "<group>"; };
     A20000000000000000009803 /* GalaxySSIHealthRecordsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthRecordsTests.swift; sourceTree = "<group>"; };
+    A20000000000000000009A12 /* GalaxySSIHealthSourcesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthSourcesTests.swift; sourceTree = "<group>"; };
     AC3797000000000000000002 /* GalaxySSIHealthOriginalExportSaveTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthOriginalExportSaveTests.swift; sourceTree = "<group>"; };
     AC3797000000000000000004 /* GalaxySSIHealthOriginalExportSave.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthOriginalExportSave.swift; sourceTree = "<group>"; };
     AC3797000000000000000006 /* GalaxySSIHealthOriginalExportSaveControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthOriginalExportSaveControl.swift; sourceTree = "<group>"; };
@@ -7541,6 +7543,7 @@
         AC3788000000000000000004 /* GalaxySSIHealthPDFPreparationTests.swift */,
         F37380000000000000000004 /* GalaxySSIHealthPDFNativeProbeTests.swift */,
         A20000000000000000009803 /* GalaxySSIHealthRecordsTests.swift */,
+        A20000000000000000009A12 /* GalaxySSIHealthSourcesTests.swift */,
         AC3792000000000000000004 /* GalaxySSIHealthMeasurementSaveTests.swift */,
         AC3797000000000000000002 /* GalaxySSIHealthOriginalExportSaveTests.swift */,
         AC3815000000000000000002 /* GalaxySSIHealthPhotoPaperHintTests.swift */,
@@ -10224,6 +10227,7 @@
         AC3788000000000000000003 /* GalaxySSIHealthPDFPreparationTests.swift in Sources */,
         F37380000000000000000003 /* GalaxySSIHealthPDFNativeProbeTests.swift in Sources */,
         A10000000000000000009803 /* GalaxySSIHealthRecordsTests.swift in Sources */,
+        A10000000000000000009A12 /* GalaxySSIHealthSourcesTests.swift in Sources */,
         AC3792000000000000000003 /* GalaxySSIHealthMeasurementSaveTests.swift in Sources */,
         AC3797000000000000000001 /* GalaxySSIHealthOriginalExportSaveTests.swift in Sources */,
         AC3815000000000000000001 /* GalaxySSIHealthPhotoPaperHintTests.swift in Sources */,
