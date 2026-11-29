@@ -256,8 +256,9 @@ struct GalaxySSIHealthAtlasView: View {
     .navigationBarTitleDisplayMode(.inline)
     .safeAreaInset(edge: .bottom) {
       if let atlas {
-        GalaxySSIHealthAtlasAsk(atlas: atlas, entry: nil, selection: .init(),
+        GalaxySSIHealthAtlasAsk(atlas: atlas, entry: kind == "whole" ? state.wholeEntry(in: atlas) : nil, selection: .init(),
           structurePosition: { state.questionStructurePosition(atlas: atlas, entry: nil) },
+          wholeBodyOverview: kind == "whole",
           onPreviewStateChange: { if $0 { state.playback.pause() }; state.previewPresented = $0 })
           .padding(.horizontal)
       }

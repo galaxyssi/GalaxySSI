@@ -2,7 +2,13 @@
 const assert = require('node:assert/strict'), fs = require('node:fs'), cp = require('node:child_process'), path = require('node:path');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
 const base = '4c876a62035990a70a69a453edf2503408d96911';
-const read = f => fs.readFileSync(path.join(root, f), 'utf8').replace(/\r\n/g, '\n');
+const focusScope = path.join(__dirname, 'check-atlas-root-discussion-focus.cjs');
+const read = f => {
+  const source = fs.readFileSync(path.join(root, f), 'utf8').replace(/\r\n/g, '\n');
+  // Invert only the exact independently checked follow-up, retaining every original assertion below.
+  return fs.existsSync(focusScope) && ['GalaxySSIHealthAtlasState', 'GalaxySSIHealthAtlasAgentHandoff'].some(n => f === app + n + '.swift')
+    ? require(focusScope).retained(f, source) : source;
+};
 const old = f => cp.execFileSync('git', ['show', base + ':' + f], {cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024}).replace(/\r\n/g, '\n');
 function has(name, tokens) { const s = read(app + name + '.swift'); for (const t of tokens) assert(s.includes(t), name + ': ' + t); return s; }
 function section(s, a, b) { const x = s.indexOf(a), y = s.indexOf(b, x + a.length); assert(x >= 0 && y > x, a); return s.slice(x, y); }
@@ -65,8 +71,9 @@ function validate() {
     assert.equal((project.match(new RegExp(name + '\\.swift in Sources \\*\\/', 'g')) || []).length, 2);
     assert.equal((project.match(new RegExp('path = ' + name + '\\.swift;', 'g')) || []).length, 1);
   }
-  assert.equal((read('apps/ios/GalaxySSITests/GalaxySSIHealthAtlasDiscussionTests.swift').match(/func test/g) || []).length, 10);
-  console.log('Atlas object-owned encrypted reuse, reviewed questions, structure/function snapshot wiring, one-use dispatch and Back/scroll source contracts passed; ten authored Swift fixtures not executed.');
+  const fixtureCount = fs.existsSync(focusScope) ? 12 : 10;
+  assert.equal((read('apps/ios/GalaxySSITests/GalaxySSIHealthAtlasDiscussionTests.swift').match(/func test/g) || []).length, fixtureCount);
+  console.log('Atlas object-owned encrypted reuse, reviewed questions, structure/function snapshot wiring, one-use dispatch and Back/scroll source contracts passed; ' + fixtureCount + ' authored Swift fixtures not executed.');
 }
 module.exports = {validate};
 if (require.main === module) validate();

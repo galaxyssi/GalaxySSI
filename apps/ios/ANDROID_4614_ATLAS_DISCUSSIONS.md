@@ -27,8 +27,10 @@ Structure questions include the selected landmark/overview caption and step from
 the same ordered plate landmarks used by the UI. Nested lessons use the artwork
 view actually displayed. Existing function context already includes the exact
 selected course/chapter, caption, teaching scope and references; its live-phase
-snapshot is retained. The whole-body entry no longer substitutes the highlighted
-organ as the discussion owner. Values remains excluded from this public-prompt
+snapshot is retained. Follow-up correction: Android still uses the focused organ
+as the whole-body discussion owner. The iOS root now does the same while appending
+the visible whole-body plate step, not an organ plate step. The generic catalogue
+question retains its separate whole-body topic. Values remains excluded from this public-prompt
 path; personal health records and the separately authorized health discussion
 pipeline are not read or changed.
 

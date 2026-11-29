@@ -31,6 +31,16 @@ final class GalaxySSIHealthAtlasAgentHandoff {
 }
 
 enum GalaxySSIHealthAtlasQuestion {
+  static func wholeBody(atlas: GalaxySSIHealthAtlas, entry: GalaxySSIHealthAtlas.Entry?,
+                        language: String, structurePosition: Int?) -> String {
+    // The focused organ owns the discussion; the visible step belongs to the whole-body plate.
+    let selection = GalaxySSIHealthAtlasState.Selection()
+    let prompt = base(atlas: atlas, entry: entry, selection: selection, research: false, language: language)
+    guard !prompt.isEmpty else { return "" }
+    let structure = GalaxySSIHealthAtlasDiscussion.structureContext(atlas: atlas, entry: nil,
+      selection: selection, position: structurePosition, language: language)
+    return structure.isEmpty ? prompt : prompt + "\n" + structure
+  }
   static func build(atlas: GalaxySSIHealthAtlas, entry: GalaxySSIHealthAtlas.Entry?,
                     selection: GalaxySSIHealthAtlasState.Selection, research: Bool, language: String,
                     structurePosition: Int? = nil) -> String {
@@ -199,6 +209,7 @@ struct GalaxySSIHealthAtlasAsk: View {
   var includesResearch = false
   var selectionSnapshot: (() -> GalaxySSIHealthAtlasState.Selection)? = nil
   var structurePosition: (() -> Int)? = nil
+  var wholeBodyOverview = false
   var onPreviewStateChange: ((Bool) -> Void)? = nil
   var onDiscussionReturn: (() -> Void)? = nil
   @EnvironmentObject private var store: GalaxySSIStore
@@ -210,6 +221,8 @@ struct GalaxySSIHealthAtlasAsk: View {
   @State private var userQuestion = ""
   @State private var previewOwner = ""
   @State private var previewGeneration: UInt64 = 0
+  @State private var previewItemID = ""
+  @State private var previewTitle = ""
   @State private var prepared: Prepared?
   @State private var previousConversation: String?
   @State private var discussionConversation: String?
@@ -226,10 +239,15 @@ struct GalaxySSIHealthAtlasAsk: View {
     Button(t("ask")) {
       guard store.canReadAgentTranscript, UIApplication.shared.isProtectedDataAvailable else { failed = true; return }
       onPreviewStateChange?(true)
-      let question = GalaxySSIHealthAtlasQuestion.build(atlas: atlas, entry: entry, selection: selectionSnapshot?() ?? selection,
-        research: includesResearch, language: language, structurePosition: structurePosition?())
+      let question = wholeBodyOverview
+        ? GalaxySSIHealthAtlasQuestion.wholeBody(atlas: atlas, entry: entry, language: language,
+            structurePosition: structurePosition?())
+        : GalaxySSIHealthAtlasQuestion.build(atlas: atlas, entry: entry, selection: selectionSnapshot?() ?? selection,
+            research: includesResearch, language: language, structurePosition: structurePosition?())
       previewOwner = store.profile.identityFingerprint
       previewGeneration = store.runtimePlaintextGeneration
+      previewItemID = entry?.id ?? "whole"
+      previewTitle = entry.map { GalaxySSIHealthAtlasText.get($0.name, language) } ?? t("whole")
       userQuestion = ""
       if question.isEmpty { onPreviewStateChange?(false) } else { preview = question }
     }.frame(maxWidth: .infinity, minHeight: 48).disabled(scene != .active)
@@ -266,6 +284,8 @@ struct GalaxySSIHealthAtlasAsk: View {
     } label: { EmptyView() }.hidden())
     .alert(t("load_error"), isPresented: $failed) { Button(t("retry")) { failed = false } }
     .onChange(of: scene) { value in if value != .active { clearPreview() } }
+    .onChange(of: entry?.id) { _ in clearPreview() }
+    .onChange(of: wholeBodyOverview) { _ in clearPreview() }
     .onChange(of: store.profile.identityFingerprint) { _ in clearPreview(); closeDiscussion() }
     .onReceive(NotificationCenter.default.publisher(for: .galaxySSIRuntimePlaintextWillClear)) { _ in
       clearPreview(); closeDiscussion()
@@ -278,8 +298,9 @@ struct GalaxySSIHealthAtlasAsk: View {
       store.canReadAgentTranscript, !previewOwner.isBlank, previewOwner == store.profile.identityFingerprint,
       previewGeneration == store.runtimePlaintextGeneration,
       let request = GalaxySSIHealthAtlasDiscussion.request(context: prompt, question: userQuestion, language: language),
-      let session = GalaxySSIHealthAtlasDiscussion.conversation(store: store, itemID: entry?.id ?? "whole",
-        title: entry.map { GalaxySSIHealthAtlasText.get($0.name, language) } ?? t("whole")),
+      previewItemID == (entry?.id ?? "whole"), !previewTitle.isBlank,
+      let session = GalaxySSIHealthAtlasDiscussion.conversation(store: store, itemID: previewItemID,
+        title: previewTitle),
       let ticket = GalaxySSIHealthAtlasAgentHandoff.shared.prepare(owner: previewOwner, conversation: session.id,
         prompt: request, topic: session.globalTopicKey)
     else { failed = true; return }
@@ -310,6 +331,7 @@ struct GalaxySSIHealthAtlasAsk: View {
   private func clearPreview() {
     if let prepared { GalaxySSIHealthAtlasAgentHandoff.shared.discard(prepared.token) }
     prepared = nil; preview = nil; userQuestion = ""; previewOwner = ""
+    previewItemID = ""; previewTitle = ""
   }
   private func closeDiscussion() {
     if let token { GalaxySSIHealthAtlasAgentHandoff.shared.discard(token) }
