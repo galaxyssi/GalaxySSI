@@ -303,6 +303,9 @@ struct GalaxySSIHealthReportItemEditor: View {
           }
         }
         DatePicker(t("time", "Measurement time"), selection: $date, in: ...Date())
+        if localPrefill != nil && dateChosen && date.timeIntervalSince1970 <= 0 {
+          Text(t("invalid_time", "Measurement time must be after 1970-01-01.")).foregroundColor(.secondary)
+        }
         if localPrefill != nil && !dateChosen {
           Button { date = Date(); dateChosen = true; dateConfirmed = false } label: {
             Label(t("use_current_time", "Use current measurement time"), systemImage: "clock")
@@ -313,7 +316,7 @@ struct GalaxySSIHealthReportItemEditor: View {
         Toggle(t("owner", "This measurement belongs to me"), isOn: $ownership)
         Button(t("stage", "Save reviewed item to draft"), action: stage)
           .disabled(!dateConfirmed || !ownership || metric == nil || value.isEmpty ||
-                    (localPrefill != nil && !dateChosen) ||
+                    (localPrefill != nil && (!dateChosen || date.timeIntervalSince1970 <= 0)) ||
                     (metric?.laboratory != true && unit.isEmpty))
         if failed { Text(t("error", "Could not save. Check values or reopen the review.")).foregroundColor(.secondary) }
       }
@@ -373,7 +376,8 @@ struct GalaxySSIHealthReportItemEditor: View {
 
   private func stage() {
     guard editorReadable, editorOwner == records.owner, editorDataset == records.isolatedFile,
-          UIApplication.shared.isProtectedDataAvailable, localPrefill == nil || dateChosen else { return }
+          UIApplication.shared.isProtectedDataAvailable,
+          localPrefill == nil || (dateChosen && date.timeIntervalSince1970 > 0) else { return }
     guard source.recognition != .model || modelSourceIsAvailable?() == true else { failed = true; return }
     guard scene == .active, dateConfirmed, ownership, let metric, date <= Date(),
           metric.units.contains(unit) || (metric.form == .laboratory && unit.isEmpty) else { failed = true; return }

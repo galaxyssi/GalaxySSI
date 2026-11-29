@@ -31,7 +31,8 @@ enum GalaxySSIHealthOCRBatch {
     var selectable: Bool {
       guard !saved, let reviewed, !reviewed.requiresUnitReview else { return false }
       return reviewed.reading.isValid && !reviewed.reading.deleted && reviewed.reading.revision == 0 &&
-        reviewed.reading.reportSource == reviewed.source && reviewed.reading.measuredAt <= Date()
+        reviewed.reading.reportSource == reviewed.source && reviewed.reading.measuredAt.timeIntervalSince1970 > 0 &&
+        reviewed.reading.measuredAt <= Date().addingTimeInterval(60)
     }
   }
 

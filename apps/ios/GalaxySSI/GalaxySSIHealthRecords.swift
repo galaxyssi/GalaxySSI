@@ -3160,7 +3160,8 @@ struct GalaxySSIHealthRecords {
     var appended: [GalaxySSIHealthReading] = []
     for item in chosen {
       var reading = item.reading
-      guard reading.isValid, reading.measuredAt <= Date(), reading.revision == 0, !reading.deleted, reading.reportSource == item.source,
+      guard reading.isValid, reading.measuredAt.timeIntervalSince1970 > 0, reading.measuredAt <= Date().addingTimeInterval(60),
+            reading.revision == 0, !reading.deleted, reading.reportSource == item.source,
             !archive.revisions.contains(where: { $0.id == reading.id || $0.reportSource == item.source }),
             archive.reportEvidence?.contains(where: { $0.source == item.source }) != true,
             !(existing + appended).contains(where: { $0.sameMeasurement(as: reading) }) else { throw Failure.duplicate }

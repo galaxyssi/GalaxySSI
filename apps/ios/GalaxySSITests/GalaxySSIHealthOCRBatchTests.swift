@@ -68,6 +68,13 @@ final class GalaxySSIHealthOCRBatchTests: XCTestCase {
     let job = fixture(["Weight 60 kg"])
     let candidate = try XCTUnwrap(Batch.candidates(job: job).first)
     let item = reviewed(candidate)
+    for (date, allowed) in [(Date(timeIntervalSince1970: 0), false),
+                            (Date().addingTimeInterval(30), true), (Date().addingTimeInterval(3_600), false)] {
+      var reading = item.reading
+      reading.measuredAt = date
+      let changed = Review.Item(version: UUID(), source: item.source, excerpt: item.excerpt, reading: reading)
+      XCTAssertEqual(Batch.Row(candidate: candidate, reviewed: changed, saved: false).selectable, allowed)
+    }
     var archive = GalaxySSIHealthRecords.Archive()
     archive.recognitionJobs = [job]; archive.reportReview = [item]
     archive.ocrBatchSelections = [job.id: .init(jobVersion: job.version, versions: [item.version])]
