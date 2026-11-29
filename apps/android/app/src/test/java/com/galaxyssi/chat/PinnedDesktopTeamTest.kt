@@ -76,6 +76,17 @@ class PinnedDesktopTeamTest {
                 chat.copy(status = AgentConversationStatus.ARCHIVED))) assertFalse(PinnedDesktopTeam.ordinary(bad))
     }
 
+    @Test fun anEmptyTranscriptIsNotEnoughToReuseAnOrdinaryChat() {
+        val fresh = AgentConversation("11111111-1111-4111-8111-111111111111", "New session", 1, 1)
+        assertTrue(PinnedDesktopTeam.cleanDraft(fresh))
+        for (used in listOf(fresh.copy(createdByAgent = true), fresh.copy(privateMode = true),
+            fresh.copy(summary = "old"), fresh.copy(sessionRequirement = "earlier instruction"),
+            fresh.copy(contextCompactedThroughEntryId = "old"), fresh.copy(contextCompactedThroughMillis = 1),
+            fresh.copy(latestMessageEntryId = "old"), fresh.copy(latestMessagePreview = "old"),
+            fresh.copy(latestMessageTimestampMillis = 1), fresh.copy(inputTokens = 1),
+            fresh.copy(outputTokens = 1), fresh.copy(costMicros = 1))) assertFalse(PinnedDesktopTeam.cleanDraft(used))
+    }
+
     @Test fun ordinaryTeamOptInIsAllowedButPrivateRecordFieldsAreNot() {
         val request = "Have a team compare two sorting algorithms."
         assertEquals(AutoGoalTeamCommand.Start(request), AutoGoalTeamCommand.parse(request))

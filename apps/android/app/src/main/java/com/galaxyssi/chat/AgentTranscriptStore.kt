@@ -1346,6 +1346,16 @@ class AgentTranscriptStore(context: Context, private val windowKey: String = "")
 
     fun conversation(conversationId: String): AgentConversation? = conversationForEvent(conversationId)
 
+    /** Hold off first-message insertion and draft promotion while a new owner claims an unsent draft. */
+    internal fun <T : Any> withEmptyWindowDraft(id: String, claim: (AgentConversation) -> T): T? =
+        synchronized(conversationDatabase) {
+            synchronized(entryDatabase) {
+                val draft = conversationDatabase.readWindowDraft(id)
+                if (draft == null || conversationDatabase.read(id) != null ||
+                    entryDatabase.hasConversationEntries(id)) null else claim(draft)
+            }
+        }
+
     fun resolveMergedConversationId(conversationId: String): String? {
         val cleanId = conversationId.trim()
         if (cleanId.isBlank()) return null
