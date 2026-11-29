@@ -78,15 +78,25 @@ enum GalaxySSIEncryptedStateStore {
     defaults: UserDefaults,
     secrets: GalaxySSISecretStore
   ) -> Bool {
-    guard let key = key(secrets: secrets, createIfMissing: true),
+    let existing = defaults.object(forKey: stateKey)
+    let original = existing as? Data
+    guard existing == nil || original != nil,
+          let key = key(secrets: secrets, createIfMissing: existing == nil) else { return false }
+    if let original {
+      guard let previous = try? AES.GCM.SealedBox(combined: original),
+            var verified = try? AES.GCM.open(previous, using: key, authenticating: associatedData) else { return false }
+      verified.wipeSensitive()
+    }
+    guard let sealed = try? AES.GCM.seal(
           let sealed = try? AES.GCM.seal(
             plaintext,
             using: key,
             authenticating: associatedData
-          ),
-          let serialized = sealed.combined else {
+          ), let serialized = sealed.combined else {
       return false
     }
+    guard (defaults.object(forKey: stateKey) == nil) == (existing == nil),
+          defaults.data(forKey: stateKey) == original else { return false }
     defaults.set(serialized, forKey: stateKey)
     defaults.removeObject(forKey: legacyStateKey)
     return true

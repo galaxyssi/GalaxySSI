@@ -2117,6 +2117,9 @@
 "galaxyssi.status.verified" = "已验证";
 "galaxyssi.status.ready" = "就绪";
 "galaxyssi.startup.loading" = "正在启动 GalaxySSI";
+"galaxyssi.startup.storage_unavailable" = "暂时无法读取已保存的数据";
+"galaxyssi.startup.storage_recovery" = "GalaxySSI 无法打开已保存的数据。请解锁 iPhone 后重试。如果问题仍然存在，请保留应用，以免丢失数据。";
+"galaxyssi.startup.storage_retry" = "重试";
 "galaxyssi.device.count_devices" = "%d 台设备";
 "galaxyssi.device.section_my_devices" = "我的设备";
 "galaxyssi.device.phone_agent" = "Phone Agent";

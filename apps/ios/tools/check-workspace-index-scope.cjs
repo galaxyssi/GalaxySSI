@@ -11,6 +11,7 @@ function retainedWorkspaceCore(source) {
   return source.replace('\nenum AgentWorkspaceStoreBounds {', '\nprivate enum AgentWorkspaceStoreBounds {');
 }
 function retainedWorkspaceDefault(source) {
+  source = require('./check-encrypted-root-recovery.cjs').retained('apps/ios/GalaxySSI/GalaxySSIStore.swift', source);
   assert.equal(source.split('IndexedAgentWorkspaceStore()').length, 2);
   return source.replace('IndexedAgentWorkspaceStore()', 'FileAgentWorkspaceStore()');
 }
