@@ -1,7 +1,7 @@
 // Source contracts only; no Swift compilation, XCTest, radio, pairing or rendered UI execution.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
-const base = '8e00c1ecf', approved = '397d7d1a39b2143c5a0169b6f1b4595e60bd396a';
+const base = '8e00c1ecf', approved = 'c798cf9c9dc865dae7f2327ec873000b0f9fff62';
 const file = app + 'GalaxySSIHealthBluetooth.swift', fixture = 'apps/ios/GalaxySSITests/GalaxySSIHealthBluetoothCaptureTests.swift';
 const project = 'apps/ios/GalaxySSI.xcodeproj/project.pbxproj', strings = app + 'zh-Hans.lproj/Localizable.strings';
 const clean = text => text.replace(/\r\n/g, '\n'), cache = new Map();
@@ -62,6 +62,7 @@ if (require.main === module) {
     ['id = UUID(); phase = .waiting', 'phase = .waiting'],
     ['phase = .received', 'phase = .waiting'],
     ['early == nil, (7...19).contains(data.count)', 'true'],
+    ['GalaxySSIHealthBluetoothPacket.decode(data) != nil', 'true'],
     ['characteristic?.isNotifying == true, state == .listening, waiting, reading == nil', 'state == .listening'],
     ['guard state == .connecting else { return }', ''],
     ['captureOwner == records.owner', 'true'],
@@ -77,5 +78,5 @@ if (require.main === module) {
   }
   assert.equal((read(fixture).match(/^  func test/gm) || []).length, 7);
   assert.throws(() => validate(fixture, read(fixture).replace('XCTAssertTrue(later.isReplay(of: restored))', '')));
-  console.log('Bluetooth foreground capture source contracts passed: Android clock/capture/pause references, 19 rejected mutations; seven Swift methods authored only.');
+  console.log('Bluetooth foreground capture source contracts passed: Android clock/capture/pause references, 20 rejected mutations; seven Swift methods authored only.');
 }
