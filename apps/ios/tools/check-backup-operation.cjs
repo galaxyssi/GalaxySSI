@@ -128,8 +128,16 @@ if (require.main === module) {
   publish = once(publish, '    notify()\n', '');
   assert.equal(publish, between(previous, '  func publish(', '  func recover() throws {'), 'Generation publish write sequence retained outside exact producer guard/notification');
   const ui = read(view);
-  assert.equal(ui.split('self.error = true').length - 1, 7, 'Seven backup catch failure-state assignments are explicitly qualified');
-  assert(!/catch\s*\{\s*error\s*=/.test(ui), 'No bare failure-state assignment to the implicit catch value');
+  for (const [a,b] of [['  private func save(_ entry:', '  private func finishSave('],
+    ['  private func cancelSaveVerification(', '  private func clearSavePresentation('],
+    ['  private func reloadHistory(', '  private var passwordForm:'], ['  private func preview()', '  private func generate()'],
+    ['  private func generate()', '  private func verify()'],
+    ['  private func restore()', ui.includes('  private func resumeRestore()') ? '  private func resumeRestore()' : '  private func run('],
+    ['  private func run(', '  private func reset()']]) {
+    const body = between(ui,a,b);
+    assert.equal(body.split('self.error = true').length - 1, 1, a + ': explicitly qualified owned catch state');
+    assert(!/catch\s*\{\s*error\s*=/.test(body), a + ': no assignment to implicit caught error');
+  }
   const operation = read(model), allTests = read(fixture);
   const saveTests = between(allTests, '  @MainActor\n  func testPreparedSaveReadsOffMainAndAdoptsOnlyOnce()', '  func testBackupInputRequestRejectsStalePickerAndForeignScope()');
   const tests = allTests.replace(saveTests, '');
