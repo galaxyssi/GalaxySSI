@@ -8198,3 +8198,12 @@
 "galaxyssi.pinned_desktop_team.changed" = "输入内容或 Desktop 绑定已变化，或研究组保存失败。原会话未发送，请重新打开确认页。";
 "galaxyssi.pinned_desktop_team.close" = "关闭";
 "galaxyssi.pinned_desktop_team.binding_changed" = "已确认的 Desktop 研究组绑定已失效，未发送到其他资源。";
+"galaxyssi.health.review_reminder.filter" = "复核提醒";
+"galaxyssi.health.review_reminder.filter_pending" = "待处理";
+"galaxyssi.health.review_reminder.filter_handled" = "已处理";
+"galaxyssi.health.review_reminder.filter_all" = "全部";
+"galaxyssi.health.review_reminder.empty_filter" = "此分类暂无复核提醒";
+"galaxyssi.health.review_reminder.snoozed_until" = "已推迟至 %@";
+"galaxyssi.health.review_reminder.status_handled" = "已处理";
+"galaxyssi.health.review_reminder.status_saved" = "已保存";
+"galaxyssi.health.review_reminder.status_undone" = "已撤销";
