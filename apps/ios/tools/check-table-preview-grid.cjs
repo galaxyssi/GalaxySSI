@@ -29,7 +29,7 @@ function structured(file, source) {
 module.exports = {validate};
 if (require.main === module) {
   for (const f of [view, grid, fixture]) validate(f, read(f));
-  const source = read(view);
+  const source = structured(view, read(view));
   for (const [start, end] of [
     ['  private func batch()', '  private func reload()'],
     ['  private func linkedReadings(', '  private func selectSheet(']
