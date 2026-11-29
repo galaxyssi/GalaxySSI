@@ -1688,6 +1688,7 @@
     A10000000000000000000494 /* AgentOcrLayoutAnalyzer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000494 /* AgentOcrLayoutAnalyzer.swift */; };
     A10000000000000000000495 /* AgentOcrLayoutAnalyzerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000495 /* AgentOcrLayoutAnalyzerTests.swift */; };
     A10000000000000000009803 /* GalaxySSIHealthRecordsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009803 /* GalaxySSIHealthRecordsTests.swift */; };
+    AC3815000000000000000001 /* GalaxySSIHealthPhotoPaperHintTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3815000000000000000002 /* GalaxySSIHealthPhotoPaperHintTests.swift */; };
     AC3812000000000000000001 /* GalaxySSIHealthRestoreConflictSourceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3812000000000000000002 /* GalaxySSIHealthRestoreConflictSourceTests.swift */; };
     AC3812000000000000000003 /* GalaxySSIHealthRestoreReceipt.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3812000000000000000004 /* GalaxySSIHealthRestoreReceipt.swift */; };
     AC3812000000000000000005 /* GalaxySSIHealthRestoreHistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3812000000000000000006 /* GalaxySSIHealthRestoreHistoryView.swift */; };
@@ -4148,6 +4149,7 @@
     A20000000000000000000494 /* AgentOcrLayoutAnalyzer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentOcrLayoutAnalyzer.swift; sourceTree = "<group>"; };
     A20000000000000000000495 /* AgentOcrLayoutAnalyzerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentOcrLayoutAnalyzerTests.swift; sourceTree = "<group>"; };
     A20000000000000000009803 /* GalaxySSIHealthRecordsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthRecordsTests.swift; sourceTree = "<group>"; };
+    AC3815000000000000000002 /* GalaxySSIHealthPhotoPaperHintTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthPhotoPaperHintTests.swift; sourceTree = "<group>"; };
     AC3812000000000000000002 /* GalaxySSIHealthRestoreConflictSourceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthRestoreConflictSourceTests.swift; sourceTree = "<group>"; };
     AC3812000000000000000004 /* GalaxySSIHealthRestoreReceipt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthRestoreReceipt.swift; sourceTree = "<group>"; };
     AC3812000000000000000006 /* GalaxySSIHealthRestoreHistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthRestoreHistoryView.swift; sourceTree = "<group>"; };
@@ -7395,6 +7397,7 @@
         E22626000000000000000002 /* AgentGlobalRunSlotsTests.swift */,
         A20000000000000000000495 /* AgentOcrLayoutAnalyzerTests.swift */,
         A20000000000000000009803 /* GalaxySSIHealthRecordsTests.swift */,
+        AC3815000000000000000002 /* GalaxySSIHealthPhotoPaperHintTests.swift */,
         AC3812000000000000000002 /* GalaxySSIHealthRestoreConflictSourceTests.swift */,
         15D472032F2DA29E96F4D650 /* GalaxySSIHealthAtlasOxygenTests.swift */,
         B42880000000000000000002 /* GalaxySSIHealthCareActiveRevocationTests.swift */,
@@ -10027,6 +10030,7 @@
         E12626000000000000000002 /* AgentGlobalRunSlotsTests.swift in Sources */,
         A10000000000000000000495 /* AgentOcrLayoutAnalyzerTests.swift in Sources */,
         A10000000000000000009803 /* GalaxySSIHealthRecordsTests.swift in Sources */,
+        AC3815000000000000000001 /* GalaxySSIHealthPhotoPaperHintTests.swift in Sources */,
         AC3812000000000000000001 /* GalaxySSIHealthRestoreConflictSourceTests.swift in Sources */,
         BAFCBBF5AC808C8D057877C1 /* GalaxySSIHealthAtlasOxygenTests.swift in Sources */,
         B42880000000000000000001 /* GalaxySSIHealthCareActiveRevocationTests.swift in Sources */,
