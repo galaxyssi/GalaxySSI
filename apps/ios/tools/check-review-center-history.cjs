@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
 const base = '022b735e38ac9d3ba60485f4f26edcd65f244b3d', approved = 'b4efb7c6b';
+const approvedView = '7866bccab';
 const model = app + 'GalaxySSIHealthReviewCenter.swift', view = app + 'GalaxySSIHealthReviewReminders.swift';
 const fixture = 'apps/ios/GalaxySSITests/GalaxySSIHealthReviewCenterTests.swift';
 const project = 'apps/ios/GalaxySSI.xcodeproj/project.pbxproj', resource = app + 'zh-Hans.lproj/Localizable.strings';
@@ -14,14 +15,14 @@ function show(ref, file) {
 }
 function retained(file, source) {
   if (file === view && source.includes('private typealias Center = GalaxySSIHealthReviewCenter')) {
-    assert.equal(source, show(approved, view), 'Exact reviewed center source before compatibility projection');
+    assert.equal(source, show(approvedView, view), 'Exact reviewed center source before compatibility projection');
     return show(base, view);
   }
   return source;
 }
 function validate(file, source) {
   assert([model, view, fixture].includes(file));
-  assert.equal(source, show(approved, file), 'Exact center filtering, snapshot authority, history route and fixture source');
+  assert.equal(source, show(file === view ? approvedView : approved, file), 'Exact center filtering, snapshot authority, history route and fixture source');
 }
 module.exports = {retained, validate};
 if (require.main === module) {
@@ -60,10 +61,14 @@ if (require.main === module) {
     [model, 'min(Reminders.pageSize, max(1, limit))', 'limit'],
     [view, '.pickerStyle(.segmented)', '.pickerStyle(.menu)'],
     [view, '.onChange(of: filter) { _ in reload() }', ''],
-    [view, '.onChange(of: records.owner) { _ in clear(); reload() }', ''],
-    [view, '.onChange(of: records.isolatedFile) { _ in clear(); reload() }', ''],
+    [view, '.onChange(of: records.owner) { _ in clear(); resume() }', ''],
+    [view, '.onChange(of: records.isolatedFile) { _ in clear(); resume() }', ''],
     [view, 'UIApplication.shared.isProtectedDataAvailable', 'true'],
-    [view, 'else { clear() }', 'else {}'],
+    [view, 'else { suspend() }', 'else {}'],
+    [view, 'readable = false; clear()', 'readable = true; clear()'],
+    [view, 'if scene == .active && readable {', 'if scene == .active {'],
+    [view, 'guard scene == .active, readable, UIApplication.shared.isProtectedDataAvailable else { clear(); return }',
+      'guard scene == .active, UIApplication.shared.isProtectedDataAvailable else { clear(); return }'],
     [view, 'Center.entries(in: archive, filter: .all, now: Date()).contains(where: { $0.matches(entry) })', 'true'],
     [view, 'GalaxySSIHealthTableImport.Batch.scopedOriginal(for: batch.id, in: archive.tableBatches ?? [])', 'archive.tableBatches?.first'],
     [view, 'expectedDigest: digest', 'expectedDigest: nil'],
@@ -77,5 +82,5 @@ if (require.main === module) {
   }
   assert.equal((read(fixture).match(/^  func test/gm) || []).length, 6);
   assert.throws(() => validate(fixture, read(fixture).replace('XCTAssertEqual(pending.count, 3)', 'XCTAssertEqual(pending.count, 1)')));
-  console.log('Review center history source contracts: PASS; 28 negative mutations; six Swift methods authored only.');
+  console.log('Review center history source contracts: PASS; 31 negative mutations; six Swift methods authored only.');
 }
