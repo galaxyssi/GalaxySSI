@@ -310,6 +310,11 @@ struct GalaxySSIHealthRecords {
     return try JSONDecoder().decode(GalaxySSIHealthSourceAttention.self, from: payload)
   }
 
+  func sourceAttentionReader() throws -> GalaxySSIHealthSources.AttentionReader {
+    .init(file: try storageFile(context: sourceAttentionContext, fixtureExtension: "source-attention"),
+      context: sourceAttentionContext, key: try? key(create: false, account: sourceAttentionAccount))
+  }
+
   func updateSourceAttention(_ update: (inout GalaxySSIHealthSourceAttention) -> Void) throws {
     let current = try loadSourceAttention()
     var next = current

@@ -71,6 +71,10 @@ enum GalaxySSIHealthDataFiles {
       try query.matches(originals, metadata: query.needsMeasurements ? readAuthenticated() : nil)
     }
 
+    func sources(now: Date) throws -> GalaxySSIHealthSources.Projection {
+      try GalaxySSIHealthSources.project(readAuthenticated(), now: now)
+    }
+
     private func readAuthenticated() throws -> Data? {
       try Task.checkCancellation()
       let sealed: Data
