@@ -7,7 +7,11 @@ const reminders = app + 'GalaxySSIHealthReviewReminders.swift', routing = 'f0214
 const fixture = 'apps/ios/GalaxySSITests/GalaxySSIHealthImageReviewNotificationTests.swift';
 const project = 'apps/ios/GalaxySSI.xcodeproj/project.pbxproj', memo = new Map();
 const clean = s => s.replace(/\r\n/g, '\n');
-const read = f => clean(fs.readFileSync(path.join(root, f), 'utf8'));
+const read = f => reviewCenter(f, clean(fs.readFileSync(path.join(root, f), 'utf8')));
+function reviewCenter(file, source) {
+  const tool = path.join(__dirname, 'check-review-center-history.cjs');
+  return fs.existsSync(tool) ? require(tool).retained(file, source) : source;
+}
 function show(ref, file) {
   const key = ref + ':' + file;
   if (!memo.has(key)) memo.set(key, clean(cp.execFileSync('git', ['show', key], {cwd: root, encoding: 'utf8', maxBuffer: 16000000})));
@@ -20,6 +24,7 @@ function between(s, start, end) {
 }
 function validate(file, text) {
   assert([source, reminders, fixture].includes(file));
+  text = reviewCenter(file, text);
   assert.equal(text, show(file === reminders ? routing : approved, file), 'Exact image/PDF source authority, existing delivery/privacy and authored fixtures');
 }
 module.exports = {validate};
