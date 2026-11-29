@@ -1,10 +1,12 @@
 import SwiftUI
 import WebKit
+import UIKit
 
 @MainActor
 struct GalaxySSIManagedBrowserHandoffView: View {
   @Environment(\.presentationMode) private var presentation
   @Environment(\.galaxySSIInterfaceLanguage) private var language
+  @Environment(\.scenePhase) private var scene
   @EnvironmentObject private var coordinator: MessageCoordinator
   @StateObject private var browser = ManagedBrowserViewSession()
   @State private var failed = false
@@ -23,6 +25,13 @@ struct GalaxySSIManagedBrowserHandoffView: View {
 
   private var address: String { request?.handoff.address ?? supervised?.address ?? "" }
 
+  private static func canUseBrowser(_ access: AgentBrowserViewAccess, coordinator: MessageCoordinator) -> Bool {
+    access.permits(owner: coordinator.store.profile.identityFingerprint,
+      generation: coordinator.store.runtimePlaintextGeneration, transcriptReadable: coordinator.store.canReadAgentTranscript,
+      protectedDataAvailable: UIApplication.shared.isProtectedDataAvailable,
+      foreground: UIApplication.shared.applicationState == .active)
+  }
+
   private func isCurrent(_ coordinator: MessageCoordinator) -> Bool {
     if let request { return coordinator.managedBrowserPresentationIsCurrent(request) }
     if let supervised { return coordinator.supervisedBrowserRequest(taskID: supervised.taskID) == supervised }
@@ -32,7 +41,7 @@ struct GalaxySSIManagedBrowserHandoffView: View {
   var body: some View {
     VStack(spacing: 0) {
       HStack(spacing: 12) {
-        Button { presentation.wrappedValue.dismiss() } label: {
+        Button { closeBrowser() } label: {
           Image(systemName: "xmark").frame(width: 44, height: 44)
         }
         .accessibilityLabel(t("galaxyssi.common.close", "Close"))
@@ -54,13 +63,17 @@ struct GalaxySSIManagedBrowserHandoffView: View {
       if browser.processExitUncommitted {
         Button(t("galaxyssi.common.retry", "Retry")) { browser.commitObservedProcessExit() }
       }
-      ManagedBrowserWebView(session: browser)
+      if !browser.closed { ManagedBrowserWebView(session: browser) }
     }
     .onAppear {
       let managed = request
       let plan = supervised
-      browser.authorize = { [weak coordinator] in
-        guard let coordinator else { return false }
+      let access = AgentBrowserViewAccess(owner: coordinator.store.profile.identityFingerprint,
+        generation: coordinator.store.runtimePlaintextGeneration)
+      browser.authorize = { [weak coordinator, weak browser] in
+        guard let coordinator, let browser, !browser.closed, Self.canUseBrowser(access, coordinator: coordinator),
+          let lease = browser.lease,
+          AgentBrowserViewLease.isLive(lease, scope: lease.scope, processID: AgentOwnedOperationContext.processId) else { return false }
         if let managed { return coordinator.managedBrowserPresentationIsCurrent(managed) }
         if let plan { return coordinator.supervisedBrowserRequest(taskID: plan.taskID) == plan }
         return false
@@ -76,6 +89,11 @@ struct GalaxySSIManagedBrowserHandoffView: View {
       }
       Task { @MainActor in
         do {
+          guard !browser.closed, Self.canUseBrowser(access, coordinator: coordinator), isCurrent(coordinator) else {
+            throw AgentManagedBrowserContinuationStore.Failure.staleTicket
+          }
+          if let managed { browser.lease = try coordinator.beginManagedBrowserView(managed, id: browser.id) }
+          if let plan { browser.lease = try coordinator.beginSupervisedBrowserView(plan, id: browser.id) }
           let cookies = try managed.map { try coordinator.managedBrowserCookies($0) } ?? []
           await browser.load(address, restoring: cookies)
         } catch { failed = true }
@@ -96,7 +114,39 @@ struct GalaxySSIManagedBrowserHandoffView: View {
     .onReceive(coordinator.store.$agentSafetySettings) { _ in
       if supervised != nil { Task { @MainActor in closeIfRetired() } }
     }
-    .onDisappear { browser.close() }
+    .interactiveDismissDisabled()
+    .onChange(of: scene) { if $0 == .background { retirePrivateBrowser() } }
+    .onChange(of: coordinator.store.profile.identityFingerprint) { _ in retirePrivateBrowser() }
+    .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
+      retirePrivateBrowser()
+    }
+    .onReceive(NotificationCenter.default.publisher(for: .galaxySSIRuntimePlaintextWillClear)) { _ in
+      retirePrivateBrowser()
+    }
+    .onDisappear {
+      if browser.authorize() { try? recordViewClosure() }
+      browser.close()
+    }
+  }
+
+  private func recordViewClosure() throws {
+    guard browser.authorize() else { throw AgentManagedBrowserContinuationStore.Failure.staleTicket }
+    if let request { try coordinator.recordManagedBrowserContentExit(request, cause: .browserViewClosed) }
+    if let supervised { try coordinator.resolveSupervisedBrowser(supervised, resolution: .interrupted(.browserViewClosed)) }
+  }
+
+  private func retirePrivateBrowser() {
+    // Keep the durable lease marker: recovery must record loss, never silently reload this page.
+    browser.close()
+    presentation.wrappedValue.dismiss()
+  }
+
+  private func closeBrowser() {
+    do {
+      if browser.authorize() { try recordViewClosure() }
+      browser.close()
+      presentation.wrappedValue.dismiss()
+    } catch { failed = true }
   }
 
   private func closeIfRetired() {
@@ -139,6 +189,9 @@ private final class ManagedBrowserViewSession: NSObject, ObservableObject, WKNav
   var authorize: () -> Bool = { false }
   var persistCookies: ([HTTPCookie]) throws -> Void = { _ in }
   var reportProcessExit: () throws -> Void = {}
+  let id = UUID()
+  var lease: AgentBrowserViewLease?
+  @Published private(set) var closed = false
   private var loaded = false
   private var cookieObserverInstalled = false
   private lazy var webView: WKWebView = {
@@ -153,6 +206,10 @@ private final class ManagedBrowserViewSession: NSObject, ObservableObject, WKNav
   }()
 
   var view: WKWebView { webView }
+
+  deinit {
+    if let lease { AgentBrowserViewLease.release(lease) }
+  }
 
   func load(_ address: String, restoring cookies: [HTTPCookie]) async {
     guard !loaded, authorize(), let url = AgentManagedBrowserHandoff.url(address) else { return }
@@ -171,8 +228,12 @@ private final class ManagedBrowserViewSession: NSObject, ObservableObject, WKNav
   }
 
   func close() {
+    closed = true
+    if let lease { AgentBrowserViewLease.release(lease); self.lease = nil }
     authorize = { false }
     reportProcessExit = {}
+    persistCookies = { _ in }
+    currentAddress = nil
     canReturn = false
     if cookieObserverInstalled {
       webView.configuration.websiteDataStore.httpCookieStore.remove(self)

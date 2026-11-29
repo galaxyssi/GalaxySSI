@@ -103,6 +103,7 @@ struct AgentHomeView: View {
   @Environment(\.scenePhase) var scenePhase
   @State var homeVisible = false
   @StateObject var transcriptWindow = AgentTranscriptWindow()
+  @StateObject var homeNativeCatalog = AgentHomeNativeCatalogLoader()
   @State var transcriptRuntimeCleared = false
   @State var committedTurnProgress = AgentCommittedTurnProgress()
   @State private var homeWindowFocused = false
@@ -197,7 +198,7 @@ struct AgentHomeView: View {
   @State var doorAccessLaunch: GalaxySSIDoorAccessView.Launch?
   @State var homeActionEditorSelection: GalaxySSIAgentRuntimeActionSelection?
   @State var composerFocusRequest = 0
-  @State var agentRuntimeAuditRecords: [AgentNativeToolAuditRecord] = []
+  @StateObject var homeAudit = AgentHomeAuditLoader()
   @State var modelSelection = AgentModelSelection()
   @State var voiceAttachmentSnapshot: [GalaxySSIDraftAttachment] = []
   @State var voiceAppAnchor: VoiceAppCaptureAnchor?
@@ -384,11 +385,13 @@ struct AgentHomeView: View {
         consumeHealthAtlasHandoff()
       }
       .onDisappear {
+        homeNativeCatalog.invalidate()
         modelTeamReview.invalidate()
         conversationalTeamLaunch = nil
         cancelScreenPagePDFImport()
         invalidateVoiceAppAnchor()
         homeVisible = false
+        homeAudit.invalidate()
         clearAgentTranscriptWindow()
         AgentIOSComposerInputBridge.shared.removeHandler()
         AgentIOSAgentHomeActionBridge.shared.removeTapHandler()
@@ -397,6 +400,7 @@ struct AgentHomeView: View {
         AgentIOSAgentHomeSwipeBridge.shared.removeHandler()
       }
       .onChange(of: scenePhase) { phase in
+        if phase != .active { homeNativeCatalog.invalidate() }
         if phase != .active { modelTeamReview.invalidate() }
         guard phase == .active else {
           clearAgentRuntimePlaintextPresentation()
@@ -414,10 +418,20 @@ struct AgentHomeView: View {
         refreshVisibleAgentReplyReadState()
       }
       .onChange(of: homeWindowFocused) { _ in refreshVisibleAgentReplyReadState() }
+      .task(id: auditRefreshIdentity) { refreshAgentRuntimeAuditRecords() }
       .onChange(of: agentReplyReadBoundary) { _ in refreshVisibleAgentReplyReadState() }
       .task(id: agentReplyReadBoundary) {
         guard let boundary = agentReplyReadBoundary else { return }
         await store.markLegacyAgentRepliesRead(through: boundary)
+      }
+      .task(id: nativeCatalogRefreshKey) {
+        guard canPresentNativeCatalog else { homeNativeCatalog.invalidate(); return }
+        homeNativeCatalog.refresh(identity: store.profile.identityFingerprint)
+        while !Task.isCancelled, canPresentNativeCatalog {
+          do { try await Task.sleep(nanoseconds: 30_000_000_000) } catch { return }
+          guard !Task.isCancelled, canPresentNativeCatalog else { return }
+          homeNativeCatalog.refreshIfActive(identity: store.profile.identityFingerprint)
+        }
       }
       .onReceive(NotificationCenter.default.publisher(for: .galaxySSIWorkspaceDidPersist)
         .debounce(for: .milliseconds(75), scheduler: RunLoop.main)) { _ in
@@ -432,6 +446,7 @@ struct AgentHomeView: View {
         NotificationCenter.default.publisher(for: .galaxySSIRuntimePlaintextWillClear)
       ) { _ in
         transcriptRuntimeCleared = true
+        homeNativeCatalog.invalidate()
         clearAgentRuntimePlaintextPresentation()
       }
       .onReceive(NotificationCenter.default.publisher(for: .galaxySSIRuntimePlaintextDidRestore)) { _ in
@@ -490,6 +505,7 @@ struct AgentHomeView: View {
       .onReceive(
         NotificationCenter.default.publisher(for: .galaxySSIAgentRoutingDidUpdate)
       ) { _ in
+        if canPresentNativeCatalog { homeNativeCatalog.refreshIfActive(identity: store.profile.identityFingerprint) }
         refreshAgentRouteState()
         retryPendingScannedAgentSelection()
       }

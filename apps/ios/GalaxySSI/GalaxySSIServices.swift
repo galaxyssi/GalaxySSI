@@ -220,7 +220,7 @@ final class MessageCoordinator: ObservableObject {
   private var globalAutonomousResponseToken: UUID?
   private var nativeConnectorResponseToken: UUID?
   private var nativeConnectorDispatches = Set<String>()
-  private var nativeConnectorObservationJobs: [String: (token: UUID, clock: String, task: Task<Void, Never>)] = [:]
+  private var nativeConnectorObservationJobs: [String: (token: UUID, clock: String, profile: String, task: Task<Void, Never>)] = [:]
   private var nativeConnectorObservationLastWake: [String: Int64] = [:]
   private var agentHomeDisplayContactIdsByTurnId: [String: String] = [:]
   private var capturePermissionRequests = AgentCapturePermissionRequests()
@@ -992,17 +992,32 @@ final class MessageCoordinator: ObservableObject {
     return recoveredTaskCount
   }
 
+  private func planningRecoveryIsCurrent(_ scope: AgentPlanningRecoveryScope) -> Bool {
+    store.canReadAgentTranscript && UIApplication.shared.isProtectedDataAvailable &&
+      scope.matches(profile: store.profile.identityFingerprint, task: store.agentTask(id: scope.task.taskId),
+        source: store.persistedMessage(id: scope.source.id, contactId: scope.source.contactId),
+        conversation: store.agentSession(id: scope.task.sessionId),
+        cancelled: Task.isCancelled || PhoneExecutionAuthority.isCancelled(taskId: scope.task.taskId))
+  }
+
   @discardableResult
   func recoverInterruptedInitialPlanning() async -> Int {
     var recoveredCount = await recoverInterruptedReplanning()
+    let recoveryProfile = store.profile.identityFingerprint
     let candidates = store.recentAgentTasks(limit: 500).filter {
       $0.phase == .planning && $0.activePlan == nil && $0.pendingPlanning != nil && !$0.blocked
     }
     for candidate in candidates {
+      guard !Task.isCancelled, recoveryProfile == store.profile.identityFingerprint else { break }
       guard let reference = candidate.pendingPlanning,
-            let outgoing = localOutgoingMessage(for: candidate) else { continue }
+            let outgoing = localOutgoingMessage(for: candidate),
+            let scope = AgentPlanningRecoveryScope(profile: recoveryProfile, task: candidate, source: outgoing,
+              conversation: store.agentSession(id: candidate.sessionId)), planningRecoveryIsCurrent(scope) else { continue }
       do {
         let outcome = try await localInitialPlanningJournal.restore(reference) { input in
+          guard self.planningRecoveryIsCurrent(scope), scope.acceptsInput(input) else {
+            throw AgentModelLoopRecoveryError(code: "planning_recovery_scope_changed")
+          }
           try self.validatePlannerSnapshot(input, expected: candidate.plannerSnapshot)
           guard let result = await self.modelPlannedLocalNativeActions(
             requestText: input.goal,
@@ -1019,7 +1034,7 @@ final class MessageCoordinator: ObservableObject {
           }
           return (result: result, mode: input.executionMode)
         }
-        guard var task = store.agentTask(id: candidate.taskId), task.phase == .planning,
+        guard planningRecoveryIsCurrent(scope), var task = store.agentTask(id: candidate.taskId), task.phase == .planning,
               task.pendingPlanning == reference else { continue }
         task.pendingPlanning = nil
         task.phase = .executing
@@ -1047,7 +1062,7 @@ final class MessageCoordinator: ObservableObject {
         }
         recoveredCount += 1
       } catch {
-        guard var task = store.agentTask(id: candidate.taskId), task.phase == .planning,
+        guard planningRecoveryIsCurrent(scope), var task = store.agentTask(id: candidate.taskId), task.phase == .planning,
               task.pendingPlanning == reference else { continue }
         task.phase = .paused
         task.blocked = true
@@ -1063,10 +1078,12 @@ final class MessageCoordinator: ObservableObject {
 
   private func recoverInterruptedReplanning() async -> Int {
     var recoveredCount = 0
+    let recoveryProfile = store.profile.identityFingerprint
     let candidates = store.recentAgentTasks(limit: 500).filter {
       $0.phase == .planning && $0.activePlan != nil && $0.pendingPlanning?.isReplanning == true
     }
     for candidate in candidates {
+      guard !Task.isCancelled, recoveryProfile == store.profile.identityFingerprint else { break }
       guard let reference = candidate.pendingPlanning,
             let basePlan = candidate.activePlan,
             let outgoing = localOutgoingMessage(for: candidate),
@@ -1077,9 +1094,14 @@ final class MessageCoordinator: ObservableObject {
               activeConversationId: outgoing.conversationId,
               activeTurnId: outgoing.turnId.ifBlank(outgoing.id.uuidString),
               sessionId: candidate.sessionId
-            ) else { continue }
+            ),
+            let scope = AgentPlanningRecoveryScope(profile: recoveryProfile, task: candidate, source: outgoing,
+              conversation: store.agentSession(id: candidate.sessionId)), planningRecoveryIsCurrent(scope) else { continue }
       do {
         let outcome = try await localInitialPlanningJournal.restore(reference) { input in
+          guard self.planningRecoveryIsCurrent(scope), scope.acceptsInput(input) else {
+            throw AgentModelLoopRecoveryError(code: "planning_recovery_scope_changed")
+          }
           guard let intent = input.replanning else {
             throw AgentModelLoopRecoveryError(code: "replanning_intent_missing")
           }
@@ -1106,7 +1128,7 @@ final class MessageCoordinator: ObservableObject {
             plannerSnapshotOverride: input.plannerSnapshot
           )
         }
-        guard var task = store.agentTask(id: candidate.taskId),
+        guard planningRecoveryIsCurrent(scope), var task = store.agentTask(id: candidate.taskId),
               task.phase == .planning,
               task.pendingPlanning == reference else { continue }
         task.pendingPlanning = nil
@@ -1122,7 +1144,7 @@ final class MessageCoordinator: ObservableObject {
         )
         recoveredCount += 1
       } catch {
-        guard var task = store.agentTask(id: candidate.taskId),
+        guard planningRecoveryIsCurrent(scope), var task = store.agentTask(id: candidate.taskId),
               task.phase == .planning,
               task.pendingPlanning == reference else { continue }
         task.phase = .paused
@@ -1162,7 +1184,10 @@ final class MessageCoordinator: ObservableObject {
     answerPreviewLifecycleObservers = [UIApplication.willResignActiveNotification,
       UIApplication.protectedDataWillBecomeUnavailableNotification, .galaxySSIRuntimePlaintextWillClear].map { name in
       NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-        Task { @MainActor [weak self] in self?.clearSupervisedAnswerPreviews() }
+        Task { @MainActor [weak self] in
+          self?.cancelNativeConnectorObservations()
+          self?.clearSupervisedAnswerPreviews()
+        }
       }
     }
     foregroundRecoveryObserver = NotificationCenter.default.addObserver(
@@ -1177,6 +1202,7 @@ final class MessageCoordinator: ObservableObject {
         self.recoverManagedBrowserMembers()
         self.recoverAcceptedGoalDeliveries()
         self.recoverSupervisedBrowserWaits()
+        self.resumeWaitingNativeConnectors()
         if self.usesLegacyMqtt {
           self.pendingReplyRecoveryWake.request(isConnected: self.mqttClient.relationshipSubscriptionsReady)
         }
@@ -1400,7 +1426,8 @@ final class MessageCoordinator: ObservableObject {
           clientSourceMessageId: String(request.sourceMessageId),
           contactId: contact.id,
           trustedBackgroundCognitionAuthorized: store.globalAgentSettings.allowPairedAgentCognition,
-          backgroundLearning: true
+          backgroundLearning: true,
+          learningScope: .autonomous(request, profile: store.profile.identityFingerprint)
         )
         scheduleOutboxFlushFromStore()
         return true
@@ -1585,7 +1612,8 @@ final class MessageCoordinator: ObservableObject {
           clientSourceMessageId: (publicAttention ? PublicAttentionResearchPolicy.outboxPrefix : "") + String(request.sourceMessageId),
           contactId: contact.id,
           trustedBackgroundCognitionAuthorized: !publicAttention && store.globalAgentSettings.allowPairedAgentCognition,
-          backgroundLearning: true
+          backgroundLearning: true,
+          learningScope: publicAttention ? nil : .research(request, profile: store.profile.identityFingerprint)
         )
         scheduleOutboxFlushFromStore()
         return true
@@ -1798,7 +1826,8 @@ final class MessageCoordinator: ObservableObject {
           clientSourceMessageId: String(request.sourceMessageId),
           contactId: contact.id,
           trustedBackgroundCognitionAuthorized: store.globalAgentSettings.allowPairedAgentCognition,
-          backgroundLearning: true
+          backgroundLearning: true,
+          learningScope: .cognition(request, profile: store.profile.identityFingerprint)
         )
         scheduleOutboxFlushFromStore()
         return true
@@ -3163,10 +3192,62 @@ final class MessageCoordinator: ObservableObject {
       : AgentDesktopReplyBinding.teamObserver(owner: context.owner, desktopId: target.peer.remoteSignalName,
           agentId: contact.connectorAgentId, identity: identity)
     guard let binding, try checkedTeamObserverRecovery(binding) != nil else { return nil }
+    if context.team.pinnedDesktop != nil || roster.pinnedDesktop != nil {
+      guard try pinnedDesktopQueuedSendIsCurrent(context, source: message, contact: contact,
+        identity: identity, routes: target.routes) else { return nil }
+    }
     return .init(message: message, team: context.owner, teamID: context.team.teamId,
       maySend: (!context.team.state.isTerminal || context.team.state == .interrupted) &&
         (!context.member.status.isTerminal || context.member.status == .interrupted),
-      originalRecallOffer: context.member.originalRecallOffer)
+      originalRecallOffer: context.member.originalRecallOffer, pinnedDesktop: context.team.pinnedDesktop)
+  }
+
+  private func pinnedDesktopQueuedSendIsCurrent(_ context: AgentTeamReplyRecoveryContext, source: ChatMessage,
+      contact: GalaxySSIContact, identity: AgentTaskIdentity, routes: GalaxySSILinkRoutes) throws -> Bool {
+    guard UIApplication.shared.isProtectedDataAvailable, let pin = context.team.pinnedDesktop,
+      AgentTaskExecutionModePolicy.resolve(request: pin.objective,
+        configuredMode: store.agentSafetySettings.taskExecutionMode).mode == .autoComplete,
+      let roster = store.agentSession(id: pin.conversation)?.collaborationRoster, roster.pinnedDesktop == pin,
+      AgentPinnedDesktopTeam.current(pin, store: store, blocked: healthDisclosureStore.blockedDestinationIds()),
+      context.team.teamId == pin.teamID, context.team.taskId == pin.turn, context.team.conversationId == pin.conversation,
+      context.team.supervisorRunId == AgentTeamDispatchIds.supervisorRunId(teamId: pin.teamID),
+      context.team.primaryMemberId == pin.coordinator.uuidString.lowercased(),
+      source.isMine, !source.isSystem, source.content == pin.objective, !source.readOnlyAnalysis,
+      source.conversationId == pin.conversation, source.turnId == pin.turn,
+      identity.conversationId == pin.conversation, identity.turnId == pin.turn,
+      identity.taskId == context.owner.sourceMessageId, identity.clientRouteId == pin.route.clientRoute,
+      contact.id == pin.route.target, routes.clientRouteId == pin.route.clientRoute,
+      routes.remoteFingerprint.caseInsensitiveCompare(pin.route.fingerprint) == .orderedSame,
+      context.team.members.count == 2, Set(context.team.members.map(\.memberId)) == Set(roster.members.map { $0.id.uuidString.lowercased() }),
+      roster.members.contains(where: { $0.id.uuidString.lowercased() == context.owner.memberId && $0.resourceId == contact.id }),
+      (!context.team.state.isTerminal || context.team.state == .interrupted),
+      (!context.member.status.isTerminal || context.member.status == .interrupted),
+      context.member.dispatchCheckpoint == .dispatching || context.member.dispatchCheckpoint == .accepted else { return false }
+    if let task = store.agentTask(id: context.team.taskId), task.sessionId == pin.conversation,
+      [.paused, .cancelled, .failed, .blocked].contains(task.phase) { return false }
+    let scope = AgentManagedBrowserContinuationStore.RunScope(profileID: pin.owner, team: context.team,
+      hostContextDigest: managedBrowserContextDigest(context.team))
+    return try managedBrowserContinuations.control(scope: scope) == .run
+  }
+
+  func pinnedDesktopOutboxAllowed(_ item: PendingLinkMessage) -> Bool? {
+    guard let runID = item.pinnedDesktopRunID else {
+      if let identity = taskIdentityStore.identity(contactId: item.contactId, sourceMessageId: item.clientSourceMessageId),
+        store.agentSession(id: identity.conversationId)?.collaborationRoster?.pinnedDesktop != nil { return false }
+      return nil
+    }
+    guard usesLegacyMqtt, let identity = taskIdentityStore.identity(contactId: item.contactId, sourceMessageId: item.clientSourceMessageId),
+      let context = try? AgentTeamExecutionHistoryStore.shared.recoveryContext(source: item.clientSourceMessageId,
+        conversation: identity.conversationId, turn: identity.turnId, contact: item.contactId),
+      context.team.supervisorRunId == runID, let source = originalTeamPrimarySource(context.team),
+      let contact = store.contact(id: item.contactId),
+      let link = store.serverLinks.first(where: { $0.paired && $0.desktopId == contact.desktopId }),
+      link.routes.upTopic == item.topic,
+      deliveryStore.containsOutboxMessage(item.messageId),
+      item.attachmentTransferId.isEmpty, item.blockedByAttachmentTransferIds.isEmpty,
+      item.deferredTaskPayload == nil else { return false }
+    return (try? pinnedDesktopQueuedSendIsCurrent(context, source: source, contact: contact,
+      identity: identity, routes: link.routes)) == true
   }
 
   func recordJournalTeamAttachmentFailure(_ owner: AgentTeamReplyOwner) throws {
@@ -4672,8 +4753,9 @@ final class MessageCoordinator: ObservableObject {
       persistRecoveredManagedDesktopResult(payload, record: record)
       return false
     }
+    guard managedNativeRecoveryMayQuery(source) else { return false }
     if let reason = record.expiryReason(now: now),
-       !preserveNativeConnectorObservation(source) {
+       !preserveNativeConnectorObservation(source, observation: record, nowMillis: now) {
       if source.state == .pending {
         let detail = reason == "desktop_result_unavailable"
           ? localizedReply("galaxyssi.agent.desktop_result_unavailable", fallback: "The Desktop task finished, but its result could not be delivered. The task was not run again.")
@@ -5185,7 +5267,7 @@ final class MessageCoordinator: ObservableObject {
       }
       if record.expiryReason(now: now) != nil {
         guard let managed = currentManagedDesktopReply(record.binding),
-              preserveNativeConnectorObservation(managed) else { continue }
+              preserveNativeConnectorObservation(managed, observation: record, nowMillis: now) else { continue }
       }
       let terminal = AgentDesktopReplyRecovery.terminalStatuses.contains(record.status)
       if terminal, record.acceptedReply != nil, completeAcceptedDesktopReply(record) != .missing { continue }
@@ -5197,6 +5279,10 @@ final class MessageCoordinator: ObservableObject {
         do { try commitJournalBackedDesktopResult(payload, receipt: receipt) }
         catch { onFailure(error) }
         continue
+      }
+      if record.binding.managedSource != nil {
+        guard let managed = currentManagedDesktopReply(record.binding, allowCommitted: true),
+              managedNativeRecoveryMayQuery(managed) else { continue }
       }
       guard requests.count < 4, ready(record.binding) else { continue }
       let request = terminal ? desktopResultRecovery.request(record, now: now) :
@@ -5845,6 +5931,7 @@ final class MessageCoordinator: ObservableObject {
     voiceSessionId: String = "",
     voiceAppAnchor: VoiceAppCaptureAnchor? = nil,
     requiredAgentConversationID: String? = nil,
+    pinnedDesktopTeamTurn: String? = nil,
     peerMessageKind: String = "",
     peerDurationMillis: Int64 = 0,
     requestKind: AgentRequestKind = .conversation,
@@ -5888,6 +5975,19 @@ final class MessageCoordinator: ObservableObject {
     )
     let groupSession = contact.id == "hermes" ? store.agentSession(id: store.activeAgentConversationId) : nil
     let groupRoster = groupSession?.collaborationRoster
+    if let pin = groupRoster?.pinnedDesktop {
+      guard pin.turn == pinnedDesktopTeamTurn, pin.objective == trimmed, attachments.isEmpty,
+        agentGoalOverride.isBlank, requestKind == .conversation,
+        voiceSessionId.isEmpty, voiceAppAnchor == nil, !readOnlyAnalysis, researchRetrySource == nil,
+        requiredAgentConversationID == pin.conversation,
+        AgentTeamExecutionHistoryStore.shared.snapshot(supervisorRunId:
+          AgentTeamDispatchIds.supervisorRunId(teamId: pin.teamID)) == nil,
+        AgentPinnedDesktopTeam.current(pin, store: store, blocked: healthDisclosureStore.blockedDestinationIds()) else {
+        lastError = localizedReply("galaxyssi.pinned_desktop_team.binding_changed",
+          fallback: "The confirmed Desktop research binding is no longer current. No substitute was sent.")
+        return false
+      }
+    } else if pinnedDesktopTeamTurn != nil { return false }
     let groupMentions = groupRoster.map {
       AgentCollaborationMentionText.parse(trimmed, roster: $0)
     }
@@ -6048,7 +6148,7 @@ final class MessageCoordinator: ObservableObject {
     let outgoing = store.appendOutgoing(
       displayText,
       to: contact.id,
-      turnId: voiceSessionId,
+      turnId: pinnedDesktopTeamTurn ?? voiceSessionId,
       richOutputJson: richOutputJson,
       messageId: outgoingMessageId,
       requestKind: requestKind,
@@ -7394,6 +7494,9 @@ final class MessageCoordinator: ObservableObject {
       configuredMode: store.agentSafetySettings.taskExecutionMode
     ).mode
     let replanReason = "User requested a revised plan from the current phone state"
+    guard let attemptScope = AgentPlanningRecoveryScope(profile: store.profile.identityFingerprint, task: task,
+      source: outgoing, conversation: store.agentSession(id: task.sessionId), use: .userReplan),
+      planningRecoveryIsCurrent(attemptScope) else { return false }
     let modelOutcome: GuardedModelAgentPlanningResult?
     if let previousPlan, let continuationScope {
       let priorPhase = task.phase
@@ -7435,11 +7538,15 @@ final class MessageCoordinator: ObservableObject {
         )
       )
       var committedReference: AgentInitialPlanningReference?
+      var callbackScope: AgentPlanningRecoveryScope?
       do {
         modelOutcome = try await localInitialPlanningJournal.begin(
           sessionId: task.sessionId,
           input: input
         ) { reference in
+          guard self.planningRecoveryIsCurrent(attemptScope) else {
+            throw AgentModelLoopRecoveryError(code: "planning_recovery_scope_changed")
+          }
           committedReference = reference
           task.phase = .planning
           task.pendingPlanning = reference
@@ -7449,6 +7556,11 @@ final class MessageCoordinator: ObservableObject {
           )
           task.updatedAtMillis = Int64(Date().timeIntervalSince1970 * 1_000)
           store.upsertAgentTask(task)
+          callbackScope = AgentPlanningRecoveryScope(profile: attemptScope.profile, task: task,
+            source: outgoing, conversation: store.agentSession(id: task.sessionId), use: .userReplan)
+          guard let owned = callbackScope, self.planningRecoveryIsCurrent(owned), owned.acceptsInput(input) else {
+            throw AgentModelLoopRecoveryError(code: "planning_recovery_scope_changed")
+          }
           return await modelPlannedLocalNativeActions(
             requestText: task.goal,
             attachments: [],
@@ -7464,6 +7576,7 @@ final class MessageCoordinator: ObservableObject {
           )
         }
       } catch {
+        guard planningRecoveryIsCurrent(callbackScope ?? attemptScope) else { return false }
         task.phase = .paused
         task.blocked = true
         task.verification = error.localizedDescription
@@ -7472,7 +7585,7 @@ final class MessageCoordinator: ObservableObject {
         store.upsertAgentTask(task)
         return false
       }
-      guard let reference = committedReference,
+      guard let owned = callbackScope, planningRecoveryIsCurrent(owned), let reference = committedReference,
             let persistedTask = store.agentTask(id: taskId),
             persistedTask.phase == .planning,
             persistedTask.pendingPlanning == reference else { return false }
@@ -7491,6 +7604,7 @@ final class MessageCoordinator: ObservableObject {
         replanReason: replanReason,
         completionRequirements: previousPlan?.completionRequirements
       )
+      guard planningRecoveryIsCurrent(attemptScope) else { return false }
     }
     if case let .recoveryRequired(reason)? = modelOutcome {
       blockModelPlanningRecovery(reason, task: &task)
@@ -8108,6 +8222,7 @@ final class MessageCoordinator: ObservableObject {
     defer { if let browserScope { signalManagedBrowserControl(browserScope) } }
     guard store.persistLocalWorkspaceCancellation(for: task, at: timestamp) else { return false }
     PhoneExecutionAuthority.requestCancellation(taskId: task.taskId)
+    cancelNativeConnectorObservations(for: task)
     if task.pendingAction != nil || !task.pendingActions.isEmpty || task.capturePermission != nil {
       finalizeCancelledLocalNativeAction(task, at: timestamp, emitReply: emitReply)
       return true
@@ -8284,11 +8399,23 @@ final class MessageCoordinator: ObservableObject {
       plannerConfigurationSha256: snapshot.configurationSha256,
       plannerSnapshot: snapshot
     )
+    guard let attemptScope = AgentPlanningRecoveryScope(profile: store.profile.identityFingerprint,
+      task: task, source: outgoing, conversation: store.agentSession(id: task.sessionId),
+      use: .initialProviderAdmission), planningRecoveryIsCurrent(attemptScope), attemptScope.acceptsInput(input) else { return }
+    var callbackScope: AgentPlanningRecoveryScope?
     do {
       let outcome = try await localInitialPlanningJournal.begin(sessionId: task.sessionId, input: input) { reference in
+        guard self.planningRecoveryIsCurrent(attemptScope) else {
+          throw AgentModelLoopRecoveryError(code: "planning_recovery_scope_changed")
+        }
         task.pendingPlanning = reference
         task.executionLog.append("Selected provider planning committed; phone execution retained")
         store.upsertAgentTask(task)
+        callbackScope = AgentPlanningRecoveryScope(profile: attemptScope.profile, task: task, source: outgoing,
+          conversation: store.agentSession(id: task.sessionId))
+        guard let owned = callbackScope, self.planningRecoveryIsCurrent(owned), owned.acceptsInput(input) else {
+          throw AgentModelLoopRecoveryError(code: "planning_recovery_scope_changed")
+        }
         return await modelPlannedLocalNativeActions(
           requestText: requestText,
           attachments: [],
@@ -8299,7 +8426,8 @@ final class MessageCoordinator: ObservableObject {
           plannerSnapshotOverride: snapshot
         )
       }
-      guard let persisted = store.agentTask(id: turnId), persisted.phase == .planning,
+      guard let owned = callbackScope, planningRecoveryIsCurrent(owned),
+            let persisted = store.agentTask(id: turnId), persisted.phase == .planning,
             persisted.pendingPlanning == task.pendingPlanning else { return }
       task = persisted
       try Task.checkCancellation()
@@ -8328,6 +8456,7 @@ final class MessageCoordinator: ObservableObject {
         }
       }
     } catch {
+      guard planningRecoveryIsCurrent(callbackScope ?? attemptScope) else { return }
       if let persisted = store.agentTask(id: turnId) {
         guard persisted.phase == .planning, persisted.pendingPlanning == task.pendingPlanning else { return }
         task = persisted
@@ -8392,6 +8521,7 @@ final class MessageCoordinator: ObservableObject {
       configuredMode: store.agentSafetySettings.taskExecutionMode
     ).mode
 
+    var planningErrorScope: AgentPlanningRecoveryScope?
     do {
       if let initialPlan {
         guard store.agentTask(id: task.taskId)?.phase == .executing else { return }
@@ -8547,16 +8677,31 @@ final class MessageCoordinator: ObservableObject {
           ?? initialPlannerConfigurationSha256(conversationId: outgoing.conversationId),
         plannerSnapshot: plannerSnapshot
       )
+      guard let attemptScope = AgentPlanningRecoveryScope(profile: store.profile.identityFingerprint,
+        task: task, source: outgoing, conversation: store.agentSession(id: task.sessionId),
+        use: .localPlanningAdmission), planningRecoveryIsCurrent(attemptScope),
+        attemptScope.acceptsInput(planningInput) else { return }
+      planningErrorScope = attemptScope
+      var callbackScope: AgentPlanningRecoveryScope?
       let modelOutcome = try await localInitialPlanningJournal.begin(
         sessionId: task.sessionId,
         input: planningInput
       ) { reference in
+        guard self.planningRecoveryIsCurrent(attemptScope) else {
+          throw AgentModelLoopRecoveryError(code: "planning_recovery_scope_changed")
+        }
         task.phase = .planning
         task.pendingPlanning = reference
         task.plannerSnapshot = plannerSnapshot
         task.executionLog.append("Initial planning input committed for recovery")
         task.updatedAtMillis = Int64(Date().timeIntervalSince1970 * 1_000)
         store.upsertAgentTask(task)
+        callbackScope = AgentPlanningRecoveryScope(profile: attemptScope.profile, task: task, source: outgoing,
+          conversation: store.agentSession(id: task.sessionId))
+        guard let owned = callbackScope, self.planningRecoveryIsCurrent(owned), owned.acceptsInput(planningInput) else {
+          throw AgentModelLoopRecoveryError(code: "planning_recovery_scope_changed")
+        }
+        planningErrorScope = owned
         return await modelPlannedLocalNativeActions(
           requestText: requestText,
           attachments: attachments,
@@ -8567,7 +8712,8 @@ final class MessageCoordinator: ObservableObject {
           plannerSnapshotOverride: plannerSnapshot
         )
       }
-      guard let persisted = store.agentTask(id: task.taskId), persisted.phase == .planning,
+      guard let owned = callbackScope, planningRecoveryIsCurrent(owned),
+            let persisted = store.agentTask(id: task.taskId), persisted.phase == .planning,
             persisted.pendingPlanning == task.pendingPlanning else { return }
       task = persisted
       let pendingRecovery = task.pendingPlanning
@@ -8575,6 +8721,7 @@ final class MessageCoordinator: ObservableObject {
       task.pendingPlanning = nil
       task.updatedAtMillis = Int64(Date().timeIntervalSince1970 * 1_000)
       store.upsertAgentTask(task)
+      planningErrorScope = nil
       let recall = executionMode != .planOnly && !outgoing.readOnlyAnalysis
         ? validatedLocalCollaborationRecall(collaborationRecallScope) : nil
       if let modelOutcome {
@@ -8614,6 +8761,10 @@ final class MessageCoordinator: ObservableObject {
       let offerTeamReview = !outgoing.readOnlyAnalysis && attachments.isEmpty && recall == nil && collaborationRecallScope == nil &&
         AgentLocalTeamReviewWindow.request(owner: disclosureOwner, conversation: outgoing.conversationId,
           turn: outgoing.turnId.ifBlank(outgoing.id.uuidString), objective: outgoing.content, profile: profile.id)
+      guard let fallbackScope = AgentPlanningRecoveryScope(profile: disclosureOwner, task: task, source: outgoing,
+        conversation: store.agentSession(id: task.sessionId), use: .localPlanningAdmission),
+        planningRecoveryIsCurrent(fallbackScope) else { return }
+      planningErrorScope = fallbackScope
       let completion = try await AgentIOSLocalModelWebToolRunner.run(
         prompt: prompt,
         profile: profile,
@@ -8629,8 +8780,14 @@ final class MessageCoordinator: ObservableObject {
         collaborationOwner: collaborationRecallScope,
         collaborationConversationDatabase: store.agentConversationDatabase,
         collaborationOriginalsOnly: true,
-        offerTeamReview: offerTeamReview
+        offerTeamReview: offerTeamReview,
+        validateOwner: { @MainActor [weak self] in
+          guard let self, self.planningRecoveryIsCurrent(fallbackScope) else {
+            throw AgentModelLoopRecoveryError(code: "local_web_loop_scope_changed")
+          }
+        }
       )
+      guard planningRecoveryIsCurrent(fallbackScope) else { return }
       store.persistLocalResearchDisclosure(completion.researchDisclosure, source: outgoing, owner: disclosureOwner)
       let response = completion.text.trimmingCharacters(in: .whitespacesAndNewlines)
       guard !response.isEmpty else {
@@ -8681,6 +8838,7 @@ final class MessageCoordinator: ObservableObject {
           turn: outgoing.turnId.ifBlank(outgoing.id.uuidString))
       }
     } catch {
+      if let planningErrorScope, !planningRecoveryIsCurrent(planningErrorScope) { return }
       if store.agentTask(id: task.taskId)?.phase == .cancelled {
         return
       }
@@ -9936,9 +10094,9 @@ final class MessageCoordinator: ObservableObject {
     }
     let request = AgentPlanRequest(
       goal: goal,
-      screen: currentAgentScreenContext,
+      screen: roster?.pinnedDesktop == nil ? currentAgentScreenContext : AgentScreenContext(foregroundApp: ""),
       targets: targets,
-      nativeTools: localNativeToolRuntime?.registry.descriptors() ?? [],
+      nativeTools: roster?.pinnedDesktop == nil ? (localNativeToolRuntime?.registry.descriptors() ?? []) : [],
       responseLanguage: store.languagePolicy.responseLanguage,
       executionMode: AgentTaskExecutionModePolicy.resolve(
         request: goal,
@@ -9997,7 +10155,7 @@ final class MessageCoordinator: ObservableObject {
     guard let action = plan.actions.first else { return nil }
     let isCollaboration = action.parameters["agent_selection_source"] == "collaboration_roster"
     let targetsById = Dictionary(uniqueKeysWithValues: targets.map { ($0.id, $0) })
-    if requestedMembers.count == 1,
+    if !isCollaboration, requestedMembers.count == 1,
       let requested = requestedMembers.first,
       let target = targetsById[requested.agentId] {
       return try await publishRequestedSingleTarget(
@@ -10044,6 +10202,16 @@ final class MessageCoordinator: ObservableObject {
         throw GalaxySSIError.invalidPayload(localizedReply("galaxyssi.collaboration.member_binding_invalid",
           fallback: "A collaboration member or its assigned model changed. Check the group settings and try again."))
       }
+      if let pin = roster.pinnedDesktop {
+        guard outgoing.turnId == pin.turn, outgoing.content == pin.objective, attachments.isEmpty,
+          action.parameters[AgentPinnedDesktopTeam.pinKey] == pin.route.digest,
+          action.parameters["manual_target_locked"] == "true",
+          action.parameters["manual_model_id"] == pin.route.model,
+          action.parameters["agent_reasoning_effort"] == pin.route.effort.rawValue,
+          AgentPinnedDesktopTeam.owns(spec, binding: pin, roster: roster) else {
+          throw GalaxySSIError.invalidPayload("The confirmed Desktop research plan changed")
+        }
+      }
       guard let schedule = AgentTeamPlanCompiler.collaborationDispatchOrder(spec.definition.members) else {
         throw GalaxySSIError.invalidPayload("Invalid collaboration stage dependencies")
       }
@@ -10073,6 +10241,7 @@ final class MessageCoordinator: ObservableObject {
         researchStage: $0.context["_galaxyssi_research_stage"]) },
       createdAtMillis: teamCreatedAt, updatedAtMillis: teamCreatedAt,
       primaryInstanceId: spec.definition.primaryMemberId)
+    savedTeam.pinnedDesktop = store.agentSession(id: outgoing.conversationId)?.collaborationRoster?.pinnedDesktop
     if isCollaboration {
       let roster = store.agentSession(id: outgoing.conversationId)?.collaborationRoster
       for (index, member) in ordered.enumerated() {
@@ -10105,6 +10274,18 @@ final class MessageCoordinator: ObservableObject {
         hostContextDigest: managedBrowserContextDigest(savedTeam))
       if (try? managedBrowserContinuations.control(scope: scope)) == nil {
         _ = try? managedBrowserContinuations.writeControl(.run, scope: scope)
+      }
+    }
+    if let pin = store.agentSession(id: outgoing.conversationId)?.collaborationRoster?.pinnedDesktop {
+      let scope = AgentManagedBrowserContinuationStore.RunScope(profileID: pin.owner, team: savedTeam,
+        hostContextDigest: managedBrowserContextDigest(savedTeam))
+      if try managedBrowserContinuations.control(scope: scope) == nil {
+        guard recovery == nil, try managedBrowserContinuations.writeControl(.run, scope: scope) else {
+          throw AgentManagedBrowserContinuationStore.Failure.unavailable
+        }
+      }
+      guard try managedBrowserContinuations.control(scope: scope) == .run else {
+        throw AgentManagedBrowserContinuationStore.Failure.notReady
       }
     }
     agentHomeDisplayContactIdsByTurnId[homeTurnId] = outgoing.contactId
@@ -10521,6 +10702,11 @@ final class MessageCoordinator: ObservableObject {
   }
 
   private func collaborationMemberRouteIsCurrent(_ member: AgentTeamMember, roster: AgentCollaborationRoster) -> Bool {
+    if let pin = roster.pinnedDesktop {
+      guard AgentPinnedDesktopTeam.current(pin, store: store, blocked: healthDisclosureStore.blockedDestinationIds()),
+        member.context[AgentPinnedDesktopTeam.pinKey] == pin.route.digest,
+        member.context[AgentPinnedDesktopTeam.personKey] == member.memberId else { return false }
+    } else if member.context[AgentPinnedDesktopTeam.pinKey] != nil { return false }
     guard let entry = AgentTeamPlanCompiler.rosterMember(for: member, in: roster) else { return false }
     if entry.resourceId == "local-llm" { return entry.modelId.isBlank && entry.reasoningEffort == nil }
     guard let contact = store.contact(id: entry.resourceId), contact.id == entry.resourceId, contact.isCommunicable else {
@@ -11979,6 +12165,20 @@ final class MessageCoordinator: ObservableObject {
       (try? managedBrowserContinuations.awaitingHandoff(binding: request.binding)?.ticket) == request.handoff.ticket
   }
 
+  func beginManagedBrowserView(_ request: AgentManagedBrowserPresentation, id: UUID) throws -> AgentBrowserViewLease {
+    guard managedBrowserPresentationIsCurrent(request) else { throw AgentManagedBrowserContinuationStore.Failure.scopeChanged }
+    try managedBrowserContinuations.reconcileHostProcess(request.binding)
+    guard managedBrowserPresentationIsCurrent(request) else {
+      recoverManagedBrowserMembers(bindings: [request.binding], rememberBusyWake: true)
+      throw AgentManagedBrowserContinuationStore.Failure.staleTicket
+    }
+    do { return try managedBrowserContinuations.claimView(request.handoff.ticket, binding: request.binding, id: id) }
+    catch AgentBrowserViewLease.Failure.viewLost {
+      try recordManagedBrowserContentExit(request, cause: .browserViewClosed)
+      throw AgentManagedBrowserContinuationStore.Failure.staleTicket
+    }
+  }
+
   func returnManagedBrowserControl(_ request: AgentManagedBrowserPresentation,
                                    observation: AgentManagedBrowserHandoff.Observation) throws {
     guard managedBrowserPresentationIsCurrent(request) else { throw AgentManagedBrowserContinuationStore.Failure.scopeChanged }
@@ -11992,11 +12192,12 @@ final class MessageCoordinator: ObservableObject {
     return try managedBrowserContinuations.cookies(request.handoff.ticket, binding: request.binding)
   }
 
-  func recordManagedBrowserContentExit(_ request: AgentManagedBrowserPresentation) throws {
+  func recordManagedBrowserContentExit(_ request: AgentManagedBrowserPresentation,
+    cause: AgentManagedBrowserHandoff.Interruption = .webContentProcessExited) throws {
     guard managedBrowserPresentationIsCurrent(request) else {
       throw AgentManagedBrowserContinuationStore.Failure.scopeChanged
     }
-    if try managedBrowserContinuations.recordWebContentExit(request.handoff.ticket, binding: request.binding) {
+    if try managedBrowserContinuations.recordWebContentExit(request.handoff.ticket, binding: request.binding, cause: cause) {
       NotificationCenter.default.post(name: AgentManagedBrowserContinuationStore.changed, object: request.binding.owner.runId)
       recoverManagedBrowserMembers(bindings: [request.binding], rememberBusyWake: true)
     }
@@ -14108,9 +14309,12 @@ final class MessageCoordinator: ObservableObject {
   ) async {
     guard var task = store.agentTask(id: taskId),
           task.phase == .executing,
+          task.activePlan == plan,
           let runtime = localNativeToolRuntime else {
       return
     }
+    let previous = task
+    let dispatchProfile = store.profile.identityFingerprint
     for action in actions {
       if rejectReadOnlyAnalysisAction(action, outgoing: outgoing, task: &task) { return }
     }
@@ -14143,7 +14347,18 @@ final class MessageCoordinator: ObservableObject {
     task.activePlan = journaledPlan
     task.planContext = AgentTaskPlanContext(plan: journaledPlan)
     task.updatedAtMillis = Int64(Date().timeIntervalSince1970 * 1_000)
-    store.upsertAgentTask(task)
+    guard let proposedScope = AgentParallelNativeDispatchScope(profile: dispatchProfile, task: task,
+            source: outgoing, actions: actions),
+          proposedScope.matches(profile: store.profile.identityFingerprint, task: task,
+            source: store.persistedMessage(id: outgoing.id, contactId: outgoing.contactId),
+            cancelled: PhoneExecutionAuthority.isCancelled(taskId: taskId)),
+          let committed = store.commitNativeAgentTaskState(expected: previous, updated: task) else { return }
+    task = committed
+    guard let dispatchScope = AgentParallelNativeDispatchScope(profile: dispatchProfile, task: task,
+      source: outgoing, actions: actions),
+      dispatchScope.matches(profile: store.profile.identityFingerprint, task: store.agentTask(id: taskId),
+        source: store.persistedMessage(id: outgoing.id, contactId: outgoing.contactId),
+        cancelled: PhoneExecutionAuthority.isCancelled(taskId: taskId)) else { return }
     localRecordedRunStore.recordNativeExecution(task: task, outgoing: outgoing, status: .running)
     let executionActions = actions.map { action in
       let routed = refreshAutomaticConnectorAction(action, outgoing: outgoing, goal: task.goal)
@@ -14235,8 +14450,25 @@ final class MessageCoordinator: ObservableObject {
       )
     }.value
     guard results.count == actions.count,
-          store.agentTask(id: taskId)?.phase == .executing else {
+          dispatchScope.matches(profile: store.profile.identityFingerprint, task: store.agentTask(id: taskId),
+            source: store.persistedMessage(id: outgoing.id, contactId: outgoing.contactId),
+            cancelled: PhoneExecutionAuthority.isCancelled(taskId: taskId)) else {
       return
+    }
+
+    @MainActor func commitResults(_ projected: inout AgentTaskRecord) -> Bool {
+      guard dispatchScope.matches(profile: store.profile.identityFingerprint, task: store.agentTask(id: taskId),
+              source: store.persistedMessage(id: outgoing.id, contactId: outgoing.contactId),
+              cancelled: PhoneExecutionAuthority.isCancelled(taskId: taskId)),
+            let committed = store.commitNativeAgentTaskState(expected: dispatchScope.task, updated: projected) else { return false }
+      projected = committed
+      for index in actions.indices {
+        let result = results[index]
+        AgentIOSNativeToolHandoffPresenter.openIfNeeded(result)
+        store.appendDeliveryTrace(outgoing.id, contactId: outgoing.contactId, stage: "local_native_tool_progress",
+          detail: actions[index].parameters["tool_id"] ?? actions[index].target, status: result.success ? .sent : .failed)
+      }
+      return true
     }
 
     var updatedPlan = journaledPlan
@@ -14250,7 +14482,6 @@ final class MessageCoordinator: ObservableObject {
         recordAutomaticConnectorTarget(executionAction, result: result, outgoing: outgoing)
       }
       rememberUnverifiedEffect(result, action: action, outgoing: outgoing, task: &task)
-      AgentIOSNativeToolHandoffPresenter.openIfNeeded(result)
       let stepReply = localizedNativeToolReply(result).ifBlank(result.message)
         .trimmingCharacters(in: .whitespacesAndNewlines)
         .ifBlank(result.success
@@ -14284,13 +14515,6 @@ final class MessageCoordinator: ObservableObject {
       task.executionLog.append(
         "Native tool \(toolId): \(result.success ? "completed" : "failed") in \(parallelMode.rawValue) batch"
       )
-      store.appendDeliveryTrace(
-        outgoing.id,
-        contactId: outgoing.contactId,
-        stage: "local_native_tool_progress",
-        detail: toolId,
-        status: result.success ? .sent : .failed
-      )
     }
     updatedPlan.validation = AgentPlanValidator.validate(updatedPlan)
     task.planContext = AgentTaskPlanContext(plan: updatedPlan)
@@ -14310,7 +14534,7 @@ final class MessageCoordinator: ObservableObject {
         fallback: "The original effect is still unverified. Its affected state could not be confirmed; nothing was repeated.")
       task.result = task.verification
       task.executionLog.append("Native batch: readback required before execution can continue")
-      store.upsertAgentTask(task)
+      guard commitResults(&task) else { return }
       localRecordedRunStore.recordNativeExecution(observations, task: task, outgoing: outgoing, status: .running)
       let plan = updatedPlan
       Task { @MainActor [weak self] in
@@ -14328,7 +14552,7 @@ final class MessageCoordinator: ObservableObject {
       task.executionLog.append(
         "Native tools: \(parallelMode.rawValue) batch completed with \(failedActions.count) failure(s)"
       )
-      store.upsertAgentTask(task)
+      guard commitResults(&task) else { return }
       localRecordedRunStore.recordNativeExecution(observations, task: task, outgoing: outgoing, status: .failed)
       _ = store.appendIncoming(
         task.result,
@@ -14349,7 +14573,7 @@ final class MessageCoordinator: ObservableObject {
       task.executionLog.append(
         "Native tools: \(parallelMode.rawValue) batch completed; continuing remaining actions"
       )
-      store.upsertAgentTask(task)
+      guard commitResults(&task) else { return }
       localRecordedRunStore.recordNativeExecution(observations, task: task, outgoing: outgoing, status: .running)
       _ = applyLocalNativeActions(
         actions: task.pendingActions,
@@ -14382,7 +14606,7 @@ final class MessageCoordinator: ObservableObject {
     task.executionLog.append(rollingBatchBoundary
       ? "Rolling plan: parallel batch completed; requesting model assessment"
       : "Native tools: \(parallelMode.rawValue) batch completed")
-    task = store.upsertAgentTask(task)
+    guard commitResults(&task) else { return }
     if task.phase == .blocked, AgentOutcomeContinuation.isUnverified(task) {
       localRecordedRunStore.recordNativeExecution(observations, task: task, outgoing: outgoing, status: .running)
       store.appendDeliveryTrace(outgoing.id, contactId: outgoing.contactId, stage: "local_native_tool_failed",
@@ -14574,6 +14798,7 @@ final class MessageCoordinator: ObservableObject {
     }
     var waiting = task
     waiting.supervisedBrowserWait = wait
+    waiting.browserViewLease = nil
     waiting.phase = .waitingResponse
     waiting.blocked = false
     waiting.result = ""
@@ -14594,6 +14819,29 @@ final class MessageCoordinator: ObservableObject {
     guard let wait = store.agentTask(id: taskID)?.supervisedBrowserWait,
           wait.resolution == nil, supervisedBrowserContext(wait) != nil else { return nil }
     return wait
+  }
+
+  func beginSupervisedBrowserView(_ wait: AgentSupervisedBrowserWait, id: UUID) throws -> AgentBrowserViewLease {
+    guard wait.resolution == nil, let context = supervisedBrowserContext(wait) else {
+      throw AgentManagedBrowserContinuationStore.Failure.staleTicket
+    }
+    guard wait.hostProcessID == AgentOwnedOperationContext.processId else {
+      try resolveSupervisedBrowser(wait, resolution: .interrupted(.appProcessChanged))
+      throw AgentManagedBrowserContinuationStore.Failure.staleTicket
+    }
+    let scope = AgentModelLoopRecoveryIdentity.sha256(wait)
+    do {
+      return try AgentBrowserViewLease.claim(scope: scope, id: id, existing: context.task.browserViewLease,
+        processID: AgentOwnedOperationContext.processId) { lease in
+          var task = context.task; task.browserViewLease = lease
+          guard store.commitSupervisedBrowserState(expected: context.task, updated: task) else {
+            throw AgentManagedBrowserContinuationStore.Failure.unavailable
+          }
+        }
+    } catch AgentBrowserViewLease.Failure.viewLost {
+      try resolveSupervisedBrowser(wait, resolution: .interrupted(.browserViewClosed))
+      throw AgentManagedBrowserContinuationStore.Failure.staleTicket
+    }
   }
 
   private func supervisedBrowserAllowed(_ conversationID: String) -> Bool {
@@ -14660,6 +14908,9 @@ final class MessageCoordinator: ObservableObject {
       if wait.resolution != nil { wakeSupervisedBrowserWait(wait) }
       else if wait.hostProcessID != AgentOwnedOperationContext.processId {
         try? resolveSupervisedBrowser(wait, resolution: .interrupted(.appProcessChanged))
+      } else if let lease = task.browserViewLease,
+        !AgentBrowserViewLease.isLive(lease, scope: AgentModelLoopRecoveryIdentity.sha256(wait), processID: AgentOwnedOperationContext.processId) {
+        try? resolveSupervisedBrowser(wait, resolution: .interrupted(.browserViewClosed))
       }
     }
   }
@@ -14886,7 +15137,7 @@ final class MessageCoordinator: ObservableObject {
       executionAction.parameters[AgentIOSConnectorDispatch.permissionKey] = store.agentSafetySettings.permissionMode.rawValue
     }
     var dispatch: AgentSequentialPlanNodeDispatch.Prepared?
-    if priorDispatch == nil, task.activePlan != nil || executionAction.kind == .callConnector {
+    if priorDispatch == nil {
       guard let prepared = checkpointSequentialPlanNodeDispatch(executionAction, outgoing: outgoing, screen: screen, task: &task) else { return true }
       dispatch = prepared
     }
@@ -14899,7 +15150,7 @@ final class MessageCoordinator: ObservableObject {
         runtime.actionExecutor.execute(action: executionAction, screen: screen)
       }
     } else {
-      result = runtime.actionExecutor.execute(action: executionAction, screen: screen)
+      return true
     }
     if !result.success,
        action.kind == .callConnector,
@@ -15016,6 +15267,49 @@ final class MessageCoordinator: ObservableObject {
     return (task, outgoing, waiting, pending)
   }
 
+  private func managedNativeRecoveryMayQuery(_ record: AgentManagedResponseRecord) -> Bool {
+    // Untagged historical/non-native owners retain their existing recovery policy.
+    guard UIApplication.shared.isProtectedDataAvailable, store.canReadAgentTranscript else {
+      return record.nativeQueryScope == nil
+    }
+    guard let task = store.agentTask(id: record.turnId), task.sessionId == record.conversationId else {
+      return record.nativeQueryScope == nil
+    }
+    let candidates = (task.activePlan?.actions ?? []).filter {
+      $0.kind == .callConnector &&
+        AgentNativeConnectorContinuation.pendingResult($0)?.metadata["control_plane_run_id"] == record.ownerRunId
+    }
+    if candidates.isEmpty { return record.nativeQueryScope == nil }
+    guard candidates.count == 1, let waiting = candidates.first,
+          let pending = AgentNativeConnectorContinuation.pendingResult(waiting),
+          let scope = AgentNativeConnectorQueryScope.capture(action: waiting, receipt: pending),
+          record.nativeQueryScope == nil || record.nativeQueryScope == scope,
+          scope.profile == store.profile.identityFingerprint,
+          UIApplication.shared.applicationState == .active,
+          !store.agentSafetySettings.executionPaused, store.agentSafetySettings.connectorCallsAllowed,
+          store.agentSafetySettings.taskExecutionMode != .planOnly,
+          ![AgentPermissionMode.observeOnly, .suggestOnly].contains(store.agentSafetySettings.permissionMode),
+          waiting.parameters[AgentIOSConnectorDispatch.permissionKey] == store.agentSafetySettings.permissionMode.rawValue,
+          !PhoneExecutionAuthority.isCancelled(taskId: record.turnId),
+          task.phase == .waitingResponse || (task.phase == .blocked &&
+            task.lastNativeActionResult?.metadata["native_connector_dispatch_uncertain"] == "true"),
+          task.activePlan?.executionMode != .planOnly,
+          task.lastNativeActionResult?.actionId == scope.actionId,
+          task.lastNativeActionResult?.metadata["control_plane_run_id"] == record.ownerRunId,
+          let session = store.agentSession(id: record.conversationId), session.status == .active,
+          !session.privateMode, !session.trackingPaused, session.mergedIntoConversationId.isBlank,
+          let dispatch = AgentIOSConnectorDispatch(action: waiting, receipt: pending),
+          dispatch.owner == record.ownerRunId, dispatch.sourceMessageId == record.sourceMessageId,
+          pending.metadata["control_plane_agent_id"] == record.agentId,
+          dispatch.contactId == record.contactId, dispatch.conversationId == record.conversationId,
+          dispatch.turnId == record.turnId, dispatch.taskId == record.taskId,
+          Int64(pending.metadata["execution_generation"] ?? "") == record.executionGeneration,
+          let outgoing = store.persistedMessage(id: scope.outgoingId, contactId: "hermes"),
+          AgentNativeConnectorContinuation.waitingAction(waiting, result: pending, task: task, outgoing: outgoing) != nil
+    else { return false }
+    return true
+  }
+
   private func nativeConnectorObservationContext(action: AgentAction, pending: AgentActionResult)
     -> (dispatch: AgentIOSConnectorDispatch, pending: AgentActionResult, record: AgentManagedResponseRecord, contact: GalaxySSIContact)? {
     guard UIApplication.shared.isProtectedDataAvailable, UIApplication.shared.applicationState == .active,
@@ -15040,6 +15334,33 @@ final class MessageCoordinator: ObservableObject {
     return (dispatch, current.pending, record, contact)
   }
 
+  private func cancelNativeConnectorObservation(key: String) {
+    nativeConnectorObservationJobs.removeValue(forKey: key)?.task.cancel()
+    nativeConnectorObservationLastWake.removeValue(forKey: key)
+  }
+
+  private func cancelNativeConnectorObservations(retainingProfile: String? = nil) {
+    let keys = nativeConnectorObservationJobs.compactMap { key, job in
+      retainingProfile == job.profile ? nil : key
+    }
+    for key in keys { cancelNativeConnectorObservation(key: key) }
+    if retainingProfile == nil { nativeConnectorObservationLastWake.removeAll() }
+  }
+
+  private func cancelNativeConnectorObservation(action: AgentAction, pending: AgentActionResult) {
+    guard let dispatch = AgentIOSConnectorDispatch(action: action, receipt: pending) else { return }
+    let key = [dispatch.owner, String(dispatch.sourceMessageId), action.parameters[AgentIOSConnectorDispatch.profileKey] ?? ""].joined(separator: "|")
+    cancelNativeConnectorObservation(key: key)
+  }
+
+  private func cancelNativeConnectorObservations(for task: AgentTaskRecord) {
+    for action in task.activePlan?.actions ?? [] {
+      if let pending = AgentNativeConnectorContinuation.pendingResult(action) {
+        cancelNativeConnectorObservation(action: action, pending: pending)
+      }
+    }
+  }
+
   private func scheduleNativeConnectorObservation(action: AgentAction, pending: AgentActionResult) {
     var prepared = action
     prepared.parameters.removeValue(forKey: AgentNativeConnectorContinuation.receiptKey)
@@ -15050,8 +15371,7 @@ final class MessageCoordinator: ObservableObject {
     guard let context = nativeConnectorObservationContext(action: scoped, pending: pending),
           let wake = AgentNativeConnectorObservationWakePolicy.next(metadata: context.pending.metadata,
             nowMillis: AgentControlPlaneClock.nowMillis(), lastWakeMillis: nativeConnectorObservationLastWake[key]) else {
-      nativeConnectorObservationJobs.removeValue(forKey: key)?.task.cancel()
-      nativeConnectorObservationLastWake.removeValue(forKey: key)
+      cancelNativeConnectorObservation(key: key)
       return
     }
     if nativeConnectorObservationJobs[key]?.clock == wake.clock { return }
@@ -15064,20 +15384,25 @@ final class MessageCoordinator: ObservableObject {
     let job = Task { @MainActor [weak self] in
       do { try await Task.sleep(nanoseconds: UInt64(wake.delayMillis) * 1_000_000) } catch { return }
       guard !Task.isCancelled, let self, self.nativeConnectorObservationJobs[key]?.token == token else { return }
-      self.nativeConnectorObservationJobs.removeValue(forKey: key)
-      await self.observeWaitingNativeConnector(action: scoped, pending: pending, key: key)
+      await self.observeWaitingNativeConnector(action: scoped, pending: pending, key: key, token: token)
     }
-    nativeConnectorObservationJobs[key] = (token, wake.clock, job)
+    nativeConnectorObservationJobs[key] = (token, wake.clock,
+      action.parameters[AgentIOSConnectorDispatch.profileKey] ?? "", job)
   }
 
-  private func observeWaitingNativeConnector(action: AgentAction, pending: AgentActionResult, key: String) async {
-    guard !Task.isCancelled, let context = nativeConnectorObservationContext(action: action, pending: pending),
+  private func observeWaitingNativeConnector(action: AgentAction, pending: AgentActionResult, key: String, token: UUID) async {
+    guard !Task.isCancelled, nativeConnectorObservationJobs[key]?.token == token else { return }
+    guard let context = nativeConnectorObservationContext(action: action, pending: pending),
           let wake = AgentNativeConnectorObservationWakePolicy.next(metadata: context.pending.metadata,
             nowMillis: AgentControlPlaneClock.nowMillis(), lastWakeMillis: nativeConnectorObservationLastWake[key]) else {
-      nativeConnectorObservationLastWake.removeValue(forKey: key)
+      cancelNativeConnectorObservation(key: key)
       return
     }
-    if wake.delayMillis > 0 { scheduleNativeConnectorObservation(action: action, pending: pending); return }
+    if wake.delayMillis > 0 {
+      nativeConnectorObservationJobs.removeValue(forKey: key)
+      scheduleNativeConnectorObservation(action: action, pending: pending)
+      return
+    }
     nativeConnectorObservationLastWake[key] = AgentControlPlaneClock.nowMillis()
     let dispatch = context.dispatch
     if let identity = taskIdentityStore.identity(contactId: dispatch.contactId, sourceMessageId: String(dispatch.sourceMessageId)),
@@ -15092,7 +15417,9 @@ final class MessageCoordinator: ObservableObject {
        desktopReplyRecovery.record(for: binding) != nil {
       await sweepDesktopReplyRecovery()
     }
-    if !Task.isCancelled { scheduleNativeConnectorObservation(action: action, pending: pending) }
+    guard !Task.isCancelled, nativeConnectorObservationJobs[key]?.token == token else { return }
+    nativeConnectorObservationJobs.removeValue(forKey: key)
+    scheduleNativeConnectorObservation(action: action, pending: pending)
   }
 
   private func recordNativeConnectorObservation(_ observation: AgentDesktopReplyRecoveryRecord) {
@@ -15182,7 +15509,8 @@ final class MessageCoordinator: ObservableObject {
     guard store.commitOwnedAgentTaskState(expected: task, updated: saved) else { throw MqttChunkStorageError.databaseFailure }
   }
 
-  private func preserveNativeConnectorObservation(_ record: AgentManagedResponseRecord) -> Bool {
+  private func preserveNativeConnectorObservation(_ record: AgentManagedResponseRecord,
+    observation: AgentDesktopReplyRecoveryRecord, nowMillis: Int64) -> Bool {
     guard record.state == .pending, let task = store.agentTask(id: record.turnId),
           task.sessionId == record.conversationId,
           let waiting = task.activePlan?.actions.first(where: { action in
@@ -15193,13 +15521,22 @@ final class MessageCoordinator: ObservableObject {
           let outgoing = store.persistedMessage(id: dispatch.outgoingId, contactId: "hermes"),
           AgentNativeConnectorContinuation.waitingAction(waiting, result: pending, task: task, outgoing: outgoing) != nil,
           record.correlates(dispatch.response("", success: false)) else { return false }
-    // A query deadline is not proof that the external task failed. Keep its owner queryable.
-    guard pending.metadata["native_connector_observation_overdue"] != "true",
+    // Ownership is recognized before policy checks: a deferred native update must not become a synthetic remote failure.
+    guard UIApplication.shared.isProtectedDataAvailable, store.canReadAgentTranscript,
+          desktopReplyRecoveryOwner == store.profile.identityFingerprint,
+          desktopReplyRecovery.record(for: observation.binding) == observation,
+          currentManagedDesktopReply(observation.binding) == record,
+          !PhoneExecutionAuthority.isCancelled(taskId: task.taskId),
+          task.phase == .waitingResponse ||
+            (task.phase == .blocked && pending.metadata["native_connector_dispatch_uncertain"] == "true"),
+          task.lastNativeActionResult?.actionId == pending.actionId,
+          task.lastNativeActionResult?.metadata["control_plane_run_id"] == record.ownerRunId,
+          let session = store.agentSession(id: task.sessionId), session.status == .active,
+          !session.privateMode, !session.trackingPaused, session.mergedIntoConversationId.isBlank,
+          let expiry = AgentNativeConnectorObservationExpiry.project(pending: pending, managed: record,
+            observation: observation, nowMillis: nowMillis),
           var plan = task.activePlan, let index = plan.actions.firstIndex(where: { $0.id == waiting.id }) else { return true }
-    var observed = pending
-    observed.metadata["native_connector_observation_overdue"] = "true"
-    observed.metadata.merge(AgentConnectorTimingPolicy.overdueObservationMetadata(metadata: pending.metadata,
-      nowMillis: AgentControlPlaneClock.nowMillis())) { _, latest in latest }
+    let observed = expiry.pending
     guard let retained = AgentNativeConnectorContinuation.waitingAction(waiting, result: observed,
       task: task, outgoing: outgoing) else { return true }
     var updated = task
@@ -15208,9 +15545,17 @@ final class MessageCoordinator: ObservableObject {
     updated.planContext = AgentTaskPlanContext(plan: plan)
     updated.lastNativeActionResult = observed
     if updated.pendingAction?.id == waiting.id { updated.pendingAction = retained }
-    updated.verification = localizedReply("galaxyssi.agent.desktop_status_unavailable",
-      fallback: "The Desktop task status could not be confirmed. Check the connection before retrying.")
-    updated.updatedAtMillis = AgentControlPlaneClock.nowMillis()
+    if expiry.missingResult {
+      updated.phase = .blocked
+      updated.blocked = true
+      updated.verification = localizedReply("galaxyssi.agent.desktop_result_unavailable",
+        fallback: "The Desktop task finished, but its result could not be delivered. The task was not run again.")
+      updated.result = updated.verification
+    } else {
+      updated.verification = localizedReply("galaxyssi.agent.desktop_status_unavailable",
+        fallback: "The Desktop task status could not be confirmed. Check the connection before retrying.")
+    }
+    updated.updatedAtMillis = max(task.updatedAtMillis, nowMillis)
     _ = store.commitOwnedAgentTaskState(expected: task, updated: updated)
     return true
   }
@@ -15603,7 +15948,10 @@ final class MessageCoordinator: ObservableObject {
   private func checkpointSequentialPlanNodeDispatch(_ action: AgentAction, outgoing: ChatMessage,
     screen: AgentScreenContext, task: inout AgentTaskRecord) -> AgentSequentialPlanNodeDispatch.Prepared? {
     let previous = store.agentTask(id: task.taskId)
-    if let plan = task.activePlan, let prepared = AgentSequentialPlanNodeDispatch.prepare(plan: plan, action: action,
+    if !store.agentSafetySettings.executionPaused, store.agentSafetySettings.taskExecutionMode != .planOnly,
+      !PhoneExecutionAuthority.isCancelled(taskId: task.taskId),
+      let plan = AgentUnplannedNativeDispatch.plan(task: task, action: action, outgoing: outgoing, screen: screen),
+      let prepared = AgentSequentialPlanNodeDispatch.prepare(plan: plan, action: action,
       screen: screen, sessionId: task.sessionId.ifBlank(outgoing.conversationId), conversationId: outgoing.conversationId,
       turnId: outgoing.turnId.ifBlank(outgoing.id.uuidString)) {
       task.activePlan = prepared.plan
@@ -15731,10 +16079,14 @@ final class MessageCoordinator: ObservableObject {
   }
 
   private func resumeWaitingNativeConnectors(owner: String? = nil) {
+    cancelNativeConnectorObservations(retainingProfile: store.profile.identityFingerprint)
     guard UIApplication.shared.isProtectedDataAvailable, UIApplication.shared.applicationState == .active,
           !store.agentSafetySettings.executionPaused,
           store.agentSafetySettings.taskExecutionMode != .planOnly,
-          ![AgentPermissionMode.observeOnly, .suggestOnly].contains(store.agentSafetySettings.permissionMode) else { return }
+          ![AgentPermissionMode.observeOnly, .suggestOnly].contains(store.agentSafetySettings.permissionMode) else {
+      cancelNativeConnectorObservations()
+      return
+    }
     _ = reconcileVerifiedTimerStarts()
     drainNativeConnectorAttachmentFailures()
     for var task in store.recentAgentTasks(limit: 200) where task.phase == .waitingResponse ||
@@ -15758,6 +16110,7 @@ final class MessageCoordinator: ObservableObject {
       task.lastNativeActionResult = settled
       task.updatedAtMillis = AgentControlPlaneClock.nowMillis()
       guard store.commitOwnedAgentTaskState(expected: previous, updated: task) else { continue }
+      cancelNativeConnectorObservation(action: action, pending: pending)
       var executed = action
       executed.parameters.removeValue(forKey: AgentNativeConnectorContinuation.receiptKey)
       executed.parameters.removeValue(forKey: AgentNativeConnectorContinuation.sourceKey)
@@ -16069,13 +16422,20 @@ final class MessageCoordinator: ObservableObject {
         reason: reason
       )
     )
+    guard let attemptScope = AgentPlanningRecoveryScope(profile: store.profile.identityFingerprint, task: task,
+      source: outgoing, conversation: store.agentSession(id: task.sessionId), use: .rollingContinuation),
+      planningRecoveryIsCurrent(attemptScope) else { return }
     var committedReference: AgentInitialPlanningReference?
+    var callbackScope: AgentPlanningRecoveryScope?
     let outcome: GuardedModelAgentPlanningResult?
     do {
       outcome = try await localInitialPlanningJournal.begin(
         sessionId: task.sessionId,
         input: planningInput
       ) { reference in
+        guard self.planningRecoveryIsCurrent(attemptScope) else {
+          throw AgentModelLoopRecoveryError(code: "planning_recovery_scope_changed")
+        }
         committedReference = reference
         task.phase = .planning
         task.pendingPlanning = reference
@@ -16085,6 +16445,11 @@ final class MessageCoordinator: ObservableObject {
         )
         task.updatedAtMillis = Int64(Date().timeIntervalSince1970 * 1_000)
         store.upsertAgentTask(task)
+        callbackScope = AgentPlanningRecoveryScope(profile: attemptScope.profile, task: task,
+          source: outgoing, conversation: store.agentSession(id: task.sessionId), use: .rollingContinuation)
+        guard let owned = callbackScope, self.planningRecoveryIsCurrent(owned), owned.acceptsInput(planningInput) else {
+          throw AgentModelLoopRecoveryError(code: "planning_recovery_scope_changed")
+        }
         return await modelPlannedLocalNativeActions(
           requestText: task.goal,
           attachments: [],
@@ -16100,6 +16465,7 @@ final class MessageCoordinator: ObservableObject {
         )
       }
     } catch {
+      guard planningRecoveryIsCurrent(callbackScope ?? attemptScope) else { return }
       task.phase = .paused
       task.blocked = true
       task.verification = error.localizedDescription
@@ -16108,7 +16474,7 @@ final class MessageCoordinator: ObservableObject {
       store.upsertAgentTask(task)
       return
     }
-    guard let reference = committedReference,
+    guard let owned = callbackScope, planningRecoveryIsCurrent(owned), let reference = committedReference,
           let persistedTask = store.agentTask(id: taskId),
           persistedTask.phase == .planning,
           persistedTask.pendingPlanning == reference else { return }
@@ -18183,24 +18549,35 @@ final class MessageCoordinator: ObservableObject {
             attachments.isEmpty, voiceSessionId.isBlank else { throw GalaxySSIError.transportUnavailable }
     }
     let session = store.agentSession(id: conversationId)
+    let desktopPin = session?.collaborationRoster?.pinnedDesktop
+    if desktopPin != nil || teamContext?.member.context[AgentPinnedDesktopTeam.pinKey] != nil {
+      guard let pin = desktopPin, let roster = session?.collaborationRoster, let teamContext,
+        attachments.isEmpty, voiceSessionId.isEmpty, codexReplay == nil, !peerChat, !outgoing.readOnlyAnalysis,
+        executionMode == .autoComplete, outgoing.turnId == pin.turn, outgoing.content == pin.objective,
+        contact.id == pin.route.target, link.desktopId == pin.route.desktop,
+        AgentPinnedDesktopTeam.current(pin, store: store, blocked: healthDisclosureStore.blockedDestinationIds()),
+        AgentPinnedDesktopTeam.owns(teamContext, binding: pin, roster: roster) else {
+        throw GalaxySSIError.invalidPayload("The confirmed Desktop research binding changed; no substitute is permitted")
+      }
+    }
     let conversationContext = AgentConversationContext(
       conversationId: conversationId,
-      summary: recentLocalConversationContext(
+      summary: desktopPin == nil ? recentLocalConversationContext(
         contactId: contact.id,
         excluding: outgoing.id
-      ),
+      ) : "",
       turns: [],
       privateMode: session?.privateMode ?? true,
-      globalContext: GalaxySSIGlobalAgentRuntimeBridge.compiledConversationContext(
+      globalContext: desktopPin == nil ? GalaxySSIGlobalAgentRuntimeBridge.compiledConversationContext(
         store: store,
         query: text,
         conversationId: conversationId,
         turnId: turnId,
         runId: taskId,
         realtimeProvider: scopedGlobalRealtimeContextProvider()
-      ),
+      ) : "",
       trackingPaused: session?.trackingPaused ?? false,
-      sessionRequirement: AgentSessionRequirement.value(session, owner: conversationId)
+      sessionRequirement: desktopPin == nil ? AgentSessionRequirement.value(session, owner: conversationId) : ""
     ).applyingGlobalContextDispatchPolicy(
       query: text,
       hasAttachments: !attachments.isEmpty
@@ -18273,12 +18650,12 @@ final class MessageCoordinator: ObservableObject {
       payload["_galaxyssi_conversation_id"] = taskIdentity.conversationId
       payload["_galaxyssi_conversation_context"] = codexReplay?.codexReplay?.transportContext ?? conversationContext.asTransportBlock(
         maximumTokens: 10_000,
-        includeGlobalContext: true
+        includeGlobalContext: desktopPin == nil
       )
       payload["_galaxyssi_conversation_has_attachments"] = (!attachments.isEmpty).description
       payload["_galaxyssi_turn_id"] = taskIdentity.turnId
       payload["_galaxyssi_task_id"] = taskIdentity.taskId
-      payload["_galaxyssi_long_term_write_allowed"] = (codexReplay == nil && !conversationContext.privateMode).description
+      payload["_galaxyssi_long_term_write_allowed"] = (desktopPin == nil && codexReplay == nil && !conversationContext.privateMode).description
       payload["_galaxyssi_task_execution_mode"] = executionMode.rawValue
       payload["original_goal"] = String(text.prefix(500))
     }
@@ -18329,6 +18706,25 @@ final class MessageCoordinator: ObservableObject {
       offer.profile == store.profile.identityFingerprint, offer.desktop == link.desktopId,
       offer.transportBinding == GalaxySSITransportReceiptJournal.binding(peerId: link.desktopId, routes: link.routes) {
       _ = offer.encode(&payload)
+    }
+    if let pin = desktopPin {
+      let invocation = payload["agent_invocation"] as? [String: String]
+      guard payload.string("result_contract") == AgentOutboundTeamContext.workspaceResultContract,
+        invocation == AgentInvocationRequestJsonCodec.encode(modelId: pin.route.model, reasoningEffort: pin.route.effort) else {
+        throw GalaxySSIError.invalidPayload("The Desktop research model or workspace result contract changed")
+      }
+      payload[AgentPinnedDesktopTeam.pinKey] = pin.route.digest
+      payload[AgentPinnedDesktopTeam.personKey] = teamContext?.member.memberId
+      guard let saved = AgentTeamExecutionHistoryStore.shared.snapshot(supervisorRunId:
+        AgentTeamDispatchIds.supervisorRunId(teamId: pin.teamID)), saved.conversationId == pin.conversation,
+        saved.taskId == pin.turn, saved.teamId == pin.teamID, !saved.state.deliverable,
+        saved.state != .failed, saved.state != .cancelled else {
+        throw GalaxySSIError.invalidPayload("The Desktop research run identity could not be restored")
+      }
+      let scope = AgentManagedBrowserContinuationStore.RunScope(profileID: pin.owner, team: saved,
+        hostContextDigest: managedBrowserContextDigest(saved))
+      let control = try managedBrowserContinuations.control(scope: scope)
+      guard control == .run else { throw CancellationError() }
     }
     if !peerChat, let key = store.turnReceiptKey(conversation: conversationId, turn: turnId) {
       let invocation = payload["agent_invocation"] as? [String: Any] ?? [:]
@@ -18577,8 +18973,13 @@ final class MessageCoordinator: ObservableObject {
       wirePayload: wire.wireText,
       requiresValidatedNetwork: requiresValidatedNetwork,
       clientSourceMessageId: sourceMessageId,
-      contactId: contact.id
+      contactId: contact.id,
+      pinnedDesktopRunID: desktopPin.map { AgentTeamDispatchIds.supervisorRunId(teamId: $0.teamID) }
     )
+    if desktopPin != nil {
+      scheduleOutboxFlush(after: 0)
+      return .queued
+    }
     if requiresValidatedNetwork {
       store.appendDeliveryTrace(
         outgoing.id,
@@ -19013,7 +19414,8 @@ final class MessageCoordinator: ObservableObject {
     clientSourceMessageId: String = "",
     contactId: String = "",
     trustedBackgroundCognitionAuthorized: Bool = false,
-    backgroundLearning: Bool = false
+    backgroundLearning: Bool = false,
+    learningScope: AgentLearningOutboxScope? = nil
   ) throws -> String {
     if !usesLegacyMqtt {
       guard let runtime = journalMqttRuntime, payload.string("type") == "text", blockedByAttachmentTransferIds.isEmpty,
@@ -19027,6 +19429,11 @@ final class MessageCoordinator: ObservableObject {
       link: link,
       trustedBackgroundCognitionAuthorized: trustedBackgroundCognitionAuthorized
     )
+    let boundScope = learningScope?.bound(messageID: wire.messageId, topic: topic, payload: payload,
+      profile: store.profile.identityFingerprint, source: clientSourceMessageId, contact: contactId)
+    guard learningScope == nil || (backgroundLearning && boundScope != nil) else {
+      throw GalaxySSIError.invalidPayload("The learning outbox scope does not match its original request.")
+    }
     deliveryStore.enqueue(
       messageId: wire.messageId,
       topic: topic,
@@ -19035,7 +19442,8 @@ final class MessageCoordinator: ObservableObject {
       blockedByAttachmentTransferIds: blockedByAttachmentTransferIds,
       clientSourceMessageId: clientSourceMessageId,
       contactId: contactId,
-      backgroundLearning: backgroundLearning
+      backgroundLearning: backgroundLearning,
+      learningScope: boundScope
     )
     return wire.messageId
   }
