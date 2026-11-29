@@ -1171,6 +1171,8 @@
     A10000000000000000009883 /* GalaxySSIHealthCareQuestionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009883 /* GalaxySSIHealthCareQuestionsView.swift */; };
     A10000000000000000009871 /* GalaxySSIHealthCareSeriesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009871 /* GalaxySSIHealthCareSeriesView.swift */; };
     E39090000000000000000001 /* GalaxySSIHealthOCRSourceContext.swift in Sources */ = {isa = PBXBuildFile; fileRef = E39090000000000000000002 /* GalaxySSIHealthOCRSourceContext.swift */; };
+    AC3845000000000000000001 /* GalaxySSIHealthTrendRecord.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3845000000000000000002 /* GalaxySSIHealthTrendRecord.swift */; };
+    AC3845000000000000000003 /* GalaxySSIHealthTrendRecordView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3845000000000000000004 /* GalaxySSIHealthTrendRecordView.swift */; };
     A10000000000000000009834 /* GalaxySSIHealthReviewReminders.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009834 /* GalaxySSIHealthReviewReminders.swift */; };
     A10000000000000000009835 /* GalaxySSIHealthReviewDelivery.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009835 /* GalaxySSIHealthReviewDelivery.swift */; };
     A10000000000000000009809 /* GalaxySSIHealthTrendView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009809 /* GalaxySSIHealthTrendView.swift */; };
@@ -1701,6 +1703,7 @@
     C45430000000000000000019 /* GalaxySSIHealthCareAgentTranscriptTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4543000000000000000001A /* GalaxySSIHealthCareAgentTranscriptTests.swift */; };
     C4543000000000000000001D /* GalaxySSIHealthCareLegacyReplyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4543000000000000000001E /* GalaxySSIHealthCareLegacyReplyTests.swift */; };
     E39090000000000000000003 /* GalaxySSIHealthOCRSourceContextTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E39090000000000000000004 /* GalaxySSIHealthOCRSourceContextTests.swift */; };
+    AC3845000000000000000005 /* GalaxySSIHealthTrendRecordTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3845000000000000000006 /* GalaxySSIHealthTrendRecordTests.swift */; };
     A10000000000000000000668 /* AgentOfficeDocumentExtractorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000668 /* AgentOfficeDocumentExtractorTests.swift */; };
     A10000000000000000000496 /* GlobalEventPublisherPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000496 /* GlobalEventPublisherPolicy.swift */; };
     A10000000000000000000497 /* GlobalConversationEventPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000497 /* GlobalConversationEventPolicyTests.swift */; };
@@ -3624,6 +3627,8 @@
     A20000000000000000009883 /* GalaxySSIHealthCareQuestionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthCareQuestionsView.swift; sourceTree = "<group>"; };
     A20000000000000000009871 /* GalaxySSIHealthCareSeriesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthCareSeriesView.swift; sourceTree = "<group>"; };
     E39090000000000000000002 /* GalaxySSIHealthOCRSourceContext.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthOCRSourceContext.swift; sourceTree = "<group>"; };
+    AC3845000000000000000002 /* GalaxySSIHealthTrendRecord.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthTrendRecord.swift; sourceTree = "<group>"; };
+    AC3845000000000000000004 /* GalaxySSIHealthTrendRecordView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthTrendRecordView.swift; sourceTree = "<group>"; };
     A20000000000000000009834 /* GalaxySSIHealthReviewReminders.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthReviewReminders.swift; sourceTree = "<group>"; };
     A20000000000000000009835 /* GalaxySSIHealthReviewDelivery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthReviewDelivery.swift; sourceTree = "<group>"; };
     A20000000000000000009809 /* GalaxySSIHealthTrendView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthTrendView.swift; sourceTree = "<group>"; };
@@ -4156,6 +4161,7 @@
     C4543000000000000000001A /* GalaxySSIHealthCareAgentTranscriptTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthCareAgentTranscriptTests.swift; sourceTree = "<group>"; };
     C4543000000000000000001E /* GalaxySSIHealthCareLegacyReplyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthCareLegacyReplyTests.swift; sourceTree = "<group>"; };
     E39090000000000000000004 /* GalaxySSIHealthOCRSourceContextTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthOCRSourceContextTests.swift; sourceTree = "<group>"; };
+    AC3845000000000000000006 /* GalaxySSIHealthTrendRecordTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthTrendRecordTests.swift; sourceTree = "<group>"; };
     A20000000000000000000668 /* AgentOfficeDocumentExtractorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentOfficeDocumentExtractorTests.swift; sourceTree = "<group>"; };
     A20000000000000000000496 /* GlobalEventPublisherPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalEventPublisherPolicy.swift; sourceTree = "<group>"; };
     A20000000000000000000497 /* GlobalConversationEventPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalConversationEventPolicyTests.swift; sourceTree = "<group>"; };
@@ -6834,6 +6840,8 @@
         A20000000000000000009883 /* GalaxySSIHealthCareQuestionsView.swift */,
         A20000000000000000009871 /* GalaxySSIHealthCareSeriesView.swift */,
         E39090000000000000000002 /* GalaxySSIHealthOCRSourceContext.swift */,
+        AC3845000000000000000002 /* GalaxySSIHealthTrendRecord.swift */,
+        AC3845000000000000000004 /* GalaxySSIHealthTrendRecordView.swift */,
         A20000000000000000009834 /* GalaxySSIHealthReviewReminders.swift */,
         A20000000000000000009835 /* GalaxySSIHealthReviewDelivery.swift */,
         A20000000000000000009809 /* GalaxySSIHealthTrendView.swift */,
@@ -7450,6 +7458,7 @@
         C4543000000000000000001A /* GalaxySSIHealthCareAgentTranscriptTests.swift */,
         C4543000000000000000001E /* GalaxySSIHealthCareLegacyReplyTests.swift */,
         E39090000000000000000004 /* GalaxySSIHealthOCRSourceContextTests.swift */,
+        AC3845000000000000000006 /* GalaxySSIHealthTrendRecordTests.swift */,
         A20000000000000000000668 /* AgentOfficeDocumentExtractorTests.swift */,
         A20000000000000000000489 /* AgentPreferenceModeTests.swift */,
         A20000000000000000000491 /* AgentUntrustedEvidenceBoundaryTests.swift */,
@@ -9462,6 +9471,8 @@
         A10000000000000000009883 /* GalaxySSIHealthCareQuestionsView.swift in Sources */,
         A10000000000000000009871 /* GalaxySSIHealthCareSeriesView.swift in Sources */,
         E39090000000000000000001 /* GalaxySSIHealthOCRSourceContext.swift in Sources */,
+        AC3845000000000000000001 /* GalaxySSIHealthTrendRecord.swift in Sources */,
+        AC3845000000000000000003 /* GalaxySSIHealthTrendRecordView.swift in Sources */,
         A10000000000000000009834 /* GalaxySSIHealthReviewReminders.swift in Sources */,
         A10000000000000000009835 /* GalaxySSIHealthReviewDelivery.swift in Sources */,
         A10000000000000000009809 /* GalaxySSIHealthTrendView.swift in Sources */,
@@ -10077,6 +10088,7 @@
         C45430000000000000000019 /* GalaxySSIHealthCareAgentTranscriptTests.swift in Sources */,
         C4543000000000000000001D /* GalaxySSIHealthCareLegacyReplyTests.swift in Sources */,
         E39090000000000000000003 /* GalaxySSIHealthOCRSourceContextTests.swift in Sources */,
+        AC3845000000000000000005 /* GalaxySSIHealthTrendRecordTests.swift in Sources */,
         A10000000000000000000668 /* AgentOfficeDocumentExtractorTests.swift in Sources */,
         A10000000000000000000489 /* AgentPreferenceModeTests.swift in Sources */,
         A10000000000000000000491 /* AgentUntrustedEvidenceBoundaryTests.swift in Sources */,

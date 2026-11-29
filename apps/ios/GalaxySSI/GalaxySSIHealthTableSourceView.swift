@@ -49,6 +49,7 @@ struct GalaxySSIHealthTableSourceView: View {
   @Environment(\.scenePhase) private var scene
   let records: GalaxySSIHealthRecords
   let batchID: UUID
+  var expectedDigest: String? = nil
   @State private var name: String?
   @State private var sample: GalaxySSIHealthTableSourceSample?
   @State private var error = false
@@ -130,6 +131,7 @@ struct GalaxySSIHealthTableSourceView: View {
     }
     .navigationTitle(t("title", "Table Original"))
     .galaxySSIHealthTheme()
+    .onChange(of: expectedDigest) { _ in reload() }
     .onAppear(perform: reload)
     .onChange(of: scene) { phase in
       if phase == .active { reload() }
@@ -170,6 +172,9 @@ struct GalaxySSIHealthTableSourceView: View {
 
   private func batch() throws -> GalaxySSIHealthTableImport.Batch {
     guard let batch = try GalaxySSIHealthTableImport.Batch.original(for: batchID, in: records.load().tableBatches ?? []) else {
+      throw GalaxySSIHealthTableImport.Failure.stale
+    }
+    if let expectedDigest, GalaxySSIHealthTableImport.digest(batch.data) != expectedDigest {
       throw GalaxySSIHealthTableImport.Failure.stale
     }
     return batch
