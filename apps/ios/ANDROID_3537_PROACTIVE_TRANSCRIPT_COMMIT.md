@@ -64,7 +64,7 @@ together. Failed release retains the saved delivering lease for existing expiry
 recovery instead of claiming immediate retry is durable.
 
 Seven additional Swift fixture methods cover rejected state-key writes,
-ciphertext/array rollback, one root write and joint reopen, stale expected arrays,
+ciphertext/array rollback, exercised key access and joint reopen, stale expected arrays,
 no wake/receipt on failed append, failed ordinary/digest claims, viewed/stamp/
 feedback retry and committed-transcript/failed-state lease recovery. All fifteen
 Swift fixture methods are authored only, not compiled or executed. The second

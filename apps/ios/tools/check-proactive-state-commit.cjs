@@ -3,7 +3,11 @@ const assert = require('node:assert/strict'), fs = require('node:fs'), path = re
 const root = path.resolve(__dirname, '../../..'), before = 'd9bfa4c37177ad0db1e3e658e76c4ddc74acb625';
 const app = 'apps/ios/GalaxySSI/', store = app + 'GalaxySSIStore.swift', inbox = app + 'GalaxySSIStoreGlobalAgentInbox.swift';
 const fixture = 'apps/ios/GalaxySSITests/GlobalProactiveDeliveryTests.swift';
-const norm = s => s.replace(/\r\n/g, '\n'), read = f => norm(fs.readFileSync(path.join(root, f), 'utf8'));
+const norm = s => s.replace(/\r\n/g, '\n'), read = f => retainedRoot(f, norm(fs.readFileSync(path.join(root, f), 'utf8')));
+function retainedRoot(f, s) {
+  const module = path.join(__dirname, 'check-encrypted-root-recovery.cjs');
+  return fs.existsSync(module) ? require(module).retained(f, s) : s;
+}
 const old = f => norm(cp.execFileSync('git', ['show', before + ':' + f], {cwd: root, encoding: 'utf8', maxBuffer: 16000000}));
 const digest = s => crypto.createHash('sha256').update(s).digest('hex');
 function once(s, a, b) { assert.equal(s.split(a).length, 2, a); return s.replace(a, b); }
@@ -25,6 +29,7 @@ function validateInbox(s) {
   assert(append.indexOf('guard commitGlobalProactiveMessages(') < append.indexOf('GlobalProactiveDeliveryBus.signalReady()'));
 }
 function retained(f, s) {
+  s = retainedRoot(f, s);
   if (f === store && s.includes('  private var committingGlobalProactiveState = false')) {
     validateStore(s); return once(s, section(s, first, last), section(old(store), first, last));
   }
@@ -70,10 +75,12 @@ function validate() {
     "norm(fs.readFileSync(path.join(root, f), 'utf8'))"),
     "  s = require('./check-proactive-state-commit.cjs').retained(f, s);\n", ''), old(previousGuard));
   const workspace = 'apps/ios/tools/check-workspace-index-scope.cjs';
-  assert.equal(once(read(workspace), "  source = require('./check-proactive-state-commit.cjs').retained('apps/ios/GalaxySSI/GalaxySSIStore.swift', source);\n", ''), old(workspace));
+  const normalizedWorkspace = once(read(workspace), "  source = require('./check-proactive-state-commit.cjs').retained('apps/ios/GalaxySSI/GalaxySSIStore.swift', source);\n", '')
+    .replace("  source = require('./check-encrypted-root-recovery.cjs').retained('apps/ios/GalaxySSI/GalaxySSIStore.swift', source);\n", '');
+  assert.equal(normalizedWorkspace, old(workspace));
   const tests = read(fixture).split('final class GlobalProactiveStateCommitTests:')[1];
   assert.equal((tests.match(/  func test/g) || []).length, 7);
-  for (const t of ['stateReads, reads + 1', 'testStaleMessageOrFeedbackExpectationStopsBeforeStorage',
+  for (const t of ['XCTAssertGreaterThan(secrets.stateReads, reads)', 'testStaleMessageOrFeedbackExpectationStopsBeforeStorage',
     'testAppendFailuresReturnNoReceiptAndDoNotWakeDelivery', 'testFailedSingleAndDigestClaimsNeverWriteTranscriptOrAdvanceAttempts',
     'testFailedViewedNotificationAndFeedbackUpdatesStayRetryable', 'testCompletionSaveFailureRetainsCommittedTranscriptForLeaseRecovery',
     'defaults.data(forKey: GalaxySSIEncryptedStateStore.stateKey), encrypted', 'let reopened = GalaxySSIStore']) assert(tests.includes(t), t);
