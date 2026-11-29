@@ -4,8 +4,8 @@ const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
 const base = '3f07b9947de452fd6ba6920eb9980bdddae2eb59', approved = 'e523a73f40502b1f38bf4028b04b65cc072f79af';
 const reviewedEditor = 'd1e637337';
 const reviewedTime = '6ba919d52';
-const reviewedStorage = 'd1e637337';
-const reviewedPartial = 'd1e637337';
+const reviewedStorage = '96477ea1d';
+const reviewedPartial = '96477ea1d';
 const records = app + 'GalaxySSIHealthRecords.swift', review = app + 'GalaxySSIHealthReportReview.swift';
 const jobs = app + 'GalaxySSIHealthRecognitionJobs.swift', pdf = app + 'GalaxySSIHealthPDFText.swift';
 const model = app + 'GalaxySSIHealthOCRBatch.swift', view = app + 'GalaxySSIHealthOCRBatchView.swift';
@@ -35,6 +35,11 @@ function retained(file, text) {
     text = once(text, '    var ocrBatchSelections: [UUID: GalaxySSIHealthOCRBatch.Selection]?\n');
     text = once(text, '    var ocrPartialDrafts: [GalaxySSIHealthOCRBatch.Draft]?\n');
     text = once(text, '    archive.ocrPartialDrafts?.removeAll { $0.source == input.source }\n');
+    text = once(text, '      archive.ocrPartialDrafts?.removeAll { $0.fields.metric == metric }\n');
+    const pruning = between(text, '    if archive.ocrPartialDrafts != nil {', '    if let reminders = archive.localCareFollowUps,');
+    assert.equal(pruning, between(show(reviewedStorage, records), '    if archive.ocrPartialDrafts != nil {',
+      '    if let reminders = archive.localCareFollowUps,'), 'Exact partial-draft deletion lifecycle');
+    text = once(text, pruning);
     const confirm = between(text, confirmStart, linkStart);
     assert.equal(confirm, between(show(reviewedTime, records), confirmStart, linkStart), 'Reviewed atomic batch save plus cap/time guard');
     text = once(text, confirm, between(show(base, records), confirmStart, linkStart));
@@ -99,6 +104,8 @@ if (require.main === module) {
     [records, 'archive.reportReview?.first(where: { $0.source == source })?.version == reviewed', 'true'],
     [records, 'archive.reportReview?.removeAll { $0.source == source }', ''],
     [records, 'archive.ocrPartialDrafts?.removeAll { $0.source == input.source }', ''],
+    [records, '!removed.contains(draft.source.original)', 'true'],
+    [records, 'archive.ocrPartialDrafts?.removeAll { $0.fields.metric == metric }', ''],
     [review, 'dateConfirmed = false; ownership = false\n          lastFields = partialFields', 'lastFields = partialFields'],
     [review, 'lastFields = nil; partialVersion = nil', ''],
     [view, 'localPrefill: candidate.prefill, localJob: job', 'localPrefill: candidate.prefill'],
@@ -124,5 +131,5 @@ if (require.main === module) {
   }
   assert.equal((read(fixture).match(/^  func test/gm) || []).length, 6);
   assert.throws(() => validate(fixture, read(fixture).replace('XCTAssertEqual(rows.count, 3)', 'XCTAssertEqual(rows.count, 1)')));
-  console.log('OCR batch review source contracts: PASS; 42 negative mutations; six Swift methods authored only.');
+  console.log('OCR batch review source contracts: PASS; 44 negative mutations; six Swift methods authored only.');
 }
