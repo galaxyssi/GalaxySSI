@@ -67,3 +67,28 @@ locking is not a shared-file/process CAS or a cross-store transaction. UI error
 presentation and other stores' persistence APIs are not redesigned. No retraction
 of already dispatched work or inference of missing historical provenance.
 Android #3007 and the overall parity backlog remain incomplete.
+# Protocol Endpoint Grant Persistence Follow-up
+
+The adjacent A2A/ACP endpoint grant store previously returned success even when
+the encrypted write failed, and substituted an empty grant dictionary when
+existing ciphertext or its key could not be read. This follow-up makes the load
+optional and propagates the encrypted writer's Boolean result. Only an absent
+encrypted value AND absent legacy value initialize an empty store. Corrupt,
+wrong-type, authenticated-invalid-JSON, unavailable-key and unknown legacy values
+are not replaced by a subsequent grant/revocation attempt. Reads remain denied
+on failure; existing endpoint fingerprints, capability checks, protocol codecs,
+notification decisions and wire formats are unchanged.
+
+Five additional XCTest methods are authored only, NOT executed: initial save and
+reopen; unreadable storage variants; temporary key unavailability; failed initial
+grant and failed revocation followed by recovery; and denied inbound decoding
+with unreadable grants. The source guard pins the complete grant-store section,
+all other runtime source and the existing encrypted writer. It is not a native
+typing, encryption, keychain, filesystem or authorization-runtime acceptance test.
+
+The underlying encrypted UserDefaults writer is unchanged: its success is not
+fsync/durability evidence, stores still have per-instance locks rather than
+cross-instance transactions, and key availability can change between read and
+write. Failed revocation does NOT revoke the previously committed grant; callers
+must not treat false as successful revocation. No automatic retry, migration,
+deletion, new grant, global crypto change or full #3007 completion is claimed.

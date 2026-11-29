@@ -301,6 +301,7 @@ final class AgentProtocolEndpointGrantStore {
   private let secrets: GalaxySSISecretStore
   private let key: String
   private let lock = NSRecursiveLock()
+  private(set) var lastErrorDescription = ""
 
   init(
     defaults: UserDefaults = .standard,
@@ -320,31 +321,53 @@ final class AgentProtocolEndpointGrantStore {
     value.identityFingerprint = String(value.identityFingerprint.trimmingCharacters(in: .whitespacesAndNewlines).prefix(256))
     value.updatedAtMillis = AgentEvalClock.nowMillis()
     guard !value.endpointId.isEmpty, !value.identityFingerprint.isEmpty else { return false }
-    locked {
-      var state = load()
+    return locked {
+      guard var state = load() else { return false }
       state.grants[value.id] = value
-      persist(state)
+      return persist(state)
     }
-    return true
   }
 
   func get(protocolKind: AgentStandardProtocol, endpointId: String) -> AgentProtocolEndpointGrant? {
-    locked { load().grants["\(protocolKind.rawValue):\(endpointId.trimmingCharacters(in: .whitespacesAndNewlines))"] }
+    locked { load()?.grants["\(protocolKind.rawValue):\(endpointId.trimmingCharacters(in: .whitespacesAndNewlines))"] }
   }
 
   func list() -> [AgentProtocolEndpointGrant] {
-    locked { load().grants.values.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending } }
+    locked {
+      guard let state = load() else { return [] }
+      return state.grants.values.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+    }
   }
 
-  private func load() -> State {
+  private func load() -> State? {
+    guard GalaxySSIEncryptedUserDefaultsStore.contains(defaults: defaults, key: key) else {
+      guard defaults.object(forKey: key) == nil else {
+        lastErrorDescription = "protocol_grants_read_failed"
+        return nil
+      }
+      lastErrorDescription = ""
+      return State()
+    }
     guard let data = GalaxySSIEncryptedUserDefaultsStore.load(defaults: defaults, key: key, secrets: secrets),
-          let state = try? JSONDecoder().decode(State.self, from: data) else { return State() }
+          let state = try? JSONDecoder().decode(State.self, from: data) else {
+      lastErrorDescription = "protocol_grants_read_failed"
+      return nil
+    }
+    lastErrorDescription = ""
     return state
   }
 
-  private func persist(_ state: State) {
-    guard let data = try? JSONEncoder().encode(state) else { return }
-    _ = GalaxySSIEncryptedUserDefaultsStore.write(data, defaults: defaults, key: key, secrets: secrets)
+  private func persist(_ state: State) -> Bool {
+    guard let data = try? JSONEncoder().encode(state) else {
+      lastErrorDescription = "protocol_grants_encode_failed"
+      return false
+    }
+    guard GalaxySSIEncryptedUserDefaultsStore.write(data, defaults: defaults, key: key, secrets: secrets) else {
+      lastErrorDescription = "protocol_grants_write_failed"
+      return false
+    }
+    lastErrorDescription = ""
+    return true
   }
 
   private func locked<T>(_ work: () -> T) -> T {

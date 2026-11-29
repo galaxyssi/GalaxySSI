@@ -158,6 +158,105 @@ final class AgentEvalOpsTests: XCTestCase {
     try await body(governance, research, bridge, defaults, secrets)
   }
 
+  func testProtocolGrantMissingStoreCanCommitAndReopen() throws {
+    try withCheckedProtocolGrants { store, defaults, secrets in
+      XCTAssertTrue(store.list().isEmpty)
+      XCTAssertTrue(store.lastErrorDescription.isEmpty)
+      XCTAssertTrue(store.save(checkedProtocolGrant()))
+      let reopened = AgentProtocolEndpointGrantStore(defaults: defaults, secrets: secrets)
+      XCTAssertEqual(reopened.get(protocolKind: .a2a, endpointId: "peer")?.identityFingerprint, "sha256:trusted")
+      XCTAssertEqual(reopened.list().count, 1)
+      XCTAssertTrue(reopened.lastErrorDescription.isEmpty)
+    }
+  }
+
+  func testProtocolGrantUnreadableStorageIsNeverReplaced() throws {
+    try withCheckedProtocolGrants { store, defaults, secrets in
+      let key = AgentProtocolEndpointGrantStore.defaultKey, encrypted = key + ".encrypted.v1"
+      let variants: [Any] = [Data("corrupt ciphertext".utf8), "wrong storage type"]
+      for value in variants {
+        defaults.set(value, forKey: encrypted)
+        XCTAssertFalse(store.save(checkedProtocolGrant()))
+        XCTAssertEqual(store.lastErrorDescription, "protocol_grants_read_failed")
+        XCTAssertTrue(store.list().isEmpty)
+        XCTAssertNil(store.get(protocolKind: .a2a, endpointId: "peer"))
+        XCTAssertEqual(defaults.object(forKey: encrypted) as? NSObject, value as? NSObject)
+      }
+      XCTAssertTrue(GalaxySSIEncryptedUserDefaultsStore.write(Data("not JSON".utf8), defaults: defaults, key: key, secrets: secrets))
+      let sealed = defaults.data(forKey: encrypted)
+      XCTAssertFalse(store.save(checkedProtocolGrant()))
+      XCTAssertEqual(defaults.data(forKey: encrypted), sealed)
+      defaults.removeObject(forKey: encrypted)
+      defaults.set("unknown legacy grants", forKey: key)
+      XCTAssertFalse(store.save(checkedProtocolGrant()))
+      XCTAssertEqual(defaults.string(forKey: key), "unknown legacy grants")
+      XCTAssertNil(defaults.object(forKey: encrypted))
+    }
+  }
+
+  func testProtocolGrantUnavailableKeyPreservesCommittedGrants() throws {
+    try withCheckedProtocolGrants { store, defaults, secrets in
+      XCTAssertTrue(store.save(checkedProtocolGrant()))
+      let encrypted = AgentProtocolEndpointGrantStore.defaultKey + ".encrypted.v1"
+      let sealed = defaults.data(forKey: encrypted), writes = secrets.writes
+      secrets.readsBeforeUnavailable = 0
+      XCTAssertFalse(store.save(checkedProtocolGrant(enabled: false)))
+      XCTAssertEqual(store.lastErrorDescription, "protocol_grants_read_failed")
+      XCTAssertEqual(secrets.writes, writes)
+      XCTAssertEqual(defaults.data(forKey: encrypted), sealed)
+      secrets.readsBeforeUnavailable = nil
+      XCTAssertEqual(store.get(protocolKind: .a2a, endpointId: "peer")?.enabled, true)
+      XCTAssertTrue(store.lastErrorDescription.isEmpty)
+    }
+  }
+
+  func testProtocolGrantWriteFailureCannotReportSuccessfulGrantOrRevocation() throws {
+    try withCheckedProtocolGrants { store, defaults, secrets in
+      let encrypted = AgentProtocolEndpointGrantStore.defaultKey + ".encrypted.v1"
+      secrets.rejectWrites = true
+      XCTAssertFalse(store.save(checkedProtocolGrant()))
+      XCTAssertEqual(store.lastErrorDescription, "protocol_grants_write_failed")
+      XCTAssertNil(defaults.object(forKey: encrypted))
+      secrets.rejectWrites = false
+      XCTAssertTrue(store.save(checkedProtocolGrant()))
+      let sealed = defaults.data(forKey: encrypted)
+      secrets.readsBeforeUnavailable = 1; secrets.rejectWrites = true
+      XCTAssertFalse(store.save(checkedProtocolGrant(enabled: false)))
+      XCTAssertEqual(store.lastErrorDescription, "protocol_grants_write_failed")
+      XCTAssertEqual(defaults.data(forKey: encrypted), sealed)
+      secrets.readsBeforeUnavailable = nil; secrets.rejectWrites = false
+      XCTAssertEqual(store.get(protocolKind: .a2a, endpointId: "peer")?.enabled, true)
+      XCTAssertTrue(store.save(checkedProtocolGrant(enabled: false)))
+      XCTAssertEqual(store.get(protocolKind: .a2a, endpointId: "peer")?.enabled, false)
+    }
+  }
+
+  func testProtocolGrantUnreadableStateCannotAuthorizeInboundPayload() throws {
+    try withCheckedProtocolGrants { store, defaults, _ in
+      XCTAssertTrue(store.save(checkedProtocolGrant()))
+      defaults.set(Data("corrupt".utf8), forKey: AgentProtocolEndpointGrantStore.defaultKey + ".encrypted.v1")
+      let gateway = AgentProtocolBoundaryGateway(grants: store, settings: {
+        var settings = AgentEvalOpsSettings(); settings.protocolAdaptersEnabled = true; return settings
+      })
+      let result = gateway.decodeInbound(protocolKind: .a2a, endpointId: "peer", identityFingerprint: "sha256:trusted", payload: [:])
+      XCTAssertFalse(result.allowed)
+      XCTAssertEqual(result.reason, "endpoint_not_authorized")
+      XCTAssertEqual(store.lastErrorDescription, "protocol_grants_read_failed")
+    }
+  }
+
+  private func checkedProtocolGrant(enabled: Bool = true) -> AgentProtocolEndpointGrant {
+    .init(endpointId: "peer", protocolKind: .a2a, displayName: "Peer", identityFingerprint: "sha256:trusted",
+      allowedCapabilities: [.chat], enabled: enabled, createdAtMillis: 1, updatedAtMillis: 1)
+  }
+
+  private func withCheckedProtocolGrants(_ body: (AgentProtocolEndpointGrantStore, UserDefaults, GovernanceCheckedSecrets) throws -> Void) throws {
+    let suite = "protocol-grants-checked-\(UUID())", defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let secrets = GovernanceCheckedSecrets()
+    try body(AgentProtocolEndpointGrantStore(defaults: defaults, secrets: secrets), defaults, secrets)
+  }
+
   func testKnowledgeGapSourceProofRoundtripAndLegacyDecode() throws {
     var gap = knowledgeGap()
     gap.sourceConversationIds = ["a", "b"]
