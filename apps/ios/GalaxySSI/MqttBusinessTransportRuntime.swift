@@ -1039,7 +1039,9 @@ final class MqttBusinessTransportRuntime {
     guard let body = try awaitingAttachment() else { try complete(); return }
     let blob = body.blobAttachmentDependencies?.contains(transferID) == true
     var attempt = preparedTransfer
-    if blob, let outgoingBlobs, let currentGeneration = await outgoingBlobs.generation(transferID) {
+    if blob {
+      guard let outgoingBlobs, let currentGeneration = try await outgoingBlobs.storedReceiptGeneration(transferID)
+      else { throw MqttRouteError.identityChanged }
       attempt.fileRetryGeneration = currentGeneration
       guard let incomingGeneration = AgentFileRetryPolicy.generation(payload) else { throw MqttRouteError.invalidPayload }
       if incomingGeneration < currentGeneration { try complete(); return }
@@ -1107,7 +1109,10 @@ final class MqttBusinessTransportRuntime {
     if payload.string("status") == "stored" {
       if let key = projection.store.fileReceiptKey(transfer), projection.store.turnReceiptStore.read(key)?.files != nil {
         guard projection.store.turnReceiptStore.changeFile(key, item: transfer.attachmentId, {
-          $0.fold(transfer: transferID, state: .stored, generation: transfer.fileRetryGeneration)
+          guard payload.string("attachment_id") == transfer.attachmentId,
+            $0.peer == GalaxySSITransportReceiptJournal.binding(peerId: transfer.scope.desktopId, routes: target.routes)
+          else { return false }
+          return $0.fold(transfer: transferID, state: .stored, generation: transfer.fileRetryGeneration)
         }) else { throw AgentAttachmentTransferError.commitFailed }
       }
       try routes.withIdentity(item.identity) {

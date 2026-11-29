@@ -93,6 +93,8 @@ struct AgentPreparedOutboundAttachment: Equatable {
           payload.string("task_id") == scope.taskId,
           payload.string("turn_id") == scope.turnId,
           payload.string("contact_id") == scope.contactId else { return false }
+    if let receiptAttachmentId = payload["attachment_id"],
+       (receiptAttachmentId as? String) != attachmentId { return false }
     if let request = scope.attachmentRequestId, payload.string("attachment_request_id") != request { return false }
     return scope.clientMessageId.map { payload.string("source_message_id") == $0 } ?? true
   }

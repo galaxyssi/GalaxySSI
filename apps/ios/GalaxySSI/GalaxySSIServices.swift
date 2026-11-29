@@ -20208,6 +20208,10 @@ final class MessageCoordinator: ObservableObject {
           transfer.scope.clientRouteId == routes.clientRouteId,
           payload.string("client_route_id") == routes.clientRouteId else { return }
     if payload.string("status") == "stored" {
+      guard attachmentTransferStore.acknowledgeStored(
+        payload: payload,
+        deliveryStore: deliveryStore
+      ) != nil else { return }
       var completion = payload
       completion["source_message_id"] = transfer.scope.clientMessageId ?? ""
       completion["attachment_ordinal"] = transfer.ordinal
@@ -20217,10 +20221,6 @@ final class MessageCoordinator: ObservableObject {
       completion["progress"] = 100
       completion["state"] = GalaxySSIPeerAttachmentTransferProgress.complete
       applyPeerAttachmentTransferProgress(completion, contact: contact)
-      guard attachmentTransferStore.acknowledgeStored(
-        payload: payload,
-        deliveryStore: deliveryStore
-      ) != nil else { return }
       scheduleOutboxFlush(after: 0)
       return
     }

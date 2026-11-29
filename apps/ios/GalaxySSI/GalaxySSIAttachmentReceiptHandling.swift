@@ -198,17 +198,25 @@ extension MessageCoordinator {
       return
     }
     if payload.string("status") == "stored" {
-      guard transfer.matchesStoredReceipt(payload) else { return }
+      guard link.paired else { return }
+      let owner = store.profile.identityFingerprint
       Task { [weak self] in
         guard let self else { return }
-        if await blobOutgoingCoordinator.owns(transfer.transferId) {
+        let generation: Int?
+        do { generation = try await blobOutgoingCoordinator.storedReceiptGeneration(transfer.transferId) }
+        catch { return }
+        var attempt = transfer
+        attempt.fileRetryGeneration = generation ?? 0
+        guard storedAttachmentReceiptIsCurrent(payload, transfer: attempt, link: link, owner: owner) else { return }
+        if generation != nil {
           guard (try? await blobOutgoingCoordinator.acceptStored(
             payload,
             link: link,
-            attachment: transfer
+            attachment: attempt
           )) == true else { return }
         }
-        completeStoredAttachment(payload, transfer: transfer)
+        guard storedAttachmentReceiptIsCurrent(payload, transfer: attempt, link: link, owner: owner) else { return }
+        completeStoredAttachment(payload, transfer: attempt)
       }
       return
     }
@@ -247,6 +255,26 @@ extension MessageCoordinator {
         resendMissingAttachmentChunks(payload, transfer: transfer, link: link, messageId: messageId)
       }
     }
+  }
+
+  private func storedAttachmentReceiptIsCurrent(
+    _ payload: [String: Any],
+    transfer: AgentPreparedOutboundAttachment,
+    link: ServerLink,
+    owner: String
+  ) -> Bool {
+    guard store.profile.identityFingerprint == owner, link.paired,
+      store.serverLinks.contains(where: { $0.paired && $0.desktopId == link.desktopId && $0.routes == link.routes }),
+      attachmentTransferStore.find(transfer.transferId) == transfer,
+      transfer.matchesStoredReceipt(payload) else { return false }
+    if let key = fileReceiptKey(transfer), let files = store.turnReceiptStore.read(key)?.files {
+      guard let receipt = files[AgentTurnReceiptEvidence.hash(transfer.attachmentId)],
+        payload.string("attachment_id") == transfer.attachmentId,
+        receipt.transfer == transfer.transferId, receipt.generation == transfer.fileRetryGeneration,
+        receipt.peer == GalaxySSITransportReceiptJournal.binding(peerId: link.desktopId, routes: link.routes),
+        receipt.wire != .closed else { return false }
+    }
+    return true
   }
 
   private func resendMissingAttachmentChunks(

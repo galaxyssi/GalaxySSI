@@ -823,6 +823,17 @@ final class GalaxySSIAttachmentTests: XCTestCase {
     delivery.enqueue(messageId: UUID().uuidString, topic: String(repeating: "s", count: 43), wirePayload: "{}",
       blockedByAttachmentTransferIds: [prepared.transferId])
     XCTAssertTrue(prepared.matchesStoredReceipt(receipt))
+    var identifiedReceipt = receipt
+    identifiedReceipt["attachment_id"] = prepared.attachmentId
+    XCTAssertTrue(prepared.matchesStoredReceipt(identifiedReceipt))
+    let invalidIDs: [Any] = ["wrong", "", NSNull(), 42, true, ["id": prepared.attachmentId]]
+    for invalidID in invalidIDs {
+      var invalid = receipt
+      invalid["attachment_id"] = invalidID
+      XCTAssertFalse(prepared.matchesStoredReceipt(invalid))
+      XCTAssertNil(store.acknowledgeStored(payload: invalid, deliveryStore: delivery))
+      XCTAssertNotNil(store.find(prepared.transferId))
+    }
     for field in ["status", "transfer_id", "sha256", "client_route_id", "conversation_id", "task_id", "turn_id", "contact_id", "source_message_id"] {
       var invalid = receipt
       invalid[field] = "wrong"
@@ -856,6 +867,46 @@ final class GalaxySSIAttachmentTests: XCTestCase {
     XCTAssertEqual(recovered.manifestPayload(resume: true)["historical_source_turn_id"] as? String, "earlier")
     XCTAssertEqual(recovered.manifestPayload(resume: true)["turn_id"] as? String, "current")
     XCTAssertEqual(try recovered.plaintextChunk(index: 0), attachment.data)
+  }
+
+  @MainActor
+  func testRetriedStoredReceiptUsesExplicitCurrentGeneration() throws {
+    let root = temporaryOutboundTransferRoot()
+    defer { try? FileManager.default.removeItem(at: root.deletingLastPathComponent()) }
+    let scope = try AgentAttachmentTransferScope(contactId: "contact", desktopId: "desktop",
+      clientRouteId: GalaxySSILinkProtocol.newRouteId(), conversationId: "conversation",
+      taskId: "task", turnId: "turn", clientMessageId: "source")
+    let cipher = GalaxySSIAttachmentAtRestCipher(secrets: InMemorySecretStore())
+    let store = AgentOutboundAttachmentTransferStore(rootURL: root, cipher: cipher)
+    var prepared = try XCTUnwrap(store.prepare(scope: scope,
+      attachments: [GalaxySSIDraftAttachment(id: "file", displayName: "report.txt", mimeType: "text/plain",
+        data: Data("original".utf8))], mediaProfile: AgentMediaNetworkPolicy.profile(for: .normal),
+      preserveOriginalBytes: true).first)
+    var receipt = prepared.manifestPayload(resume: false)
+    receipt["status"] = "stored"
+    receipt["source_message_id"] = "source"
+    for generation in 1...3 {
+      prepared.fileRetryGeneration = generation
+      receipt["file_retry_generation"] = generation
+      XCTAssertTrue(prepared.matchesStoredReceipt(receipt))
+      for stale in 0..<generation {
+        var old = receipt
+        old["file_retry_generation"] = stale
+        XCTAssertFalse(prepared.matchesStoredReceipt(old))
+      }
+    }
+    let suite = "attachment-retry-receipt-\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let delivery = GalaxySSILinkDeliveryStore(defaults: defaults,
+      payloadStore: GalaxySSILinkOutboxPayloadStore(rootURL: root.deletingLastPathComponent().appendingPathComponent("outbox")),
+      secrets: InMemorySecretStore())
+    delivery.enqueue(messageId: UUID().uuidString, topic: String(repeating: "s", count: 43), wirePayload: "{}",
+      blockedByAttachmentTransferIds: [prepared.transferId])
+    XCTAssertNil(store.acknowledgeStored(payload: receipt, deliveryStore: delivery))
+    XCTAssertNotNil(store.find(prepared.transferId))
+    XCTAssertNotNil(store.acknowledgeStored(payload: receipt, deliveryStore: delivery, generation: 3))
+    XCTAssertNil(store.find(prepared.transferId))
   }
 
   func testPeerAttachmentTransferPreservesOriginalImageBytes() throws {
