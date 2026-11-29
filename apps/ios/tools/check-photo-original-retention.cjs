@@ -25,6 +25,7 @@ function fixtureBlock(s) {
   assert(end > start); return s.slice(start, end);
 }
 function retainedFixtures(source) {
+  source = undoOwnership(fixture, source);
   if (!source.includes(fixtureStart)) return source;
   const block = fixtureBlock(show(approved, fixture));
   assert.equal(fixtureBlock(source), block, 'Exact seven authored retention fixtures');
