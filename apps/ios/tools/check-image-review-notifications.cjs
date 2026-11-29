@@ -3,6 +3,7 @@ const assert = require('node:assert/strict'), fs = require('node:fs'), path = re
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
 const base = '3046b8cacacc36f665daf96d7a0015f6a2b587d8', approved = 'ad51e7876';
 const source = app + 'GalaxySSIHealthReviewDelivery.swift';
+const reminders = app + 'GalaxySSIHealthReviewReminders.swift', routing = 'f021495dc';
 const fixture = 'apps/ios/GalaxySSITests/GalaxySSIHealthImageReviewNotificationTests.swift';
 const project = 'apps/ios/GalaxySSI.xcodeproj/project.pbxproj', memo = new Map();
 const clean = s => s.replace(/\r\n/g, '\n');
@@ -18,12 +19,17 @@ function between(s, start, end) {
   assert(b > a, end); return s.slice(a, b);
 }
 function validate(file, text) {
-  assert([source, fixture].includes(file));
-  assert.equal(text, show(approved, file), 'Exact image/PDF source authority, existing delivery/privacy and authored fixtures');
+  assert([source, reminders, fixture].includes(file));
+  assert.equal(text, show(file === reminders ? routing : approved, file), 'Exact image/PDF source authority, existing delivery/privacy and authored fixtures');
 }
 module.exports = {validate};
 if (require.main === module) {
-  validate(source, read(source)); validate(fixture, read(fixture));
+  validate(source, read(source)); validate(reminders, read(reminders)); validate(fixture, read(fixture));
+  const route = 'GalaxySSIHealthReviewDelivery.reportOriginal(for: job, in: try originals.list().originals,\n' +
+    '          reviews: archive.reportReview ?? [])';
+  const oldRoute = 'try originals.list().originals.first(where: { $0.id == job.target && $0.kind == .pdf })';
+  assert.equal(read(reminders).split(route).length, 2);
+  assert.equal(read(reminders).replace(route, oldRoute), show(base, reminders), 'Only exact report route changes in reminder center');
   // Unchanged ticket, permission, quiet-hour, cancellation and deep-link admission kernels.
   for (const [start, end] of [
     ['  struct Preferences:', '  static func token('],
@@ -54,6 +60,8 @@ if (require.main === module) {
     assert.throws(() => validate(source, read(source).replace(from, to)), undefined, from);
   }
   assert.equal((read(fixture).match(/^  func test/gm) || []).length, 4);
+  assert.throws(() => validate(reminders, read(reminders).replace(route, oldRoute)));
+  assert.throws(() => validate(reminders, read(reminders).replace('reviews: archive.reportReview ?? []', 'reviews: []')));
   assert.throws(() => validate(fixture, read(fixture).replace('XCTAssertTrue(delivered.pending.isEmpty)', 'XCTAssertFalse(delivered.pending.isEmpty)')));
-  console.log('Image review notification source contracts: PASS; 14 negative mutations; four Swift methods authored only.');
+  console.log('Image review notification source contracts: PASS; 16 negative mutations; four Swift methods authored only.');
 }
