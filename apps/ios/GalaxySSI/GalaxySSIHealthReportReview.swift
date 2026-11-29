@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -102,6 +103,24 @@ enum GalaxySSIHealthReportReview {
   }
 
   static func export(_ linked: [Linked], pdf: Data) throws -> Data {
+    try buildExport(linked, originalBytes: pdf, path: "original.pdf")
+  }
+
+  static func export(_ linked: [Linked], original: GalaxySSIHealthOriginalStore.Original, bytes: Data) throws -> Data {
+    let ext = original.fileExtension
+    guard let type = UTType(filenameExtension: ext),
+          (original.kind == .pdf && type.conforms(to: .pdf)) || (original.kind == .image && type.conforms(to: .image)),
+          !ext.isEmpty, ext.utf8.count <= 16, ext.utf8.allSatisfy({ (97...122).contains($0) || (48...57).contains($0) }),
+          bytes.count == original.bytes,
+          SHA256.hash(data: bytes).map({ String(format: "%02x", $0) }).joined() == original.sha256,
+          !linked.isEmpty, linked.allSatisfy({
+            $0.source.original == original.id && $0.source.sha256 == original.sha256 &&
+              (original.kind != .image || $0.source.page == 0)
+          }) else { throw GalaxySSIHealthOriginalStore.Failure.invalid }
+    return try buildExport(linked, originalBytes: bytes, path: "original." + ext)
+  }
+
+  private static func buildExport(_ linked: [Linked], originalBytes: Data, path: String) throws -> Data {
     struct Entry: Encodable { let target: Target; let source: Source; let secondary: Bool }
     struct Manifest: Encodable { let version = 1; let links: [Entry] }
     var seen = Set<String>()
@@ -111,7 +130,7 @@ enum GalaxySSIHealthReportReview {
     let links = linked.map { Entry(target: .init(record: $0.reading.id, revision: $0.reading.revision),
                                   source: $0.source, secondary: $0.secondary) }
     return AgentRuntimeProjectArchiveBuilder.buildStoredZip(entries: [
-      .init(path: "measurements.csv", data: csv), .init(path: "original.pdf", data: pdf),
+      .init(path: "measurements.csv", data: csv), .init(path: path, data: originalBytes),
       .init(path: "manifest.json", data: try JSONEncoder().encode(Manifest(links: links)))
     ])
   }
@@ -149,7 +168,7 @@ struct GalaxySSIHealthReportEvidenceView: View {
           }
         }
         if rows.count > limit { Button(t("more_links", "Show more links")) { limit += 30 } }
-        if !rows.isEmpty { Button(t("export_links", "Export linked measurements and PDF")) { confirming = true } }
+        if !rows.isEmpty { Button(t("export_links", "Export linked measurements and original")) { confirming = true } }
         else if !failed { Text(t("no_links", "No linked measurements")) }
         if failed { Text(t("batch_error", "Nothing was saved. Check for duplicate or changed measurements.")) }
       }
@@ -164,7 +183,7 @@ struct GalaxySSIHealthReportEvidenceView: View {
       if $0.object as? String == records.owner { confirming = false; reload() }
     }
     .confirmationDialog(t("plain_export", "Save an unencrypted ZIP?"), isPresented: $confirming, titleVisibility: .visible) {
-      Button(t("export_links", "Export linked measurements and PDF"), action: export)
+      Button(t("export_links", "Export linked measurements and original"), action: export)
     }
     .fileExporter(isPresented: $exporting, document: document, contentType: .zip,
                   defaultFilename: "GalaxySSI-Health-Report.zip") { result in
@@ -191,7 +210,7 @@ struct GalaxySSIHealthReportEvidenceView: View {
     do {
       let fresh = try linked()
       guard !fresh.isEmpty, fresh == rows else { throw GalaxySSIHealthRecords.Failure.stale }
-      document = ArchiveDocument(data: try GalaxySSIHealthReportReview.export(fresh, pdf: store.read(original)))
+      document = ArchiveDocument(data: try GalaxySSIHealthReportReview.export(fresh, original: original, bytes: store.read(original)))
       exporting = true
     } catch { reload(); failed = true }
   }

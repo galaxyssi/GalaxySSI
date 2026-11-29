@@ -3122,7 +3122,8 @@ struct GalaxySSIHealthRecords {
 
   func linkReportDuplicates(_ selected: [UUID: GalaxySSIHealthReportReview.Target],
                             original: GalaxySSIHealthOriginalStore.Original, store: GalaxySSIHealthOriginalStore) throws {
-    guard store.owner == owner, store.restoreRecordsFile == isolatedFile, original.kind == .pdf else { throw Failure.invalid }
+    guard store.owner == owner, store.restoreRecordsFile == isolatedFile,
+          original.kind == .pdf || original.kind == .image else { throw Failure.invalid }
     _ = try store.read(original)
     var archive = try load()
     let pending = archive.reportReview ?? []
@@ -3132,6 +3133,7 @@ struct GalaxySSIHealthRecords {
     var evidence = archive.reportEvidence ?? []
     for item in chosen {
       guard item.source.original == original.id, item.source.sha256 == original.sha256,
+            original.kind != .image || item.source.page == 0,
             let target = selected[item.version],
             GalaxySSIHealthReportReview.exactTarget(for: item, current: current) == target else {
         throw Failure.stale
