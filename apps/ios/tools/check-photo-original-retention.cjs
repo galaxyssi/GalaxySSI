@@ -6,7 +6,7 @@ const fixture = 'apps/ios/GalaxySSITests/GalaxySSIHealthRecordsTests.swift';
 const names = ['GalaxySSIHealthPhotoDraft', 'GalaxySSIHealthPhotoCaptureView', 'GalaxySSIHealthRecords',
   'GalaxySSIHealthOriginalStore', 'GalaxySSIHealthReportQuickImport'];
 const clean = s => s.replace(/\r\n/g, '\n'), memo = new Map();
-const read = f => singleSaveOwnership(f, undoOwnership(f, clean(fs.readFileSync(path.join(root, f), 'utf8'))));
+const read = f => singleSaveOwnership(f, undoOwnership(f, require('./check-health-source-overview.cjs').retained(f, clean(fs.readFileSync(path.join(root, f), 'utf8')))));
 function singleSaveOwnership(file, source) {
   const tool = path.join(__dirname, 'check-single-original-save-ownership.cjs');
   return fs.existsSync(tool) ? require(tool).retained(file, source) : source;
@@ -37,6 +37,7 @@ function retainedFixtures(source) {
   return once(source, block, '');
 }
 function retained(file, source) {
+  source = require('./check-health-source-overview.cjs').retained(file, source);
   source = singleSaveOwnership(file, source);
   source = undoOwnership(file, source);
   if (file === fixture) return retainedFixtures(source);

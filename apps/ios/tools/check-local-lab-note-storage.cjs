@@ -18,6 +18,7 @@ const changes = [
     '      conditions.utf8.count <= 512 && GalaxySSIHealthReading.notesFitStorage(notes) && (referenceInterval?.utf8.count ?? 0) <= 512']
 ];
 function retainedRecords(source, required = false) {
+  source = require('./check-health-source-overview.cjs').retained(records, source);
   const basis = path.join(__dirname, 'check-local-lab-recheck-basis.cjs');
   if (fs.existsSync(basis)) source = require(basis).retainedRecords(source);
   if (required) assert(source.includes(helper), 'Bounded legacy-preserving storage policy required');

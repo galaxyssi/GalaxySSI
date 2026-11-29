@@ -56,6 +56,29 @@ final class GalaxySSIHealthSourcesTests: XCTestCase {
     XCTAssertNil(local.bluetoothAt)
   }
 
+  func testImportedReadingsCountOnceAndDoNotBecomeLatestManual() throws {
+    let now = Date(timeIntervalSince1970: 1_000)
+    var manual = GalaxySSIHealthReading(metric: .glucose, measuredAt: now.addingTimeInterval(-50), value: 5)
+    manual.revision = 1
+    var report = manual
+    report.id = UUID()
+    report.measuredAt = now
+    report.reportSource = .init(original: UUID(), sha256: String(repeating: "a", count: 64), page: 0, region: 0, fromOCR: true)
+    report.tableSource = .init(batch: UUID(), row: 1, sha256: String(repeating: "b", count: 64))
+    var healthKit = manual
+    healthKit.id = UUID()
+    healthKit.measuredAt = now
+    healthKit.healthKitSource = .init(key: "synthetic-key", origin: nil, name: nil)
+    var payload = Payload()
+    payload.revisions = [manual, report, healthKit]
+    payload.originalIndex = .init()
+    let local = try GalaxySSIHealthSources.project(JSONEncoder().encode(payload), now: now).local
+    XCTAssertEqual(local.measurements, 3)
+    XCTAssertEqual(local.imports, 1)
+    XCTAssertEqual(local.originals, 0)
+    XCTAssertEqual(local.manual?.at, manual.measuredAt)
+  }
+
   func testOriginalEntriesAreUniqueAndExcludePendingRemoval() throws {
     let kept = UUID(), pending = UUID()
     var index = GalaxySSIHealthOriginalStore.Index()

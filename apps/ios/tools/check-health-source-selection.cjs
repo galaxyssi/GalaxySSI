@@ -4,7 +4,7 @@ const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
 const base = 'c6bad3465c673dfb2dcecb23b095185c129c7447', approved = '5d091c0a33897229551fedfa897d538143a0ff4e';
 const android = 'b7e20fb12e39c4d0566e7e2a16bebbb6bd810b25', file = app + 'GalaxySSIHealthKitImportView.swift';
 const clean = s => s.replace(/\r\n/g, '\n'), read = f => {
-  const text = clean(fs.readFileSync(path.join(root, f), 'utf8'));
+  const text = require('./check-health-source-overview.cjs').retained(f, clean(fs.readFileSync(path.join(root, f), 'utf8')));
   const tool = path.join(__dirname, 'check-healthkit-import-ownership.cjs');
   return fs.existsSync(tool) ? require(tool).retained(f, text) : text;
 }, memo = new Map();

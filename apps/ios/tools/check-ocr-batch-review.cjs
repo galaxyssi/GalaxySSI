@@ -13,7 +13,7 @@ const sourceView = app + 'GalaxySSIHealthOCRBatchSourceView.swift';
 const fixture = 'apps/ios/GalaxySSITests/GalaxySSIHealthOCRBatchTests.swift';
 const project = 'apps/ios/GalaxySSI.xcodeproj/project.pbxproj', resource = app + 'zh-Hans.lproj/Localizable.strings';
 const clean = s => s.replace(/\r\n/g, '\n'), memo = new Map();
-const read = f => clean(fs.readFileSync(path.join(root, f), 'utf8'));
+const read = f => require('./check-health-source-overview.cjs').retained(f, clean(fs.readFileSync(path.join(root, f), 'utf8')));
 function show(ref, file) {
   const key = ref + ':' + file;
   if (!memo.has(key)) memo.set(key, clean(cp.execFileSync('git', ['show', key], {cwd: root, encoding: 'utf8', maxBuffer: 16000000})));
@@ -28,6 +28,7 @@ const helperStart = '  func saveOCRBatchSelection(', confirmStart = '  func conf
 const entry = '        NavigationLink {\n          GalaxySSIHealthOCRBatchView(records: records, originals: store, jobID: job.id)\n' +
   '        } label: {\n          Text(GalaxySSIHealthOCRBatch.text("title", "Review OCR candidates", language))\n        }\n';
 function retained(file, text) {
+  text = require('./check-health-source-overview.cjs').retained(file, text);
   if (file === records && text.includes(helperStart)) {
     const helpers = between(text, helperStart, confirmStart);
     assert.equal(helpers, between(show(reviewedStorage, records), helperStart, confirmStart), 'Exact source/job/owner selection API');
