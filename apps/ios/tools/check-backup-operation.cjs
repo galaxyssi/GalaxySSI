@@ -21,6 +21,8 @@ function ordered(s, before, after) {
   assert(a >= 0 && b >= 0 && a < b, before + ' must precede ' + after);
 }
 function retainedView(source) {
+  const generation = path.join(__dirname, 'check-backup-generation-scope.cjs');
+  if (fs.existsSync(generation)) source = require(generation).retained(view, source);
   if (!source.includes('@State private var generationRequest:')) { assert(!source.includes('GalaxySSIHealthBackupOperation')); return source; }
   const expected = show(approved, view), previous = show(base, view);
   const inputMethods = between(expected, '  private func chooseBackup(', '  private func save(_ entry:');

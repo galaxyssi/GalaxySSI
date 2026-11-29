@@ -34,6 +34,33 @@ enum GalaxySSIHealthPortableBackup {
     let sourceDigest: String
   }
 
+  struct Generation: Equatable {
+    fileprivate let plan: Plan
+    fileprivate let owner: String
+    fileprivate let recordsFile: URL?
+    fileprivate let originalsDirectory: URL?
+    fileprivate let originalsRecordsFile: URL?
+  }
+
+  @MainActor
+  static func freezeGeneration(_ expected: Plan, records: GalaxySSIHealthRecords,
+                               originals: GalaxySSIHealthOriginalStore) throws -> Generation {
+    guard records.owner == originals.owner, try plan(records: records, originals: originals) == expected
+    else { throw Failure.stale }
+    return Generation(plan: expected, owner: records.owner, recordsFile: records.isolatedFile,
+      originalsDirectory: originals.fixtureDirectory, originalsRecordsFile: originals.restoreRecordsFile)
+  }
+
+  @MainActor
+  static func validateGeneration(_ generation: Generation, records: GalaxySSIHealthRecords,
+                                 originals: GalaxySSIHealthOriginalStore) throws {
+    guard records.owner == generation.owner, originals.owner == generation.owner,
+          records.isolatedFile == generation.recordsFile,
+          originals.fixtureDirectory == generation.originalsDirectory,
+          originals.restoreRecordsFile == generation.originalsRecordsFile,
+          try plan(records: records, originals: originals) == generation.plan else { throw Failure.stale }
+  }
+
   private struct OriginalFile: Codable {
     let manifest: GalaxySSIHealthOriginalStore.Original
     let bytes: Data?
@@ -60,6 +87,7 @@ enum GalaxySSIHealthPortableBackup {
 
   @MainActor
   static func plan(records: GalaxySSIHealthRecords, originals: GalaxySSIHealthOriginalStore) throws -> Plan {
+    guard records.owner == originals.owner else { throw Failure.owner }
     let archive = try records.load()
     let listing = try originals.list()
     let readings = archive.current
@@ -70,6 +98,7 @@ enum GalaxySSIHealthPortableBackup {
   @MainActor
   static func prepare(_ expected: Plan, records: GalaxySSIHealthRecords,
                       originals: GalaxySSIHealthOriginalStore) throws -> (Data, Summary) {
+    guard records.owner == originals.owner else { throw Failure.owner }
     let archive = try records.load()
     let readings = archive.current
     let listing = try originals.list()
@@ -83,6 +112,8 @@ enum GalaxySSIHealthPortableBackup {
     let summary = try validate(payload)
     let data = try JSONEncoder().encode(payload)
     guard data.count <= maximumFileBytes - magic.count - saltSize - 28 else { throw Failure.limit }
+    guard summary == expected.summary, try plan(records: records, originals: originals) == expected
+    else { throw Failure.stale }
     return (data, summary)
   }
 
@@ -154,8 +185,19 @@ enum GalaxySSIHealthPortableBackup {
                           start: readings.last?.measuredAt, end: readings.first?.measuredAt)
     return Plan(summary: summary,
       readingVersions: readings.map { "\($0.id):\($0.revision)" },
-      originalDigests: listing.originals.map { "\($0.id):\($0.sha256)" },
+      originalDigests: try originalStamps(listing),
       tableDigests: hashes.map { "\($0.0):\($0.1)" }, sourceDigest: try framesDigest(frames))
+  }
+
+  private static func originalStamps(_ listing: GalaxySSIHealthOriginalStore.Listing) throws -> [String] {
+    struct Stamp: Encodable { let original: GalaxySSIHealthOriginalStore.Original; let present: Bool }
+    let entries = listing.originals.map { Stamp(original: $0, present: true) } +
+      listing.unavailableOriginals.map { Stamp(original: $0, present: false) }
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .sortedKeys
+    return try entries.sorted { $0.original.id.uuidString < $1.original.id.uuidString }.map {
+      try digest(encoder.encode($0))
+    }
   }
 
   private static func sourceFrames(_ archive: GalaxySSIHealthRecords.Archive,

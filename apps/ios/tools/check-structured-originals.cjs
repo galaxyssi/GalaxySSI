@@ -164,6 +164,8 @@ pairs.GalaxySSIHealthOriginalsView.push(['', `          if importFinalizationPen
           }
 `]);
 function retained(file, source, required = false) {
+  const generation = path.join(__dirname, 'check-backup-generation-scope.cjs');
+  if (fs.existsSync(generation)) source = require(generation).retained(file, source);
   source = tableBatch(file, imageEvidence(file, pinnedRevision(file, source)));
   const name = path.basename(file, '.swift');
   const measurement = path.join(__dirname, 'check-measurement-save-ownership.cjs');

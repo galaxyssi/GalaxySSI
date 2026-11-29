@@ -21,6 +21,7 @@ struct GalaxySSIHealthBackupView: View {
   @State private var inputRequest: GalaxySSIHealthBackupOperation.InputRequest?
   @State private var exporting = false
   @State private var generationRequest: GalaxySSIHealthBackupOperation.Request?
+  @State private var generationScope: GalaxySSIHealthPortableBackup.Generation?
   @State private var saveAttempt: GalaxySSIHealthBackupOperation.Request?
   @State private var exportDocument: BackupFile?
   @State private var verifyingSave = false
@@ -468,7 +469,10 @@ struct GalaxySSIHealthBackupView: View {
   private func generate() {
     guard visible, scene == .active, task == nil, let plan, password == repeated else { return }
     do {
+      let scope = try GalaxySSIHealthPortableBackup.freezeGeneration(plan, records: records, originals: originals)
       let (bytes, summary) = try GalaxySSIHealthPortableBackup.prepare(plan, records: records, originals: originals)
+      try GalaxySSIHealthPortableBackup.validateGeneration(scope, records: records, originals: originals)
+      generationScope = scope
       generationRequest = try history.beginGeneration()
       entries = try history.entries()
       run { [secret = password] in
@@ -531,6 +535,8 @@ struct GalaxySSIHealthBackupView: View {
         switch result {
         case .created(let data, let summary):
           guard let generationRequest else { throw GalaxySSIHealthPortableBackup.Failure.stale }
+          guard let generationScope else { throw GalaxySSIHealthPortableBackup.Failure.stale }
+          try GalaxySSIHealthPortableBackup.validateGeneration(generationScope, records: records, originals: originals)
           try history.publish(data, request: generationRequest)
           entries = try history.entries()
           generated = BackupFile(data: data)
@@ -566,6 +572,7 @@ struct GalaxySSIHealthBackupView: View {
       if let refreshed = try? history.entries() { entries = refreshed }
     }
     generationRequest = nil
+    generationScope = nil
     task?.cancel(); task = nil; token = nil
     password = ""; repeated = ""
     plan = nil; verificationInput = nil; generated = nil; outcome = nil; error = false
