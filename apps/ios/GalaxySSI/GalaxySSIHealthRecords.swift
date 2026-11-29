@@ -195,6 +195,7 @@ struct GalaxySSIHealthRecords {
     var tableReviews: [GalaxySSIHealthReviewReminders.TableDraft]?
     var reviewReminderState: GalaxySSIHealthReviewReminders.State?
     var recognitionJobs: [GalaxySSIHealthRecognitionJobs.Job]?
+    var ocrBatchSelections: [UUID: GalaxySSIHealthOCRBatch.Selection]?
     var photoCaptureDraft: GalaxySSIHealthPhotoDraft.Batch?
     var photoReviewOriginals: [UUID: GalaxySSIHealthOriginalStore.Original]?
     var version = 1
@@ -3125,7 +3126,30 @@ struct GalaxySSIHealthRecords {
     NotificationCenter.default.post(name: Self.reviewInputsChanged, object: owner)
   }
 
+  func saveOCRBatchSelection(job: GalaxySSIHealthRecognitionJobs.Job, versions: Set<UUID>) throws {
+    var archive = try load()
+    guard versions.count <= GalaxySSIHealthOCRBatch.selectionLimit, archive.recognitionJobs?.contains(job) == true else { throw Failure.stale }
+    let rows = GalaxySSIHealthOCRBatch.rows(job: job, archive: archive)
+    guard GalaxySSIHealthOCRBatch.validSelection(versions, rows: rows) == versions else { throw Failure.stale }
+    let live = Set((archive.recognitionJobs ?? []).map(\.id))
+    var selections = (archive.ocrBatchSelections ?? [:]).filter { live.contains($0.key) }
+    selections[job.id] = .init(jobVersion: job.version, versions: versions)
+    guard selections.count <= GalaxySSIHealthRecognitionJobs.maximumJobs else { throw Failure.invalid }
+    archive.ocrBatchSelections = selections
+    try persist(archive)
+  }
+
+  func confirmOCRBatch(job: GalaxySSIHealthRecognitionJobs.Job, versions: Set<UUID>,
+                       originals: GalaxySSIHealthOriginalStore) throws {
+    guard originals.owner == owner, originals.restoreRecordsFile == isolatedFile, job.original.kind.isReport else { throw Failure.stale }
+    _ = try originals.read(job.original)
+    let archive = try load()
+    try GalaxySSIHealthOCRBatch.validate(versions, expected: job, archive: archive)
+    try confirmReportItems(versions, original: job.original)
+  }
+
   func confirmReportItems(_ versions: Set<UUID>, original: GalaxySSIHealthOriginalStore.Original) throws {
+    guard versions.count <= GalaxySSIHealthOCRBatch.selectionLimit else { throw Failure.invalid }
     var archive = try load()
     let pending = archive.reportReview ?? []
     let chosen = pending.filter { versions.contains($0.version) }
@@ -3136,7 +3160,7 @@ struct GalaxySSIHealthRecords {
     var appended: [GalaxySSIHealthReading] = []
     for item in chosen {
       var reading = item.reading
-      guard reading.isValid, reading.revision == 0, !reading.deleted, reading.reportSource == item.source,
+      guard reading.isValid, reading.measuredAt <= Date(), reading.revision == 0, !reading.deleted, reading.reportSource == item.source,
             !archive.revisions.contains(where: { $0.id == reading.id || $0.reportSource == item.source }),
             archive.reportEvidence?.contains(where: { $0.source == item.source }) != true,
             !(existing + appended).contains(where: { $0.sameMeasurement(as: reading) }) else { throw Failure.duplicate }
@@ -3153,7 +3177,8 @@ struct GalaxySSIHealthRecords {
 
   func linkReportDuplicates(_ selected: [UUID: GalaxySSIHealthReportReview.Target],
                             original: GalaxySSIHealthOriginalStore.Original, store: GalaxySSIHealthOriginalStore) throws {
-    guard store.owner == owner, store.restoreRecordsFile == isolatedFile,
+    guard selected.count <= GalaxySSIHealthOCRBatch.selectionLimit,
+          store.owner == owner, store.restoreRecordsFile == isolatedFile,
           original.kind == .pdf || original.kind == .image else { throw Failure.invalid }
     _ = try store.read(original)
     var archive = try load()

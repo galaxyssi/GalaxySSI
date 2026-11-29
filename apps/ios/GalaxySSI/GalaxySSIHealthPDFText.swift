@@ -184,7 +184,7 @@ private struct GalaxySSIHealthPDFSourceImage: View {
   }
 }
 
-private struct GalaxySSIHealthPDFSourceViewport: View {
+struct GalaxySSIHealthPDFSourceViewport: View {
   @Environment(\.dismiss) private var dismiss
   @Environment(\.galaxySSIInterfaceLanguage) private var language
   let image: CGImage

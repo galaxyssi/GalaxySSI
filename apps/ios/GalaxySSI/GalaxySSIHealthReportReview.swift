@@ -1,6 +1,7 @@
 import CryptoKit
 import SwiftUI
 import UniformTypeIdentifiers
+import UIKit
 
 enum GalaxySSIHealthReportReview {
   struct Source: Codable, Hashable {
@@ -242,6 +243,7 @@ struct GalaxySSIHealthReportItemEditor: View {
   let excerpt: String
   let sourceContext: GalaxySSIHealthOCRSourceContext
   var modelPrefill: GalaxySSIHealthReportVision.Row? = nil
+  var localPrefill: GalaxySSIHealthReportVision.Row? = nil
   var modelFasting: String? = nil
   var modelSourceIsAvailable: (() -> Bool)? = nil
   @State private var existing: GalaxySSIHealthReportReview.Item?
@@ -249,15 +251,19 @@ struct GalaxySSIHealthReportItemEditor: View {
   @State private var unit = ""
   @State private var value = ""
   @State private var lower = ""
+  @State private var pulse = ""
   @State private var reference = ""
   @State private var date = Date()
   @State private var dateConfirmed = false
   @State private var ownership = false
+  @State private var editorReadable = true
+  @State private var editorOwner: String?
+  @State private var editorDataset: URL?
   @State private var failed = false
 
   var body: some View {
     Form {
-      if scene == .active {
+      if scene == .active && editorReadable {
         Text(excerpt)
         if source.recognition == .model {
           Text(GalaxySSIHealthReportVision.text("unverified", "Model transcription is unverified. Check every field against the original.", language))
@@ -267,7 +273,7 @@ struct GalaxySSIHealthReportItemEditor: View {
         Picker(t("metric", "Measurement"), selection: Binding(get: { metric }, set: { selected in
           guard metric != selected else { return }
           metric = selected
-          unit = ""; value = ""; lower = ""; reference = ""
+          unit = ""; value = ""; lower = ""; pulse = ""; reference = ""
         })) {
           Text(t("choose", "Choose")).tag(nil as GalaxySSIHealthMetric?)
           ForEach(GalaxySSIHealthMetric.allCases.filter { !$0.units.isEmpty }) { item in
@@ -292,6 +298,7 @@ struct GalaxySSIHealthReportItemEditor: View {
           }
           if metric == .bloodPressure {
             TextField(t("diastolic", "Verified diastolic value"), text: $lower).keyboardType(.decimalPad)
+            TextField(t("pulse", "Verified pulse (optional)"), text: $pulse).keyboardType(.decimalPad)
           }
         }
         DatePicker(t("time", "Measurement time"), selection: $date, in: ...Date())
@@ -305,9 +312,14 @@ struct GalaxySSIHealthReportItemEditor: View {
     }
     .navigationTitle(t("item", "Review measurement"))
     .galaxySSIHealthTheme()
+    .privacySensitive()
     .onAppear(perform: load)
     .onChange(of: date) { _ in dateConfirmed = false }
-    .onChange(of: scene) { if $0 == .background { dismiss() } }
+    .onChange(of: scene) { if $0 != .active { revoke() } }
+    .onChange(of: records.owner) { _ in revoke() }
+    .onChange(of: records.isolatedFile) { _ in revoke() }
+    .onReceive(NotificationCenter.default.publisher(for: .galaxySSIRuntimePlaintextWillClear)) { _ in revoke() }
+    .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in revoke() }
   }
 
   private func applySourceTime(_ sample: GalaxySSIHealthOCRSourceContext.Sample) {
@@ -318,6 +330,8 @@ struct GalaxySSIHealthReportItemEditor: View {
 
   private func load() {
     do {
+      guard editorReadable, scene == .active, UIApplication.shared.isProtectedDataAvailable else { return }
+      editorOwner = records.owner; editorDataset = records.isolatedFile
       existing = try records.load().reportReview?.first { $0.source == source }
       if let reading = existing?.reading {
         metric = reading.metric
@@ -325,12 +339,17 @@ struct GalaxySSIHealthReportItemEditor: View {
         value = reading.reported?.raw ?? reading.reportedNotation ??
           reading.value?.formatted(.number.locale(locale).grouping(.never)) ?? ""
         lower = reading.diastolic?.formatted(.number.locale(locale).grouping(.never)) ?? ""
+        pulse = reading.pulse?.formatted(.number.locale(locale).grouping(.never)) ?? ""
         reference = reading.referenceInterval ?? ""
         date = reading.measuredAt
       } else if let row = modelPrefill {
         metric = row.metric; unit = row.unit; value = row.values["value"] ?? ""
         lower = row.values["diastolic"] ?? ""; reference = row.reference
         if let sample = sourceContext.sample, sample.date <= Date() { date = sample.date }
+        dateConfirmed = false; ownership = false
+      } else if let row = localPrefill {
+        metric = row.metric; unit = row.unit; value = row.values["value"] ?? ""
+        lower = row.values["diastolic"] ?? ""; pulse = row.values["pulse"] ?? ""; reference = row.reference
         dateConfirmed = false; ownership = false
       } else if let row = GalaxySSIHealthOCRLabRow.parse(excerpt) {
         metric = row.metric
@@ -342,6 +361,8 @@ struct GalaxySSIHealthReportItemEditor: View {
   }
 
   private func stage() {
+    guard editorReadable, editorOwner == records.owner, editorDataset == records.isolatedFile,
+          UIApplication.shared.isProtectedDataAvailable else { return }
     guard source.recognition != .model || modelSourceIsAvailable?() == true else { failed = true; return }
     guard scene == .active, dateConfirmed, ownership, let metric, date <= Date(),
           metric.units.contains(unit) || (metric.form == .laboratory && unit.isEmpty) else { failed = true; return }
@@ -351,8 +372,10 @@ struct GalaxySSIHealthReportItemEditor: View {
     let parsed = typed == nil ? (metric.laboratory ? GalaxySSIHealthReportedResult.number(raw) : decimal(raw)) : nil
     guard typed != nil || parsed != nil else { failed = true; return }
     let interval = reference.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard metric != .bloodPressure || pulse.isBlank || decimal(pulse) != nil else { failed = true; return }
     let reading = GalaxySSIHealthReading(id: existing?.reading.id ?? UUID(), metric: metric, measuredAt: date,
       value: parsed, diastolic: metric == .bloodPressure ? decimal(lower) : nil,
+      pulse: metric == .bloodPressure && !pulse.isBlank ? decimal(pulse) : nil,
       conditions: existing?.reading.metric == metric ? existing?.reading.conditions ?? "" :
         (modelPrefill?.metric == metric && metric == .glucose ? modelFasting ?? "" : ""),
       reported: typed, reportedNotation: metric.laboratory ? raw : nil, unitOverride: unit,
@@ -362,6 +385,12 @@ struct GalaxySSIHealthReportItemEditor: View {
                                   replacing: existing?.version)
       dismiss()
     } catch { failed = true }
+  }
+
+  private func revoke() {
+    editorReadable = false; existing = nil; metric = nil
+    value = ""; lower = ""; pulse = ""; reference = ""; unit = ""
+    date = Date(); dateConfirmed = false; ownership = false; dismiss()
   }
 
   private func decimal(_ input: String) -> Decimal? {
@@ -394,11 +423,13 @@ struct GalaxySSIHealthReportBatchView: View {
   @State private var confirming = false
   @State private var failed = false
 
+  @State private var reviewLimit = GalaxySSIHealthOCRBatch.pageSize
+
   var body: some View {
     List {
       if scene == .active {
         if items.isEmpty { Text(t("empty", "No reviewed measurements to save.")) }
-        ForEach(items) { item in
+        ForEach(items.prefix(reviewLimit)) { item in
           let duplicate = duplicateTargets[item.version] != nil
           Group {
             if item.requiresUnitReview {
@@ -412,6 +443,9 @@ struct GalaxySSIHealthReportBatchView: View {
               Toggle(isOn: Binding(
                 get: { duplicate ? linkedSelection.contains(item.version) : selected.contains(item.version) },
                 set: { enabled in
+                  if enabled, selected.count + linkedSelection.count >= GalaxySSIHealthOCRBatch.selectionLimit {
+                    failed = true; return
+                  }
                   if duplicate {
                     if enabled { linkedSelection.insert(item.version) } else { linkedSelection.remove(item.version) }
                   } else {
@@ -426,6 +460,9 @@ struct GalaxySSIHealthReportBatchView: View {
               catch { failed = true }
             } label: { Label(t("discard", "Discard"), systemImage: "trash") }
           }
+        }
+        if items.count > reviewLimit {
+          Button(t("batch_more", "Show more reviewed items")) { reviewLimit += GalaxySSIHealthOCRBatch.pageSize }
         }
         Button(t("save", "Save selected measurements")) {
           linkConfirmation = [:]
