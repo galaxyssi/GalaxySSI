@@ -2,7 +2,8 @@
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
 const base = '3f07b9947de452fd6ba6920eb9980bdddae2eb59', approved = 'e523a73f40502b1f38bf4028b04b65cc072f79af';
-const reviewedEditor = 'fd082b755';
+const reviewedEditor = '3f1d22f92';
+const reviewedTime = '6ba919d52';
 const records = app + 'GalaxySSIHealthRecords.swift', review = app + 'GalaxySSIHealthReportReview.swift';
 const jobs = app + 'GalaxySSIHealthRecognitionJobs.swift', pdf = app + 'GalaxySSIHealthPDFText.swift';
 const model = app + 'GalaxySSIHealthOCRBatch.swift', view = app + 'GalaxySSIHealthOCRBatchView.swift';
@@ -31,7 +32,7 @@ function retained(file, text) {
     text = once(text, helpers);
     text = once(text, '    var ocrBatchSelections: [UUID: GalaxySSIHealthOCRBatch.Selection]?\n');
     const confirm = between(text, confirmStart, linkStart);
-    assert.equal(confirm, between(show(approved, records), confirmStart, linkStart), 'Reviewed atomic batch save plus cap/time guard');
+    assert.equal(confirm, between(show(reviewedTime, records), confirmStart, linkStart), 'Reviewed atomic batch save plus cap/time guard');
     text = once(text, confirm, between(show(base, records), confirmStart, linkStart));
     text = once(text, '    guard selected.count <= GalaxySSIHealthOCRBatch.selectionLimit,\n          store.owner == owner', '    guard store.owner == owner');
   }
@@ -45,9 +46,10 @@ function retained(file, text) {
   return text;
 }
 function validate(file, text) {
-  if ([model, view, sourceView, fixture].includes(file)) return assert.equal(text, show(approved, file), 'Exact reviewed OCR batch source: ' + file);
+  if ([model, view, sourceView, fixture].includes(file)) return assert.equal(text,
+    show([model, fixture].includes(file) ? reviewedTime : approved, file), 'Exact reviewed OCR batch source: ' + file);
   assert([records, review, jobs, pdf].includes(file));
-  const expected = file === pdf ? text : show(file === review ? reviewedEditor : approved, file);
+  const expected = file === pdf ? text : show(file === review ? reviewedEditor : file === records ? reviewedTime : approved, file);
   if (file !== pdf) assert.equal(text, expected);
   let old = retained(file, text);
   if (file === pdf) {
@@ -66,8 +68,8 @@ if (require.main === module) {
   for (const line of owned) assert.equal(read(project).split(line).length, 2, 'Unique app/test target registration');
   const keys = show(reviewedEditor, resource).split('\n').filter(l => l.startsWith('"galaxyssi.health.ocr_batch.') ||
     l.startsWith('"galaxyssi.health.report_review.pulse"') || l.startsWith('"galaxyssi.health.report_review.batch_more"') ||
-    l.startsWith('"galaxyssi.health.report_review.use_current_time"'));
-  assert.equal(keys.length, 22);
+    l.startsWith('"galaxyssi.health.report_review.use_current_time"') || l.startsWith('"galaxyssi.health.report_review.invalid_time"'));
+  assert.equal(keys.length, 23);
   for (const line of keys) assert.equal(read(resource).split(line).length, 2, 'Exact localized batch key');
   const mutations = [
     [model, 'static let pageSize = 20', 'static let pageSize = 300'],
@@ -77,7 +79,8 @@ if (require.main === module) {
     [model, 'archive.recognitionJobs?.contains(expected) == true', 'true'],
     [model, 'validSelection(versions, rows: rows(job: expected, archive: archive)) == versions', 'true'],
     [model, 'let saved = Set(archive.revisions.compactMap(\\.reportSource)', 'let saved = Set([Review.Source]()'],
-    [model, 'reviewed.reading.measuredAt <= Date()', 'true'],
+    [model, 'reviewed.reading.measuredAt <= Date().addingTimeInterval(60)', 'true'],
+    [model, 'reviewed.reading.measuredAt.timeIntervalSince1970 > 0', 'true'],
     [model, 'job.id.uuidString + ":"', '"" + ":"'],
     [model, 'let jobVersion: UUID', 'let jobVersion: String'],
     [model, 'GalaxySSIHealthOCRLabRow.parse(line.text)', 'nil as GalaxySSIHealthOCRLabRow?'],
@@ -99,7 +102,7 @@ if (require.main === module) {
     [review, 'editorOwner == records.owner', 'true'],
     [review, 'editorDataset == records.isolatedFile', 'true'],
     [review, 'dateConfirmed, ownership, let metric', 'dateConfirmed, let metric'],
-    [review, 'localPrefill == nil || dateChosen', 'true'],
+    [review, 'localPrefill == nil || (dateChosen && date.timeIntervalSince1970 > 0)', 'true'],
     [review, '.disabled(localPrefill != nil && !dateChosen)', ''],
     [review, 'pulse: metric == .bloodPressure && !pulse.isBlank ? decimal(pulse) : nil', 'pulse: nil']
   ];
@@ -109,5 +112,5 @@ if (require.main === module) {
   }
   assert.equal((read(fixture).match(/^  func test/gm) || []).length, 6);
   assert.throws(() => validate(fixture, read(fixture).replace('XCTAssertEqual(rows.count, 3)', 'XCTAssertEqual(rows.count, 1)')));
-  console.log('OCR batch review source contracts: PASS; 33 negative mutations; six Swift methods authored only.');
+  console.log('OCR batch review source contracts: PASS; 34 negative mutations; six Swift methods authored only.');
 }
