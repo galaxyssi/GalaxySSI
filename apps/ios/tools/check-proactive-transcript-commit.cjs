@@ -5,7 +5,7 @@ const app = 'apps/ios/GalaxySSI/', file = app + 'GalaxySSIStoreGlobalAgentInbox.
 const fixture = 'apps/ios/GalaxySSITests/GlobalProactiveDeliveryTests.swift';
 const guard = 'apps/ios/tools/check-dashboard-refresh-scope.cjs';
 const norm = s => s.replace(/\r\n/g, '\n');
-const read = f => norm(fs.readFileSync(path.join(root, f), 'utf8'));
+const read = f => require('./check-proactive-state-commit.cjs').retained(f, norm(fs.readFileSync(path.join(root, f), 'utf8')));
 const old = f => norm(cp.execFileSync('git', ['show', base + ':' + f], {cwd: root, encoding: 'utf8', maxBuffer: 16000000}));
 function once(s, a, b) { assert.equal(s.split(a).length, 2, a); return s.replace(a, b); }
 function section(s, a, b) { const start = s.indexOf(a), end = s.indexOf(b, start + a.length); assert(start >= 0 && end > start, a); return s.slice(start, end); }
@@ -23,6 +23,7 @@ function validateSource(s) {
   assert(!release.includes('deliveryBudgetCounted ='));
 }
 function retained(f, s) {
+  s = require('./check-proactive-state-commit.cjs').retained(f, s);
   if (f !== file || !s.includes('  func persistGlobalProactiveTranscript(')) return s;
   validateSource(s);
   const before = old(file);

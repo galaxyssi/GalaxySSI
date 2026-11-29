@@ -185,10 +185,32 @@ final class GalaxySSIStore: ObservableObject {
     return true
   }
   @Published internal(set) var globalProactiveMessages: [GlobalProactiveMessage] {
-    didSet { save() }
+    didSet { if !committingGlobalProactiveState { save() } }
   }
   @Published internal(set) var globalAgentFeedback: [GlobalAgentFeedback] {
-    didSet { save() }
+    didSet { if !committingGlobalProactiveState { save() } }
+  }
+  private var committingGlobalProactiveState = false
+
+  func commitGlobalProactiveMessages(expected: [GlobalProactiveMessage], updated: [GlobalProactiveMessage]) -> Bool {
+    commitGlobalProactiveState(expectedMessages: expected, messages: updated,
+      expectedFeedback: globalAgentFeedback, feedback: globalAgentFeedback)
+  }
+
+  func commitGlobalProactiveState(expectedMessages: [GlobalProactiveMessage], messages: [GlobalProactiveMessage],
+    expectedFeedback: [GlobalAgentFeedback], feedback: [GlobalAgentFeedback]) -> Bool {
+    guard !committingGlobalProactiveState, globalProactiveMessages == expectedMessages,
+          globalAgentFeedback == expectedFeedback else { return false }
+    committingGlobalProactiveState = true
+    defer { committingGlobalProactiveState = false }
+    globalProactiveMessages = messages
+    globalAgentFeedback = feedback
+    guard globalProactiveMessages == messages, globalAgentFeedback == feedback, save() else {
+      globalProactiveMessages = expectedMessages
+      globalAgentFeedback = expectedFeedback
+      return false
+    }
+    return true
   }
   @Published internal(set) var agentConversations: [AgentConversation] {
     didSet { save() }

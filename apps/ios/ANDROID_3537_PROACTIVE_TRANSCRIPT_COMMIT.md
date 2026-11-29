@@ -47,12 +47,38 @@ read-only in-memory unchanged-main comparison reproduces the same assertion
 message SHA256: 7004aba59c6099bba5b5d28c4eb3eaf4aeb7255c18ccc425e25ea920f88f7a26.
 That historical check is not counted as passing or repinned.
 
-Transcript and global proactive state are separate stores/commits. This does not
-add a cross-store/process transaction, repair global-state save error reporting,
-guarantee power-loss behavior or retract previously delivered content. A failed
-global-state save can still recover through its existing lease and disk replay;
-native fault/restart/concurrency behavior remains unverified. Ancillary notices,
-source provenance/revocation and notification acceptance are not certified.
+## Checked Proactive State Commits
+
+The follow-up also checks root-state save results for append, claim, release,
+completion, notification stamps, viewed markers and feedback. A Store-local
+commit guard stages messages/feedback together, suppresses their individual
+autosaves, checks the expected prior arrays, performs one existing encrypted-root
+save, and rolls both arrays back on failure without resaving the failed state.
+The existing root/task-history persistence implementation is unchanged.
+
+Only committed additions signal the delivery bus. Single append returns nil on
+failure, including an unverifiable existing entry. Failed claim stops before
+transcript work; failed completion returns no delivered receipt or evaluation
+success. Feedback records its evaluation only after messages and feedback save
+together. Failed release retains the saved delivering lease for existing expiry
+recovery instead of claiming immediate retry is durable.
+
+Seven additional Swift fixture methods cover rejected state-key writes,
+ciphertext/array rollback, one root write and joint reopen, stale expected arrays,
+no wake/receipt on failed append, failed ordinary/digest claims, viewed/stamp/
+feedback retry and committed-transcript/failed-state lease recovery. All fifteen
+Swift fixture methods are authored only, not compiled or executed. The second
+source guard rejects twelve state/wiring mutations; the original thirteen
+transcript mutations and all old assertions remain.
+
+Transcript and global proactive state remain separate stores/commits. This adds
+no cross-store/process transaction or power-loss guarantee and does not retract
+previous deliveries. A failed completion save leaves the previous lease and
+committed transcript available to existing expiry/disk replay. Published arrays
+can be observed transiently during staging/rollback; this is not an atomic UI
+observer transaction. Other direct property writers retain their legacy
+autosave behavior. Native fault/restart/concurrency, ancillary notices, source
+provenance/revocation and notification acceptance remain unverified.
 
 No Swift/native build/typecheck, XCTest execution, live SQLite faults, simulator,
 device, CI inspection/dispatch, IPA, self-approval or merge. Source checks do not
