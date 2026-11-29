@@ -63,9 +63,37 @@ individual encoders/builders are not forcibly interrupted. No receipt is created
 for a cancelled/stale worker. Encrypted artifacts are discarded if cancellation is
 observed before receipt creation.
 
+## Background Encrypted Staging
+
+After encoding, the main actor reserves the exact encrypted byte budget under a
+short restore lease and captures an immutable key/context capability. A separate
+worker hashes, AES-GCM seals, writes with complete file protection and reopens the
+encrypted candidate through the unchanged scoped reader. Cancellation checks
+bracket those phases. Neither a store/secret provider nor a restore lease crosses
+await; an independent per-preparation file lock only protects its private lifetime.
+
+Active preparations count toward the existing 160 MiB encrypted staging ceiling,
+alongside final artifacts. Locked UUID directories contain bounded JSON reservations;
+orphan/unlocked directories are cleaned under the lease, while active workers are
+not deleted by another operation. The synchronous legacy staging API delegates to
+the same reservation/preparation/adoption path, so concurrent callers share the
+budget. The existing 24-hour final-artifact pruning policy is retained.
+
+After the worker returns, the UI again validates its request and consented records/
+manifest. Adoption checks owner, dataset, directory, the current key using an
+in-memory HMAC proof, file stamp/size and fresh capacity under a new short lease.
+It atomically renames the encrypted file into the final directory. Cleanup never
+deletes the adopted artifact. File stamps are freshness checks, not authentication
+against hostile filesystem mutation; the worker and unchanged final scoped reader
+perform full AEAD/digest verification. No receipt is created before adoption.
+
+The serialized AES-GCM/AAD format and reader are unchanged. The verifier now uses
+the same 65 MiB scoped-artifact ceiling as staging (including ZIP overhead), rather
+than rejecting otherwise valid artifacts above 64 MiB.
+
 ## Evidence And Limits
 
-Sixteen authored Swift fixtures cover request identity/scope/lifecycle predicates,
+Twenty-three authored Swift fixtures cover request identity/scope/lifecycle predicates,
 same-receipt generation separation, exact/truncated/extra/corrupt destination bytes,
 pre-cancellation, durable completion/replay rejection, wrong context/missing receipt,
 changed/terminal receipt metadata and unreadable archive failure. Three additional
@@ -73,6 +101,9 @@ cases describe mid-read cancellation/retry, pre-coordination cancellation, and a
 explicit signal without any current Swift task. They are not run.
 Five more describe all-format shared-kernel output, frozen row values/precision,
 exact bundle content/manifest, pre-encoding cancellation and preparation ownership.
+Seven further cases describe scoped-reader interoperability and one-time adoption,
+owner/dataset/directory rejection, key rotation, live reservations/orphan cleanup,
+candidate mutation, sealing cancellation and matching size ceilings. None were run.
 Source checks compare owned files and retained encoder/document/manifest helpers,
 reject negative mutations, and verify Xcode registration. These are source evidence,
 not execution of Swift or native UI/storage paths.
@@ -81,7 +112,8 @@ No Swift build, XCTest execution, simulator/device, picker/provider acceptance,
 CI inspection, IPA or live acceptance is claimed. Native presentation ordering,
 file protection, cancellation, memory pressure and receipt write/read fault behavior
 remain unverified. Linked-source loading/authentication, row/manifest construction,
-metadata/recovery and encrypted staging remain synchronous. Fresh manifest checking
-after await can read/decrypt sources again. Encoders/ZIP work now run on the worker,
+and metadata/recovery remain synchronous. Fresh manifest checking
+after await can read/decrypt sources again. Encoders/ZIP and scoped encryption/write
+work now run on workers, while planning/adoption still use short main-actor leases;
 but all byte buffers remain resident; this is not a streaming or completely
 background export rewrite, nor native memory/responsiveness acceptance.

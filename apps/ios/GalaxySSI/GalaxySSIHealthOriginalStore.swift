@@ -744,7 +744,97 @@ struct GalaxySSIHealthOriginalStore {
   }
 
   func stageScopedExport(_ data: Data) throws -> ScopedExport {
-    guard !data.isEmpty, data.count <= Self.maximumZIPBytes + 1024 * 1024 else { throw Failure.limit }
+    let plan = try planScopedExport(bytes: data.count)
+    let prepared = try plan.prepare(data)
+    defer { prepared.discard() }
+    return try adoptScopedExport(prepared)
+  }
+
+  nonisolated static let maximumScopedExportBytes = 65 * 1024 * 1024
+
+  struct ScopedExportPlan: Sendable {
+    fileprivate let owner: String
+    fileprivate let dataset: URL?
+    fileprivate let directory: URL
+    fileprivate let bytes: Int
+    fileprivate let key: SymmetricKey
+    fileprivate let reservation: GalaxySSIHealthScopedExportPreparation
+
+    func prepare(_ data: Data, checkCancellation: () throws -> Void = {}) throws -> PreparedScopedExport {
+      try Task.checkCancellation(); try checkCancellation()
+      guard data.count == bytes else { throw Failure.invalid }
+      let id = reservation.id, hash = GalaxySSIHealthOriginalStore.digest(data)
+      let binding = Data("galaxyssi.health.scoped-export.v1:\(owner):\(id):\(hash)".utf8)
+      try Task.checkCancellation(); try checkCancellation()
+      do {
+        guard let sealed = try AES.GCM.seal(data, using: key, authenticating: binding).combined else { throw Failure.invalid }
+        try Task.checkCancellation(); try checkCancellation()
+        try sealed.write(to: reservation.file, options: [.atomic, .completeFileProtection])
+      }
+      try Task.checkCancellation(); try checkCancellation()
+      let artifact = ScopedExport(file: reservation.file, bytes: bytes, sha256: hash, key: key, binding: binding)
+      _ = try artifact.read()
+      let stamp = try GalaxySSIHealthScopedExportPreparation.stamp(reservation.file)
+      let proof = Data(HMAC<SHA256>.authenticationCode(for: binding, using: key))
+      try Task.checkCancellation(); try checkCancellation()
+      return .init(owner: owner, dataset: dataset, directory: directory, bytes: bytes, sha256: hash,
+        binding: binding, keyProof: proof, stamp: stamp, reservation: reservation)
+    }
+  }
+
+  struct PreparedScopedExport: Sendable {
+    fileprivate let owner: String
+    fileprivate let dataset: URL?
+    fileprivate let directory: URL
+    fileprivate let bytes: Int
+    fileprivate let sha256: String
+    fileprivate let binding: Data
+    fileprivate let keyProof: Data
+    fileprivate let stamp: GalaxySSIHealthScopedExportPreparation.Stamp
+    fileprivate let reservation: GalaxySSIHealthScopedExportPreparation
+    func discard() { reservation.discard() }
+  }
+
+  func planScopedExport(bytes: Int) throws -> ScopedExportPlan {
+    try Task.checkCancellation()
+    guard (1...Self.maximumScopedExportBytes).contains(bytes) else { throw Failure.limit }
+    return try withRestoreLease { _ in
+      let (root, occupied) = try scopedExportStorage()
+      let pending = try GalaxySSIHealthScopedExportPreparation.occupied(in: root, maximumReservation: Self.maximumScopedExportBytes + 28)
+      guard occupied + pending + bytes + 28 <= 160 * 1024 * 1024 else { throw Failure.limit }
+      let key = try key(create: true)
+      return .init(owner: owner, dataset: restoreRecordsFile, directory: try directory(), bytes: bytes,
+        key: key, reservation: try .make(in: root, bytes: bytes + 28))
+    }
+  }
+
+  func adoptScopedExport(_ prepared: PreparedScopedExport) throws -> ScopedExport {
+    try Task.checkCancellation()
+    return try withRestoreLease { _ in
+      guard prepared.owner == owner, prepared.dataset == restoreRecordsFile, prepared.directory == (try directory())
+      else { throw Failure.stale }
+      let key = try key(create: false)
+      guard HMAC<SHA256>.isValidAuthenticationCode(prepared.keyProof, authenticating: prepared.binding, using: key),
+            try GalaxySSIHealthScopedExportPreparation.stamp(prepared.reservation.file) == prepared.stamp,
+            prepared.stamp.bytes == UInt64(prepared.bytes + 28) else { throw Failure.stale }
+      let (root, occupied) = try scopedExportStorage()
+      let pending = try GalaxySSIHealthScopedExportPreparation.occupied(in: root, maximumReservation: Self.maximumScopedExportBytes + 28)
+      guard occupied + pending <= 160 * 1024 * 1024 else { throw Failure.limit }
+      let destination = root.appendingPathComponent(prepared.reservation.id.uuidString)
+      guard !FileManager.default.fileExists(atPath: destination.path) else { throw Failure.stale }
+      try Task.checkCancellation()
+      try prepared.reservation.file.withUnsafeFileSystemRepresentation { from in
+        try destination.withUnsafeFileSystemRepresentation { to in
+          guard let from, let to else { throw Failure.invalid }
+          guard Darwin.rename(from, to) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        }
+      }
+      prepared.discard()
+      return .init(file: destination, bytes: prepared.bytes, sha256: prepared.sha256, key: key, binding: prepared.binding)
+    }
+  }
+
+  private func scopedExportStorage() throws -> (URL, Int) {
     let root = try directory().appendingPathComponent("scoped-exports-v1", isDirectory: true)
     let manager = FileManager.default
     try manager.createDirectory(at: root, withIntermediateDirectories: true,
@@ -758,15 +848,7 @@ struct GalaxySSIHealthOriginalStore {
         try manager.removeItem(at: file)
       } else { occupied += values.fileSize ?? 0 }
     }
-    guard occupied + data.count + 28 <= 160 * 1024 * 1024 else { throw Failure.limit }
-    let id = UUID()
-    let hash = Self.digest(data)
-    let binding = Data("galaxyssi.health.scoped-export.v1:\(owner):\(id):\(hash)".utf8)
-    let key = try key(create: true)
-    guard let sealed = try AES.GCM.seal(data, using: key, authenticating: binding).combined else { throw Failure.invalid }
-    let file = root.appendingPathComponent(id.uuidString)
-    try sealed.write(to: file, options: [.atomic, .completeFileProtection])
-    return .init(file: file, bytes: data.count, sha256: hash, key: key, binding: binding)
+    return (root, occupied)
   }
 
   func hasShareArtifact(_ attempt: ExportAttempt) -> Bool {

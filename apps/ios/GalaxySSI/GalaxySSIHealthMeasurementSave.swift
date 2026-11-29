@@ -62,7 +62,7 @@ enum GalaxySSIHealthMeasurementSave {
   static func verify(_ input: Verification, cancellation: Progress? = nil) throws -> Bool {
     let check = { try checkCancellation(cancellation) }
     try check()
-    guard input.destination.isFileURL, (1...64 * 1024 * 1024).contains(input.request.bytes) else { return false }
+    guard input.destination.isFileURL, (1...GalaxySSIHealthOriginalStore.maximumScopedExportBytes).contains(input.request.bytes) else { return false }
     let matched = try GalaxySSIHealthOriginalStore.verifyDestination(input.destination,
       bytes: input.request.bytes, sha256: input.request.sha256, checkCancellation: check)
     try check()

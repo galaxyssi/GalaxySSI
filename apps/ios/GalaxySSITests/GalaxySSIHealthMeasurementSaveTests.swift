@@ -3,6 +3,114 @@ import XCTest
 @testable import GalaxySSI
 
 final class GalaxySSIHealthMeasurementSaveTests: XCTestCase {
+  @MainActor
+  func testPreparedScopedExportRemainsReadableAfterAdoptionAndPrivateCleanup() async throws {
+    let root = try fixtureRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = GalaxySSIHealthOriginalStore(owner: "owner", secrets: MeasurementSaveSecrets(), fixtureDirectory: root)
+    let bytes = Data("consented export".utf8), plan = try store.planScopedExport(bytes: bytes.count)
+    let prepared = try await Task.detached { try plan.prepare(bytes) }.value
+    defer { prepared.discard() }
+    let artifact = try store.adoptScopedExport(prepared)
+    prepared.discard()
+    XCTAssertEqual(try artifact.read(), bytes)
+    XCTAssertNotEqual(try Data(contentsOf: artifact.file), bytes)
+    XCTAssertEqual(artifact.bytes, bytes.count)
+    XCTAssertEqual(artifact.sha256, GalaxySSIHealthLinkedExport.digest(bytes))
+    XCTAssertThrowsError(try store.adoptScopedExport(prepared))
+    artifact.discard()
+    XCTAssertThrowsError(try artifact.read())
+  }
+
+  @MainActor
+  func testPreparedScopedExportRejectsOwnerDatasetAndDirectoryChanges() async throws {
+    let root = try fixtureRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let secrets = MeasurementSaveSecrets(), bytes = Data("data".utf8)
+    let store = GalaxySSIHealthOriginalStore(owner: "owner", secrets: secrets, fixtureDirectory: root)
+    let plan = try store.planScopedExport(bytes: bytes.count)
+    let prepared = try await Task.detached { try plan.prepare(bytes) }.value
+    defer { prepared.discard() }
+    for target in [GalaxySSIHealthOriginalStore(owner: "other", secrets: secrets, fixtureDirectory: root),
+      GalaxySSIHealthOriginalStore(owner: store.owner, secrets: secrets, fixtureDirectory: root, restoreRecordsFile: root.appendingPathComponent("other-records")),
+      GalaxySSIHealthOriginalStore(owner: store.owner, secrets: secrets, fixtureDirectory: root.appendingPathComponent("other"))] {
+      XCTAssertThrowsError(try target.adoptScopedExport(prepared))
+    }
+    XCTAssertEqual(try store.adoptScopedExport(prepared).read(), bytes)
+  }
+
+  @MainActor
+  func testPreparedScopedExportCannotUseAnOldKeyAfterRotation() async throws {
+    let root = try fixtureRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let secrets = MeasurementSaveSecrets(), bytes = Data("data".utf8)
+    let store = GalaxySSIHealthOriginalStore(owner: "owner", secrets: secrets, fixtureDirectory: root)
+    let plan = try store.planScopedExport(bytes: bytes.count)
+    let prepared = try await Task.detached { try plan.prepare(bytes) }.value
+    defer { prepared.discard() }
+    secrets.reset()
+    let replacement = try store.planScopedExport(bytes: bytes.count)
+    withExtendedLifetime(replacement) { XCTAssertThrowsError(try store.adoptScopedExport(prepared)) }
+  }
+
+  @MainActor
+  func testScopedExportReservationsCountLiveWorkersAndCleanAbandonedFolders() throws {
+    let root = try fixtureRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = GalaxySSIHealthOriginalStore(owner: "owner", secrets: MeasurementSaveSecrets(), fixtureDirectory: root)
+    let first = try store.planScopedExport(bytes: GalaxySSIHealthOriginalStore.maximumScopedExportBytes)
+    let second = try store.planScopedExport(bytes: GalaxySSIHealthOriginalStore.maximumScopedExportBytes)
+    let abandoned = root.appendingPathComponent("scoped-exports-v1/preparation").appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: abandoned, withIntermediateDirectories: true)
+    withExtendedLifetime((first, second)) {
+      XCTAssertThrowsError(try store.planScopedExport(bytes: GalaxySSIHealthOriginalStore.maximumScopedExportBytes))
+      XCTAssertFalse(FileManager.default.fileExists(atPath: abandoned.path))
+      XCTAssertNoThrow(try store.planScopedExport(bytes: 1))
+    }
+  }
+
+  @MainActor
+  func testPreparedScopedExportRejectsChangedEncryptedPreparation() async throws {
+    let root = try fixtureRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let bytes = Data("data".utf8)
+    let store = GalaxySSIHealthOriginalStore(owner: "owner", secrets: MeasurementSaveSecrets(), fixtureDirectory: root)
+    let plan = try store.planScopedExport(bytes: bytes.count)
+    let prepared = try await Task.detached { try plan.prepare(bytes) }.value
+    defer { prepared.discard() }
+    let folders = try FileManager.default.contentsOfDirectory(at: root.appendingPathComponent("scoped-exports-v1/preparation"),
+      includingPropertiesForKeys: nil)
+    try Data([0]).write(to: XCTUnwrap(folders.first).appendingPathComponent("payload"))
+    XCTAssertThrowsError(try store.adoptScopedExport(prepared))
+  }
+
+  @MainActor
+  func testScopedExportSealingHonorsPreCancellation() async throws {
+    let root = try fixtureRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let bytes = Data("data".utf8)
+    let store = GalaxySSIHealthOriginalStore(owner: "owner", secrets: MeasurementSaveSecrets(), fixtureDirectory: root)
+    let plan = try store.planScopedExport(bytes: bytes.count)
+    let cancelled = await Task.detached { () -> Bool in
+      withUnsafeCurrentTask { $0?.cancel() }
+      do { _ = try plan.prepare(bytes); return false }
+      catch is CancellationError { return true }
+      catch { return false }
+    }.value
+    XCTAssertTrue(cancelled)
+  }
+
+  func testDestinationVerifierUsesTheScopedArtifactSizeCeiling() throws {
+    let scope = GalaxySSIHealthMeasurementSave.Scope(owner: "owner", dataset: nil)
+    let request = GalaxySSIHealthMeasurementSave.Request(scope: scope, receipt: UUID(), format: "csv", rows: 1,
+      includesOriginals: false, bytes: GalaxySSIHealthOriginalStore.maximumScopedExportBytes, sha256: "missing")
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    XCTAssertThrowsError(try GalaxySSIHealthMeasurementSave.verify(.init(request: request, destination: url)))
+    let oversized = GalaxySSIHealthMeasurementSave.Request(scope: scope, receipt: UUID(), format: "csv", rows: 1,
+      includesOriginals: false, bytes: GalaxySSIHealthOriginalStore.maximumScopedExportBytes + 1, sha256: "missing")
+    XCTAssertFalse(try GalaxySSIHealthMeasurementSave.verify(.init(request: oversized, destination: url)))
+  }
+
   func testBackgroundEncodingUsesTheSameThreeFormatKernels() throws {
     var reading = GalaxySSIHealthReading(metric: .weight, value: Decimal(string: "65.123456789012345678")!)
     reading.notes = " =1+1\nquoted,\"value\""
@@ -215,4 +323,5 @@ private final class MeasurementSaveSecrets: GalaxySSISecretStore {
   func setString(_ value: String, account: String) throws { values[account] = value }
   func string(account: String) -> String? { values[account] }
   func delete(account: String) { values.removeValue(forKey: account) }
+  func reset() { values.removeAll() }
 }

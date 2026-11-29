@@ -279,6 +279,18 @@ struct GalaxySSIHealthMeasurementExportView: View {
         onCancel: { cancellation.cancel(); worker.cancel() })
       try Task.checkCancellation()
       guard ownsPreparation(request) else { return }
+      let plan = try originalStore.planScopedExport(bytes: data.count)
+      let sealing = Task.detached(priority: .userInitiated) {
+        try plan.prepare(data) {
+          if cancellation.isCancelled { throw CancellationError() }
+          try Task.checkCancellation()
+        }
+      }
+      let staged = try await withTaskCancellationHandler(operation: { try await sealing.value },
+        onCancel: { cancellation.cancel(); sealing.cancel() })
+      defer { staged.discard() }
+      try Task.checkCancellation()
+      guard ownsPreparation(request) else { return }
       let currentArchive = try records.load(), current = snapshot.scope.select(currentArchive.current)
       guard stamps(current) == snapshot.revisions else { throw GalaxySSIHealthOriginalStore.Failure.stale }
       if snapshot.originals.enabled {
@@ -286,7 +298,7 @@ struct GalaxySSIHealthMeasurementExportView: View {
         else { throw GalaxySSIHealthOriginalStore.Failure.stale }
       }
       try Task.checkCancellation()
-      let artifact = try originalStore.stageScopedExport(data)
+      let artifact = try originalStore.adoptScopedExport(staged)
       do {
         try Task.checkCancellation()
         guard ownsPreparation(request) else { artifact.discard(); return }
