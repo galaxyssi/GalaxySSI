@@ -4,6 +4,7 @@ const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
 const base = '3f07b9947de452fd6ba6920eb9980bdddae2eb59', approved = 'e523a73f40502b1f38bf4028b04b65cc072f79af';
 const reviewedEditor = '3f1d22f92';
 const reviewedTime = '6ba919d52';
+const reviewedStorage = '28c0fe5ac';
 const records = app + 'GalaxySSIHealthRecords.swift', review = app + 'GalaxySSIHealthReportReview.swift';
 const jobs = app + 'GalaxySSIHealthRecognitionJobs.swift', pdf = app + 'GalaxySSIHealthPDFText.swift';
 const model = app + 'GalaxySSIHealthOCRBatch.swift', view = app + 'GalaxySSIHealthOCRBatchView.swift';
@@ -28,7 +29,7 @@ const entry = '        NavigationLink {\n          GalaxySSIHealthOCRBatchView(r
 function retained(file, text) {
   if (file === records && text.includes(helperStart)) {
     const helpers = between(text, helperStart, confirmStart);
-    assert.equal(helpers, between(show(approved, records), helperStart, confirmStart), 'Exact source/job/owner selection API');
+    assert.equal(helpers, between(show(reviewedStorage, records), helperStart, confirmStart), 'Exact source/job/owner selection API');
     text = once(text, helpers);
     text = once(text, '    var ocrBatchSelections: [UUID: GalaxySSIHealthOCRBatch.Selection]?\n');
     const confirm = between(text, confirmStart, linkStart);
@@ -49,7 +50,7 @@ function validate(file, text) {
   if ([model, view, sourceView, fixture].includes(file)) return assert.equal(text,
     show([model, fixture].includes(file) ? reviewedTime : approved, file), 'Exact reviewed OCR batch source: ' + file);
   assert([records, review, jobs, pdf].includes(file));
-  const expected = file === pdf ? text : show(file === review ? reviewedEditor : file === records ? reviewedTime : approved, file);
+  const expected = file === pdf ? text : show(file === review ? reviewedEditor : file === records ? reviewedStorage : approved, file);
   if (file !== pdf) assert.equal(text, expected);
   let old = retained(file, text);
   if (file === pdf) {
