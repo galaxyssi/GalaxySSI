@@ -438,6 +438,15 @@
 "galaxyssi.health.bluetooth.choose" = "选择血压计";
 "galaxyssi.health.bluetooth.connecting" = "正在验证血压计";
 "galaxyssi.health.bluetooth.listening" = "可接收测量";
+"galaxyssi.health.bluetooth.pause" = "暂停采集";
+"galaxyssi.health.bluetooth.next" = "接收下一次测量";
+"galaxyssi.health.bluetooth.paused" = "采集已停止，血压计仍保持连接";
+"galaxyssi.health.bluetooth.invalid_packet" = "测量数据不完整或不受支持，请在血压计上重试。";
+"galaxyssi.health.bluetooth.measurement_time" = "测量时间";
+"galaxyssi.health.bluetooth.receipt_time_used" = "设备时间缺失、有歧义或晚于接收时间，使用接收时间。";
+"galaxyssi.health.bluetooth.device_time_used" = "使用设备时间，按接收时手机所在的时区解释。";
+"galaxyssi.health.bluetooth.clock_zone" = "接收时区";
+"galaxyssi.health.bluetooth.pair_required" = "血压计要求配对或安全访问，请完成授权后重新连接。";
 "galaxyssi.health.bluetooth.failed" = "血压计不可用，请检查蓝牙访问权限后重试。";
 "galaxyssi.health.source_not_connected" = "未连接到健康中心";
 "galaxyssi.health.originals.title" = "健康原件";
