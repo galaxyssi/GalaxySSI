@@ -213,7 +213,8 @@ struct GalaxySSIHealthReviewReminderView: View {
       }
       let original: GalaxySSIHealthOriginalStore.Original?
       if job.kind == .report {
-        guard let item = try originals.list().originals.first(where: { $0.id == job.target && $0.kind == .pdf })
+        guard let item = GalaxySSIHealthReviewDelivery.reportOriginal(for: job, in: try originals.list().originals,
+          reviews: archive.reportReview ?? [])
         else { throw GalaxySSIHealthRecords.Failure.stale }
         original = item
       } else { original = nil }
