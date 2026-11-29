@@ -223,7 +223,7 @@ enum AgentPhoneNativeToolCatalog {
       selfEvolutionExecutableDefinitions(provider: resolvedSelfEvolutionProvider, nowMillis: nowMillis,
         initialAvailability: AgentIOSOnDeviceRuntimeNativeToolCatalog.uncheckedAvailability) +
       desktopRemoteExecutableDefinitions(provider: desktopRemoteProvider) +
-      mcpExecutableDefinitions(provider: resolvedMcpProvider) +
+      mcpExecutableDefinitions(provider: resolvedMcpProvider, initialAvailability: AgentMcpNativeTools.uncheckedAvailability) +
       onDeviceRuntimeExecutableDefinitions(provider: resolvedOnDeviceRuntimeProvider,
         initialAvailability: AgentIOSOnDeviceRuntimeNativeToolCatalog.uncheckedAvailability) +
       projectRepositoryReadExecutableDefinitions(runtimeProvider: resolvedOnDeviceRuntimeProvider,
@@ -445,10 +445,11 @@ enum AgentPhoneNativeToolCatalog {
   }
 
   static func mcpExecutableDefinitions(
-    provider: AgentIOSMcpNativeToolProviding
+    provider: AgentIOSMcpNativeToolProviding,
+    initialAvailability: AgentNativeToolAvailability? = nil
   ) -> [AgentNativeToolExecutableDefinition] {
     let executor = AgentIOSMcpNativeToolExecutor(provider: provider)
-    return AgentMcpNativeTools.definitions(provider: provider).map(executor.executableDefinition)
+    return AgentMcpNativeTools.definitions(provider: provider, initialAvailability: initialAvailability).map(executor.executableDefinition)
   }
 
   static func onDeviceRuntimeExecutableDefinitions(
