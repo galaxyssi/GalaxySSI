@@ -9,7 +9,11 @@ const linked = app + 'GalaxySSIHealthLinkedExport.swift';
 const artifactModule = app + 'GalaxySSIHealthScopedExportPreparation.swift';
 const sourceModule = app + 'GalaxySSIHealthLinkedSourcePreparation.swift';
 const clean = s => s.replace(/\r\n/g, '\n'), memo = new Map();
-const read = f => clean(fs.readFileSync(path.join(root, f), 'utf8'));
+const read = f => singleSaveOwnership(f, clean(fs.readFileSync(path.join(root, f), 'utf8')));
+function singleSaveOwnership(file, source) {
+  const tool = path.join(__dirname, 'check-single-original-save-ownership.cjs');
+  return file === store && fs.existsSync(tool) ? require(tool).retainedStore(source) : source;
+}
 function show(ref, file) {
   const key = ref + ':' + file;
   if (!memo.has(key)) memo.set(key, clean(cp.execFileSync('git', ['show', key], {cwd: root, encoding: 'utf8', maxBuffer: 16000000})));
@@ -23,6 +27,7 @@ function between(source, start, end) {
 const verifier = source => between(source, '  nonisolated static func verifyDestination(_ url: URL, bytes:', '  func singleSaveHistory()');
 const staging = source => between(source, '  func stageScopedExport(_ data:', '  func hasShareArtifact(');
 function retainedStore(source) {
+  source = singleSaveOwnership(store, source);
   for (const extract of [verifier, staging]) {
     const current = extract(source), previous = extract(show(base, store));
     if (current !== previous) {
@@ -59,6 +64,7 @@ function retainedLinked(source) {
   return source;
 }
 function validate(file, source) {
+  source = singleSaveOwnership(file, source);
   if (file === store) {
     assert.equal(verifier(source), verifier(show(approved, store)));
     assert.equal(staging(source), staging(show(approved, store)));
