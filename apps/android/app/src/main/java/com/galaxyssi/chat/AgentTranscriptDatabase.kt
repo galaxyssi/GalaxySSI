@@ -267,6 +267,10 @@ internal class AgentTranscriptEntryDatabase(
             "timestamp_millis ASC, sequence ASC"
         ).use(::decodeEntries).map(::hydrateEntry)
 
+    fun hasConversationEntries(conversationId: String): Boolean = readableDatabase.query(
+        TABLE_ENTRIES, arrayOf("sequence"), "conversation_id = ?", arrayOf(conversationId),
+        null, null, null, "1").use { it.moveToFirst() }
+
     fun listConversation(conversationId: String): List<AgentTranscriptEntry> =
         readableDatabase.query(
             TABLE_ENTRIES,

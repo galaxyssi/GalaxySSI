@@ -64,6 +64,9 @@ internal object AgentTurnReceipt {
     fun observeBody(chat: String, turn: String): Boolean =
         synchronized(live) { live[Key(chat, turn)]?.painted == false }
 
+    // begin() precedes the asynchronous first transcript append, including in other windows.
+    fun hasSubmittedTurn(chat: String) = synchronized(live) { live.keys.any { it.chat == chat } }
+
     fun isReplyText(entry: AgentTranscriptEntry) = entry.role == AgentTranscriptRole.ASSISTANT &&
         entry.text.isNotBlank() && !AgentReplyWaitingIndicatorPolicy.isIndicator(entry) &&
         !entry.id.startsWith("agent-stream-preview-") && !entry.dedupeKey.startsWith("delivery-failed:")

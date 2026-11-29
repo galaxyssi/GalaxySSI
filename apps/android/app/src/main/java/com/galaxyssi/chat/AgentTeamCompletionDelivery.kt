@@ -11,6 +11,10 @@ interface AgentTeamCompletionSink {
     fun clear() = Unit
 }
 
+internal fun AgentTeamExecutionSnapshot.hasSuccessfulFinal() =
+    state in setOf(AgentTeamExecutionState.SUCCEEDED, AgentTeamExecutionState.COMPLETED_WITH_FAILURES) &&
+        (finalOutput.isNotBlank() || finalRichOutputJson.isNotBlank())
+
 /** Delivers exactly one supervised team result into the originating Agent task. */
 internal class AgentConnectorTeamCompletionSink(
     context: Context,
@@ -35,10 +39,7 @@ internal class AgentConnectorTeamCompletionSink(
                 it.sourceMessageId == source && it.contactId == contact && it.conversationId == snapshot.conversationId &&
                     it.turnId == snapshot.taskId }) return false
         val primaryOutput = snapshot.finalOutput.trim()
-        val successful = (primaryOutput.isNotBlank() || snapshot.finalRichOutputJson.isNotBlank()) && snapshot.state in setOf(
-            AgentTeamExecutionState.SUCCEEDED,
-            AgentTeamExecutionState.COMPLETED_WITH_FAILURES
-        )
+        val successful = snapshot.hasSuccessfulFinal()
         val content = if (successful) {
             primaryOutput
         } else {

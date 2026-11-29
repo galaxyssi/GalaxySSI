@@ -25,6 +25,9 @@ internal object AutoGoalTeamJobs {
     private fun read(ctx: Context, chat: String) = db(ctx).readString(chat, "")
         .takeIf(String::isNotEmpty)?.let(::JSONObject)
     private fun active(j: JSONObject?) = j?.optString("state") in setOf("queued", "running")
+    // Includes a finished job whose final answer has not yet been published.
+    fun <T> withoutPendingJob(ctx: Context, chat: String, block: () -> T): T? =
+        synchronized(lock) { if (read(ctx, chat) == null) block() else null }
     private fun name(id: String) = "chat-text-team:$id"
     private fun valid(ctx: Context, chat: String): Boolean {
         val current = AgentTranscriptStore(ctx).conversation(chat)

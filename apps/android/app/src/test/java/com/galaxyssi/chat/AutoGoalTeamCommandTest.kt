@@ -2,6 +2,7 @@ package com.galaxyssi.chat
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AutoGoalTeamCommandTest {
@@ -42,6 +43,20 @@ class AutoGoalTeamCommandTest {
             "Please review this draft.",
             "请独立完成这篇摘要。"
         )
+    }
+
+    @Test fun explicitSubagentsCanBeRequestedAcrossSentencesInOrdinaryChat() {
+        val goal = "独立验证：提出一种体外报告蛋白的功能构想。 只用真实的 Codex 子 Agent。" +
+            "请成员自行分工，从零提出构想。请让另一位成员针对初稿提出一个具体反例。" +
+            "最后，由未参与写作的成员审核修订后的原文，给出结论。"
+        starts(goal, "使用子智能体。请各位成员自主分配任务。", "请用 Codex 子 Agent，由未参与起草的成员复核稿件。")
+        assertTrue(AutoGoalTeamCommand.requestsFinalAudit(goal))
+        staysInChat("成员自行分工，明天开会。", "只用真实的 Codex 子 Agent。它是什么？",
+            "请翻译以下文字：只用真实的 Codex 子 Agent。请成员自行分工。",
+            "原话是「只用真实的 Codex 子 Agent。请成员自行分工」。",
+            "请不要使用真实的 Codex 子 Agent。请成员自行分工。")
+        val private = "使用子智能体。请成员自行分工。分析我的体检报告。"
+        assertEquals(AutoGoalTeamCommand.PrivateObjective, AutoGoalTeamCommand.parse(private))
     }
 
     @Test fun discussionQuotationsNegationAndHealthQuestionsAreNotCommands() {

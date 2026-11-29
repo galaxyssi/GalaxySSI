@@ -46,6 +46,30 @@ internal object PinnedDesktopTeam {
     fun manualCodex(s: AgentModelSelection) = s.mode == AgentModelSelectionMode.MANUAL &&
         (s.targetId == "codex" || s.targetId.endsWith(":codex"))
 
+    enum class Destination { CURRENT_DRAFT, SEPARATE }
+
+    fun cleanDraft(chat: AgentConversation) = ordinary(chat) && !chat.createdByAgent &&
+        chat.summary.isEmpty() && chat.sessionRequirement.isEmpty() &&
+        chat.contextCompactedThroughMillis == 0L && chat.contextCompactedThroughEntryId.isEmpty() &&
+        chat.latestMessageEntryId.isEmpty() && chat.latestMessagePreview.isEmpty() &&
+        chat.latestMessageTimestampMillis == 0L && chat.inputTokens == 0L && chat.outputTokens == 0L &&
+        chat.costMicros == 0L
+
+    // Worker only. Check/admit under the same locks as goal creation and first-message storage.
+    fun destination(ctx: Context, transcript: AgentTranscriptStore, source: String,
+        claimDraft: () -> Unit = {}): Destination? = AutoGoalTeamJobs.withoutPendingJob(ctx, source) {
+        synchronized(ConversationGoalStore.lock) {
+            val goal = ConversationGoalStore(ctx).get(source)
+            if (goal?.terminal == false || !ordinary(transcript.conversation(source)) ||
+                CollaborationGroupStore(ctx).load(source) != null) return@synchronized null
+            transcript.withEmptyWindowDraft(source) { draft ->
+                if (goal == null && cleanDraft(draft) && !AgentTurnReceipt.hasSubmittedTurn(source)) {
+                    claimDraft()
+                    Destination.CURRENT_DRAFT
+                } else Destination.SEPARATE
+            } ?: Destination.SEPARATE
+        }
+    }
 
     fun eligibleObjective(text: String) = AutoGoalTeamCommand.allowsModelReview(text) &&
         !teamClinicalIdentifierField.containsMatchIn(text) && !AgentTaskRequirementAnalyzer.analyze(text).localOnly

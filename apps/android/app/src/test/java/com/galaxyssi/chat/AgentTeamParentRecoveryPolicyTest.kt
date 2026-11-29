@@ -65,6 +65,18 @@ class AgentTeamParentRecoveryPolicyTest {
         assertFalse(AgentTeamParentRecoveryPolicy.shouldPause(team(AgentTeamExecutionState.FAILED), "conversation", "turn"))
     }
 
+    @Test fun onlySuccessfulTerminalSnapshotsCanDeliverTextOrRichFinals() {
+        val rich = team(AgentTeamExecutionState.SUCCEEDED).copy(finalOutput = "", finalRichOutputJson = "[{}]")
+        assertTrue(rich.hasSuccessfulFinal())
+        assertFalse(rich.copy(finalRichOutputJson = "").hasSuccessfulFinal())
+        assertTrue(rich.copy(state = AgentTeamExecutionState.COMPLETED_WITH_FAILURES,
+            finalOutput = "Final", finalRichOutputJson = "").hasSuccessfulFinal())
+        for (state in listOf(AgentTeamExecutionState.RUNNING, AgentTeamExecutionState.INTERRUPTED,
+                AgentTeamExecutionState.FAILED, AgentTeamExecutionState.CANCELLED)) {
+            assertFalse(rich.copy(state = state, finalOutput = "Intermediate").hasSuccessfulFinal())
+        }
+    }
+
     private fun team(state: AgentTeamExecutionState) = AgentTeamExecutionSnapshot(
         supervisorRunId = runId, teamId = "team", conversationId = "conversation", taskId = "turn",
         primaryAgentId = "primary", goal = "Test", visibilityMode = AgentTeamVisibilityMode.VISIBLE,

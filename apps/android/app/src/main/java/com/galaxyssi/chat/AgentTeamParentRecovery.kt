@@ -97,11 +97,11 @@ internal fun MobileNativeAgent.reconcileSavedAgentTeam(): AgentUiState? = synchr
         saveTaskRecord()
     }
     if (team == null || !team.state.isTerminal) return@synchronized snapshot()
-    val success = team.finalOutput.isNotBlank() && team.state in setOf(
-        AgentTeamExecutionState.SUCCEEDED, AgentTeamExecutionState.COMPLETED_WITH_FAILURES)
+    val success = team.hasSuccessfulFinal()
     acceptConnectorResponse(pending.metadata.getValue("source_message_id").toLong(),
         pending.metadata["contact_id"].orEmpty(),
         team.finalOutput.takeIf { success } ?: appContext.getString(R.string.agent_team_failed_response),
-        success = success, conversationId = team.conversationId, turnId = team.taskId, taskId = team.taskId)
+        success = success, richOutputJson = if (success) team.finalRichOutputJson else "",
+        conversationId = team.conversationId, turnId = team.taskId, taskId = team.taskId)
         ?: snapshot()
 }

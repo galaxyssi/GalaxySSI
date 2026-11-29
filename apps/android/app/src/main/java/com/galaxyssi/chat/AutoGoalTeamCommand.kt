@@ -41,6 +41,20 @@ internal sealed interface AutoGoalTeamCommand {
         private const val AGENTS_ZH = """(?:多(?:个|名|位)?|几个|几名|不同(?:的)?)(?:智能体|助手|[Aa]gent)"""
         private const val ASK_ZH = """(?:请(?:你|帮我)?|麻烦你?|帮我|我希望|我需要|我想请你|希望你|需要你|能不能|能否|可以)"""
         private const val JOINT_ZH = """(?:一起|协作|合作|分工)"""
+        private const val SUBAGENT = """(?:子\s*(?:agents?\b|智能体)|sub[ -]?agents?\b)"""
+        private const val SUBAGENT_MODIFIERS = """(?:真(?:实|正)的?\s*)?(?:Codex\s*)?"""
+        private val askForSubagents = Regex(
+            """(?i)^(?:请(?:你)?\s*)?(?:只|仅)?(?:使用|用|让|安排|调用|创建)\s*$SUBAGENT_MODIFIERS$SUBAGENT"""
+        )
+        private val declineSubagents = Regex(
+            """(?i)(?:不要|不用|无需|不必|别|禁止|不需要)\s*(?:使用|用|让|安排|调用|创建)?\s*$SUBAGENT_MODIFIERS$SUBAGENT"""
+        )
+        private val assignMembers = Regex(
+            """^(?:请让|请安排|请|让|由|安排|交给)?(?:各(?:位|个)?|所有|团队)?成员(?:们)?(?:自行|自主|各自|分别|自己)?(?:分工|协作|分配任务)"""
+        )
+        private val independentMemberAudit = Regex(
+            """^(?:请)?(?:让|由|交给|安排)(?:一位|一名)?(?:未|没有)参与(?:初稿)?(?:写作|撰写|起草|编写)的(?:另一位)?成员(?:对)?(?:修订后的?|最终的?)?(?:原文|稿件|草稿)?(?:进行)?(?:独立)?(?:审核|复核|审查|评审)"""
+        )
         private val requestZh = Regex(
             """(?:^|$ASK_ZH|再|然后)(?:帮我)?(?:自动)?(?:组(?:个|一?个临时)?队|""" +
                 """(?:组建|组织|组|建|成立|组个|拉个)(?:一个|一支|个)?$TEAM_ZH(?!建设)|""" +
@@ -65,7 +79,8 @@ internal sealed interface AutoGoalTeamCommand {
 
         // This is an exclusion gate only. A structured model decision, never this test, requests review.
         fun allowsModelReview(text: String): Boolean = text.isNotBlank() && !text.startsWith('/') &&
-            start(text) is Start && !noDelegation.containsMatchIn(text) && HealthAgentLab.intent(text, true) == null
+            start(text) is Start && !noDelegation.containsMatchIn(text) && !declineSubagents.containsMatchIn(text) &&
+                HealthAgentLab.intent(text, true) == null
 
         private val finalAudit = Regex(
             """(?i)(?:^|\bplease\s+|\bthen\s+|\band\s+)(?:provide\s+|perform\s+|arrange\s+|request\s+|get\s+)?(?:independently (?:review|audit|check)|(?:an? )?independent (?:final )?(?:review|audit|check)(?: of)?) (?:the |my |our )?(?:final (?:answer|draft|response|report)|conclusion)\b""" +
@@ -74,7 +89,8 @@ internal sealed interface AutoGoalTeamCommand {
 
         fun requestsFinalAudit(text: String): Boolean =
             separator.splitToSequence(quoted.replace(text, " ")).map(String::trim).any { clause ->
-                !noDelegation.containsMatchIn(clause) && !meta.containsMatchIn(clause) && finalAudit.containsMatchIn(clause)
+                !noDelegation.containsMatchIn(clause) && !meta.containsMatchIn(clause) &&
+                    (finalAudit.containsMatchIn(clause) || independentMemberAudit.containsMatchIn(clause))
             }
 
         fun parse(input: String): AutoGoalTeamCommand? {
@@ -89,13 +105,18 @@ internal sealed interface AutoGoalTeamCommand {
             }
             if (text.length <= 100 && (stopEn.matches(text) || stopZh.matches(text))) return Stop
             val visible = quoted.replace(text.take(LIMIT), " ")
-            if (noDelegation.containsMatchIn(visible)) return null
-            val requested = separator.splitToSequence(visible).map(String::trim).any { clause ->
-                clause.isNotEmpty() && !meta.containsMatchIn(clause) &&
-                    (requestEn.containsMatchIn(clause) || requestZh.containsMatchIn(clause) || withTeamEn.containsMatchIn(clause))
+            if (noDelegation.containsMatchIn(visible) || declineSubagents.containsMatchIn(visible)) return null
+            val parts = separator.split(visible).map(String::trim).filter(String::isNotEmpty)
+            val clauses = parts.filterNot(meta::containsMatchIn)
+            val requested = clauses.any { clause ->
+                requestEn.containsMatchIn(clause) || requestZh.containsMatchIn(clause) || withTeamEn.containsMatchIn(clause)
             }
+            // The provider constraint and the request to divide work are often separate sentences.
+            val delegated = parts.firstOrNull()?.let(meta::containsMatchIn) == false &&
+                clauses.any(askForSubagents::containsMatchIn) &&
+                clauses.any { assignMembers.containsMatchIn(it) || independentMemberAudit.containsMatchIn(it) }
             // The objective may precede the request. Confirm the entire typed turn, verbatim.
-            return if (requested) start(text) else null
+            return if (requested || delegated) start(text) else null
         }
     }
 }
