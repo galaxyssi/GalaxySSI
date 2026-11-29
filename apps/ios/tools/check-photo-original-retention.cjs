@@ -6,7 +6,11 @@ const fixture = 'apps/ios/GalaxySSITests/GalaxySSIHealthRecordsTests.swift';
 const names = ['GalaxySSIHealthPhotoDraft', 'GalaxySSIHealthPhotoCaptureView', 'GalaxySSIHealthRecords',
   'GalaxySSIHealthOriginalStore', 'GalaxySSIHealthReportQuickImport'];
 const clean = s => s.replace(/\r\n/g, '\n'), memo = new Map();
-const read = f => clean(fs.readFileSync(path.join(root, f), 'utf8'));
+const read = f => undoOwnership(f, clean(fs.readFileSync(path.join(root, f), 'utf8')));
+function undoOwnership(file, source) {
+  const tool = path.join(__dirname, 'check-measurement-undo-source-ownership.cjs');
+  return fs.existsSync(tool) ? require(tool).retained(file, source) : source;
+}
 function show(ref, f) {
   const key = ref + ':' + f;
   if (!memo.has(key)) memo.set(key, clean(cp.execFileSync('git', ['show', key], {cwd: root, encoding: 'utf8', maxBuffer: 16_000_000})));
@@ -27,6 +31,7 @@ function retainedFixtures(source) {
   return once(source, block, '');
 }
 function retained(file, source) {
+  source = undoOwnership(file, source);
   if (file === fixture) return retainedFixtures(source);
   assert(names.some(name => file === app + name + '.swift'), file);
   source = normalizeCompanions(file, source);
