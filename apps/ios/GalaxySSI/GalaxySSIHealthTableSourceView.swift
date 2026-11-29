@@ -215,7 +215,7 @@ struct GalaxySSIHealthTableSourceView: View {
   }
 
   private func batch() throws -> GalaxySSIHealthTableImport.Batch {
-    guard let batch = try GalaxySSIHealthTableImport.Batch.original(for: batchID, in: records.load().tableBatches ?? []) else {
+    guard let batch = try GalaxySSIHealthTableImport.Batch.scopedOriginal(for: batchID, in: records.load().tableBatches ?? []) else {
       throw GalaxySSIHealthTableImport.Failure.stale
     }
     if let expectedDigest, GalaxySSIHealthTableImport.digest(batch.data) != expectedDigest {

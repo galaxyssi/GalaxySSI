@@ -1740,6 +1740,7 @@
     AC3845000000000000000005 /* GalaxySSIHealthTrendRecordTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3845000000000000000006 /* GalaxySSIHealthTrendRecordTests.swift */; };
     A10000000000000000000496 /* GlobalEventPublisherPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000496 /* GlobalEventPublisherPolicy.swift */; };
     A10000000000000000000497 /* GlobalConversationEventPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000497 /* GlobalConversationEventPolicyTests.swift */; };
+    F38030000000000000000001 /* GalaxySSIHealthTableBatchScopeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F38030000000000000000002 /* GalaxySSIHealthTableBatchScopeTests.swift */; };
     A10000000000000000000498 /* GlobalConversationContextJournal.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000498 /* GlobalConversationContextJournal.swift */; };
     A10000000000000000000499 /* GlobalConversationContextJournalTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000499 /* GlobalConversationContextJournalTests.swift */; };
     A10000000000000000000528 /* GlobalConversationMergeRebinding.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000528 /* GlobalConversationMergeRebinding.swift */; };
@@ -4233,6 +4234,7 @@
     AC3845000000000000000006 /* GalaxySSIHealthTrendRecordTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthTrendRecordTests.swift; sourceTree = "<group>"; };
     A20000000000000000000496 /* GlobalEventPublisherPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalEventPublisherPolicy.swift; sourceTree = "<group>"; };
     A20000000000000000000497 /* GlobalConversationEventPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalConversationEventPolicyTests.swift; sourceTree = "<group>"; };
+    F38030000000000000000002 /* GalaxySSIHealthTableBatchScopeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthTableBatchScopeTests.swift; sourceTree = "<group>"; };
     A20000000000000000000498 /* GlobalConversationContextJournal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalConversationContextJournal.swift; sourceTree = "<group>"; };
     A20000000000000000000499 /* GlobalConversationContextJournalTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalConversationContextJournalTests.swift; sourceTree = "<group>"; };
     A20000000000000000000528 /* GlobalConversationMergeRebinding.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalConversationMergeRebinding.swift; sourceTree = "<group>"; };
@@ -7455,6 +7457,7 @@
         A20000000000000000000257 /* AgentTaskBudgetTests.swift */,
         A20000000000000000000258 /* GlobalBackgroundExecutionBudgetTests.swift */,
         A20000000000000000000497 /* GlobalConversationEventPolicyTests.swift */,
+        F38030000000000000000002 /* GalaxySSIHealthTableBatchScopeTests.swift */,
         A20000000000000000000499 /* GlobalConversationContextJournalTests.swift */,
         A20000000000000000000529 /* GlobalConversationMergeLifecycleRebindingTests.swift */,
         A20000000000000000000501 /* GlobalRealtimeContextTests.swift */,
@@ -10111,6 +10114,7 @@
         A10000000000000000000257 /* AgentTaskBudgetTests.swift in Sources */,
         A10000000000000000000258 /* GlobalBackgroundExecutionBudgetTests.swift in Sources */,
         A10000000000000000000497 /* GlobalConversationEventPolicyTests.swift in Sources */,
+        F38030000000000000000001 /* GalaxySSIHealthTableBatchScopeTests.swift in Sources */,
         A10000000000000000000499 /* GlobalConversationContextJournalTests.swift in Sources */,
         A10000000000000000000529 /* GlobalConversationMergeLifecycleRebindingTests.swift in Sources */,
         A10000000000000000000501 /* GlobalRealtimeContextTests.swift in Sources */,

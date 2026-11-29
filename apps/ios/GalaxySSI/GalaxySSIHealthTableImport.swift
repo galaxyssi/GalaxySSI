@@ -114,6 +114,17 @@ enum GalaxySSIHealthTableImport {
     var linked: Int?
     var sourceDigest: String?
 
+    static func scopedOriginal(for id: UUID, in batches: [Self]) -> Self? {
+      guard let entry = batches.first(where: { $0.id == id }),
+            let retained = original(for: id, in: batches) else { return nil }
+      if let expected = entry.sourceDigest,
+         GalaxySSIHealthTableImport.digest(retained.data) != expected { return nil }
+      // Equal bytes may be retained by another import; its identity and undo state are not ours.
+      return Self(id: entry.id, name: entry.name, at: entry.at, data: retained.data,
+                  inserted: entry.inserted, undone: entry.undone, linked: entry.linked,
+                  sourceDigest: entry.sourceDigest)
+    }
+
     static func original(for id: UUID, in batches: [Self]) -> Self? {
       guard let entry = batches.first(where: { $0.id == id }) else { return nil }
       if !entry.data.isEmpty { return entry }
