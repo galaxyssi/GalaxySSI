@@ -1,7 +1,7 @@
 // Source contracts only; no Swift, CryptoKit, UserDefaults or XCTest acceptance.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
-const base = 'c6bad3465c673dfb2dcecb23b095185c129c7447', approved = 'a72b0985904205a718c5bce4cd360d9ceb8233c6';
+const base = 'c6bad3465c673dfb2dcecb23b095185c129c7447', approved = 'a597b107add112c76e98e62d757c6b90d4ee60f4';
 const clean = s => s.replace(/\r\n/g, '\n'), memo = new Map();
 const read = f => clean(fs.readFileSync(path.join(root, f), 'utf8'));
 function show(ref, f) {
@@ -20,6 +20,8 @@ function restore(s, file, first, last) {
   return s.replace(current, section(show(base, file), first, last));
 }
 function retained(file, s) {
+  if (file.endsWith('/AgentCognitiveGovernanceRuntime.swift') && s.includes('"protocol_grants_read_failed"'))
+    s = restore(s, file, 'final class AgentProtocolEndpointGrantStore {', 'struct AgentProtocolInboundDecision:');
   if (file.endsWith('/AgentCognitiveGovernance.swift') && s.includes('"governance_read_failed"')) {
     s = restore(s, file, 'final class AgentCognitiveGovernanceStore {', 'enum AgentKnowledgeGapDetector {');
     const guard = '    guard store.lastErrorDescription.isEmpty else { return nil }\n';
@@ -61,6 +63,21 @@ if (require.main === module) {
   const bookkeeping = section(bridge, '  private func recordQueuedResearch(', '  private func locked<T>');
   assert(bookkeeping.indexOf('guard governance.updateGapStatus') < bookkeeping.indexOf('governance.appendDecision('));
   assert(!bookkeeping.includes('researchStore.save('), 'Repair never creates or dispatches another task');
+  const grants = section(bridge, 'final class AgentProtocolEndpointGrantStore {', 'struct AgentProtocolInboundDecision:');
+  for (const token of ['return locked {', 'guard var state = load() else { return false }', 'return persist(state)',
+    'private func load() -> State?', 'GalaxySSIEncryptedUserDefaultsStore.contains', 'guard defaults.object(forKey: key) == nil',
+    'protocol_grants_read_failed', 'protocol_grants_encode_failed', 'protocol_grants_write_failed',
+    'guard GalaxySSIEncryptedUserDefaultsStore.write']) assert(grants.includes(token), token);
+  for (const [from, to] of [
+    ['guard var state = load() else { return false }', 'var state = load() ?? State()'],
+    ['return persist(state)', 'persist(state); return true'],
+    ['guard defaults.object(forKey: key) == nil', 'guard true'],
+    ['protocol_grants_read_failed', ''],
+    ['protocol_grants_write_failed', '']
+  ]) {
+    assert(grants.includes(from));
+    assert.throws(() => retained(files[1], bridge.replace(grants, grants.replace(from, to))), assert.AssertionError);
+  }
   for (const [file, from, to] of [
     [files[0], 'return save(state) ? normalized : nil', 'return normalized'],
     [files[0], 'guard var state = load() else { return nil }', 'var state = load() ?? State()'],
@@ -69,7 +86,7 @@ if (require.main === module) {
   for (const name of ['GalaxySSIEncryptedUserDefaultsStore', 'AgentEvalOpsStore', 'GlobalResearchExecutorModels',
     'GlobalResearchExecutorPolicy', 'GalaxySSIGlobalAgentRuntime'])
     assert.equal(read(app + name + '.swift'), show(base, app + name + '.swift'), name + ' unchanged');
-  assert.equal((read(files[2]).match(/  func test/g) || []).length - (show(base, files[2]).match(/  func test/g) || []).length, 10);
+  assert.equal((read(files[2]).match(/  func test/g) || []).length - (show(base, files[2]).match(/  func test/g) || []).length, 15);
   assert(!/\p{Script=Han}/u.test(read(files[2])));
-  console.log('Checked governance reads/writes and owned research-bookkeeping reconciliation source contracts passed; ten XCTest methods authored, not executed.');
+  console.log('Checked governance/research reconciliation and protocol grant persistence source contracts passed; eight negative mutations; fifteen XCTest methods authored, not executed.');
 }
