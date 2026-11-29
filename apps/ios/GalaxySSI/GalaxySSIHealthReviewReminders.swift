@@ -92,6 +92,7 @@ struct GalaxySSIHealthReviewReminderView: View {
   @Environment(\.galaxySSIInterfaceLanguage) private var language
   let records: GalaxySSIHealthRecords
   @State private var enabled = false
+  @State private var readable = true
   @State private var entries: [Center.Entry] = []
   @State private var filter = Center.Filter.pending
   @State private var originalNames: [UUID: String] = [:]
@@ -118,7 +119,7 @@ struct GalaxySSIHealthReviewReminderView: View {
 
   var body: some View {
     List {
-      if scene == .active {
+      if scene == .active && readable {
         Toggle(t("enabled", "Show report and table review reminders"), isOn: Binding(
           get: { enabled }, set: { value in
             do { try records.setReviewRemindersEnabled(value); reload() } catch { failed = true }
@@ -155,16 +156,16 @@ struct GalaxySSIHealthReviewReminderView: View {
     }
     .navigationTitle(t("title", "Health Review Reminders"))
     .galaxySSIHealthTheme()
-    .onAppear(perform: reload)
+    .onAppear(perform: resume)
     .onChange(of: filter) { _ in reload() }
-    .onChange(of: records.owner) { _ in clear(); reload() }
-    .onChange(of: records.isolatedFile) { _ in clear(); reload() }
-    .onReceive(NotificationCenter.default.publisher(for: .galaxySSIRuntimePlaintextWillClear)) { _ in clear() }
-    .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in clear() }
-    .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in reload() }
+    .onChange(of: records.owner) { _ in clear(); resume() }
+    .onChange(of: records.isolatedFile) { _ in clear(); resume() }
+    .onReceive(NotificationCenter.default.publisher(for: .galaxySSIRuntimePlaintextWillClear)) { _ in suspend() }
+    .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in suspend() }
+    .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in resume() }
     .onChange(of: scene) {
-      if $0 == .active { reload() }
-      else { clear() }
+      if $0 == .active { resume() }
+      else { suspend() }
     }
     .onReceive(NotificationCenter.default.publisher(for: GalaxySSIHealthRecords.reviewInputsChanged)) {
       if $0.object as? String == records.owner { reload() }
@@ -205,13 +206,15 @@ struct GalaxySSIHealthReviewReminderView: View {
   }
 
   private func reload() { loadPage(after: nil) }
+  private func resume() { readable = true; reload() }
+  private func suspend() { readable = false; clear() }
 
   private func clear() {
     entries = []; originalNames = [:]; tableNames = [:]; hasMore = false; wakeAt = nil; route = nil
   }
 
   private func loadPage(after cursor: Center.Entry?) {
-    guard scene == .active, UIApplication.shared.isProtectedDataAvailable else { clear(); return }
+    guard scene == .active, readable, UIApplication.shared.isProtectedDataAvailable else { clear(); return }
     do {
       let archive = try records.load()
       let state = archive.reviewReminderState ?? .init()
@@ -237,7 +240,7 @@ struct GalaxySSIHealthReviewReminderView: View {
 
   private func open(_ entry: Center.Entry) {
     do {
-      guard scene == .active, UIApplication.shared.isProtectedDataAvailable else { return }
+      guard scene == .active, readable, UIApplication.shared.isProtectedDataAvailable else { return }
       let archive = try records.load()
       guard Center.entries(in: archive, filter: .all, now: Date()).contains(where: { $0.matches(entry) }) else {
         throw GalaxySSIHealthRecords.Failure.stale
@@ -266,7 +269,7 @@ struct GalaxySSIHealthReviewReminderView: View {
 
   private func update(_ entry: Center.Entry, _ action: GalaxySSIHealthReviewReminders.Action) {
     do {
-      guard scene == .active, UIApplication.shared.isProtectedDataAvailable, !entry.status.complete,
+      guard scene == .active, readable, UIApplication.shared.isProtectedDataAvailable, !entry.status.complete,
             case .review(let job) = entry.target,
             Center.entries(in: try records.load(), filter: .pending, now: Date()).contains(where: { $0.matches(entry) })
       else { throw GalaxySSIHealthRecords.Failure.stale }
