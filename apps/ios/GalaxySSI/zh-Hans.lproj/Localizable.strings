@@ -7991,6 +7991,7 @@
 "galaxyssi.health.local_lab.within" = "范围内";
 "galaxyssi.health.local_lab.source" = "记录与来源历史";
 "galaxyssi.health.local_lab.note" = "补充个人备注";
+"galaxyssi.health.local_lab.self_note" = "本人补充：%@";
 "galaxyssi.health.local_lab.remind" = "复查提醒";
 "galaxyssi.health.local_lab.cancel_reminder" = "取消提醒";
 "galaxyssi.health.local_lab.changed" = "记录或授权已变更，请重新打开结果。";

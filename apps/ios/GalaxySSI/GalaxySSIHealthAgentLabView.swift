@@ -37,6 +37,7 @@ struct GalaxySSIHealthAgentLabView: View {
   @State private var condition = ""
   @State private var due = Date().addingTimeInterval(86_400)
   @State private var reminders: [String: GalaxySSIHealthCareFollowUp.Reminder] = [:]
+  @State private var reminderReplacements: [String: UUID] = [:]
   @State private var replacing: UUID?
   @State private var confirming = false
   private var records: GalaxySSIHealthRecords { .init(owner: launch.owner, secrets: store.secrets) }
@@ -151,7 +152,7 @@ struct GalaxySSIHealthAgentLabView: View {
         NavigationLink(t("care_settings", "Local health review")) { GalaxySSIHealthCareView(records: records) }
       } else {
         TextEditor(text: $note).frame(minHeight: 100, maxHeight: 160).accessibilityLabel(t("note", "Add personal note"))
-        Text("\(note.count)/500").font(.caption).foregroundColor(.secondary)
+        Text("\(note.utf16.count)/\(GalaxySSIHealthAgentLab.maximumSupplementUTF16)").font(.caption).foregroundColor(.secondary)
         Picker(t("condition", "Collection condition"), selection: $condition) {
           Text(t("keep_condition", "Keep existing condition")).tag("")
           ForEach(["fasting", "non_fasting", "after_meal", "after_meal_1h", "after_meal_2h"], id: \.self) { code in
@@ -159,7 +160,7 @@ struct GalaxySSIHealthAgentLabView: View {
           }
         }
         Button { saveNote() } label: { Label(t("save", "Save"), systemImage: "checkmark") }
-          .disabled((note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && condition.isEmpty) || note.count > 500)
+          .disabled((note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && condition.isEmpty) || note.utf16.count > GalaxySSIHealthAgentLab.maximumSupplementUTF16)
       }
       Button(t("cancel", "Cancel"), role: .cancel) { selected = nil; note = ""; condition = "" }
     }
@@ -169,7 +170,7 @@ struct GalaxySSIHealthAgentLabView: View {
     selected = row; editingReminder = reminder; condition = ""
     note = launch.mode == .note ? launch.supplement : ""
     if launch.mode == .note { condition = GalaxySSIHealthAgentLab.suggestedCondition(launch.supplement) ?? "" }
-    replacing = reminders["local-lab-review:" + row.id.uuidString]?.id
+    replacing = reminderReplacements["local-lab-review:" + row.id.uuidString]
     due = reminders["local-lab-review:" + row.id.uuidString]?.requestedAt ??
       GalaxySSIHealthAgentLab.suggestedDay(launch.supplement, now: Date(), calendar: localCalendar) ?? Date().addingTimeInterval(86_400)
     status = ""
@@ -177,8 +178,8 @@ struct GalaxySSIHealthAgentLabView: View {
   private func saveNote() {
     guard available, let row = selected, let policy = snapshot?.policy else { return }
     let text = note.trimmingCharacters(in: .whitespacesAndNewlines)
-    let supplement = text.isEmpty && !condition.isEmpty ? t(condition, condition.replacingOccurrences(of: "_", with: " ")) : text
-    do { try records.annotateLocalLab(row, policy: policy, note: supplement, condition: condition.isEmpty ? nil : condition); reload() }
+    let supplement = text.isEmpty && !condition.isEmpty ? t(condition, condition.replacingOccurrences(of: "_", with: " ")) : note
+    do { try records.annotateLocalLab(row, policy: policy, note: supplement, condition: condition.isEmpty ? nil : condition, language: language); reload() }
     catch { status = t("changed", "The record or permission changed. Reopen the result.") }
   }
   private func saveReminder() {
@@ -195,6 +196,7 @@ struct GalaxySSIHealthAgentLabView: View {
     do {
       snapshot = try records.localLabMeasurements(through: through, once: once, calendar: localCalendar)
       let archive = try records.load()
+      reminderReplacements = (archive.localCareFollowUps ?? [:]).filter { $0.value.labReview != nil }.mapValues(\.id)
       reminders = (archive.localCareFollowUps ?? [:]).filter { records.localLabRecheckIsCurrent($0.value, archive: archive) }
     } catch GalaxySSIHealthRecords.Failure.permission {
       if let archive = try? records.load() { blocked = .init(archive) } else { failed = true }
@@ -202,7 +204,7 @@ struct GalaxySSIHealthAgentLabView: View {
   }
   private func clear() {
     snapshot = nil; blocked = nil; failed = false; selected = nil; note = ""; condition = ""; status = ""
-    reminders = [:]; replacing = nil; confirming = false; limit = 30
+    reminders = [:]; reminderReplacements = [:]; replacing = nil; confirming = false; limit = 30
   }
   private func direction(_ value: GalaxySSIHealthOverviewRange.Position?) -> String {
     switch value { case .above: return "Above range"; case .below: return "Below range"; case .within: return "Within range"; default: return "Unknown" }
