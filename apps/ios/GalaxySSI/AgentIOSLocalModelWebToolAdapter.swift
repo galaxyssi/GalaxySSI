@@ -165,7 +165,10 @@ final class AgentIOSLocalModelWebToolSession: AgentModelAdapter {
       hasAttachments: hasAttachments,
       executionProfile: AgentExecutionProfile.forGoal(userPrompt, hasAttachments: hasAttachments),
       preferredProfileId: preferredProfileID,
-      taskId: taskID
+      taskId: taskID,
+      cancellation: AgentModelToolLoopCancellationToken {
+        cancellation.isCancellationRequested || self.inferenceCancellation.isCancellationRequested
+      }
     )
     try await validateOwner?()
     lastInference = result
