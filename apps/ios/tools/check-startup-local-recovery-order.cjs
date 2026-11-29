@@ -4,11 +4,15 @@ const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
 const base = 'c6bad3465c673dfb2dcecb23b095185c129c7447', approved = '6aac1bb8b0d3ffb4e0e84578885a2dc548fd01d9';
 const clean = s => s.replace(/\r\n/g, '\n'), memo = new Map();
 const read = f => {
-  const source = clean(fs.readFileSync(path.join(root, f), 'utf8'));
+  const source = retainedRoot(f, clean(fs.readFileSync(path.join(root, f), 'utf8')));
   const ownership = path.join(__dirname, 'check-planning-recovery-ownership.cjs');
   return f === app + 'GalaxySSIServices.swift' && fs.existsSync(ownership)
     ? require(ownership).retainedServices(source) : source;
 };
+function retainedRoot(f, s) {
+  const module = path.join(__dirname, 'check-encrypted-root-recovery.cjs');
+  return fs.existsSync(module) ? require(module).retained(f, s) : s;
+}
 function show(ref, f) {
   const key = ref + ':' + f;
   if (!memo.has(key)) memo.set(key, clean(cp.execFileSync('git', ['show', key], {cwd: root, encoding: 'utf8', maxBuffer: 16_000_000})));
@@ -21,6 +25,7 @@ function section(s, first, last) {
   assert(b > a, last); return s.slice(a, b);
 }
 function retained(f, s) {
+  s = retainedRoot(f, s);
   if (f.endsWith('/AgentRunPolicyTests.swift') && s.includes('  // Startup local-stage ordering fixtures;')) {
     const first = '  // Startup local-stage ordering fixtures;',
       last = '  @MainActor\n  func testAgentStartupRecoveryReconcilesBeforeDispatchAndFailsClosed()';
