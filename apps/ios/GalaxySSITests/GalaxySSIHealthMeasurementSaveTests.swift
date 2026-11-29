@@ -27,6 +27,8 @@ final class GalaxySSIHealthMeasurementSaveTests: XCTestCase {
     XCTAssertTrue(plan.selected.isEmpty)
     XCTAssertThrowsError(try plan.reader.read(fixture.original.id))
     let cache = try plan.prepare(cancellation: Progress.discreteProgress(totalUnitCount: 1))
+    let file = fixture.root.appendingPathComponent(fixture.original.id.uuidString), encrypted = try Data(contentsOf: file)
+    try encrypted.write(to: file, options: .atomic)
     let result = try GalaxySSIHealthLinkedExport.prepare([fixture.reading], batches: [], store: fixture.store,
       choices: .init(uploaded: true), sources: cache)
     XCTAssertEqual(result.links.map(\.status), [.unselected])
