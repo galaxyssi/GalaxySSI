@@ -1074,6 +1074,7 @@
     A10000000000000000009810 /* GalaxySSIHealthOriginalStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009810 /* GalaxySSIHealthOriginalStore.swift */; };
     A10000000000000000009814 /* GalaxySSIHealthReportCrop.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009814 /* GalaxySSIHealthReportCrop.swift */; };
     A10000000000000000009811 /* GalaxySSIHealthOriginalsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009811 /* GalaxySSIHealthOriginalsView.swift */; };
+    AC3878000000000000000001 /* GalaxySSIHealthSingleOriginalSave.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3878000000000000000002 /* GalaxySSIHealthSingleOriginalSave.swift */; };
     A10000000000000000009815 /* GalaxySSIHealthImportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009815 /* GalaxySSIHealthImportView.swift */; };
     D36870000000000000000001 /* GalaxySSIHealthPhotoDraft.swift in Sources */ = {isa = PBXBuildFile; fileRef = D36870000000000000000002 /* GalaxySSIHealthPhotoDraft.swift */; };
     D36870000000000000000003 /* GalaxySSIHealthPhotoCamera.swift in Sources */ = {isa = PBXBuildFile; fileRef = D36870000000000000000004 /* GalaxySSIHealthPhotoCamera.swift */; };
@@ -3509,6 +3510,7 @@
     A20000000000000000009810 /* GalaxySSIHealthOriginalStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthOriginalStore.swift; sourceTree = "<group>"; };
     A20000000000000000009814 /* GalaxySSIHealthReportCrop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthReportCrop.swift; sourceTree = "<group>"; };
     A20000000000000000009811 /* GalaxySSIHealthOriginalsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthOriginalsView.swift; sourceTree = "<group>"; };
+    AC3878000000000000000002 /* GalaxySSIHealthSingleOriginalSave.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthSingleOriginalSave.swift; sourceTree = "<group>"; };
     A20000000000000000009815 /* GalaxySSIHealthImportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthImportView.swift; sourceTree = "<group>"; };
     D36870000000000000000002 /* GalaxySSIHealthPhotoDraft.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthPhotoDraft.swift; sourceTree = "<group>"; };
     D36870000000000000000004 /* GalaxySSIHealthPhotoCamera.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthPhotoCamera.swift; sourceTree = "<group>"; };
@@ -6652,6 +6654,7 @@
         A20000000000000000009810 /* GalaxySSIHealthOriginalStore.swift */,
         A20000000000000000009814 /* GalaxySSIHealthReportCrop.swift */,
         A20000000000000000009811 /* GalaxySSIHealthOriginalsView.swift */,
+        AC3878000000000000000002 /* GalaxySSIHealthSingleOriginalSave.swift */,
         A20000000000000000009815 /* GalaxySSIHealthImportView.swift */,
         D36870000000000000000002 /* GalaxySSIHealthPhotoDraft.swift */,
         D36870000000000000000004 /* GalaxySSIHealthPhotoCamera.swift */,
@@ -9265,6 +9268,7 @@
         A10000000000000000009810 /* GalaxySSIHealthOriginalStore.swift in Sources */,
         A10000000000000000009814 /* GalaxySSIHealthReportCrop.swift in Sources */,
         A10000000000000000009811 /* GalaxySSIHealthOriginalsView.swift in Sources */,
+        AC3878000000000000000001 /* GalaxySSIHealthSingleOriginalSave.swift in Sources */,
         A10000000000000000009815 /* GalaxySSIHealthImportView.swift in Sources */,
         D36870000000000000000001 /* GalaxySSIHealthPhotoDraft.swift in Sources */,
         D36870000000000000000003 /* GalaxySSIHealthPhotoCamera.swift in Sources */,
