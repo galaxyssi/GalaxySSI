@@ -76,4 +76,37 @@ final class GalaxySSIHealthAgentLabTests: XCTestCase {
     XCTAssertNil(archive.localLabReadAudit)
     XCTAssertFalse(GalaxySSIHealthAgentLab.Policy(archive).allowed)
   }
+
+  func testRecheckCannotReviveAfterOverviewConsentIsReplaced() throws {
+    var archive = GalaxySSIHealthRecords.Archive()
+    archive.derivesOverview = true
+    archive.privacyEvents = [.init(at: now, scope: .overview, enabled: true)]
+    let original = GalaxySSIHealthAgentLab.Policy(archive)
+    let ref = GalaxySSIHealthAgentLab.Recheck(record: .init(reading(-60)), permission: UUID(),
+      conversation: "fixture", through: now, overviewConsent: try XCTUnwrap(original.event))
+    XCTAssertTrue(ref.permits(original))
+    archive.derivesOverview = false
+    XCTAssertFalse(ref.permits(.init(archive)))
+    archive.privacyEvents?.append(.init(at: now, scope: .overview, enabled: false))
+    archive.derivesOverview = true
+    archive.privacyEvents?.append(.init(at: now, scope: .overview, enabled: true))
+    XCTAssertFalse(ref.permits(.init(archive)))
+    let replacement = GalaxySSIHealthAgentLab.Recheck(record: ref.record, permission: ref.permission,
+      conversation: ref.conversation, through: ref.through, overviewConsent: GalaxySSIHealthAgentLab.Policy(archive).event)
+    XCTAssertTrue(replacement.permits(.init(archive)))
+    XCTAssertEqual(try JSONDecoder().decode(GalaxySSIHealthAgentLab.Recheck.self,
+      from: JSONEncoder().encode(replacement)), replacement)
+  }
+
+  func testLegacyRecheckRemainsDecodableWithoutInventingConsent() throws {
+    let ref = GalaxySSIHealthAgentLab.Recheck(record: .init(reading(-60)), permission: UUID(),
+      conversation: "fixture", through: now)
+    let decoded = try JSONDecoder().decode(GalaxySSIHealthAgentLab.Recheck.self, from: JSONEncoder().encode(ref))
+    XCTAssertNil(decoded.overviewConsent)
+    var archive = GalaxySSIHealthRecords.Archive()
+    archive.derivesOverview = true
+    XCTAssertFalse(decoded.permits(.init(archive)))
+    archive.privacyEvents = [.init(at: now, scope: .overview, enabled: true)]
+    XCTAssertFalse(decoded.permits(.init(archive)))
+  }
 }

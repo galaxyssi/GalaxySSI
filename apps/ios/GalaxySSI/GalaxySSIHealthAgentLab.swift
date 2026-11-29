@@ -24,7 +24,11 @@ enum GalaxySSIHealthAgentLab {
     let permission: UUID
     let conversation: String
     let through: Date
+    var overviewConsent: UUID? = nil
     var actionID: String { "local-lab-review:" + record.id.uuidString }
+    func permits(_ policy: Policy) -> Bool {
+      policy.allowed && overviewConsent != nil && overviewConsent == policy.event
+    }
   }
   struct Snapshot {
     let day: Date?
@@ -91,12 +95,14 @@ extension GalaxySSIHealthRecords {
       through.timeIntervalSince1970 > 0, through <= now, !conversation.isBlank, conversation.utf8.count <= 512 else { throw Failure.invalid }
     try reconcileLocalCare(now: now)
     var archive = try load()
-    guard policy.allowed, GalaxySSIHealthAgentLab.Policy(archive) == policy, archive.localCareAllowed == true,
+    guard policy.allowed, let overviewConsent = policy.event,
+      GalaxySSIHealthAgentLab.Policy(archive) == policy, archive.localCareAllowed == true,
       let permission = archive.localCarePermission, Self.careFollowUpPreferences(archive) != nil else { throw Failure.permission }
     guard archive.current.first(where: { $0.id == expected.id }) == expected,
       let concern = archive.localCare?.current[expected.metric.rawValue], ![.paused, .closed].contains(concern.stage),
       localCareProfileIsCurrent(concern.profileScope) else { throw Failure.stale }
-    let ref = GalaxySSIHealthAgentLab.Recheck(record: .init(expected), permission: permission, conversation: conversation, through: through)
+    let ref = GalaxySSIHealthAgentLab.Recheck(record: .init(expected), permission: permission, conversation: conversation,
+      through: through, overviewConsent: overviewConsent)
     guard archive.localCareFollowUps?[ref.actionID]?.id == token else { throw Failure.stale }
     archive.localCareFollowUps = archive.localCareFollowUps ?? [:]
     archive.localCareFollowUps?[ref.actionID] = .init(id: UUID(), actionID: ref.actionID, concernID: concern.id,
@@ -107,6 +113,7 @@ extension GalaxySSIHealthRecords {
 
   func localLabRecheckIsCurrent(_ reminder: GalaxySSIHealthCareFollowUp.Reminder, archive: Archive) -> Bool {
     guard let ref = reminder.labReview, reminder.appointment == nil, reminder.journalReview == nil,
+      ref.permits(GalaxySSIHealthAgentLab.Policy(archive)),
       ref.actionID == reminder.actionID, archive.derivesOverview == true, archive.localCareAllowed == true,
       ref.record.revision > 0, ref.through.timeIntervalSince1970.isFinite, ref.through.timeIntervalSince1970 > 0,
       archive.localCarePermission == ref.permission, let concern = archive.localCare?.current[reminder.metric.rawValue],

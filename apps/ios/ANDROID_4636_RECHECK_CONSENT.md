@@ -1,0 +1,25 @@
+# Local lab recheck consent binding
+
+Independent iOS follow-up from main c6bad3465c673dfb2dcecb23b095185c129c7447.
+Android #4636 HealthAgentLab.schedule checks the current privacy policy and
+binds the recheck to its policy/input version. The iOS reminder retained only
+the care permission, so disabling and re-enabling overview could revive a
+reminder created under a previous overview authorization.
+
+New reminders capture the current nonmissing overview event ID. Every existing
+localLabRecheckIsCurrent caller now requires that exact event and an enabled
+overview policy, in addition to the original care, concern, profile and record
+revision checks. Privacy history pruning can make an old reminder ineligible;
+it never substitutes a newer grant. Legacy reminders remain decodable but do
+not gain inferred consent. They remain stored and require explicit user
+rescheduling. This change does not delete reminders or grant notifications.
+
+Existing UI, notification delivery and agenda paths already call the shared
+validator. Notes, one-time reads, public Agent routing, cloud payloads, records
+storage and privacy setters are unchanged. Two additional Swift fixture methods
+cover revocation/regrant and missing legacy consent; all ten methods are source
+only, not executed. Source checks and negative source mutations do not prove
+native scheduling, storage faults, lock/unlock or notification acceptance.
+
+No native build, XCTest, CI inspection, IPA, self-approval or merge. Android and
+Desktop sources, versions and the iOS 15 minimum remain unchanged.
