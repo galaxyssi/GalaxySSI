@@ -18,6 +18,7 @@ struct GalaxySSIHealthBackupView: View {
   @State private var task: Task<Void, Never>?
   @State private var token: UUID?
   @State private var choosing = false
+  @State private var inputRequest: GalaxySSIHealthBackupOperation.InputRequest?
   @State private var exporting = false
   @State private var generationRequest: GalaxySSIHealthBackupOperation.Request?
   @State private var saveAttempt: GalaxySSIHealthBackupOperation.Request?
@@ -58,16 +59,13 @@ struct GalaxySSIHealthBackupView: View {
             }
             if entry == .all || entry == .verify {
               Button(t("choose", "Choose backup to verify")) {
-                reset()
-                choosing = true
+                chooseBackup(restoring: false)
               }
               .disabled(task != nil)
             }
             if entry == .all || entry == .restore {
               Button(t("choose_restore", "Choose backup to restore")) {
-                reset()
-                restoring = true
-                choosing = true
+                chooseBackup(restoring: true)
               }
               .disabled(task != nil)
             }
@@ -102,7 +100,12 @@ struct GalaxySSIHealthBackupView: View {
         }
         if let restorePreview { restoreSection(restorePreview) }
         if restored { Text(t("restored", "Health backup restored")) }
-        if task != nil { ProgressView(t("working", "Processing backup")) }
+        if task != nil {
+          ProgressView(t("working", "Processing backup"))
+          if inputRequest != nil {
+            Button(GalaxySSILocalization.string("galaxyssi.common.cancel", fallback: "Cancel", language: language), action: reset)
+          }
+        }
         if error {
           Text(restoring ? t("restore_failed", "Could not restore this backup. Check its password, owner and contents, or reopen it if local data changed.") :
             t("failed", "Could not prepare or verify this backup. Check its size, password and contents."))
@@ -123,6 +126,7 @@ struct GalaxySSIHealthBackupView: View {
       clearSavePresentation(); reset(); entries = []; historyLoaded = false
       reloadHistory(recover: true)
     }
+    .onChange(of: records.isolatedFile) { _ in reset() }
     .onReceive(NotificationCenter.default.publisher(for: GalaxySSIHealthBackupHistory.changed)) {
       if $0.object as? String == records.owner, historyLoaded { reloadHistory() }
     }
@@ -130,19 +134,11 @@ struct GalaxySSIHealthBackupView: View {
       clearSavePresentation(); reset(); entries = []; historyLoaded = false
     }
     .onDisappear { reset() }
-    .fileImporter(isPresented: $choosing, allowedContentTypes: [.data]) { result in
-      guard scene != .background else { return }
-      do {
-        let url = try result.get()
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        guard let data = try handle.read(upToCount: GalaxySSIHealthPortableBackup.maximumFileBytes + 1),
-              !data.isEmpty, data.count <= GalaxySSIHealthPortableBackup.maximumFileBytes
-        else { throw GalaxySSIHealthPortableBackup.Failure.limit }
-        verificationInput = data
-      } catch { error = true }
+    .background {
+      if let request = inputRequest {
+        BackupImportPresenter(request: request, choosing: $choosing, completed: importSelected)
+          .id(request.token)
+      }
     }
     .background {
       if let attempt = saveAttempt, let document = exportDocument {
@@ -178,6 +174,51 @@ struct GalaxySSIHealthBackupView: View {
       if entries.count > historyLimit {
         Button(t("history_more", "Show older backups")) { historyLimit += 10 }
       }
+    }
+  }
+
+  private func chooseBackup(restoring: Bool) {
+    guard scene == .active, task == nil else { return }
+    reset()
+    self.restoring = restoring
+    inputRequest = .init(owner: records.owner, dataset: records.isolatedFile, restoring: restoring)
+    choosing = true
+  }
+
+  private func importSelected(_ request: GalaxySSIHealthBackupOperation.InputRequest, result: Result<URL, Error>) {
+    guard request.matches(inputRequest, owner: records.owner, dataset: records.isolatedFile),
+          scene != .background, task == nil else { return }
+    choosing = false
+    let url: URL
+    do { url = try result.get() }
+    catch {
+      inputRequest = nil
+      let failure = error as NSError
+      self.error = !(failure.domain == NSCocoaErrorDomain && failure.code == NSUserCancelledError)
+      return
+    }
+    let job = UUID()
+    token = job
+    task = Task {
+      let worker = Task.detached(priority: .utility) { try GalaxySSIHealthBackupOperation.readInput(url) }
+      do {
+        let data = try await withTaskCancellationHandler(operation: { try await worker.value },
+                                                         onCancel: { worker.cancel() })
+        try Task.checkCancellation()
+        guard token == job, inputRequest === request else { return }
+        guard request.matches(inputRequest, owner: records.owner, dataset: records.isolatedFile),
+              scene != .background else { reset(); return }
+        verificationInput = data
+        restoring = request.restoring
+        inputRequest = nil
+      } catch {
+        guard token == job, inputRequest === request else { return }
+        guard request.matches(inputRequest, owner: records.owner, dataset: records.isolatedFile),
+              scene != .background else { reset(); return }
+        inputRequest = nil
+        self.error = !(error is CancellationError)
+      }
+      task = nil; token = nil
     }
   }
 
@@ -419,6 +460,7 @@ struct GalaxySSIHealthBackupView: View {
   }
 
   private func reset() {
+    inputRequest = nil; choosing = false
     if let generationRequest { GalaxySSIHealthBackupOperation.release(generationRequest) }
     if generationID != nil, task != nil, saveAttempt == nil {
       try? history.recover()
@@ -434,6 +476,20 @@ struct GalaxySSIHealthBackupView: View {
 
   private func t(_ key: String, _ fallback: String) -> String {
     GalaxySSILocalization.string("galaxyssi.health.backup." + key, fallback: fallback, language: language)
+  }
+}
+
+@MainActor
+private struct BackupImportPresenter: View {
+  let request: GalaxySSIHealthBackupOperation.InputRequest
+  @Binding var choosing: Bool
+  let completed: @MainActor (GalaxySSIHealthBackupOperation.InputRequest, Result<URL, Error>) -> Void
+
+  var body: some View {
+    Color.clear.frame(width: 0, height: 0)
+      .fileImporter(isPresented: $choosing, allowedContentTypes: [.data]) { result in
+        completed(request, result)
+      }
   }
 }
 

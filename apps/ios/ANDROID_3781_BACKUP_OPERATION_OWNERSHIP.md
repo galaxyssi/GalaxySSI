@@ -54,3 +54,34 @@ compose separately; no restore application code is duplicated.
 No Swift/Xcode build, XCTest execution, picker/callback/lifecycle/concurrency,
 storage-fault/restart/performance/provider acceptance, CI inspection, IPA or
 automatic approval/merge. Source checks do not establish native correctness.
+
+## Owned Background Backup Input
+
+The pinned Android HealthBackupActivity opens/verifies selected input through
+its Dispatchers.IO worker and CancellationSignal. The iOS importer still opened
+and read up to 96 MiB directly on MainActor, and its unbound callback could fill
+a reset/new owner's view. This follow-up binds a separate immutable picker
+request to owner, dataset and verify/restore intent, keys its presenter by token
+and passes that exact request through the callback. Both before starting and
+after awaiting work, require current identity/scope and a non-background scene.
+Reset, owner/dataset changes, plaintext clear and departure invalidate the
+request; an old completion cannot clear or populate newer work.
+
+A detached utility task now performs security-scoped, coordinated file reads in
+64-KiB chunks, with the unchanged 96-MiB package limit plus one rejection byte.
+Cancellation is checked before/after coordination and between reads; every
+opened handle/security scope is balanced. Empty/over-limit/non-file input fails
+without publishing bytes. A visible Cancel command resets this input job and
+propagates cancellation to its worker. System picker cancellation is not shown
+as a backup failure; unrelated errors with a matching numeric code still are.
+No password, decrypted archive or health store enters the input worker.
+
+Four additional Swift methods are authored only, NOT executed (eleven total):
+request/scope/stale identity; byte boundary/empty/over-limit/scheme checks;
+cancellation at every observed read boundary; detached non-main reading.
+The pinned portable codec, generation, restore application, history/copy and
+destination-verification kernels are unchanged. Whole input remains resident;
+this is not streaming decryption, generation/restore offloading, measured latency,
+OS/provider cancellation or device acceptance. A blocking provider coordination
+or individual read cannot be forcibly interrupted. No native build, XCTest,
+CI inspection, IPA, remote approval/merge or full Android parity is claimed.

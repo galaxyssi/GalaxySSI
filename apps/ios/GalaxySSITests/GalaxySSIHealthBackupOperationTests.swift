@@ -3,6 +3,71 @@ import XCTest
 @testable import GalaxySSI
 
 final class GalaxySSIHealthBackupOperationTests: XCTestCase {
+  func testBackupInputRequestRejectsStalePickerAndForeignScope() {
+    let root = URL(fileURLWithPath: "/synthetic/dataset")
+    let request = GalaxySSIHealthBackupOperation.InputRequest(owner: "owner", dataset: root, restoring: true)
+    let next = GalaxySSIHealthBackupOperation.InputRequest(owner: "owner", dataset: root, restoring: true)
+    XCTAssertTrue(request.matches(request, owner: "owner", dataset: root))
+    XCTAssertTrue(request.restoring)
+    XCTAssertFalse(request.matches(next, owner: "owner", dataset: root))
+    XCTAssertFalse(request.matches(nil, owner: "owner", dataset: root))
+    XCTAssertFalse(request.matches(request, owner: "other", dataset: root))
+    XCTAssertFalse(request.matches(request, owner: "owner", dataset: nil))
+    XCTAssertFalse(request.matches(request, owner: "owner", dataset: root.appendingPathComponent("other")))
+    XCTAssertNotEqual(request.token, next.token)
+    let verify = GalaxySSIHealthBackupOperation.InputRequest(owner: "owner", dataset: nil, restoring: false)
+    XCTAssertFalse(verify.restoring)
+    XCTAssertTrue(verify.matches(verify, owner: "owner", dataset: nil))
+  }
+
+  func testBackupInputReadPreservesBytesAndRejectsEmptyOrOverLimit() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: url) }
+    let data = Data(repeating: 0xa5, count: 64 * 1024 + 5)
+    try data.write(to: url)
+    XCTAssertEqual(try GalaxySSIHealthBackupOperation.readInput(url, maximumBytes: data.count), data)
+    XCTAssertThrowsError(try GalaxySSIHealthBackupOperation.readInput(url, maximumBytes: data.count - 1))
+    XCTAssertThrowsError(try GalaxySSIHealthBackupOperation.readInput(url, maximumBytes: 0))
+    XCTAssertThrowsError(try GalaxySSIHealthBackupOperation.readInput(url,
+      maximumBytes: GalaxySSIHealthPortableBackup.maximumFileBytes + 1))
+    try Data().write(to: url)
+    XCTAssertThrowsError(try GalaxySSIHealthBackupOperation.readInput(url))
+    XCTAssertThrowsError(try GalaxySSIHealthBackupOperation.readInput(URL(string: "https://example.invalid/backup")!))
+  }
+
+  func testBackupInputCancellationAtEveryReadBoundaryReturnsNoBytes() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: url) }
+    let bytes = Data(repeating: 0x33, count: 64 * 1024 + 5)
+    try bytes.write(to: url)
+    var boundaries = 0
+    XCTAssertEqual(try GalaxySSIHealthBackupOperation.readInput(url, maximumBytes: bytes.count,
+      checkCancellation: { boundaries += 1 }), bytes)
+    XCTAssertGreaterThan(boundaries, 4)
+    for stop in 1...boundaries {
+      var count = 0
+      XCTAssertThrowsError(try GalaxySSIHealthBackupOperation.readInput(url, maximumBytes: bytes.count,
+        checkCancellation: { count += 1; if count == stop { throw CancellationError() } })) { error in
+        XCTAssertTrue(error is CancellationError)
+      }
+    }
+    XCTAssertEqual(try Data(contentsOf: url), bytes)
+    XCTAssertEqual(try GalaxySSIHealthBackupOperation.readInput(url, maximumBytes: bytes.count), bytes)
+  }
+
+  @MainActor
+  func testBackupInputReadCanRunDetachedWithoutMainThreadIO() async throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: url) }
+    let bytes = Data("synthetic encrypted package input, not a decryption fixture".utf8)
+    try bytes.write(to: url)
+    let (data, wasMainThread) = try await Task.detached(priority: .utility) {
+      (try GalaxySSIHealthBackupOperation.readInput(url), Thread.isMainThread)
+    }.value
+    XCTAssertFalse(wasMainThread)
+    XCTAssertEqual(data, bytes)
+  }
+
   @MainActor
   func testLegacyEntryHasNoInventedOperationTokens() throws {
     let entry = GalaxySSIHealthBackupHistory.Entry(id: UUID(), at: Date())
