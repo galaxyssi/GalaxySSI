@@ -1,7 +1,7 @@
 // Source contracts only. No Swift, JSON/CSV/XML execution, persistence, picker or runtime evidence.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
-const prior = '33af3d3ff', approved = '7624c7974', base = 'c6bad3465c673dfb2dcecb23b095185c129c7447';
+const prior = '33af3d3ff', approved = '3e6a73be5de64bb5e41ebac74db617e869ba3fb3', base = 'c6bad3465c673dfb2dcecb23b095185c129c7447';
 const read = f => fs.readFileSync(path.join(root, f), 'utf8').replace(/\r\n/g, '\n'), memo = new Map();
 function show(ref, f) {
   const key = ref + ':' + f;
@@ -12,6 +12,28 @@ function once(s, from, to) { assert.equal(s.split(from).length, 2, from); return
 function between(s, start, end) {
   assert.equal(s.split(start).length, 2, start); const a = s.indexOf(start), b = s.indexOf(end, a + start.length);
   assert(b > a, end); return s.slice(a, b);
+}
+const catchRanges = {
+  GalaxySSIHealthOriginalsView: [
+    ['  private func readImport(', '  private var searchField:', 1, true],
+    ['  private func reviewRemoval(', '  private func remove(', 1],
+    ['  private func remove(', '  private func removalSourceInUse()', 1],
+    ['  private func reload() {\n    guard scene == .active else { return }\n    if let exact', '  private func loadExact(', 1],
+    ['  private func loadExact(', '  private func open(', 1],
+    ['  private func open(', '  private func singleSaveButton(', 1],
+    ['  private func export(_ selected:', '  private func reviewZIP(', 1],
+    ['  private func generateConfirmedZIP()', '  private func verify(', 2]
+  ],
+  GalaxySSIHealthTableSourceView: [
+    ['  private func loadPreview() async {', '  private func linkedReadings(', 1, true],
+    ['  private func saveLinked()', '  private func selectSheet(', 1],
+    ['  private func save()', '  private func t(', 1]
+  ]
+};
+function catchLines(file, start, end, count) {
+  const lines = between(show(approved, file), start, end).split('\n').filter(line => line.includes('self.error = true'));
+  assert.equal(lines.length, count, 'Exact owned catch assignment count: ' + start);
+  return lines;
 }
 const pairs = {
   GalaxySSIHealthTableSourceView: [
@@ -190,6 +212,18 @@ function retained(file, source, required = false) {
     if (required) assert(source.includes(current));
     if (source.includes('  func previewRows(')) source = once(source, current, '');
   }
+  for (const [start, end, count, owned] of catchRanges[name] || []) {
+    if (owned) continue; // Owned import/preview bodies are already compared and removed above.
+    const block = between(source, start, end);
+    let normalized = block;
+    for (const line of catchLines(file, start, end, count)) {
+      const old = line.replace('self.error = true', 'error = true');
+      if (required) assert(normalized.includes(line), 'Required qualified catch: ' + start);
+      if (normalized.includes(line)) normalized = once(normalized, line, old);
+      else assert(normalized.includes(old), 'Known legacy catch assignment: ' + start);
+    }
+    source = once(source, block, normalized);
+  }
   return source;
 }
 function optional(tool, method, ...args) {
@@ -214,6 +248,18 @@ function validate(file, source) {
 }
 module.exports = {retained, validate};
 if (require.main === module) {
+  for (const [name, ranges] of Object.entries(catchRanges)) {
+    const file = app + name + '.swift';
+    let expected = show('7624c7974', file);
+    for (const [start, end, count] of ranges) {
+      const block = between(expected, start, end);
+      let corrected = block;
+      for (const line of catchLines(file, start, end, count))
+        corrected = once(corrected, line.replace('self.error = true', 'error = true'), line);
+      expected = once(expected, block, corrected);
+    }
+    assert.equal(expected, show(approved, file), 'Only twelve catch qualifiers change the approved original/table views');
+  }
   const own = ['GalaxySSIHealthStructuredOriginal', 'GalaxySSIHealthStructuredOriginalView', 'GalaxySSIHealthStructuredText', 'GalaxySSIHealthStructuredJSON', 'GalaxySSIHealthCSVInput', 'GalaxySSIHealthStructuredInput', 'GalaxySSIHealthJSONPreviewWindow', 'GalaxySSIHealthXLSXPreflight', 'GalaxySSIHealthXLSXSharedFormula', 'GalaxySSIHealthXLSXPreviewNumber', 'GalaxySSIHealthOriginalImportSource', 'GalaxySSIHealthTableSourceView', 'GalaxySSIHealthTableImport', ...Object.keys(pairs)];
   own.push('GalaxySSIHealthOriginalImportArtifact');
   for (const name of own) validate(app + name + '.swift', read(app + name + '.swift'));
@@ -300,7 +346,7 @@ if (require.main === module) {
     ['GalaxySSIHealthOriginalsView', 'importRequest == request && scene == .active', 'scene == .active'],
     ['GalaxySSIHealthOriginalsView', 'if importRequest == request { importRequest = nil }', 'importRequest = nil'],
     ['GalaxySSIHealthOriginalsView', 'Task.detached(priority: .userInitiated) { try GalaxySSIHealthOriginalImportSource.read(url) }', 'Task(priority: .userInitiated) { try GalaxySSIHealthOriginalImportSource.read(url) }'],
-    ['GalaxySSIHealthOriginalsView', 'if ownsImport(request), !Task.isCancelled { error = true }', 'error = true'],
+    ['GalaxySSIHealthOriginalsView', 'if ownsImport(request), !Task.isCancelled { self.error = true }', 'self.error = true'],
     ['GalaxySSIHealthXLSX', 'if sampleOnly { previewValue = "" }', 'previewValue = ""'],
     ['GalaxySSIHealthXLSX', 'if sampleOnly, type == "n"', 'if type == "n"'],
     ['GalaxySSIHealthXLSX', 'previewValue = rendered', 'previewValue = text'],
@@ -534,6 +580,16 @@ if (require.main === module) {
     ['GalaxySSIHealthXLSX', 'else if text == "0" || text == "1"', 'else if true'],
     ['GalaxySSIHealthXLSX', 'if originalPreview, Task.isCancelled', 'if false']
   ];
+  for (const [name, ranges] of Object.entries(catchRanges)) {
+    const file = app + name + '.swift', source = read(file);
+    for (const [start, end, count] of ranges) {
+      const block = between(source, start, end);
+      for (const line of catchLines(file, start, end, count)) {
+        const changed = once(block, line, line.replace('self.error = true', 'error = true'));
+        mutations.push([name, block, changed]);
+      }
+    }
+  }
   for (const [name, from, to] of mutations) {
     const file = app + name + '.swift', s = read(file); assert(s.includes(from), from);
     assert.throws(() => validate(file, s.replace(from, to)), undefined, from);
