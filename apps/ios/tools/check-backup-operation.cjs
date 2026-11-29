@@ -1,7 +1,7 @@
 // Source contracts only; no Swift, document picker, native storage, races or restart execution.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
-const base = 'c6bad3465c673dfb2dcecb23b095185c129c7447', approved = 'fdeafaaa08b6f824cb3616440c14dd16ba3d98f9';
+const base = 'c6bad3465c673dfb2dcecb23b095185c129c7447', approved = 'ccd3c540968cdd8de877fafb630feec50e61ffcf';
 const history = app + 'GalaxySSIHealthBackupHistory.swift', view = app + 'GalaxySSIHealthBackupView.swift';
 const model = app + 'GalaxySSIHealthBackupOperation.swift', fixture = 'apps/ios/GalaxySSITests/GalaxySSIHealthBackupOperationTests.swift';
 const clean = s => s.replace(/\r\n/g, '\n'), memo = new Map();
@@ -142,6 +142,8 @@ if (require.main === module) {
     [view, 'guard scene != .background else { reset(); return }', 'guard scene != .background else { return }'],
     [fixture, 'XCTAssertEqual(recovered.latestSave, .interrupted)', 'XCTAssertEqual(recovered.latestSave, .verified)'],
     [view, '.id(request.token)', '.id(UUID())'],
+    [view, 'get: { inputRequest === request && choosing }', 'get: { choosing }'],
+    [view, 'set: { if inputRequest === request { choosing = $0 } }', 'set: { choosing = $0 }'],
     [view, 'completed(request, result)', 'completed(request, .failure(CancellationError()))'],
     [view, 'guard token == job, inputRequest === request', 'guard token == job'],
     [view, 'onCancel: { worker.cancel() }', 'onCancel: {}'],
