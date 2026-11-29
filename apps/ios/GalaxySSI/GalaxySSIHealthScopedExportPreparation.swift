@@ -53,7 +53,7 @@ final class GalaxySSIHealthScopedExportPreparation: Sendable {
         let descriptor = try lock(folder)
         defer { _ = Darwin.close(descriptor) }
         try manager.removeItem(at: folder)
-      } catch let error as POSIXError where error.code == .EWOULDBLOCK || error.code == .EAGAIN {
+      } catch let error as POSIXError where error.code.rawValue == EWOULDBLOCK || error.code.rawValue == EAGAIN {
         do {
           let handle = try FileHandle(forReadingFrom: folder.appendingPathComponent("budget"))
           defer { try? handle.close() }

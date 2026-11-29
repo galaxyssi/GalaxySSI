@@ -80,8 +80,9 @@ the same reservation/preparation/adoption path, so concurrent callers share the
 budget. The existing 24-hour final-artifact pruning policy is retained.
 
 After the worker returns, the UI again validates its request and consented records/
-manifest. Adoption checks owner, dataset, directory, the current key using an
-in-memory HMAC proof, file stamp/size and fresh capacity under a new short lease.
+manifest. Adoption checks owner, dataset, directory, the current key using
+[CryptoKit key equality](https://developer.apple.com/documentation/cryptokit/symmetrickey),
+file stamp/size and fresh capacity under a new short lease.
 It atomically renames the encrypted file into the final directory. Cleanup never
 deletes the adopted artifact. File stamps are freshness checks, not authentication
 against hostile filesystem mutation; the worker and unchanged final scoped reader

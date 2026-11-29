@@ -775,10 +775,9 @@ struct GalaxySSIHealthOriginalStore {
       let artifact = ScopedExport(file: reservation.file, bytes: bytes, sha256: hash, key: key, binding: binding)
       _ = try artifact.read()
       let stamp = try GalaxySSIHealthScopedExportPreparation.stamp(reservation.file)
-      let proof = Data(HMAC<SHA256>.authenticationCode(for: binding, using: key))
       try Task.checkCancellation(); try checkCancellation()
       return .init(owner: owner, dataset: dataset, directory: directory, bytes: bytes, sha256: hash,
-        binding: binding, keyProof: proof, stamp: stamp, reservation: reservation)
+        binding: binding, key: key, stamp: stamp, reservation: reservation)
     }
   }
 
@@ -789,7 +788,7 @@ struct GalaxySSIHealthOriginalStore {
     fileprivate let bytes: Int
     fileprivate let sha256: String
     fileprivate let binding: Data
-    fileprivate let keyProof: Data
+    fileprivate let key: SymmetricKey
     fileprivate let stamp: GalaxySSIHealthScopedExportPreparation.Stamp
     fileprivate let reservation: GalaxySSIHealthScopedExportPreparation
     func discard() { reservation.discard() }
@@ -814,7 +813,7 @@ struct GalaxySSIHealthOriginalStore {
       guard prepared.owner == owner, prepared.dataset == restoreRecordsFile, prepared.directory == (try directory())
       else { throw Failure.stale }
       let key = try key(create: false)
-      guard HMAC<SHA256>.isValidAuthenticationCode(prepared.keyProof, authenticating: prepared.binding, using: key),
+      guard prepared.key == key,
             try GalaxySSIHealthScopedExportPreparation.stamp(prepared.reservation.file) == prepared.stamp,
             prepared.stamp.bytes == UInt64(prepared.bytes + 28) else { throw Failure.stale }
       let (root, occupied) = try scopedExportStorage()
