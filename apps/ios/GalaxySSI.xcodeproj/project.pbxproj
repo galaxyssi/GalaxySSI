@@ -1069,6 +1069,8 @@
     E38680000000000000000001 /* GalaxySSIHealthMetricDeletion.swift in Sources */ = {isa = PBXBuildFile; fileRef = E38680000000000000000002 /* GalaxySSIHealthMetricDeletion.swift */; };
     E38900000000000000000001 /* GalaxySSIHealthRecordCenterView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E38900000000000000000002 /* GalaxySSIHealthRecordCenterView.swift */; };
     A10000000000000000009831 /* GalaxySSIHealthKitImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009831 /* GalaxySSIHealthKitImport.swift */; };
+    AC3701000000000000000001 /* GalaxySSIHealthKitQueryRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3701000000000000000002 /* GalaxySSIHealthKitQueryRunner.swift */; };
+    AC3701000000000000000003 /* GalaxySSIHealthKitQueryRunnerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3701000000000000000004 /* GalaxySSIHealthKitQueryRunnerTests.swift */; };
     E38970000000000000000001 /* GalaxySSIHealthSourceAttention.swift in Sources */ = {isa = PBXBuildFile; fileRef = E38970000000000000000002 /* GalaxySSIHealthSourceAttention.swift */; };
     A10000000000000000009836 /* GalaxySSIHealthKitSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009836 /* GalaxySSIHealthKitSync.swift */; };
     E37730000000000000000001 /* GalaxySSIHealthSyncDelivery.swift in Sources */ = {isa = PBXBuildFile; fileRef = E37730000000000000000002 /* GalaxySSIHealthSyncDelivery.swift */; };
@@ -3574,6 +3576,8 @@
     E38680000000000000000002 /* GalaxySSIHealthMetricDeletion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthMetricDeletion.swift; sourceTree = "<group>"; };
     E38900000000000000000002 /* GalaxySSIHealthRecordCenterView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthRecordCenterView.swift; sourceTree = "<group>"; };
     A20000000000000000009831 /* GalaxySSIHealthKitImport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthKitImport.swift; sourceTree = "<group>"; };
+    AC3701000000000000000002 /* GalaxySSIHealthKitQueryRunner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthKitQueryRunner.swift; sourceTree = "<group>"; };
+    AC3701000000000000000004 /* GalaxySSIHealthKitQueryRunnerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthKitQueryRunnerTests.swift; sourceTree = "<group>"; };
     E38970000000000000000002 /* GalaxySSIHealthSourceAttention.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthSourceAttention.swift; sourceTree = "<group>"; };
     A20000000000000000009836 /* GalaxySSIHealthKitSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthKitSync.swift; sourceTree = "<group>"; };
     E37730000000000000000002 /* GalaxySSIHealthSyncDelivery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthSyncDelivery.swift; sourceTree = "<group>"; };
@@ -6788,6 +6792,7 @@
         E38680000000000000000002 /* GalaxySSIHealthMetricDeletion.swift */,
         E38900000000000000000002 /* GalaxySSIHealthRecordCenterView.swift */,
         A20000000000000000009831 /* GalaxySSIHealthKitImport.swift */,
+        AC3701000000000000000002 /* GalaxySSIHealthKitQueryRunner.swift */,
         E38970000000000000000002 /* GalaxySSIHealthSourceAttention.swift */,
         A20000000000000000009836 /* GalaxySSIHealthKitSync.swift */,
         E37730000000000000000002 /* GalaxySSIHealthSyncDelivery.swift */,
@@ -7172,6 +7177,7 @@
         C44180000000000000000010 /* GalaxySSIHealthAtlasReadingsTests.swift */,
         B37150000000000000000004 /* GalaxySSIHealthBodyMechanismTests.swift */,
         AC3702000000000000000002 /* GalaxySSIHealthBluetoothCaptureTests.swift */,
+        AC3701000000000000000004 /* GalaxySSIHealthKitQueryRunnerTests.swift */,
         AC3777000000000000000004 /* GalaxySSIHealthTablePreviewGridTests.swift */,
         F37680000000000000000002 /* GalaxySSIHealthImageReviewNotificationTests.swift */,
         F37560000000000000000004 /* GalaxySSIHealthReviewCenterTests.swift */,
@@ -9473,6 +9479,7 @@
         E38680000000000000000001 /* GalaxySSIHealthMetricDeletion.swift in Sources */,
         E38900000000000000000001 /* GalaxySSIHealthRecordCenterView.swift in Sources */,
         A10000000000000000009831 /* GalaxySSIHealthKitImport.swift in Sources */,
+        AC3701000000000000000001 /* GalaxySSIHealthKitQueryRunner.swift in Sources */,
         E38970000000000000000001 /* GalaxySSIHealthSourceAttention.swift in Sources */,
         A10000000000000000009836 /* GalaxySSIHealthKitSync.swift in Sources */,
         E37730000000000000000001 /* GalaxySSIHealthSyncDelivery.swift in Sources */,
@@ -9851,6 +9858,7 @@
         C44180000000000000000009 /* GalaxySSIHealthAtlasReadingsTests.swift in Sources */,
         B37150000000000000000003 /* GalaxySSIHealthBodyMechanismTests.swift in Sources */,
         AC3702000000000000000001 /* GalaxySSIHealthBluetoothCaptureTests.swift in Sources */,
+        AC3701000000000000000003 /* GalaxySSIHealthKitQueryRunnerTests.swift in Sources */,
         AC3777000000000000000003 /* GalaxySSIHealthTablePreviewGridTests.swift in Sources */,
         F37680000000000000000001 /* GalaxySSIHealthImageReviewNotificationTests.swift in Sources */,
         F37560000000000000000003 /* GalaxySSIHealthReviewCenterTests.swift in Sources */,
