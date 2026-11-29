@@ -271,7 +271,9 @@ final class GalaxySSIHealthBluetoothSession: NSObject, ObservableObject, CBCentr
     guard error == nil else { fail(error); return }
     guard let data = characteristic.value else { return }
     if state == .connecting {
-      if early == nil, (7...19).contains(data.count) { early = (data, receivedAt, zone) }
+      if early == nil, (7...19).contains(data.count), GalaxySSIHealthBluetoothPacket.decode(data) != nil {
+        early = (data, receivedAt, zone)
+      }
       return
     }
     ingest(data, receivedAt: receivedAt, zone: zone, peripheral: peripheral)
