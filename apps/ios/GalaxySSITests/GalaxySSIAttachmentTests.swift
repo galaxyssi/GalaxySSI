@@ -823,6 +823,17 @@ final class GalaxySSIAttachmentTests: XCTestCase {
     delivery.enqueue(messageId: UUID().uuidString, topic: String(repeating: "s", count: 43), wirePayload: "{}",
       blockedByAttachmentTransferIds: [prepared.transferId])
     XCTAssertTrue(prepared.matchesStoredReceipt(receipt))
+    var identifiedReceipt = receipt
+    identifiedReceipt["attachment_id"] = prepared.attachmentId
+    XCTAssertTrue(prepared.matchesStoredReceipt(identifiedReceipt))
+    let invalidIDs: [Any] = ["wrong", "", NSNull(), 42, true, ["id": prepared.attachmentId]]
+    for invalidID in invalidIDs {
+      var invalid = receipt
+      invalid["attachment_id"] = invalidID
+      XCTAssertFalse(prepared.matchesStoredReceipt(invalid))
+      XCTAssertNil(store.acknowledgeStored(payload: invalid, deliveryStore: delivery))
+      XCTAssertNotNil(store.find(prepared.transferId))
+    }
     for field in ["status", "transfer_id", "sha256", "client_route_id", "conversation_id", "task_id", "turn_id", "contact_id", "source_message_id"] {
       var invalid = receipt
       invalid[field] = "wrong"
