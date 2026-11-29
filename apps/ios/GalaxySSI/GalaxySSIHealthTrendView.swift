@@ -607,7 +607,7 @@ struct GalaxySSIHealthTrendView: View {
       if atlasPinnedAnalysis { atlasAnalysisIdentity = currentAtlasIdentity }
     } catch GalaxySSIHealthRecords.Failure.permission {
       allowed = false; error = false; atlasLatestReadings = nil; devices = []; resetOrigins()
-    } catch { allowed = false; error = true; atlasLatestReadings = nil; devices = []; resetOrigins() }
+    } catch { allowed = false; self.error = true; atlasLatestReadings = nil; devices = []; resetOrigins() }
   }
 
   private var trendSpec: GalaxySSIHealthTrendAnalysis.Spec {
@@ -701,7 +701,7 @@ struct GalaxySSIHealthTrendView: View {
     do {
       allowed = try records.load().derivesOverview == true; changed = allowed
       if !allowed { resetOrigins() }
-    } catch { allowed = false; error = true; resetOrigins() }
+    } catch { allowed = false; self.error = true; resetOrigins() }
   }
 
   private var currentAtlasIdentity: GalaxySSIHealthAtlasTrendAction.Identity {
