@@ -555,6 +555,7 @@
 "galaxyssi.health.review_reminder.snooze_hour" = "推迟一小时";
 "galaxyssi.health.report_review.pulse" = "已核对的脉搏（可选）";
 "galaxyssi.health.report_review.batch_more" = "显示更多已复核项目";
+"galaxyssi.health.report_review.use_current_time" = "使用当前测量时间";
 "galaxyssi.health.ocr_batch.title" = "批量复核识别结果";
 "galaxyssi.health.ocr_batch.selection" = "已选择 %lld 项，最多 100 项";
 "galaxyssi.health.ocr_batch.empty" = "这些已识别页面中暂无支持的候选项目。";

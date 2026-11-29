@@ -254,6 +254,7 @@ struct GalaxySSIHealthReportItemEditor: View {
   @State private var pulse = ""
   @State private var reference = ""
   @State private var date = Date()
+  @State private var dateChosen = false
   @State private var dateConfirmed = false
   @State private var ownership = false
   @State private var editorReadable = true
@@ -302,10 +303,17 @@ struct GalaxySSIHealthReportItemEditor: View {
           }
         }
         DatePicker(t("time", "Measurement time"), selection: $date, in: ...Date())
+        if localPrefill != nil && !dateChosen {
+          Button { date = Date(); dateChosen = true; dateConfirmed = false } label: {
+            Label(t("use_current_time", "Use current measurement time"), systemImage: "clock")
+          }
+        }
         Toggle(t("time_confirm", "I verified the measurement time"), isOn: $dateConfirmed)
+          .disabled(localPrefill != nil && !dateChosen)
         Toggle(t("owner", "This measurement belongs to me"), isOn: $ownership)
         Button(t("stage", "Save reviewed item to draft"), action: stage)
           .disabled(!dateConfirmed || !ownership || metric == nil || value.isEmpty ||
+                    (localPrefill != nil && !dateChosen) ||
                     (metric?.laboratory != true && unit.isEmpty))
         if failed { Text(t("error", "Could not save. Check values or reopen the review.")).foregroundColor(.secondary) }
       }
@@ -314,7 +322,7 @@ struct GalaxySSIHealthReportItemEditor: View {
     .galaxySSIHealthTheme()
     .privacySensitive()
     .onAppear(perform: load)
-    .onChange(of: date) { _ in dateConfirmed = false }
+    .onChange(of: date) { _ in dateConfirmed = false; if editorReadable { dateChosen = true } }
     .onChange(of: scene) { if $0 != .active { revoke() } }
     .onChange(of: records.owner) { _ in revoke() }
     .onChange(of: records.isolatedFile) { _ in revoke() }
@@ -323,8 +331,10 @@ struct GalaxySSIHealthReportItemEditor: View {
   }
 
   private func applySourceTime(_ sample: GalaxySSIHealthOCRSourceContext.Sample) {
-    guard scene == .active, sample.date <= Date() else { return }
+    guard editorReadable, editorOwner == records.owner, editorDataset == records.isolatedFile,
+          scene == .active, sample.date <= Date() else { return }
     date = sample.date
+    dateChosen = true
     dateConfirmed = false
   }
 
@@ -342,6 +352,7 @@ struct GalaxySSIHealthReportItemEditor: View {
         pulse = reading.pulse?.formatted(.number.locale(locale).grouping(.never)) ?? ""
         reference = reading.referenceInterval ?? ""
         date = reading.measuredAt
+        dateChosen = true
       } else if let row = modelPrefill {
         metric = row.metric; unit = row.unit; value = row.values["value"] ?? ""
         lower = row.values["diastolic"] ?? ""; reference = row.reference
@@ -350,7 +361,7 @@ struct GalaxySSIHealthReportItemEditor: View {
       } else if let row = localPrefill {
         metric = row.metric; unit = row.unit; value = row.values["value"] ?? ""
         lower = row.values["diastolic"] ?? ""; pulse = row.values["pulse"] ?? ""; reference = row.reference
-        dateConfirmed = false; ownership = false
+        dateChosen = false; dateConfirmed = false; ownership = false
       } else if let row = GalaxySSIHealthOCRLabRow.parse(excerpt) {
         metric = row.metric
         unit = row.unit ?? ""
@@ -362,7 +373,7 @@ struct GalaxySSIHealthReportItemEditor: View {
 
   private func stage() {
     guard editorReadable, editorOwner == records.owner, editorDataset == records.isolatedFile,
-          UIApplication.shared.isProtectedDataAvailable else { return }
+          UIApplication.shared.isProtectedDataAvailable, localPrefill == nil || dateChosen else { return }
     guard source.recognition != .model || modelSourceIsAvailable?() == true else { failed = true; return }
     guard scene == .active, dateConfirmed, ownership, let metric, date <= Date(),
           metric.units.contains(unit) || (metric.form == .laboratory && unit.isEmpty) else { failed = true; return }
@@ -390,7 +401,7 @@ struct GalaxySSIHealthReportItemEditor: View {
   private func revoke() {
     editorReadable = false; existing = nil; metric = nil
     value = ""; lower = ""; pulse = ""; reference = ""; unit = ""
-    date = Date(); dateConfirmed = false; ownership = false; dismiss()
+    date = Date(); dateChosen = false; dateConfirmed = false; ownership = false; dismiss()
   }
 
   private func decimal(_ input: String) -> Decimal? {
