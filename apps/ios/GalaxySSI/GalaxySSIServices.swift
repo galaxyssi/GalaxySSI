@@ -219,7 +219,7 @@ final class MessageCoordinator: ObservableObject {
   private var globalAutonomousResponseToken: UUID?
   private var nativeConnectorResponseToken: UUID?
   private var nativeConnectorDispatches = Set<String>()
-  private var nativeConnectorObservationJobs: [String: (token: UUID, clock: String, task: Task<Void, Never>)] = [:]
+  private var nativeConnectorObservationJobs: [String: (token: UUID, clock: String, profile: String, task: Task<Void, Never>)] = [:]
   private var nativeConnectorObservationLastWake: [String: Int64] = [:]
   private var agentHomeDisplayContactIdsByTurnId: [String: String] = [:]
   private var capturePermissionRequests = AgentCapturePermissionRequests()
@@ -1161,7 +1161,10 @@ final class MessageCoordinator: ObservableObject {
     answerPreviewLifecycleObservers = [UIApplication.willResignActiveNotification,
       UIApplication.protectedDataWillBecomeUnavailableNotification, .galaxySSIRuntimePlaintextWillClear].map { name in
       NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-        Task { @MainActor [weak self] in self?.clearSupervisedAnswerPreviews() }
+        Task { @MainActor [weak self] in
+          self?.cancelNativeConnectorObservations()
+          self?.clearSupervisedAnswerPreviews()
+        }
       }
     }
     foregroundRecoveryObserver = NotificationCenter.default.addObserver(
@@ -1176,6 +1179,7 @@ final class MessageCoordinator: ObservableObject {
         self.recoverManagedBrowserMembers()
         self.recoverAcceptedGoalDeliveries()
         self.recoverSupervisedBrowserWaits()
+        self.resumeWaitingNativeConnectors()
         if self.usesLegacyMqtt {
           self.pendingReplyRecoveryWake.request(isConnected: self.mqttClient.relationshipSubscriptionsReady)
         }
@@ -1399,7 +1403,8 @@ final class MessageCoordinator: ObservableObject {
           clientSourceMessageId: String(request.sourceMessageId),
           contactId: contact.id,
           trustedBackgroundCognitionAuthorized: store.globalAgentSettings.allowPairedAgentCognition,
-          backgroundLearning: true
+          backgroundLearning: true,
+          learningScope: .autonomous(request, profile: store.profile.identityFingerprint)
         )
         scheduleOutboxFlushFromStore()
         return true
@@ -1584,7 +1589,8 @@ final class MessageCoordinator: ObservableObject {
           clientSourceMessageId: (publicAttention ? PublicAttentionResearchPolicy.outboxPrefix : "") + String(request.sourceMessageId),
           contactId: contact.id,
           trustedBackgroundCognitionAuthorized: !publicAttention && store.globalAgentSettings.allowPairedAgentCognition,
-          backgroundLearning: true
+          backgroundLearning: true,
+          learningScope: publicAttention ? nil : .research(request, profile: store.profile.identityFingerprint)
         )
         scheduleOutboxFlushFromStore()
         return true
@@ -1797,7 +1803,8 @@ final class MessageCoordinator: ObservableObject {
           clientSourceMessageId: String(request.sourceMessageId),
           contactId: contact.id,
           trustedBackgroundCognitionAuthorized: store.globalAgentSettings.allowPairedAgentCognition,
-          backgroundLearning: true
+          backgroundLearning: true,
+          learningScope: .cognition(request, profile: store.profile.identityFingerprint)
         )
         scheduleOutboxFlushFromStore()
         return true
@@ -4481,8 +4488,9 @@ final class MessageCoordinator: ObservableObject {
       persistRecoveredManagedDesktopResult(payload, record: record)
       return false
     }
+    guard managedNativeRecoveryMayQuery(source) else { return false }
     if let reason = record.expiryReason(now: now),
-       !preserveNativeConnectorObservation(source) {
+       !preserveNativeConnectorObservation(source, observation: record, nowMillis: now) {
       if source.state == .pending {
         let detail = reason == "desktop_result_unavailable"
           ? localizedReply("galaxyssi.agent.desktop_result_unavailable", fallback: "The Desktop task finished, but its result could not be delivered. The task was not run again.")
@@ -4994,7 +5002,7 @@ final class MessageCoordinator: ObservableObject {
       }
       if record.expiryReason(now: now) != nil {
         guard let managed = currentManagedDesktopReply(record.binding),
-              preserveNativeConnectorObservation(managed) else { continue }
+              preserveNativeConnectorObservation(managed, observation: record, nowMillis: now) else { continue }
       }
       let terminal = AgentDesktopReplyRecovery.terminalStatuses.contains(record.status)
       if terminal, record.acceptedReply != nil, completeAcceptedDesktopReply(record) != .missing { continue }
@@ -5006,6 +5014,10 @@ final class MessageCoordinator: ObservableObject {
         do { try commitJournalBackedDesktopResult(payload, receipt: receipt) }
         catch { onFailure(error) }
         continue
+      }
+      if record.binding.managedSource != nil {
+        guard let managed = currentManagedDesktopReply(record.binding, allowCommitted: true),
+              managedNativeRecoveryMayQuery(managed) else { continue }
       }
       guard requests.count < 4, ready(record.binding) else { continue }
       let request = terminal ? desktopResultRecovery.request(record, now: now) :
@@ -7917,6 +7929,7 @@ final class MessageCoordinator: ObservableObject {
     defer { if let browserScope { signalManagedBrowserControl(browserScope) } }
     guard store.persistLocalWorkspaceCancellation(for: task, at: timestamp) else { return false }
     PhoneExecutionAuthority.requestCancellation(taskId: task.taskId)
+    cancelNativeConnectorObservations(for: task)
     if task.pendingAction != nil || !task.pendingActions.isEmpty || task.capturePermission != nil {
       finalizeCancelledLocalNativeAction(task, at: timestamp, emitReply: emitReply)
       return true
@@ -11776,6 +11789,20 @@ final class MessageCoordinator: ObservableObject {
       (try? managedBrowserContinuations.awaitingHandoff(binding: request.binding)?.ticket) == request.handoff.ticket
   }
 
+  func beginManagedBrowserView(_ request: AgentManagedBrowserPresentation, id: UUID) throws -> AgentBrowserViewLease {
+    guard managedBrowserPresentationIsCurrent(request) else { throw AgentManagedBrowserContinuationStore.Failure.scopeChanged }
+    try managedBrowserContinuations.reconcileHostProcess(request.binding)
+    guard managedBrowserPresentationIsCurrent(request) else {
+      recoverManagedBrowserMembers(bindings: [request.binding], rememberBusyWake: true)
+      throw AgentManagedBrowserContinuationStore.Failure.staleTicket
+    }
+    do { return try managedBrowserContinuations.claimView(request.handoff.ticket, binding: request.binding, id: id) }
+    catch AgentBrowserViewLease.Failure.viewLost {
+      try recordManagedBrowserContentExit(request, cause: .browserViewClosed)
+      throw AgentManagedBrowserContinuationStore.Failure.staleTicket
+    }
+  }
+
   func returnManagedBrowserControl(_ request: AgentManagedBrowserPresentation,
                                    observation: AgentManagedBrowserHandoff.Observation) throws {
     guard managedBrowserPresentationIsCurrent(request) else { throw AgentManagedBrowserContinuationStore.Failure.scopeChanged }
@@ -11789,11 +11816,12 @@ final class MessageCoordinator: ObservableObject {
     return try managedBrowserContinuations.cookies(request.handoff.ticket, binding: request.binding)
   }
 
-  func recordManagedBrowserContentExit(_ request: AgentManagedBrowserPresentation) throws {
+  func recordManagedBrowserContentExit(_ request: AgentManagedBrowserPresentation,
+    cause: AgentManagedBrowserHandoff.Interruption = .webContentProcessExited) throws {
     guard managedBrowserPresentationIsCurrent(request) else {
       throw AgentManagedBrowserContinuationStore.Failure.scopeChanged
     }
-    if try managedBrowserContinuations.recordWebContentExit(request.handoff.ticket, binding: request.binding) {
+    if try managedBrowserContinuations.recordWebContentExit(request.handoff.ticket, binding: request.binding, cause: cause) {
       NotificationCenter.default.post(name: AgentManagedBrowserContinuationStore.changed, object: request.binding.owner.runId)
       recoverManagedBrowserMembers(bindings: [request.binding], rememberBusyWake: true)
     }
@@ -14371,6 +14399,7 @@ final class MessageCoordinator: ObservableObject {
     }
     var waiting = task
     waiting.supervisedBrowserWait = wait
+    waiting.browserViewLease = nil
     waiting.phase = .waitingResponse
     waiting.blocked = false
     waiting.result = ""
@@ -14391,6 +14420,29 @@ final class MessageCoordinator: ObservableObject {
     guard let wait = store.agentTask(id: taskID)?.supervisedBrowserWait,
           wait.resolution == nil, supervisedBrowserContext(wait) != nil else { return nil }
     return wait
+  }
+
+  func beginSupervisedBrowserView(_ wait: AgentSupervisedBrowserWait, id: UUID) throws -> AgentBrowserViewLease {
+    guard wait.resolution == nil, let context = supervisedBrowserContext(wait) else {
+      throw AgentManagedBrowserContinuationStore.Failure.staleTicket
+    }
+    guard wait.hostProcessID == AgentOwnedOperationContext.processId else {
+      try resolveSupervisedBrowser(wait, resolution: .interrupted(.appProcessChanged))
+      throw AgentManagedBrowserContinuationStore.Failure.staleTicket
+    }
+    let scope = AgentModelLoopRecoveryIdentity.sha256(wait)
+    do {
+      return try AgentBrowserViewLease.claim(scope: scope, id: id, existing: context.task.browserViewLease,
+        processID: AgentOwnedOperationContext.processId) { lease in
+          var task = context.task; task.browserViewLease = lease
+          guard store.commitSupervisedBrowserState(expected: context.task, updated: task) else {
+            throw AgentManagedBrowserContinuationStore.Failure.unavailable
+          }
+        }
+    } catch AgentBrowserViewLease.Failure.viewLost {
+      try resolveSupervisedBrowser(wait, resolution: .interrupted(.browserViewClosed))
+      throw AgentManagedBrowserContinuationStore.Failure.staleTicket
+    }
   }
 
   private func supervisedBrowserAllowed(_ conversationID: String) -> Bool {
@@ -14457,6 +14509,9 @@ final class MessageCoordinator: ObservableObject {
       if wait.resolution != nil { wakeSupervisedBrowserWait(wait) }
       else if wait.hostProcessID != AgentOwnedOperationContext.processId {
         try? resolveSupervisedBrowser(wait, resolution: .interrupted(.appProcessChanged))
+      } else if let lease = task.browserViewLease,
+        !AgentBrowserViewLease.isLive(lease, scope: AgentModelLoopRecoveryIdentity.sha256(wait), processID: AgentOwnedOperationContext.processId) {
+        try? resolveSupervisedBrowser(wait, resolution: .interrupted(.browserViewClosed))
       }
     }
   }
@@ -14683,7 +14738,7 @@ final class MessageCoordinator: ObservableObject {
       executionAction.parameters[AgentIOSConnectorDispatch.permissionKey] = store.agentSafetySettings.permissionMode.rawValue
     }
     var dispatch: AgentSequentialPlanNodeDispatch.Prepared?
-    if priorDispatch == nil, task.activePlan != nil || executionAction.kind == .callConnector {
+    if priorDispatch == nil {
       guard let prepared = checkpointSequentialPlanNodeDispatch(executionAction, outgoing: outgoing, screen: screen, task: &task) else { return true }
       dispatch = prepared
     }
@@ -14696,7 +14751,7 @@ final class MessageCoordinator: ObservableObject {
         runtime.actionExecutor.execute(action: executionAction, screen: screen)
       }
     } else {
-      result = runtime.actionExecutor.execute(action: executionAction, screen: screen)
+      return true
     }
     if !result.success,
        action.kind == .callConnector,
@@ -14813,6 +14868,49 @@ final class MessageCoordinator: ObservableObject {
     return (task, outgoing, waiting, pending)
   }
 
+  private func managedNativeRecoveryMayQuery(_ record: AgentManagedResponseRecord) -> Bool {
+    // Untagged historical/non-native owners retain their existing recovery policy.
+    guard UIApplication.shared.isProtectedDataAvailable, store.canReadAgentTranscript else {
+      return record.nativeQueryScope == nil
+    }
+    guard let task = store.agentTask(id: record.turnId), task.sessionId == record.conversationId else {
+      return record.nativeQueryScope == nil
+    }
+    let candidates = (task.activePlan?.actions ?? []).filter {
+      $0.kind == .callConnector &&
+        AgentNativeConnectorContinuation.pendingResult($0)?.metadata["control_plane_run_id"] == record.ownerRunId
+    }
+    if candidates.isEmpty { return record.nativeQueryScope == nil }
+    guard candidates.count == 1, let waiting = candidates.first,
+          let pending = AgentNativeConnectorContinuation.pendingResult(waiting),
+          let scope = AgentNativeConnectorQueryScope.capture(action: waiting, receipt: pending),
+          record.nativeQueryScope == nil || record.nativeQueryScope == scope,
+          scope.profile == store.profile.identityFingerprint,
+          UIApplication.shared.applicationState == .active,
+          !store.agentSafetySettings.executionPaused, store.agentSafetySettings.connectorCallsAllowed,
+          store.agentSafetySettings.taskExecutionMode != .planOnly,
+          ![AgentPermissionMode.observeOnly, .suggestOnly].contains(store.agentSafetySettings.permissionMode),
+          waiting.parameters[AgentIOSConnectorDispatch.permissionKey] == store.agentSafetySettings.permissionMode.rawValue,
+          !PhoneExecutionAuthority.isCancelled(taskId: record.turnId),
+          task.phase == .waitingResponse || (task.phase == .blocked &&
+            task.lastNativeActionResult?.metadata["native_connector_dispatch_uncertain"] == "true"),
+          task.activePlan?.executionMode != .planOnly,
+          task.lastNativeActionResult?.actionId == scope.actionId,
+          task.lastNativeActionResult?.metadata["control_plane_run_id"] == record.ownerRunId,
+          let session = store.agentSession(id: record.conversationId), session.status == .active,
+          !session.privateMode, !session.trackingPaused, session.mergedIntoConversationId.isBlank,
+          let dispatch = AgentIOSConnectorDispatch(action: waiting, receipt: pending),
+          dispatch.owner == record.ownerRunId, dispatch.sourceMessageId == record.sourceMessageId,
+          pending.metadata["control_plane_agent_id"] == record.agentId,
+          dispatch.contactId == record.contactId, dispatch.conversationId == record.conversationId,
+          dispatch.turnId == record.turnId, dispatch.taskId == record.taskId,
+          Int64(pending.metadata["execution_generation"] ?? "") == record.executionGeneration,
+          let outgoing = store.persistedMessage(id: scope.outgoingId, contactId: "hermes"),
+          AgentNativeConnectorContinuation.waitingAction(waiting, result: pending, task: task, outgoing: outgoing) != nil
+    else { return false }
+    return true
+  }
+
   private func nativeConnectorObservationContext(action: AgentAction, pending: AgentActionResult)
     -> (dispatch: AgentIOSConnectorDispatch, pending: AgentActionResult, record: AgentManagedResponseRecord, contact: GalaxySSIContact)? {
     guard UIApplication.shared.isProtectedDataAvailable, UIApplication.shared.applicationState == .active,
@@ -14837,6 +14935,33 @@ final class MessageCoordinator: ObservableObject {
     return (dispatch, current.pending, record, contact)
   }
 
+  private func cancelNativeConnectorObservation(key: String) {
+    nativeConnectorObservationJobs.removeValue(forKey: key)?.task.cancel()
+    nativeConnectorObservationLastWake.removeValue(forKey: key)
+  }
+
+  private func cancelNativeConnectorObservations(retainingProfile: String? = nil) {
+    let keys = nativeConnectorObservationJobs.compactMap { key, job in
+      retainingProfile == job.profile ? nil : key
+    }
+    for key in keys { cancelNativeConnectorObservation(key: key) }
+    if retainingProfile == nil { nativeConnectorObservationLastWake.removeAll() }
+  }
+
+  private func cancelNativeConnectorObservation(action: AgentAction, pending: AgentActionResult) {
+    guard let dispatch = AgentIOSConnectorDispatch(action: action, receipt: pending) else { return }
+    let key = [dispatch.owner, String(dispatch.sourceMessageId), action.parameters[AgentIOSConnectorDispatch.profileKey] ?? ""].joined(separator: "|")
+    cancelNativeConnectorObservation(key: key)
+  }
+
+  private func cancelNativeConnectorObservations(for task: AgentTaskRecord) {
+    for action in task.activePlan?.actions ?? [] {
+      if let pending = AgentNativeConnectorContinuation.pendingResult(action) {
+        cancelNativeConnectorObservation(action: action, pending: pending)
+      }
+    }
+  }
+
   private func scheduleNativeConnectorObservation(action: AgentAction, pending: AgentActionResult) {
     var prepared = action
     prepared.parameters.removeValue(forKey: AgentNativeConnectorContinuation.receiptKey)
@@ -14847,8 +14972,7 @@ final class MessageCoordinator: ObservableObject {
     guard let context = nativeConnectorObservationContext(action: scoped, pending: pending),
           let wake = AgentNativeConnectorObservationWakePolicy.next(metadata: context.pending.metadata,
             nowMillis: AgentControlPlaneClock.nowMillis(), lastWakeMillis: nativeConnectorObservationLastWake[key]) else {
-      nativeConnectorObservationJobs.removeValue(forKey: key)?.task.cancel()
-      nativeConnectorObservationLastWake.removeValue(forKey: key)
+      cancelNativeConnectorObservation(key: key)
       return
     }
     if nativeConnectorObservationJobs[key]?.clock == wake.clock { return }
@@ -14861,20 +14985,25 @@ final class MessageCoordinator: ObservableObject {
     let job = Task { @MainActor [weak self] in
       do { try await Task.sleep(nanoseconds: UInt64(wake.delayMillis) * 1_000_000) } catch { return }
       guard !Task.isCancelled, let self, self.nativeConnectorObservationJobs[key]?.token == token else { return }
-      self.nativeConnectorObservationJobs.removeValue(forKey: key)
-      await self.observeWaitingNativeConnector(action: scoped, pending: pending, key: key)
+      await self.observeWaitingNativeConnector(action: scoped, pending: pending, key: key, token: token)
     }
-    nativeConnectorObservationJobs[key] = (token, wake.clock, job)
+    nativeConnectorObservationJobs[key] = (token, wake.clock,
+      action.parameters[AgentIOSConnectorDispatch.profileKey] ?? "", job)
   }
 
-  private func observeWaitingNativeConnector(action: AgentAction, pending: AgentActionResult, key: String) async {
-    guard !Task.isCancelled, let context = nativeConnectorObservationContext(action: action, pending: pending),
+  private func observeWaitingNativeConnector(action: AgentAction, pending: AgentActionResult, key: String, token: UUID) async {
+    guard !Task.isCancelled, nativeConnectorObservationJobs[key]?.token == token else { return }
+    guard let context = nativeConnectorObservationContext(action: action, pending: pending),
           let wake = AgentNativeConnectorObservationWakePolicy.next(metadata: context.pending.metadata,
             nowMillis: AgentControlPlaneClock.nowMillis(), lastWakeMillis: nativeConnectorObservationLastWake[key]) else {
-      nativeConnectorObservationLastWake.removeValue(forKey: key)
+      cancelNativeConnectorObservation(key: key)
       return
     }
-    if wake.delayMillis > 0 { scheduleNativeConnectorObservation(action: action, pending: pending); return }
+    if wake.delayMillis > 0 {
+      nativeConnectorObservationJobs.removeValue(forKey: key)
+      scheduleNativeConnectorObservation(action: action, pending: pending)
+      return
+    }
     nativeConnectorObservationLastWake[key] = AgentControlPlaneClock.nowMillis()
     let dispatch = context.dispatch
     if let identity = taskIdentityStore.identity(contactId: dispatch.contactId, sourceMessageId: String(dispatch.sourceMessageId)),
@@ -14889,7 +15018,9 @@ final class MessageCoordinator: ObservableObject {
        desktopReplyRecovery.record(for: binding) != nil {
       await sweepDesktopReplyRecovery()
     }
-    if !Task.isCancelled { scheduleNativeConnectorObservation(action: action, pending: pending) }
+    guard !Task.isCancelled, nativeConnectorObservationJobs[key]?.token == token else { return }
+    nativeConnectorObservationJobs.removeValue(forKey: key)
+    scheduleNativeConnectorObservation(action: action, pending: pending)
   }
 
   private func recordNativeConnectorObservation(_ observation: AgentDesktopReplyRecoveryRecord) {
@@ -14979,7 +15110,8 @@ final class MessageCoordinator: ObservableObject {
     guard store.commitOwnedAgentTaskState(expected: task, updated: saved) else { throw MqttChunkStorageError.databaseFailure }
   }
 
-  private func preserveNativeConnectorObservation(_ record: AgentManagedResponseRecord) -> Bool {
+  private func preserveNativeConnectorObservation(_ record: AgentManagedResponseRecord,
+    observation: AgentDesktopReplyRecoveryRecord, nowMillis: Int64) -> Bool {
     guard record.state == .pending, let task = store.agentTask(id: record.turnId),
           task.sessionId == record.conversationId,
           let waiting = task.activePlan?.actions.first(where: { action in
@@ -14990,13 +15122,22 @@ final class MessageCoordinator: ObservableObject {
           let outgoing = store.persistedMessage(id: dispatch.outgoingId, contactId: "hermes"),
           AgentNativeConnectorContinuation.waitingAction(waiting, result: pending, task: task, outgoing: outgoing) != nil,
           record.correlates(dispatch.response("", success: false)) else { return false }
-    // A query deadline is not proof that the external task failed. Keep its owner queryable.
-    guard pending.metadata["native_connector_observation_overdue"] != "true",
+    // Ownership is recognized before policy checks: a deferred native update must not become a synthetic remote failure.
+    guard UIApplication.shared.isProtectedDataAvailable, store.canReadAgentTranscript,
+          desktopReplyRecoveryOwner == store.profile.identityFingerprint,
+          desktopReplyRecovery.record(for: observation.binding) == observation,
+          currentManagedDesktopReply(observation.binding) == record,
+          !PhoneExecutionAuthority.isCancelled(taskId: task.taskId),
+          task.phase == .waitingResponse ||
+            (task.phase == .blocked && pending.metadata["native_connector_dispatch_uncertain"] == "true"),
+          task.lastNativeActionResult?.actionId == pending.actionId,
+          task.lastNativeActionResult?.metadata["control_plane_run_id"] == record.ownerRunId,
+          let session = store.agentSession(id: task.sessionId), session.status == .active,
+          !session.privateMode, !session.trackingPaused, session.mergedIntoConversationId.isBlank,
+          let expiry = AgentNativeConnectorObservationExpiry.project(pending: pending, managed: record,
+            observation: observation, nowMillis: nowMillis),
           var plan = task.activePlan, let index = plan.actions.firstIndex(where: { $0.id == waiting.id }) else { return true }
-    var observed = pending
-    observed.metadata["native_connector_observation_overdue"] = "true"
-    observed.metadata.merge(AgentConnectorTimingPolicy.overdueObservationMetadata(metadata: pending.metadata,
-      nowMillis: AgentControlPlaneClock.nowMillis())) { _, latest in latest }
+    let observed = expiry.pending
     guard let retained = AgentNativeConnectorContinuation.waitingAction(waiting, result: observed,
       task: task, outgoing: outgoing) else { return true }
     var updated = task
@@ -15005,9 +15146,17 @@ final class MessageCoordinator: ObservableObject {
     updated.planContext = AgentTaskPlanContext(plan: plan)
     updated.lastNativeActionResult = observed
     if updated.pendingAction?.id == waiting.id { updated.pendingAction = retained }
-    updated.verification = localizedReply("galaxyssi.agent.desktop_status_unavailable",
-      fallback: "The Desktop task status could not be confirmed. Check the connection before retrying.")
-    updated.updatedAtMillis = AgentControlPlaneClock.nowMillis()
+    if expiry.missingResult {
+      updated.phase = .blocked
+      updated.blocked = true
+      updated.verification = localizedReply("galaxyssi.agent.desktop_result_unavailable",
+        fallback: "The Desktop task finished, but its result could not be delivered. The task was not run again.")
+      updated.result = updated.verification
+    } else {
+      updated.verification = localizedReply("galaxyssi.agent.desktop_status_unavailable",
+        fallback: "The Desktop task status could not be confirmed. Check the connection before retrying.")
+    }
+    updated.updatedAtMillis = max(task.updatedAtMillis, nowMillis)
     _ = store.commitOwnedAgentTaskState(expected: task, updated: updated)
     return true
   }
@@ -15400,7 +15549,10 @@ final class MessageCoordinator: ObservableObject {
   private func checkpointSequentialPlanNodeDispatch(_ action: AgentAction, outgoing: ChatMessage,
     screen: AgentScreenContext, task: inout AgentTaskRecord) -> AgentSequentialPlanNodeDispatch.Prepared? {
     let previous = store.agentTask(id: task.taskId)
-    if let plan = task.activePlan, let prepared = AgentSequentialPlanNodeDispatch.prepare(plan: plan, action: action,
+    if !store.agentSafetySettings.executionPaused, store.agentSafetySettings.taskExecutionMode != .planOnly,
+      !PhoneExecutionAuthority.isCancelled(taskId: task.taskId),
+      let plan = AgentUnplannedNativeDispatch.plan(task: task, action: action, outgoing: outgoing, screen: screen),
+      let prepared = AgentSequentialPlanNodeDispatch.prepare(plan: plan, action: action,
       screen: screen, sessionId: task.sessionId.ifBlank(outgoing.conversationId), conversationId: outgoing.conversationId,
       turnId: outgoing.turnId.ifBlank(outgoing.id.uuidString)) {
       task.activePlan = prepared.plan
@@ -15528,10 +15680,14 @@ final class MessageCoordinator: ObservableObject {
   }
 
   private func resumeWaitingNativeConnectors(owner: String? = nil) {
+    cancelNativeConnectorObservations(retainingProfile: store.profile.identityFingerprint)
     guard UIApplication.shared.isProtectedDataAvailable, UIApplication.shared.applicationState == .active,
           !store.agentSafetySettings.executionPaused,
           store.agentSafetySettings.taskExecutionMode != .planOnly,
-          ![AgentPermissionMode.observeOnly, .suggestOnly].contains(store.agentSafetySettings.permissionMode) else { return }
+          ![AgentPermissionMode.observeOnly, .suggestOnly].contains(store.agentSafetySettings.permissionMode) else {
+      cancelNativeConnectorObservations()
+      return
+    }
     _ = reconcileVerifiedTimerStarts()
     drainNativeConnectorAttachmentFailures()
     for var task in store.recentAgentTasks(limit: 200) where task.phase == .waitingResponse ||
@@ -15555,6 +15711,7 @@ final class MessageCoordinator: ObservableObject {
       task.lastNativeActionResult = settled
       task.updatedAtMillis = AgentControlPlaneClock.nowMillis()
       guard store.commitOwnedAgentTaskState(expected: previous, updated: task) else { continue }
+      cancelNativeConnectorObservation(action: action, pending: pending)
       var executed = action
       executed.parameters.removeValue(forKey: AgentNativeConnectorContinuation.receiptKey)
       executed.parameters.removeValue(forKey: AgentNativeConnectorContinuation.sourceKey)
@@ -18805,7 +18962,8 @@ final class MessageCoordinator: ObservableObject {
     clientSourceMessageId: String = "",
     contactId: String = "",
     trustedBackgroundCognitionAuthorized: Bool = false,
-    backgroundLearning: Bool = false
+    backgroundLearning: Bool = false,
+    learningScope: AgentLearningOutboxScope? = nil
   ) throws -> String {
     if !usesLegacyMqtt {
       guard let runtime = journalMqttRuntime, payload.string("type") == "text", blockedByAttachmentTransferIds.isEmpty,
@@ -18819,6 +18977,11 @@ final class MessageCoordinator: ObservableObject {
       link: link,
       trustedBackgroundCognitionAuthorized: trustedBackgroundCognitionAuthorized
     )
+    let boundScope = learningScope?.bound(messageID: wire.messageId, topic: topic, payload: payload,
+      profile: store.profile.identityFingerprint, source: clientSourceMessageId, contact: contactId)
+    guard learningScope == nil || (backgroundLearning && boundScope != nil) else {
+      throw GalaxySSIError.invalidPayload("The learning outbox scope does not match its original request.")
+    }
     deliveryStore.enqueue(
       messageId: wire.messageId,
       topic: topic,
@@ -18827,7 +18990,8 @@ final class MessageCoordinator: ObservableObject {
       blockedByAttachmentTransferIds: blockedByAttachmentTransferIds,
       clientSourceMessageId: clientSourceMessageId,
       contactId: contactId,
-      backgroundLearning: backgroundLearning
+      backgroundLearning: backgroundLearning,
+      learningScope: boundScope
     )
     return wire.messageId
   }
