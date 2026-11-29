@@ -1,7 +1,7 @@
 // Source contracts, not Swift execution or native picker/storage acceptance.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
-const base = 'c6bad3465c673dfb2dcecb23b095185c129c7447', approved = 'b646e73e2';
+const base = 'c6bad3465c673dfb2dcecb23b095185c129c7447', approved = '0664c735a';
 const view = app + 'GalaxySSIHealthMeasurementExport.swift', model = app + 'GalaxySSIHealthMeasurementSave.swift';
 const fixture = 'apps/ios/GalaxySSITests/GalaxySSIHealthMeasurementSaveTests.swift';
 const store = app + 'GalaxySSIHealthOriginalStore.swift';
@@ -169,6 +169,7 @@ if (require.main === module) {
     assert.equal(lines(read(resources)).length, 1); assert.deepEqual(lines(read(resources)), lines(show(approved, resources)));
   }
   const mutations = [
+    [store, 'for id in selected {', 'for id in originals.keys {'],
     [store, 'guard selected.contains(id), let original', 'guard let original'],
     [store, 'originals.allSatisfy({ index.originals[$0.key] == $0.value })', 'true'],
     [store, 'selected.isDisjoint(with: removed)', 'true'],
