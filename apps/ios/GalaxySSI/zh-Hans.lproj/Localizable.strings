@@ -532,7 +532,7 @@
 "galaxyssi.health.report_review.secondary" = "补充来源";
 "galaxyssi.health.report_review.primary" = "主要来源";
 "galaxyssi.health.report_review.more_links" = "显示更多关联";
-"galaxyssi.health.report_review.export_links" = "导出关联测量和 PDF";
+"galaxyssi.health.report_review.export_links" = "导出关联测量和原件";
 "galaxyssi.health.report_review.no_links" = "没有关联测量";
 "galaxyssi.health.report_review.evidence" = "关联报告来源";
 "galaxyssi.health.report_review.already_linked" = "此区域已关联到测量。";

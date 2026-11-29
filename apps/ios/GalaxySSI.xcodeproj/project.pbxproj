@@ -1620,6 +1620,7 @@
     A10000000000000000000794 /* CloudModelContextOverflowRetry.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000794 /* CloudModelContextOverflowRetry.swift */; };
     A10000000000000000000795 /* AgentIOSNativeToolDefaultStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000795 /* AgentIOSNativeToolDefaultStoreTests.swift */; };
     A10000000000000000000796 /* AgentIOSNativeActionExecutorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000796 /* AgentIOSNativeActionExecutorTests.swift */; };
+    AC3804000000000000000001 /* GalaxySSIHealthImageEvidenceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3804000000000000000002 /* GalaxySSIHealthImageEvidenceTests.swift */; };
     A10000000000000000000797 /* AgentRuntimePackInstallerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000797 /* AgentRuntimePackInstallerTests.swift */; };
     C10000000000000000000707 /* AgentExecutionPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000707 /* AgentExecutionPolicy.swift */; };
     A10000000000000000000708 /* AgentModelPlannerSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000708 /* AgentModelPlannerSettings.swift */; };
@@ -4112,6 +4113,7 @@
     A20000000000000000000794 /* CloudModelContextOverflowRetry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudModelContextOverflowRetry.swift; sourceTree = "<group>"; };
     A20000000000000000000795 /* AgentIOSNativeToolDefaultStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentIOSNativeToolDefaultStoreTests.swift; sourceTree = "<group>"; };
     A20000000000000000000796 /* AgentIOSNativeActionExecutorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentIOSNativeActionExecutorTests.swift; sourceTree = "<group>"; };
+    AC3804000000000000000002 /* GalaxySSIHealthImageEvidenceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthImageEvidenceTests.swift; sourceTree = "<group>"; };
     A20000000000000000000797 /* AgentRuntimePackInstallerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentRuntimePackInstallerTests.swift; sourceTree = "<group>"; };
     C20000000000000000000707 /* AgentExecutionPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentExecutionPolicy.swift; sourceTree = "<group>"; };
     A20000000000000000000708 /* AgentModelPlannerSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentModelPlannerSettings.swift; sourceTree = "<group>"; };
@@ -7628,6 +7630,7 @@
         C46860000000000000000002 /* AgentRuntimeToolReadinessTests.swift */,
         A20000000000000000000795 /* AgentIOSNativeToolDefaultStoreTests.swift */,
         A20000000000000000000796 /* AgentIOSNativeActionExecutorTests.swift */,
+        AC3804000000000000000002 /* GalaxySSIHealthImageEvidenceTests.swift */,
         A20000000000000000000797 /* AgentRuntimePackInstallerTests.swift */,
         A20000000000000000000407 /* AgentDirectNativeToolPlannerTests.swift */,
         6EF107B122E10D994EC957C5 /* GalaxySSIHealthAtlasPhysiologyTests.swift */,
@@ -10292,6 +10295,7 @@
         C46860000000000000000001 /* AgentRuntimeToolReadinessTests.swift in Sources */,
         A10000000000000000000795 /* AgentIOSNativeToolDefaultStoreTests.swift in Sources */,
         A10000000000000000000796 /* AgentIOSNativeActionExecutorTests.swift in Sources */,
+        AC3804000000000000000001 /* GalaxySSIHealthImageEvidenceTests.swift in Sources */,
         A10000000000000000000797 /* AgentRuntimePackInstallerTests.swift in Sources */,
         A10000000000000000000407 /* AgentDirectNativeToolPlannerTests.swift in Sources */,
         8E5409A2688CCA620859616F /* GalaxySSIHealthAtlasPhysiologyTests.swift in Sources */,

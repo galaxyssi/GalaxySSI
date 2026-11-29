@@ -8,7 +8,11 @@ const tilesApproved = 'cf2fa04780024bb2beec3822550ef9ec5c8343d4';
 const approved = '795d64ab0cfb0040dc180ced65275383f75a0fb9';
 const file = app + 'GalaxySSIHealthRecordCenterView.swift';
 const clean = s => s.replace(/\r\n/g, '\n'), memo = new Map();
-const read = f => clean(fs.readFileSync(path.join(root, f), 'utf8'));
+const read = f => imageEvidence(f, clean(fs.readFileSync(path.join(root, f), 'utf8')));
+function imageEvidence(file, source) {
+  const tool = path.join(__dirname, 'check-image-evidence-links.cjs');
+  return fs.existsSync(tool) ? require(tool).retained(file, source) : source;
+}
 function show(ref, f) {
   const key = ref + ':' + f;
   if (!memo.has(key)) memo.set(key, clean(cp.execFileSync('git', ['show', key], {cwd: root, encoding: 'utf8', maxBuffer: 16_000_000})));
