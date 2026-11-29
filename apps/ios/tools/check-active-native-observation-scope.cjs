@@ -1,8 +1,14 @@
 // Source contracts only; no Swift timers, transport, recovery or native fixtures executed.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
+const lifecycle = (file, s) => {
+  const workspace = path.join(__dirname, 'check-workspace-preparation-scope.cjs');
+  if (fs.existsSync(workspace)) s = require(workspace).retained(file, s);
+  return file.endsWith('/GalaxySSIServices.swift')
+    ? require('./check-observation-job-lifecycle-scope.cjs').retainedServices(s) : s;
+};
 const {snapshot, normalizePending} = require('./observation-scope-baseline.cjs');
-const project = (file, source) => require('./check-mqtt-path-diagnostics-scope.cjs').retained(file, normalizePending(file, source));
+const project = (file, source) => lifecycle(file, require('./check-mqtt-path-diagnostics-scope.cjs').retained(file, normalizePending(file, source)));
 const read = file => project(file, fs.readFileSync(path.join(root, file), 'utf8').replace(/\r\n/g, '\n'));
 const expected = file => project(file, snapshot(file));
 const deliveryGuard = 'apps/ios/tools/check-native-delivery-acceptance-scope.cjs';
@@ -33,6 +39,7 @@ const resume = `            let record = try? managedDesktopReplyLedger.recovery
       }
       guard let settled = AgentNativeConnectorContinuation.settle(pending, record: record) else { continue }`;
 function retained(file, source) {
+  source = lifecycle(file, source);
   source = require('./check-mqtt-path-diagnostics-scope.cjs').retained(file, source);
   if (file.endsWith('GalaxySSIServices.swift') && source.includes('  private func nativeConnectorObservationContext(')) return source
     .replace(properties, '')
