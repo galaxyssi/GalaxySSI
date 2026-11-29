@@ -3,6 +3,116 @@ import XCTest
 @testable import GalaxySSI
 
 final class GalaxySSIHealthBackupOperationTests: XCTestCase {
+  @MainActor
+  func testPreparedSaveReadsOffMainAndAdoptsOnlyOnce() async throws {
+    let fixture = try Fixture()
+    defer { fixture.cleanup() }
+    let entry = try fixture.ready(), plan = try fixture.history.savePlan(entry)
+    XCTAssertNil(try fixture.history.entries().first?.saveToken)
+    let (prepared, wasMain) = try await Task.detached(priority: .utility) {
+      (try plan.read(), Thread.isMainThread)
+    }.value
+    XCTAssertFalse(wasMain)
+    XCTAssertNil(try fixture.history.entries().first?.saveToken)
+    let (data, request) = try fixture.history.adoptSave(prepared)
+    XCTAssertEqual(data, fixture.data)
+    XCTAssertTrue(fixture.history.isSaving(request.entry))
+    XCTAssertThrowsError(try fixture.history.adoptSave(prepared))
+    try fixture.history.finishSave(request, verified: true)
+    XCTAssertThrowsError(try fixture.history.adoptSave(prepared))
+    XCTAssertNotNil(try fixture.history.entries().first?.lastVerifiedAt)
+  }
+
+  @MainActor
+  func testPreparedSaveRejectsForeignScopeAndChangedSaveHistory() throws {
+    let fixture = try Fixture()
+    defer { fixture.cleanup() }
+    let entry = try fixture.ready(), prepared = try fixture.history.savePlan(entry).read()
+    let foreign = GalaxySSIHealthBackupHistory(owner: "other", secrets: fixture.secrets, fixtureDirectory: fixture.root)
+    let relocated = GalaxySSIHealthBackupHistory(owner: "fixture", secrets: fixture.secrets,
+      fixtureDirectory: fixture.root.appendingPathComponent("other"))
+    XCTAssertThrowsError(try foreign.adoptSave(prepared))
+    XCTAssertThrowsError(try relocated.adoptSave(prepared))
+    let (_, newer) = try fixture.history.prepareSave(entry)
+    try fixture.history.finishSave(newer, verified: false)
+    let before = try fixture.history.entries()
+    XCTAssertThrowsError(try fixture.history.adoptSave(prepared))
+    XCTAssertEqual(try fixture.history.entries(), before)
+  }
+
+  @MainActor
+  func testCancelledPreparedSaveHasNoPendingReceipt() async throws {
+    let fixture = try Fixture()
+    defer { fixture.cleanup() }
+    let plan = try fixture.history.savePlan(fixture.ready())
+    let worker = Task.detached(priority: .utility) {
+      while !Task.isCancelled { await Task.yield() }
+      return try plan.read()
+    }
+    worker.cancel()
+    do { _ = try await worker.value; XCTFail("Cancelled read returned prepared bytes") }
+    catch { XCTAssertTrue(error is CancellationError) }
+    XCTAssertNil(try fixture.history.entries().first?.saveToken)
+    XCTAssertNil(try fixture.history.entries().first?.latestSave)
+  }
+
+  @MainActor
+  func testPreparedSaveRejectsChangedPrivateBytesWithoutStartingReceipt() throws {
+    let fixture = try Fixture()
+    defer { fixture.cleanup() }
+    let entry = try fixture.ready(), plan = try fixture.history.savePlan(entry)
+    let file = fixture.root.appendingPathComponent(entry.id.uuidString)
+    for data in [Data(), fixture.data + Data([0]), Data(repeating: 0, count: fixture.data.count)] {
+      try data.write(to: file)
+      XCTAssertThrowsError(try plan.read())
+      XCTAssertNil(try fixture.history.entries().first?.saveToken)
+    }
+    try fixture.data.write(to: file)
+    let (_, request) = try fixture.history.adoptSave(plan.read())
+    try fixture.history.finishSave(request, verified: false)
+  }
+
+  @MainActor
+  func testPreparedSaveCancellationAtEveryReadBoundaryPreservesHistory() throws {
+    let fixture = try Fixture()
+    defer { fixture.cleanup() }
+    let plan = try fixture.history.savePlan(fixture.ready()), before = try fixture.history.entries()
+    var boundaries = 0
+    _ = try plan.read(checkCancellation: { boundaries += 1 })
+    XCTAssertGreaterThan(boundaries, 2)
+    for stop in 1...boundaries {
+      var count = 0
+      XCTAssertThrowsError(try plan.read(checkCancellation: {
+        count += 1; if count == stop { throw CancellationError() }
+      })) { XCTAssertTrue($0 is CancellationError) }
+      XCTAssertEqual(try fixture.history.entries(), before)
+    }
+  }
+
+  @MainActor
+  func testBackupDestinationVerifierCancellationDoesNotMakeVerifiedReceipt() throws {
+    let fixture = try Fixture()
+    defer { fixture.cleanup() }
+    let entry = try fixture.ready(), file = fixture.root.appendingPathComponent("destination")
+    try fixture.data.write(to: file)
+    var boundaries = 0
+    XCTAssertTrue(try GalaxySSIHealthBackupHistory.verifyDestination(file, entry: entry,
+      checkCancellation: { boundaries += 1 }))
+    XCTAssertGreaterThan(boundaries, 4)
+    for stop in 1...boundaries {
+      var count = 0
+      XCTAssertThrowsError(try GalaxySSIHealthBackupHistory.verifyDestination(file, entry: entry,
+        checkCancellation: { count += 1; if count == stop { throw CancellationError() } })) {
+        XCTAssertTrue($0 is CancellationError)
+      }
+    }
+    XCTAssertNil(try fixture.history.entries().first?.latestSave)
+    try (fixture.data + Data([0])).write(to: file)
+    XCTAssertFalse(try GalaxySSIHealthBackupHistory.verifyDestination(file, entry: entry))
+    try Data(repeating: 0, count: fixture.data.count).write(to: file)
+    XCTAssertFalse(try GalaxySSIHealthBackupHistory.verifyDestination(file, entry: entry))
+  }
+
   func testBackupInputRequestRejectsStalePickerAndForeignScope() {
     let root = URL(fileURLWithPath: "/synthetic/dataset")
     let request = GalaxySSIHealthBackupOperation.InputRequest(owner: "owner", dataset: root, restoring: true)

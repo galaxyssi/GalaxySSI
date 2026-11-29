@@ -87,3 +87,39 @@ this is not streaming decryption, generation/restore offloading, measured latenc
 OS/provider cancellation or device acceptance. A blocking provider coordination
 or individual read cannot be forcibly interrupted. No native build, XCTest,
 CI inspection, IPA, remote approval/merge or full Android parity is claimed.
+
+## Prepared Private-copy Saves And Cancellable Verification
+
+Normal UI saves now capture a Sendable metadata/file plan on MainActor and read
+the private encrypted backup copy in a utility task. Its 64-KiB incremental SHA
+reader retains the same expected length/hash and 96-MiB bounds. No history store,
+keychain object or password crosses into that worker. Only a validated immutable
+prepared value can be adopted. Adoption reloads history and requires exact owner,
+directory, file path and complete starting entry equality before persisting a
+new pending save token. A competing save, changed metadata or replayed prepared
+value is rejected. No pending save receipt is created merely by preparing/reading.
+The old synchronous prepareSave API delegates to the same plan/read/adopt path.
+
+UI adoption additionally requires its current job token, owner, dataset and
+non-background scene after awaiting. Cancellation/reset/departure discards the
+read and cannot open a Files presenter later. The destination verification task
+is now retained and cancellation propagates to its worker and existing coordinated
+byte/hash verifier. Current request identity is checked BEFORE receipt persistence,
+not only before UI publication. Backgrounding, owner/dataset change and plaintext
+clear cancel/invalidate verification. Explicit Cancel records unverified, retaining
+any earlier verified timestamp; interruption releases authority for existing
+history reconciliation. It never declares that an external file was deleted.
+
+Six more Swift methods are authored only, NOT executed (seventeen total): detached
+read and one-shot adoption, foreign scope/changed history rejection, cancelled
+read without a pending receipt, changed private bytes, cancellation at every read
+boundary, and destination cancellation without a verified receipt. The archive
+codec, generation publish sequence, history cipher/key/AAD, copy pruning and
+receipt finalization kernel remain unchanged. The external verifier adds only
+optional cancellation hooks around its existing byte/hash/coordination kernel.
+
+The full encrypted archive still resides in memory. Small history I/O/adoption,
+legacy synchronous calls, generation source preparation, preview and restore work
+remain on MainActor. No cross-process CAS, forced interruption of OS/provider
+reads, native build/typecheck, XCTest execution, memory/latency/device acceptance,
+CI inspection, IPA, approval/merge or full Android #3781/backlog completion claim.
