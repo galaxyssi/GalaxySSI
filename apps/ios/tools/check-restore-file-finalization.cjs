@@ -1,7 +1,7 @@
 // Source contracts only; no Swift/native restore, file faults or UI execution.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
-const base = 'c6bad3465c673dfb2dcecb23b095185c129c7447', approved = 'af99e9807fa6f501f646eef58a92dad10f0f58c4';
+const base = 'c6bad3465c673dfb2dcecb23b095185c129c7447', approved = 'b660c9f2974aa105208a5840667d47993563d2f1';
 const backup = app + 'GalaxySSIHealthPortableBackup.swift', view = app + 'GalaxySSIHealthBackupView.swift';
 const fixture = 'apps/ios/GalaxySSITests/GalaxySSIHealthRecordsTests.swift';
 const clean = s => s.replace(/\r\n/g, '\n'), memo = new Map();
@@ -48,6 +48,9 @@ function retained(file, source) {
 module.exports = {retained, retainedFixtures};
 if (require.main === module) {
   const source = normalizeConflictSources(read(backup)), ui = normalizeReceiptView(read(view));
+  const qualifiedCatch = '} catch { self.error = true }\n  }\n\n  private func run(';
+  assert.equal(once(ui, qualifiedCatch, '} catch { error = true }\n  }\n\n  private func run('),
+    show('af99e9807fa6f501f646eef58a92dad10f0f58c4', view), 'Only the owned retry catch qualifier changes the approved restore view');
   for (const file of [backup, view]) {
     const current = file === backup ? source : ui;
     assert.equal(current, show(approved, file)); retained(file, current);
@@ -94,7 +97,8 @@ if (require.main === module) {
     [view, 'guard scene == .active, task == nil, let pendingRestore else { return }', 'guard let pendingRestore else { return }'],
     [view, 'try GalaxySSIHealthPortableBackup.resumeRestore(pendingRestore, records: records, originals: originals)', 'restore()'],
     [view, 'self.pendingRestore = nil\n      restored = true\n      error = false', 'self.pendingRestore = nil\n      restored = true\n      error = true'],
-    [view, '} catch { error = true }\n  }\n\n  private func run(', '} catch { self.pendingRestore = nil; error = true }\n  }\n\n  private func run('],
+    [view, qualifiedCatch, '} catch { self.pendingRestore = nil; self.error = true }\n  }\n\n  private func run('],
+    [view, qualifiedCatch, '} catch { error = true }\n  }\n\n  private func run('],
     [view, '    pendingRestore = nil\n    replacements = []', '    replacements = []'],
     [view, 'Button(t("originals_retry", "Retry original file recovery"), action: resumeRestore)', 'Button(t("originals_retry", "Retry original file recovery"), action: restore)']
   ];
@@ -103,5 +107,5 @@ if (require.main === module) {
   }
   const changed = read(fixture).replace('XCTAssertFalse(pending.originalsReady)', 'XCTAssertTrue(pending.originalsReady)');
   assert.notEqual(changed, read(fixture)); assert.throws(() => retainedFixtures(changed));
-  console.log('Restore file completion/owned retry source, four resources and 17 negative source mutations checked; Swift fixtures NOT executed.');
+  console.log('Restore file completion/owned retry source, four resources and 18 negative source mutations checked; Swift fixtures NOT executed.');
 }
