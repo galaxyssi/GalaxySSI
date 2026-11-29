@@ -1021,8 +1021,150 @@ struct GalaxySSIHealthOriginalStore {
     return (zip, attempt)
   }
 
+  func linkedExportReadSnapshot(originals: [UUID: Original], referenced: Set<UUID>, selected: Set<UUID>,
+                                removed: Set<UUID>, lease: RestoreLease) throws -> LinkedExportReadSnapshot {
+    try check(lease)
+    let index = try ensureIndex(lease: lease)
+    guard Set(originals.keys).isSubset(of: referenced), selected.isSubset(of: Set(originals.keys)),
+          selected.isDisjoint(with: removed),
+          originals.allSatisfy({ index.originals[$0.key] == $0.value })
+    else { throw Failure.stale }
+    let root = try directory()
+    var stamps: [UUID: GalaxySSIHealthScopedExportPreparation.Stamp] = [:]
+    for id in selected {
+      stamps[id] = try? GalaxySSIHealthScopedExportPreparation.stamp(root.appendingPathComponent(id.uuidString))
+    }
+    let relevantRemoved = removed.intersection(referenced)
+    let present = Set(referenced.filter { !relevantRemoved.contains($0) &&
+      FileManager.default.fileExists(atPath: root.appendingPathComponent($0.uuidString).path) })
+    return .init(originals: originals, removed: relevantRemoved, present: present, selected: selected, stamps: stamps,
+      owner: owner, dataset: restoreRecordsFile, directory: root, key: selected.isEmpty ? nil : try key(create: false))
+  }
+
+  struct LinkedExportReadSnapshot: Sendable {
+    let originals: [UUID: Original]
+    let removed: Set<UUID>
+    let present: Set<UUID>
+    fileprivate let selected: Set<UUID>
+    fileprivate let stamps: [UUID: GalaxySSIHealthScopedExportPreparation.Stamp]
+    fileprivate let owner: String
+    fileprivate let dataset: URL?
+    fileprivate let directory: URL
+    fileprivate let key: SymmetricKey?
+
+    func matches(_ other: LinkedExportReadSnapshot) -> Bool {
+      originals == other.originals && removed == other.removed && present == other.present && selected == other.selected && stamps == other.stamps &&
+        owner == other.owner && dataset == other.dataset && directory == other.directory && key == other.key
+    }
+
+    func read(_ id: UUID) throws -> Data {
+      try Task.checkCancellation()
+      guard selected.contains(id), let original = originals[id], let expected = stamps[id], let key else { throw Failure.invalid }
+      let file = directory.appendingPathComponent(id.uuidString)
+      guard try GalaxySSIHealthScopedExportPreparation.stamp(file) == expected else { throw Failure.stale }
+      let handle = try FileHandle(forReadingFrom: file)
+      defer { try? handle.close() }
+      guard try GalaxySSIHealthOriginalStore.readHeader(handle, id: id, key: key, owner: owner) == original
+      else { throw Failure.stale }
+      try Task.checkCancellation()
+      let data = try GalaxySSIHealthOriginalStore.verifiedPayload(handle, original: original, key: key, owner: owner)
+      try Task.checkCancellation()
+      guard try GalaxySSIHealthScopedExportPreparation.stamp(file) == expected else { throw Failure.stale }
+      return data
+    }
+  }
+
   func stageScopedExport(_ data: Data) throws -> ScopedExport {
-    guard !data.isEmpty, data.count <= Self.maximumZIPBytes + 1024 * 1024 else { throw Failure.limit }
+    let plan = try planScopedExport(bytes: data.count)
+    let prepared = try plan.prepare(data)
+    defer { prepared.discard() }
+    return try adoptScopedExport(prepared)
+  }
+
+  nonisolated static let maximumScopedExportBytes = 65 * 1024 * 1024
+
+  struct ScopedExportPlan: Sendable {
+    fileprivate let owner: String
+    fileprivate let dataset: URL?
+    fileprivate let directory: URL
+    fileprivate let bytes: Int
+    fileprivate let key: SymmetricKey
+    fileprivate let reservation: GalaxySSIHealthScopedExportPreparation
+
+    func prepare(_ data: Data, checkCancellation: () throws -> Void = {}) throws -> PreparedScopedExport {
+      try Task.checkCancellation(); try checkCancellation()
+      guard data.count == bytes else { throw Failure.invalid }
+      let id = reservation.id, hash = GalaxySSIHealthOriginalStore.digest(data)
+      let binding = Data("galaxyssi.health.scoped-export.v1:\(owner):\(id):\(hash)".utf8)
+      try Task.checkCancellation(); try checkCancellation()
+      do {
+        guard let sealed = try AES.GCM.seal(data, using: key, authenticating: binding).combined else { throw Failure.invalid }
+        try Task.checkCancellation(); try checkCancellation()
+        try sealed.write(to: reservation.file, options: [.atomic, .completeFileProtection])
+      }
+      try Task.checkCancellation(); try checkCancellation()
+      let artifact = ScopedExport(file: reservation.file, bytes: bytes, sha256: hash, key: key, binding: binding)
+      _ = try artifact.read()
+      let stamp = try GalaxySSIHealthScopedExportPreparation.stamp(reservation.file)
+      try Task.checkCancellation(); try checkCancellation()
+      return .init(owner: owner, dataset: dataset, directory: directory, bytes: bytes, sha256: hash,
+        binding: binding, key: key, stamp: stamp, reservation: reservation)
+    }
+  }
+
+  struct PreparedScopedExport: Sendable {
+    fileprivate let owner: String
+    fileprivate let dataset: URL?
+    fileprivate let directory: URL
+    fileprivate let bytes: Int
+    fileprivate let sha256: String
+    fileprivate let binding: Data
+    fileprivate let key: SymmetricKey
+    fileprivate let stamp: GalaxySSIHealthScopedExportPreparation.Stamp
+    fileprivate let reservation: GalaxySSIHealthScopedExportPreparation
+    func discard() { reservation.discard() }
+  }
+
+  func planScopedExport(bytes: Int) throws -> ScopedExportPlan {
+    try Task.checkCancellation()
+    guard (1...Self.maximumScopedExportBytes).contains(bytes) else { throw Failure.limit }
+    return try withRestoreLease { _ in
+      let (root, occupied) = try scopedExportStorage()
+      let pending = try GalaxySSIHealthScopedExportPreparation.occupied(in: root, maximumReservation: Self.maximumScopedExportBytes + 28)
+      guard occupied + pending + bytes + 28 <= 160 * 1024 * 1024 else { throw Failure.limit }
+      let key = try key(create: true)
+      return .init(owner: owner, dataset: restoreRecordsFile, directory: try directory(), bytes: bytes,
+        key: key, reservation: try .make(in: root, bytes: bytes + 28))
+    }
+  }
+
+  func adoptScopedExport(_ prepared: PreparedScopedExport) throws -> ScopedExport {
+    try Task.checkCancellation()
+    return try withRestoreLease { _ in
+      guard prepared.owner == owner, prepared.dataset == restoreRecordsFile, prepared.directory == (try directory())
+      else { throw Failure.stale }
+      let key = try key(create: false)
+      guard prepared.key == key,
+            try GalaxySSIHealthScopedExportPreparation.stamp(prepared.reservation.file) == prepared.stamp,
+            prepared.stamp.bytes == UInt64(prepared.bytes + 28) else { throw Failure.stale }
+      let (root, occupied) = try scopedExportStorage()
+      let pending = try GalaxySSIHealthScopedExportPreparation.occupied(in: root, maximumReservation: Self.maximumScopedExportBytes + 28)
+      guard occupied + pending <= 160 * 1024 * 1024 else { throw Failure.limit }
+      let destination = root.appendingPathComponent(prepared.reservation.id.uuidString)
+      guard !FileManager.default.fileExists(atPath: destination.path) else { throw Failure.stale }
+      try Task.checkCancellation()
+      try prepared.reservation.file.withUnsafeFileSystemRepresentation { from in
+        try destination.withUnsafeFileSystemRepresentation { to in
+          guard let from, let to else { throw Failure.invalid }
+          guard Darwin.rename(from, to) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        }
+      }
+      prepared.discard()
+      return .init(file: destination, bytes: prepared.bytes, sha256: prepared.sha256, key: key, binding: prepared.binding)
+    }
+  }
+
+  private func scopedExportStorage() throws -> (URL, Int) {
     let root = try directory().appendingPathComponent("scoped-exports-v1", isDirectory: true)
     let manager = FileManager.default
     try manager.createDirectory(at: root, withIntermediateDirectories: true,
@@ -1036,15 +1178,7 @@ struct GalaxySSIHealthOriginalStore {
         try manager.removeItem(at: file)
       } else { occupied += values.fileSize ?? 0 }
     }
-    guard occupied + data.count + 28 <= 160 * 1024 * 1024 else { throw Failure.limit }
-    let id = UUID()
-    let hash = Self.digest(data)
-    let binding = Data("galaxyssi.health.scoped-export.v1:\(owner):\(id):\(hash)".utf8)
-    let key = try key(create: true)
-    guard let sealed = try AES.GCM.seal(data, using: key, authenticating: binding).combined else { throw Failure.invalid }
-    let file = root.appendingPathComponent(id.uuidString)
-    try sealed.write(to: file, options: [.atomic, .completeFileProtection])
-    return .init(file: file, bytes: data.count, sha256: hash, key: key, binding: binding)
+    return (root, occupied)
   }
 
   func hasShareArtifact(_ attempt: ExportAttempt) -> Bool {
@@ -1184,28 +1318,34 @@ struct GalaxySSIHealthOriginalStore {
     try verifyDestination(url, bytes: attempt.bytes, sha256: attempt.sha256)
   }
 
-  nonisolated static func verifyDestination(_ url: URL, bytes: Int, sha256: String) throws -> Bool {
+  nonisolated static func verifyDestination(_ url: URL, bytes: Int, sha256: String,
+                                          checkCancellation: @escaping () throws -> Void = {}) throws -> Bool {
+    try checkCancellation()
     let scoped = url.startAccessingSecurityScopedResource()
     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
     var coordinationError: NSError?
     var verification: Result<Bool, Error>?
     NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinationError) { resolved in
       verification = Result {
+        try checkCancellation()
         let file = try FileHandle(forReadingFrom: resolved)
         defer { try? file.close() }
         var count = 0
         var hash = SHA256()
         while let block = try file.read(upToCount: 128 * 1024), !block.isEmpty {
+          try checkCancellation()
           count += block.count
           guard count <= bytes else { return false }
           hash.update(data: block)
         }
+        try checkCancellation()
         return count == bytes &&
           hash.finalize().map { String(format: "%02x", $0) }.joined() == sha256
       }
     }
     if let coordinationError { throw coordinationError }
     guard let verification else { throw Failure.invalid }
+    try checkCancellation()
     return try verification.get()
   }
 
