@@ -107,31 +107,40 @@ struct GalaxySSIHealthOCRSourceContextRows: View {
   var apply: (@MainActor (GalaxySSIHealthOCRSourceContext.Sample) -> Void)? = nil
 
   var body: some View {
-    if !context.isEmpty {
-      Section(t("source_context", "Labeled report context")) {
-        if !context.names.isEmpty {
-          VStack(alignment: .leading, spacing: 4) {
-            Text(t("source_name", "Name shown on report")).font(.caption).foregroundColor(.secondary)
-            ForEach(context.names, id: \.self) { Text($0).textSelection(.enabled) }
+    Section(t("source_context", "Labeled report context")) {
+      sourceValues(context.names, label: t("source_name", "Name shown on report"),
+        missing: t("source_name_unknown", "No labeled name found. Verify that this source belongs to you."))
+        .accessibilityIdentifier("ios.health.ocr.source-owner")
+      sourceValues(context.times, label: t("source_time", "Collection or measurement time on report"),
+        missing: t("source_time_unknown", "No labeled collection or measurement time found."))
+        .accessibilityIdentifier("ios.health.ocr.source-time")
+      if !context.times.isEmpty {
+        if let sample = context.sample, sample.date <= Date() {
+          Text(String(format: t("source_time_zone", "Time interpreted in %@"), sample.zone))
+            .font(.caption).foregroundColor(.secondary)
+          if let apply {
+            Button(t("source_use_time", "Use this time")) { apply(sample) }
+              .accessibilityIdentifier("ios.health.ocr.source-use-time")
           }
+        } else {
+          Text(t("source_time_unavailable", "No unambiguous time to apply. Verify it manually."))
+            .font(.caption).foregroundColor(.secondary)
         }
-        if !context.times.isEmpty {
-          VStack(alignment: .leading, spacing: 4) {
-            Text(t("source_time", "Collection or measurement time on report"))
-              .font(.caption).foregroundColor(.secondary)
-            ForEach(context.times, id: \.self) { Text($0).textSelection(.enabled) }
-          }
-          if let sample = context.sample, sample.date <= Date() {
-            Text(String(format: t("source_time_zone", "Time interpreted in %@"), sample.zone))
-              .font(.caption).foregroundColor(.secondary)
-            if let apply {
-              Button(t("source_use_time", "Use this time")) { apply(sample) }
-                .accessibilityIdentifier("ios.health.ocr.source-use-time")
-            }
-          } else {
-            Text(t("source_time_unavailable", "No unambiguous time to apply. Verify it manually."))
-              .font(.caption).foregroundColor(.secondary)
-          }
+      }
+    }
+    .accessibilityIdentifier("ios.health.ocr.source-context")
+  }
+
+  private func sourceValues(_ values: [String], label: String, missing: String) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
+      if values.isEmpty {
+        Text(missing).foregroundColor(.secondary)
+      } else {
+        Text(label).font(.caption).foregroundColor(.secondary)
+        ForEach(Array(values.prefix(3)), id: \.self) { Text($0).textSelection(.enabled) }
+        if values.count > 3 {
+          Text(t("source_context_more", "More values appear on this page. Check the original."))
+            .font(.caption).foregroundColor(.secondary)
         }
       }
     }
