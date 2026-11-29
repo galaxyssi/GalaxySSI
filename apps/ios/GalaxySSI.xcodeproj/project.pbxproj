@@ -1095,6 +1095,8 @@
     D36870000000000000000003 /* GalaxySSIHealthPhotoCamera.swift in Sources */ = {isa = PBXBuildFile; fileRef = D36870000000000000000004 /* GalaxySSIHealthPhotoCamera.swift */; };
     D36870000000000000000005 /* GalaxySSIHealthPhotoCaptureView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D36870000000000000000006 /* GalaxySSIHealthPhotoCaptureView.swift */; };
     A10000000000000000009813 /* GalaxySSIHealthPDFText.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009813 /* GalaxySSIHealthPDFText.swift */; };
+    F37380000000000000000001 /* GalaxySSIHealthPDFNativeProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = F37380000000000000000002 /* GalaxySSIHealthPDFNativeProbe.swift */; };
+    F37380000000000000000003 /* GalaxySSIHealthPDFNativeProbeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F37380000000000000000004 /* GalaxySSIHealthPDFNativeProbeTests.swift */; };
     AC3788000000000000000001 /* GalaxySSIHealthOriginalPDFPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3788000000000000000002 /* GalaxySSIHealthOriginalPDFPreview.swift */; };
     AC3788000000000000000003 /* GalaxySSIHealthPDFPreparationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3788000000000000000004 /* GalaxySSIHealthPDFPreparationTests.swift */; };
     E39230000000000000000001 /* GalaxySSIHealthOCRLabRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = E39230000000000000000002 /* GalaxySSIHealthOCRLabRow.swift */; };
@@ -3588,6 +3590,8 @@
     D36870000000000000000004 /* GalaxySSIHealthPhotoCamera.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthPhotoCamera.swift; sourceTree = "<group>"; };
     D36870000000000000000006 /* GalaxySSIHealthPhotoCaptureView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthPhotoCaptureView.swift; sourceTree = "<group>"; };
     A20000000000000000009813 /* GalaxySSIHealthPDFText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthPDFText.swift; sourceTree = "<group>"; };
+    F37380000000000000000002 /* GalaxySSIHealthPDFNativeProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthPDFNativeProbe.swift; sourceTree = "<group>"; };
+    F37380000000000000000004 /* GalaxySSIHealthPDFNativeProbeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthPDFNativeProbeTests.swift; sourceTree = "<group>"; };
     AC3788000000000000000002 /* GalaxySSIHealthOriginalPDFPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthOriginalPDFPreview.swift; sourceTree = "<group>"; };
     AC3788000000000000000004 /* GalaxySSIHealthPDFPreparationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthPDFPreparationTests.swift; sourceTree = "<group>"; };
     E39230000000000000000002 /* GalaxySSIHealthOCRLabRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthOCRLabRow.swift; sourceTree = "<group>"; };
@@ -6793,6 +6797,7 @@
         D36870000000000000000004 /* GalaxySSIHealthPhotoCamera.swift */,
         D36870000000000000000006 /* GalaxySSIHealthPhotoCaptureView.swift */,
         A20000000000000000009813 /* GalaxySSIHealthPDFText.swift */,
+        F37380000000000000000002 /* GalaxySSIHealthPDFNativeProbe.swift */,
         AC3788000000000000000002 /* GalaxySSIHealthOriginalPDFPreview.swift */,
         E39230000000000000000002 /* GalaxySSIHealthOCRLabRow.swift */,
         A20000000000000000009841 /* GalaxySSIHealthRecognitionJobs.swift */,
@@ -7493,6 +7498,7 @@
         E22626000000000000000002 /* AgentGlobalRunSlotsTests.swift */,
         A20000000000000000000495 /* AgentOcrLayoutAnalyzerTests.swift */,
         AC3788000000000000000004 /* GalaxySSIHealthPDFPreparationTests.swift */,
+        F37380000000000000000004 /* GalaxySSIHealthPDFNativeProbeTests.swift */,
         A20000000000000000009803 /* GalaxySSIHealthRecordsTests.swift */,
         AC3792000000000000000004 /* GalaxySSIHealthMeasurementSaveTests.swift */,
         AC3797000000000000000002 /* GalaxySSIHealthOriginalExportSaveTests.swift */,
@@ -9466,6 +9472,7 @@
         D36870000000000000000003 /* GalaxySSIHealthPhotoCamera.swift in Sources */,
         D36870000000000000000005 /* GalaxySSIHealthPhotoCaptureView.swift in Sources */,
         A10000000000000000009813 /* GalaxySSIHealthPDFText.swift in Sources */,
+        F37380000000000000000001 /* GalaxySSIHealthPDFNativeProbe.swift in Sources */,
         AC3788000000000000000001 /* GalaxySSIHealthOriginalPDFPreview.swift in Sources */,
         E39230000000000000000001 /* GalaxySSIHealthOCRLabRow.swift in Sources */,
         A10000000000000000009841 /* GalaxySSIHealthRecognitionJobs.swift in Sources */,
@@ -10160,6 +10167,7 @@
         E12626000000000000000002 /* AgentGlobalRunSlotsTests.swift in Sources */,
         A10000000000000000000495 /* AgentOcrLayoutAnalyzerTests.swift in Sources */,
         AC3788000000000000000003 /* GalaxySSIHealthPDFPreparationTests.swift in Sources */,
+        F37380000000000000000003 /* GalaxySSIHealthPDFNativeProbeTests.swift in Sources */,
         A10000000000000000009803 /* GalaxySSIHealthRecordsTests.swift in Sources */,
         AC3792000000000000000003 /* GalaxySSIHealthMeasurementSaveTests.swift in Sources */,
         AC3797000000000000000001 /* GalaxySSIHealthOriginalExportSaveTests.swift in Sources */,
