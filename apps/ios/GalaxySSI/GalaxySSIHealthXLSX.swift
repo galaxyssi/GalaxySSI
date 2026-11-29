@@ -25,12 +25,16 @@ struct GalaxySSIHealthXLSX {
   private let parts: [String: Data]
   private let strings: [String]
 
-  init(_ data: Data) throws {
-    guard data.count <= GalaxySSIHealthTableImport.maximumBytes else { throw GalaxySSIHealthTableImport.Failure.limit }
-    parts = try AgentOfficeDocumentExtractor.readXlsxParts(data)
+  static let maximumPreviewBytes = 64 * 1024 * 1024
+
+  init(_ data: Data, originalPreview: Bool = false) throws {
+    let budget = originalPreview ? Self.maximumPreviewBytes : GalaxySSIHealthTableImport.maximumBytes
+    guard data.count <= budget else { throw GalaxySSIHealthTableImport.Failure.limit }
+    if originalPreview { parts = try GalaxySSIHealthXLSXPreflight.parts(data) }
+    else { parts = try AgentOfficeDocumentExtractor.readXlsxParts(data) }
     guard let workbook = parts["xl/workbook.xml"], let relationships = parts["xl/_rels/workbook.xml.rels"]
     else { throw GalaxySSIHealthTableImport.Failure.malformed }
-    let manifest = WorkbookXML()
+    let manifest = WorkbookXML(originalPreview: originalPreview)
     try AgentOfficeDocumentExtractor.parseXML(workbook, delegate: manifest)
     let rels = RelationshipXML()
     try AgentOfficeDocumentExtractor.parseXML(relationships, delegate: rels)
@@ -39,11 +43,11 @@ struct GalaxySSIHealthXLSX {
       guard let path = rels.paths[sheet.id], available[path] != nil else { return nil }
       return Sheet(id: sheet.id, name: sheet.name, path: path)
     }
-    guard !sheets.isEmpty, sheets.count <= 64, Set(sheets.map(\.id)).count == sheets.count
+    guard !sheets.isEmpty, sheets.count <= (originalPreview ? 256 : 64), Set(sheets.map(\.id)).count == sheets.count
     else { throw GalaxySSIHealthTableImport.Failure.malformed }
     date1904 = manifest.date1904
     if let raw = parts["xl/sharedStrings.xml"] {
-      let parser = StringsXML()
+      let parser = StringsXML(originalPreview: originalPreview)
       try AgentOfficeDocumentExtractor.parseXML(raw, delegate: parser)
       strings = parser.values
     } else { strings = [] }
@@ -72,6 +76,22 @@ struct GalaxySSIHealthXLSX {
       rows: body.map { row in columns.map { row.cells[$0, default: ""] } },
       sheet: sheet.name, sheetPath: sheet.path, rowNumbers: body.map(\.number),
       formulas: body.map(\.formulas), date1904: date1904, isoDates: body.map(\.isoDates))
+  }
+
+  func previewRows(_ id: String) throws -> [SheetRow] {
+    guard let sheet = sheets.first(where: { $0.id == id }), let part = parts[sheet.path]
+    else { throw GalaxySSIHealthTableImport.Failure.mapping }
+    let parser = SheetXML(strings: strings, sampleOnly: true, missingSharedStrings: parts["xl/sharedStrings.xml"] == nil)
+    do { try AgentOfficeDocumentExtractor.parseXML(part, delegate: parser) }
+    catch { if !parser.sampleComplete { throw error } }
+    try Task.checkCancellation()
+    return parser.rows
+  }
+
+  static func column(_ reference: String, row: Int) -> Int? {
+    let letters = reference.utf8.prefix { (65...90).contains($0) }
+    guard (1...3).contains(letters.count), Int(reference.dropFirst(letters.count)) == row else { return nil }
+    return letters.reduce(0) { $0 * 26 + Int($1 - 64) } - 1
   }
 
   enum Timestamp {
@@ -210,12 +230,17 @@ private func tag(_ name: String) -> Substring { name.split(separator: ":").last 
 private final class WorkbookXML: NSObject, XMLParserDelegate {
   var sheets: [(id: String, name: String)] = []
   var date1904 = false
+  private let originalPreview: Bool
+  init(originalPreview: Bool = false) { self.originalPreview = originalPreview }
   func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?,
               qualifiedName: String?, attributes attrs: [String: String]) {
     if tag(name) == "workbookPr" { date1904 = ["true", "1"].contains(attrs["date1904"] ?? "") }
     if tag(name) == "sheet", let id = attrs.first(where: { $0.key.hasSuffix(":id") })?.value, let name = attrs["name"] {
-      guard sheets.count < 64 else { parser.abortParsing(); return }
-      sheets.append((id, String(name.prefix(120))))
+      guard sheets.count < (originalPreview ? 256 : 64) else { parser.abortParsing(); return }
+      if originalPreview, name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || name.utf16.count > 200 {
+        parser.abortParsing(); return
+      }
+      sheets.append((id, originalPreview ? name : String(name.prefix(120))))
     }
   }
 }
@@ -238,20 +263,38 @@ private final class StringsXML: NSObject, XMLParserDelegate {
   var values: [String] = []
   private var current = ""
   private var collecting = false
+  private let originalPreview: Bool
+  private var phoneticDepth = 0
+  init(originalPreview: Bool = false) { self.originalPreview = originalPreview }
   func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?,
               qualifiedName: String?, attributes: [String: String]) {
+    if originalPreview {
+      if Task.isCancelled { parser.abortParsing(); return }
+      if phoneticDepth > 0 { phoneticDepth += 1; return }
+      if tag(name) == "rPh" { phoneticDepth = 1; return }
+    }
     if tag(name) == "si" { current = "" }
     if tag(name) == "t" { collecting = true }
   }
   func parser(_ parser: XMLParser, foundCharacters text: String) {
-    guard collecting else { return }
+    if originalPreview, Task.isCancelled { parser.abortParsing(); return }
+    guard collecting, !originalPreview || phoneticDepth == 0 else { return }
     current += text
-    if current.utf8.count > 8_192 { parser.abortParsing() }
+    if !originalPreview, current.utf8.count > 8_192 { parser.abortParsing() }
+  }
+  func parser(_ parser: XMLParser, foundCDATA data: Data) {
+    guard originalPreview else { return }
+    guard let text = String(data: data, encoding: .utf8) else { parser.abortParsing(); return }
+    self.parser(parser, foundCharacters: text)
   }
   func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
+    if originalPreview {
+      if Task.isCancelled { parser.abortParsing(); return }
+      if phoneticDepth > 0 { phoneticDepth -= 1; return }
+    }
     if tag(name) == "t" { collecting = false }
     if tag(name) == "si" {
-      guard values.count < 32_000 else { parser.abortParsing(); return }
+      guard originalPreview || values.count < 32_000 else { parser.abortParsing(); return }
       values.append(current)
     }
   }
@@ -260,6 +303,9 @@ private final class StringsXML: NSObject, XMLParserDelegate {
 private final class SheetXML: NSObject, XMLParserDelegate {
   let strings: [String]
   var rows: [GalaxySSIHealthXLSX.SheetRow] = []
+  let sampleOnly: Bool
+  private let missingSharedStrings: Bool
+  private(set) var sampleComplete = false
   private var row = 0
   private var column = -1
   private var cells: [Int: String] = [:]
@@ -272,13 +318,25 @@ private final class SheetXML: NSObject, XMLParserDelegate {
   private var type = ""
   private var collecting = false
   private var formula = false
+  private var inlineDepth = 0
+  private var sharedValueSeen = false
+  private var previewValue = ""
+  private var pendingArrayRange: ArrayRange?
+  private var arrayFormulas: [ArrayRange: String] = [:]
+  private var pendingShared: (index: SharedIndex, definition: Bool)?
+  private var sharedFormulas: [SharedIndex: GalaxySSIHealthXLSXSharedFormula.Base] = [:]
 
-  init(strings: [String]) { self.strings = strings }
+  init(strings: [String], sampleOnly: Bool = false, missingSharedStrings: Bool = false) {
+    self.strings = strings; self.sampleOnly = sampleOnly; self.missingSharedStrings = missingSharedStrings
+  }
 
   func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?,
               qualifiedName: String?, attributes attrs: [String: String]) {
+    if sampleOnly, inlineDepth > 0 { inlineDepth += 1; return }
     switch tag(name) {
     case "row":
+      if sampleOnly, rows.count == 21 { sampleComplete = true; parser.abortParsing(); return }
+      if Task.isCancelled { parser.abortParsing(); return }
       let next = attrs["r"].flatMap(Int.init) ?? row + 1
       guard next > row, next <= 1_048_576, rows.count < 501 else { parser.abortParsing(); return }
       row = next
@@ -289,48 +347,138 @@ private final class SheetXML: NSObject, XMLParserDelegate {
       formulaText = [:]
     case "c":
       let next = attrs["r"].flatMap { Self.column($0, row: row) } ?? (attrs["r"] == nil ? column + 1 : -1)
-      guard next > column, next < 64 else { parser.abortParsing(); return }
+      guard next > column, next < (sampleOnly ? 256 : 64) else { parser.abortParsing(); return }
       column = next
       type = attrs["t", default: "n"]
+      if sampleOnly, !["n", "b", "e", "str", "s", "inlineStr"].contains(type) { parser.abortParsing(); return }
       text = ""
       formula = false
       expression = ""
-    case "v": collecting = true
-    case "t" where type == "inlineStr": collecting = true
-    case "f": formula = true; collectingFormula = true
+      if sampleOnly { sharedValueSeen = false }
+      if sampleOnly { previewValue = "" }
+      if sampleOnly { pendingArrayRange = nil }
+      if sampleOnly { pendingShared = nil }
+    case "is" where sampleOnly && type == "inlineStr":
+      text = ""; inlineDepth = 1; collecting = true
+    case "v":
+      if !sampleOnly || type != "inlineStr" {
+        if sampleOnly {
+          if type == "s", sharedValueSeen { collecting = false; return }
+          if type == "s" { sharedValueSeen = true }
+          text = ""
+        }
+        collecting = true
+      }
+    case "t" where type == "inlineStr" && !sampleOnly: collecting = true
+    case "f":
+      if !sampleOnly || type != "s" {
+        formula = true; collectingFormula = true
+        if sampleOnly { expression = "" }
+        if sampleOnly {
+          pendingArrayRange = nil
+          if type != "inlineStr", attrs["t"] == "array", let reference = attrs["ref"] {
+            guard let range = ArrayRange(reference) else { parser.abortParsing(); return }
+            pendingArrayRange = range
+          }
+          pendingShared = nil
+          if type != "inlineStr", attrs["t"] == "shared" {
+            let index: SharedIndex
+            if let raw = attrs["si"] {
+              guard let value = Int32(raw) else { parser.abortParsing(); return }
+              index = .value(value)
+            } else { index = .missing }
+            if let reference = attrs["ref"], ArrayRange(reference) == nil { parser.abortParsing(); return }
+            pendingShared = (index, attrs["ref"] != nil)
+          }
+        }
+      }
     default: break
     }
   }
 
   func parser(_ parser: XMLParser, foundCharacters value: String) {
+    if sampleOnly, Task.isCancelled { parser.abortParsing(); return }
     if collectingFormula {
       expression += value
-      if expression.utf8.count > 8_192 { parser.abortParsing() }
+      if !sampleOnly, expression.utf8.count > 8_192 { parser.abortParsing() }
       return
     }
     guard collecting else { return }
     text += value
-    if text.utf8.count > 8_192 { parser.abortParsing() }
+    if !sampleOnly, text.utf8.count > 8_192 { parser.abortParsing() }
+  }
+
+  func parser(_ parser: XMLParser, foundCDATA data: Data) {
+    guard sampleOnly else { return }
+    guard let value = String(data: data, encoding: .utf8) else { parser.abortParsing(); return }
+    self.parser(parser, foundCharacters: value)
   }
 
   func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
+    if sampleOnly, inlineDepth > 0 {
+      inlineDepth -= 1
+      if inlineDepth == 0 { collecting = false }
+      return
+    }
     switch tag(name) {
-    case "f": collectingFormula = false
-    case "v", "t": collecting = false
+    case "f":
+      collectingFormula = false
+      if sampleOnly, let range = pendingArrayRange {
+        guard arrayFormulas[range] != nil || arrayFormulas.count < 21 * 256 else { parser.abortParsing(); return }
+        arrayFormulas[range] = expression
+        pendingArrayRange = nil
+      }
+      if sampleOnly, let shared = pendingShared {
+        if shared.definition {
+          guard sharedFormulas[shared.index] != nil || sharedFormulas.count < 21 * 256 else { parser.abortParsing(); return }
+          sharedFormulas[shared.index] = .init(expression: expression, row: row, column: column)
+        } else {
+          guard let base = sharedFormulas[shared.index] else { parser.abortParsing(); return }
+          do { expression = try GalaxySSIHealthXLSXSharedFormula.translated(base, row: row, column: column) }
+          catch { parser.abortParsing(); return }
+        }
+        pendingShared = nil
+      }
+    case "v":
+      collecting = false
+      if sampleOnly, type == "n" {
+        if text.isEmpty { previewValue = "" }
+        else {
+          do { if let rendered = try GalaxySSIHealthXLSXPreviewNumber.render(text) { previewValue = rendered } }
+          catch { parser.abortParsing(); return }
+        }
+      } else if sampleOnly, type == "b" {
+        if text.isEmpty { previewValue = "" }
+        else if text == "0" || text == "1" { previewValue = text == "1" ? "true" : "false" }
+      }
+    case "t": collecting = false
     case "c":
-      if type == "s" {
+      var inheritedArray = false
+      if sampleOnly, type != "s", type != "inlineStr", !formula || expression.isEmpty,
+         let inherited = arrayFormulas.first(where: { $0.key.contains(row: row, column: column) })?.value {
+        expression = inherited; formula = true; inheritedArray = true
+      }
+      if sampleOnly, type == "s", text.isEmpty {
+        cells[column] = ""
+      } else if sampleOnly, type == "s" {
+        guard let reference = Int32(text), missingSharedStrings || reference >= 0 else { parser.abortParsing(); return }
+        let index = Int(reference)
+        cells[column] = missingSharedStrings || !strings.indices.contains(index) ? "" : strings[index]
+      } else if type == "s" {
         guard let index = Int(text), strings.indices.contains(index) else { parser.abortParsing(); return }
         cells[column] = GalaxySSIHealthXLSXExport.decodeCellEscapes(strings[index])
       } else if type == "inlineStr" || type == "str" {
-        cells[column] = GalaxySSIHealthXLSXExport.decodeCellEscapes(text)
-      } else if type != "e" { cells[column] = text }
-      if formula {
+        cells[column] = sampleOnly ? text : GalaxySSIHealthXLSXExport.decodeCellEscapes(text)
+      } else if sampleOnly, type == "b" || type == "n" {
+        cells[column] = previewValue
+      } else if type != "e" || sampleOnly { cells[column] = text }
+      if formula, !sampleOnly || type == "inlineStr" || !expression.isEmpty || inheritedArray {
         formulas.insert(column)
         formulaText[column] = expression
       }
       if type == "d" { isoDates.insert(column) }
     case "row":
-      if !cells.isEmpty || !formulas.isEmpty {
+      if sampleOnly || !cells.isEmpty || !formulas.isEmpty {
         rows.append(.init(number: row, cells: cells, formulas: formulas, isoDates: isoDates,
                           formulaText: formulaText))
       }
@@ -338,9 +486,39 @@ private final class SheetXML: NSObject, XMLParserDelegate {
     }
   }
 
+  private enum SharedIndex: Hashable { case missing, value(Int32) }
+
+  private struct ArrayRange: Hashable {
+    let firstRow: Int
+    let lastRow: Int
+    let firstColumn: Int
+    let lastColumn: Int
+    private static let address = try? NSRegularExpression(pattern: #"\A\$?([A-Za-z]{1,3})\$?([0-9]+)\z"#)
+
+    init?(_ reference: String) {
+      let ends = reference.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+      guard (1...2).contains(ends.count),
+            let first = Self.position(String(ends[0])), let last = Self.position(String(ends[ends.count - 1])),
+            first.row <= last.row, first.column <= last.column else { return nil }
+      firstRow = first.row; lastRow = last.row
+      firstColumn = first.column; lastColumn = last.column
+    }
+
+    func contains(row: Int, column: Int) -> Bool {
+      (firstRow...lastRow).contains(row) && (firstColumn...lastColumn).contains(column)
+    }
+
+    private static func position(_ raw: String) -> (row: Int, column: Int)? {
+      guard let address, let match = address.firstMatch(in: raw, range: NSRange(raw.startIndex..., in: raw)),
+            let letters = Range(match.range(at: 1), in: raw), let digits = Range(match.range(at: 2), in: raw),
+            let row = Int(raw[digits]), (1...1_048_576).contains(row),
+            let column = GalaxySSIHealthXLSX.column(raw[letters].uppercased() + String(row), row: row)
+      else { return nil }
+      return (row, column)
+    }
+  }
+
   private static func column(_ reference: String, row: Int) -> Int? {
-    let letters = reference.utf8.prefix { (65...90).contains($0) }
-    guard (1...3).contains(letters.count), Int(reference.dropFirst(letters.count)) == row else { return nil }
-    return letters.reduce(0) { $0 * 26 + Int($1 - 64) } - 1
+    GalaxySSIHealthXLSX.column(reference, row: row)
   }
 }
