@@ -2847,6 +2847,30 @@ struct GalaxySSIHealthRecords {
          source.batch == other.batch && source.row == other.row { return true }
       return false
     }) else { throw Failure.duplicate }
+    // Restoring this ID also makes its revision-pinned secondary evidence visible again.
+    let ownedRevisions = Set(archive.revisions.filter { $0.id == restored.id && !$0.deleted }.map(\.revision))
+    var ownedReports = Set((archive.reportEvidence ?? []).filter {
+      $0.target.record == restored.id && ownedRevisions.contains($0.target.revision)
+    }.map(\.source))
+    if let source = restored.reportSource { ownedReports.insert(source) }
+    var ownedTableRows: [UUID: Set<Int>] = [:]
+    for link in archive.tableEvidence ?? [] where link.target.record == restored.id && ownedRevisions.contains(link.target.revision) {
+      ownedTableRows[link.source.batch, default: []].insert(link.source.row)
+    }
+    if let source = restored.tableSource { ownedTableRows[source.batch, default: []].insert(source.row) }
+    func ownsTableRow(_ source: GalaxySSIHealthTableImport.Source?) -> Bool {
+      guard let source else { return false }
+      return ownedTableRows[source.batch]?.contains(source.row) == true
+    }
+    let live = archive.current
+    let liveIDs = Set(live.map(\.id))
+    guard !live.contains(where: { current in
+      current.reportSource.map { ownedReports.contains($0) } == true || ownsTableRow(current.tableSource)
+    }), !(archive.reportEvidence ?? []).contains(where: {
+      liveIDs.contains($0.target.record) && ownedReports.contains($0.source)
+    }), !(archive.tableEvidence ?? []).contains(where: {
+      liveIDs.contains($0.target.record) && ownsTableRow($0.source)
+    }) else { throw Failure.duplicate }
     restored.revision = deletion.revision + 1
     archive.revisions.append(restored)
     if archive.lastMeasurementDeletion == deletion { archive.lastMeasurementDeletion = nil }
