@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 import UIKit
 
@@ -5,8 +6,16 @@ struct GalaxySSIHealthTrendDevice: Identifiable {
   let id: UUID
   let name: String?
 
-  static func options(in readings: [GalaxySSIHealthReading], metric: GalaxySSIHealthMetric) -> [Self] {
-    let receipts = readings.filter { !$0.deleted && $0.metric == metric }.compactMap(\.bluetoothReceipt)
+  var token: String {
+    let binding = Data(("galaxyssi.health.trend.device.v1:" + id.uuidString.lowercased()).utf8)
+    return SHA256.hash(data: binding).prefix(4).map { String(format: "%02x", $0) }.joined()
+  }
+
+  static func options(in readings: [GalaxySSIHealthReading], metric: GalaxySSIHealthMetric,
+                      from: Date = .distantPast, through: Date = .distantFuture) -> [Self] {
+    let receipts = readings.filter {
+      !$0.deleted && $0.metric == metric && $0.measuredAt >= from && $0.measuredAt <= through
+    }.compactMap(\.bluetoothReceipt)
     return Dictionary(grouping: receipts, by: \.device).map { id, matches in
       let name = matches.sorted { $0.receivedAt > $1.receivedAt }.lazy
         .compactMap { $0.deviceName?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
@@ -411,12 +420,18 @@ struct GalaxySSIHealthTrendView: View {
     .onChange(of: metric) { _ in component = .value; selectedUnit = nil; resetOrigins(); reload() }
     .onChange(of: component) { _ in reload() }
     .onChange(of: days) { _ in resetOrigins(); reload() }
-    .onChange(of: device) { _ in reload() }
+    .onChange(of: device) { value in
+      if value != nil { source = .bluetooth }
+      reload()
+    }
     .onChange(of: calendar) { _ in reload() }
     .onChange(of: atlasWindow?.wrappedValue) { _ in resetOrigins(); reload() }
     .onChange(of: timeZone) { _ in reload() }
     .onChange(of: scene) { if $0 == .background { device = nil; devices = [] } }
-    .onChange(of: source) { _ in resetOrigins(); reload() }
+    .onChange(of: source) { value in
+      if value != .bluetooth { device = nil }
+      resetOrigins(); reload()
+    }
     .onDisappear { resetOrigins(); selected = nil; trend = nil; showsChartData = false; atlasAnalysisIdentity = nil; atlasLatestReadings = nil }
     .onChange(of: aggregation) { _ in
       selected = nil; focusedDay = nil; showsChartData = false
@@ -488,7 +503,7 @@ struct GalaxySSIHealthTrendView: View {
             if scene == .active && allowed && !changed {
               Section(t("audit", "Point audit")) {
                 Text(metricTitle(metric) + " · " + componentTitle + " · " + unit)
-                Text(aggregationTitle(aggregation) + " · " + (selectedOriginTitle ?? sourceTitle(source)))
+                Text(aggregationTitle(aggregation) + " · " + selectedSourceTitle)
                 Text(point.day, style: .date)
                 if let value = point.value(aggregation, component: component) {
                   statistic(aggregationTitle(aggregation), value)
@@ -588,7 +603,8 @@ struct GalaxySSIHealthTrendView: View {
         guard allowed else { devices = []; resetOrigins(); return }
         current = archive.current
       }
-      devices = source == .healthKit ? [] : GalaxySSIHealthTrendDevice.options(in: current, metric: metric)
+      devices = source == .healthKit ? [] : GalaxySSIHealthTrendDevice.options(in: current, metric: metric,
+        from: trendSpec.interval.start, through: snapshotTime)
       if atlasWindow != nil, selectedUnit == nil,
          let latest = trendSpec.cohort(current).filter({ metric.units.contains($0.unit) && component.value(in: $0) != nil })
           .max(by: { ($0.measuredAt, $0.id.uuidString) < ($1.measuredAt, $1.id.uuidString) }) {
@@ -866,8 +882,15 @@ struct GalaxySSIHealthTrendView: View {
   }
 
   private func deviceTitle(_ option: GalaxySSIHealthTrendDevice) -> String {
-    let number = (devices.firstIndex { $0.id == option.id } ?? 0) + 1
-    return (option.name ?? t("unnamed_device", "Unnamed Bluetooth device")) + " · " + String(number)
+    (option.name ?? t("unnamed_device", "Unnamed Bluetooth device")) + " · " + option.token
+  }
+
+  private var selectedSourceTitle: String {
+    if let device {
+      let option = devices.first { $0.id == device } ?? .init(id: device, name: nil)
+      return deviceTitle(option)
+    }
+    return selectedOriginTitle ?? sourceTitle(source)
   }
 
   private func readingSource(_ reading: GalaxySSIHealthReading) -> String {

@@ -1699,6 +1699,7 @@
     C45430000000000000000019 /* GalaxySSIHealthCareAgentTranscriptTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4543000000000000000001A /* GalaxySSIHealthCareAgentTranscriptTests.swift */; };
     C4543000000000000000001D /* GalaxySSIHealthCareLegacyReplyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4543000000000000000001E /* GalaxySSIHealthCareLegacyReplyTests.swift */; };
     E39090000000000000000003 /* GalaxySSIHealthOCRSourceContextTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E39090000000000000000004 /* GalaxySSIHealthOCRSourceContextTests.swift */; };
+    AC3850000000000000000001 /* GalaxySSIHealthTrendDeviceScopeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3850000000000000000002 /* GalaxySSIHealthTrendDeviceScopeTests.swift */; };
     A10000000000000000000668 /* AgentOfficeDocumentExtractorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000668 /* AgentOfficeDocumentExtractorTests.swift */; };
     A10000000000000000000496 /* GlobalEventPublisherPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000496 /* GlobalEventPublisherPolicy.swift */; };
     A10000000000000000000497 /* GlobalConversationEventPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000497 /* GlobalConversationEventPolicyTests.swift */; };
@@ -4152,6 +4153,7 @@
     C4543000000000000000001A /* GalaxySSIHealthCareAgentTranscriptTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthCareAgentTranscriptTests.swift; sourceTree = "<group>"; };
     C4543000000000000000001E /* GalaxySSIHealthCareLegacyReplyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthCareLegacyReplyTests.swift; sourceTree = "<group>"; };
     E39090000000000000000004 /* GalaxySSIHealthOCRSourceContextTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthOCRSourceContextTests.swift; sourceTree = "<group>"; };
+    AC3850000000000000000002 /* GalaxySSIHealthTrendDeviceScopeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthTrendDeviceScopeTests.swift; sourceTree = "<group>"; };
     A20000000000000000000668 /* AgentOfficeDocumentExtractorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentOfficeDocumentExtractorTests.swift; sourceTree = "<group>"; };
     A20000000000000000000496 /* GlobalEventPublisherPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalEventPublisherPolicy.swift; sourceTree = "<group>"; };
     A20000000000000000000497 /* GlobalConversationEventPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalConversationEventPolicyTests.swift; sourceTree = "<group>"; };
@@ -7444,6 +7446,7 @@
         C4543000000000000000001A /* GalaxySSIHealthCareAgentTranscriptTests.swift */,
         C4543000000000000000001E /* GalaxySSIHealthCareLegacyReplyTests.swift */,
         E39090000000000000000004 /* GalaxySSIHealthOCRSourceContextTests.swift */,
+        AC3850000000000000000002 /* GalaxySSIHealthTrendDeviceScopeTests.swift */,
         A20000000000000000000668 /* AgentOfficeDocumentExtractorTests.swift */,
         A20000000000000000000489 /* AgentPreferenceModeTests.swift */,
         A20000000000000000000491 /* AgentUntrustedEvidenceBoundaryTests.swift */,
@@ -10069,6 +10072,7 @@
         C45430000000000000000019 /* GalaxySSIHealthCareAgentTranscriptTests.swift in Sources */,
         C4543000000000000000001D /* GalaxySSIHealthCareLegacyReplyTests.swift in Sources */,
         E39090000000000000000003 /* GalaxySSIHealthOCRSourceContextTests.swift in Sources */,
+        AC3850000000000000000001 /* GalaxySSIHealthTrendDeviceScopeTests.swift in Sources */,
         A10000000000000000000668 /* AgentOfficeDocumentExtractorTests.swift in Sources */,
         A10000000000000000000489 /* AgentPreferenceModeTests.swift in Sources */,
         A10000000000000000000491 /* AgentUntrustedEvidenceBoundaryTests.swift in Sources */,
