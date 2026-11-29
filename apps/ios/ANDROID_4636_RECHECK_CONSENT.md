@@ -51,3 +51,10 @@ their existing user-selected include-notes option; no new disclosure is added.
 Three additional Swift methods cover bilingual append and literal format tokens,
 UTF-16 emoji/whitespace bounds, combined bounds and the existing byte ceiling.
 All thirteen fixture methods are source only, not compiled or executed.
+
+Integration checks freeze the complete local-lab resource namespace rather than
+unrelated keys in the shared language table. Duplicate/missing/changed labels
+still fail. The unchanged main export encoder is accepted exactly; if the
+independent #4720 worker encoder is present, its existing exact full-source
+validator must pass before composition is accepted. No exporter application
+code is copied here. Removing the include-notes gate fails in either variant.

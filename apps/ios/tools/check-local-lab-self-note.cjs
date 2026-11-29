@@ -64,7 +64,16 @@ function validateResources(source) {
   const entries = m => [...m.entries()].sort(([a], [b]) => a.localeCompare(b));
   assert.deepEqual(entries(labStrings(source)), entries(expected), 'All original lab copy retained; only the self-note label added');
 }
-module.exports = {retainedCore, retainedView, retainedFixture, validateResources};
+const exportFile = app + 'GalaxySSIHealthMeasurementExport.swift';
+function validateExport(source) {
+  const kernel = s => s.split('\n@MainActor\n')[0];
+  if (kernel(source) === kernel(old(exportFile))) return;
+  // #4720 splits encoding into immutable worker input; accept only its whole pinned implementation.
+  const scope = path.join(__dirname, 'check-measurement-save-ownership.cjs');
+  assert(fs.existsSync(scope), 'A changed exporter needs its independent exact-source validator');
+  require(scope).validate(exportFile, source);
+}
+module.exports = {retainedCore, retainedView, retainedFixture, validateResources, validateExport};
 if (require.main === module) {
   const core = read(coreFile), view = read(viewFile); retainedCore(core); retainedView(view);
   let negatives = 0;
@@ -91,9 +100,11 @@ if (require.main === module) {
     assert(read('apps/android/app/src/main/res/' + locale + '/health_agent_lab.xml').includes('<string name="health_agent_self_note">' + label + '</string>'));
   }
   assert.equal(read(app + 'GalaxySSIHealthAgentLabIntent.swift'), old(app + 'GalaxySSIHealthAgentLabIntent.swift'), 'No new routing or model disclosure');
-  const exportFile = app + 'GalaxySSIHealthMeasurementExport.swift';
-  const exportKernel = s => s.split('\n@MainActor\n')[0];
-  assert.equal(exportKernel(read(exportFile)), exportKernel(old(exportFile)), 'Export scope, note opt-in and encoding kernel unchanged');
+  const exporter = read(exportFile); validateExport(exporter);
+  for (const before of ['if includeNotes { columns +=', 'if includeNotes { row +=']) {
+    assert(exporter.includes(before));
+    assert.throws(() => validateExport(exporter.replace(before, before.replace('includeNotes', 'true')))); negatives++;
+  }
   assert(read(app + 'GalaxySSIHealthRecords.swift').includes('conditions.utf8.count <= 512, notes.utf8.count <= 4096,'), 'Original row byte ceiling retained');
   console.log('Self-reported lab notes: exact append/language/UTF16/byte/UI deltas and ' + negatives +
     ' negative source mutations passed; thirteen Swift fixture methods authored, NOT executed.');
