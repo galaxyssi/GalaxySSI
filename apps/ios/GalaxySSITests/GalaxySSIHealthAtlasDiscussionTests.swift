@@ -129,13 +129,57 @@ final class GalaxySSIHealthAtlasDiscussionTests: XCTestCase {
     XCTAssertTrue(state.lessonNavigation.path.isEmpty)
   }
 
-  func testWholeBodyQuestionDoesNotUseTheHighlightedOrganAsItsOwner() throws {
+  func testGenericCatalogueQuestionHasItsOwnWholeTopic() throws {
     let atlas = try GalaxySSIHealthAtlas.load(bundle: Bundle(for: GalaxySSIStore.self))
     let state = GalaxySSIHealthAtlasState()
     state.wholeFocus = "heart"
     let request = GalaxySSIHealthAtlasQuestion.build(atlas: atlas, entry: nil, selection: .init(), research: false, language: "en")
     XCTAssertEqual(request, GalaxySSIHealthAtlasText.get("health_atlas_ask_whole_context", "en"))
     XCTAssertNotEqual(Discussion.topic("whole"), Discussion.topic(state.wholeFocus))
+  }
+
+  func testWholeBodyFocusUsesFreshEducationalSelectionAndVisibleWholePlate() throws {
+    let atlas = try GalaxySSIHealthAtlas.load(bundle: Bundle(for: GalaxySSIStore.self))
+    let state = GalaxySSIHealthAtlasState()
+    for language in ["en", "zh-Hans"] {
+      for id in ["heart", "lungs"] {
+        state.rememberWholeSelection(id, in: atlas)
+        let entry = try XCTUnwrap(state.wholeEntry(in: atlas))
+        state.binding(entry).wrappedValue.tab = .values
+        state.binding(entry).wrappedValue.metric = .bloodPressure
+        state.binding(entry).wrappedValue.artworkView = "not-the-visible-whole-plate"
+        let question = GalaxySSIHealthAtlasQuestion.wholeBody(atlas: atlas, entry: entry,
+          language: language, structurePosition: 1)
+        let educational = GalaxySSIHealthAtlasQuestion.build(atlas: atlas, entry: entry, selection: .init(),
+          research: false, language: language)
+        let visible = Discussion.structureContext(atlas: atlas, entry: nil, selection: .init(),
+          position: 1, language: language)
+        XCTAssertFalse(educational.isEmpty)
+        XCTAssertFalse(visible.isEmpty)
+        XCTAssertEqual(question, educational + "\n" + visible)
+        XCTAssertEqual(Discussion.topic(entry.id), "body-atlas:" + id)
+        XCTAssertEqual(state.binding(entry).wrappedValue.tab, .values)
+        XCTAssertEqual(state.binding(entry).wrappedValue.metric, .bloodPressure)
+      }
+    }
+  }
+
+  func testWholeBodyFallbackAndClampedStepKeepWholePlateContext() throws {
+    let atlas = try GalaxySSIHealthAtlas.load(bundle: Bundle(for: GalaxySSIStore.self))
+    let state = GalaxySSIHealthAtlasState()
+    state.wholeFocus = "unknown-catalogue-id"
+    let entry = try XCTUnwrap(state.wholeEntry(in: atlas))
+    XCTAssertEqual(entry.id, "heart")
+    for position in [-1, 0, 1, Int.max] {
+      let context = Discussion.structureContext(atlas: atlas, entry: nil, selection: .init(),
+        position: position, language: "en")
+      let question = GalaxySSIHealthAtlasQuestion.wholeBody(atlas: atlas, entry: entry,
+        language: "en", structurePosition: position)
+      XCTAssertTrue(question.hasSuffix(context))
+    }
+    XCTAssertEqual(GalaxySSIHealthAtlasQuestion.wholeBody(atlas: atlas, entry: entry,
+      language: "en", structurePosition: nil), GalaxySSIHealthAtlasQuestion.build(atlas: atlas,
+        entry: entry, selection: .init(), research: false, language: "en"))
   }
 
   private func makeStore() throws -> GalaxySSIStore {
