@@ -40,9 +40,14 @@ enum GalaxySSIHealthSingleOriginalSave {
   }
 
   @MainActor
-  static func finish(_ request: Request, store: GalaxySSIHealthOriginalStore, verified: Bool) throws -> Bool {
+  static func finish(_ request: Request, store: GalaxySSIHealthOriginalStore, verified: Bool,
+                     proof: GalaxySSIHealthOriginalStore.SingleSaveProof? = nil) throws -> Bool {
     guard request.scope == Scope(owner: store.owner, dataset: store.restoreRecordsFile, directory: store.fixtureDirectory)
     else { throw GalaxySSIHealthOriginalStore.Failure.stale }
+    if let proof {
+      guard proof.original == request.original else { throw GalaxySSIHealthOriginalStore.Failure.stale }
+      return try store.finishSingleSave(proof, destinationVerified: verified)
+    }
     return try store.finishSingleSave(request.original, destinationVerified: verified)
   }
 }

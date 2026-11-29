@@ -19,6 +19,14 @@ This follow-up adopts the existing measurement-export ownership pattern:
 - Destination verification uses a view-owned task and detached file read.
   Request, scope, visibility, active scene and protected data are checked again
   before recording a receipt or presenting success.
+- Source preparation also uses an owned, cancellable background task. It reads,
+  authenticates, decrypts and hashes the original off the main actor, and checks
+  the current selection again before presenting Files. Progress and cancellation
+  are available in English and Chinese; concurrent ZIP actions are blocked.
+- A file-private-initialized proof binds authenticated source bytes to the owner,
+  dataset, directory, file and full original metadata. The receipt path rechecks
+  the current index, removal state and authenticated header, without decrypting
+  the full original again on the main actor. Existing receipt format is unchanged.
 - Backgrounding, navigation, owner/storage changes and privacy clearing revoke
   pending single-save work. User cancellation creates no failure receipt.
   The file provider may temporarily make the scene inactive; verification waits
@@ -34,9 +42,14 @@ read after cancellation; cancellation checks and ownership gates prevent that
 late result from publishing or recording a receipt. This is not a claim of
 interrupting a blocked file provider or guaranteed plaintext memory wiping.
 
-Three new registered Swift test methods describe request/scope fencing,
+Six new registered Swift test methods describe request/scope fencing,
 destination corruption and cancellation, and receipt scope/reimport checks.
 These assertions are authored, uncompiled and unexecuted. Focused Node source
 contracts and `npm run check:ios` are source verification, not native acceptance.
 No Swift build/typecheck, XCTest execution, simulator/device run, CI inspection
 or IPA generation is included.
+
+Key/index/restore preflight and the small receipt write retain the existing main-
+actor store boundary. No latency measurements or guarantee of interrupting a
+single in-flight AES operation or a blocked file provider are claimed. Historical
+callers of the original receipt API keep its complete source re-read behavior.

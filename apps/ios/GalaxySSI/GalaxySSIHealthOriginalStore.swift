@@ -580,10 +580,15 @@ struct GalaxySSIHealthOriginalStore {
   }
 
   private func verifiedPayload(_ file: FileHandle, original: Original, key: SymmetricKey) throws -> Data {
+    try Self.verifiedPayload(file, original: original, key: key, owner: owner)
+  }
+
+  private nonisolated static func verifiedPayload(_ file: FileHandle, original: Original,
+                                                 key: SymmetricKey, owner: String) throws -> Data {
     guard let payload = try file.read(upToCount: original.bytes + 29), payload.count == original.bytes + 28
     else { throw Failure.invalid }
     let data = try AES.GCM.open(AES.GCM.SealedBox(combined: payload), using: key,
-                                authenticating: binding(original.id, original.sha256))
+                                authenticating: binding(owner: owner, original.id, original.sha256))
     guard data.count == original.bytes, Self.digest(data) == original.sha256 else { throw Failure.invalid }
     return data
   }
@@ -865,6 +870,64 @@ struct GalaxySSIHealthOriginalStore {
     return try verification.get()
   }
 
+  struct SingleSaveProof: Equatable, Sendable {
+    let original: Original
+    fileprivate let owner: String
+    fileprivate let dataset: URL?
+    fileprivate let directory: URL?
+    fileprivate let file: URL
+  }
+
+  struct PreparedSingleSave: Sendable {
+    let data: Data
+    let proof: SingleSaveProof
+  }
+
+  struct SingleSaveReader: Sendable {
+    fileprivate let proof: SingleSaveProof
+    fileprivate let key: SymmetricKey
+
+    func read(cancellation: Progress) throws -> PreparedSingleSave {
+      func checkpoint() throws {
+        if cancellation.isCancelled { throw CancellationError() }
+        try Task.checkCancellation()
+      }
+      try checkpoint()
+      let handle = try FileHandle(forReadingFrom: proof.file)
+      defer { try? handle.close() }
+      guard try GalaxySSIHealthOriginalStore.readHeader(handle, id: proof.original.id, key: key, owner: proof.owner) == proof.original
+      else { throw Failure.stale }
+      try checkpoint()
+      let data = try GalaxySSIHealthOriginalStore.verifiedPayload(handle, original: proof.original, key: key, owner: proof.owner)
+      try checkpoint()
+      return PreparedSingleSave(data: data, proof: proof)
+    }
+  }
+
+  func singleSaveReader(_ original: Original) throws -> SingleSaveReader {
+    try validateOriginalSelection([original])
+    let proof = SingleSaveProof(original: original, owner: owner, dataset: restoreRecordsFile,
+      directory: fixtureDirectory, file: try url(original.id))
+    return SingleSaveReader(proof: proof, key: try key(create: false))
+  }
+
+  func finishSingleSave(_ proof: SingleSaveProof, destinationVerified: Bool) throws -> Bool {
+    guard proof.owner == owner, proof.dataset == restoreRecordsFile, proof.directory == fixtureDirectory,
+          proof.file == (try url(proof.original.id)) else { throw Failure.stale }
+    let available = (try? withRestoreLease { lease in
+      try reconcileRestores(lease: lease)
+      let index = try ensureIndex(lease: lease)
+      guard index.originals[proof.original.id] == proof.original,
+        !index.removals.pending.contains(proof.original.id),
+        !index.removals.metadata.contains(where: { $0.id == proof.original.id }) else { return false }
+      let currentKey = try key(create: false)
+      return try withFile(proof.original.id) {
+        try readHeader($0, id: proof.original.id, key: currentKey) == proof.original
+      }
+    }) == true
+    return try persistSingleSaveReceipt(proof.original, verified: destinationVerified && available)
+  }
+
   func singleSaveHistory() throws -> [SingleSaveReceipt] {
     let data: Data
     do { data = try Data(contentsOf: singleSaveURL()) }
@@ -877,6 +940,10 @@ struct GalaxySSIHealthOriginalStore {
   func finishSingleSave(_ original: Original, destinationVerified: Bool) throws -> Bool {
     // A reimport is a different source even when it has the same bytes.
     let verified = destinationVerified && (try? read(original)) != nil
+    return try persistSingleSaveReceipt(original, verified: verified)
+  }
+
+  private func persistSingleSaveReceipt(_ original: Original, verified: Bool) throws -> Bool {
     let receipt = SingleSaveReceipt(at: Date(), kind: original.kind, bytes: original.bytes, verified: verified)
     let history = [receipt] + (try singleSaveHistory())
     let data = try JSONEncoder().encode(Array(history.prefix(50)))
