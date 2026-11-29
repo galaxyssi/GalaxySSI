@@ -91,6 +91,7 @@ struct GalaxySSIHealthTableSourceView: View {
   @Environment(\.scenePhase) private var scene
   let records: GalaxySSIHealthRecords
   let batchID: UUID
+  var expectedDigest: String? = nil
   @State private var name: String?
   @State private var sample: GalaxySSIHealthTableSourceSample?
   @State private var error = false
@@ -199,6 +200,7 @@ struct GalaxySSIHealthTableSourceView: View {
     .onReceive(NotificationCenter.default.publisher(for: GalaxySSIHealthRecords.trendInputsChanged)) {
       if $0.object as? String == records.owner { confirmingLinked = false; reload() }
     }
+    .onChange(of: expectedDigest) { _ in reload() }
     .fileExporter(isPresented: $exporting, document: document,
                   contentType: document?.type ?? .data, defaultFilename: document?.name) { result in
       document = nil
@@ -214,6 +216,9 @@ struct GalaxySSIHealthTableSourceView: View {
 
   private func batch() throws -> GalaxySSIHealthTableImport.Batch {
     guard let batch = try GalaxySSIHealthTableImport.Batch.original(for: batchID, in: records.load().tableBatches ?? []) else {
+      throw GalaxySSIHealthTableImport.Failure.stale
+    }
+    if let expectedDigest, GalaxySSIHealthTableImport.digest(batch.data) != expectedDigest {
       throw GalaxySSIHealthTableImport.Failure.stale
     }
     return batch

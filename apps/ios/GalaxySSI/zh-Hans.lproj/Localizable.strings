@@ -1286,6 +1286,16 @@
 "galaxyssi.health.trend.extremum" = "跳转到极值对应的记录版本";
 "galaxyssi.health.trend.empty" = "此期间没有已确认的测量。";
 "galaxyssi.health.trend.revision" = "修订版本 %lld";
+"galaxyssi.health.trend.open_revision" = "查看贡献记录的修订详情";
+"galaxyssi.health.trend.snapshot_record" = "快照修订详情";
+"galaxyssi.health.trend.current_record" = "当前记录";
+"galaxyssi.health.trend.revision_history" = "修订历史";
+"galaxyssi.health.trend.revision_unavailable" = "此趋势修订或访问条件已变化，请返回趋势页面重新核对。";
+"galaxyssi.health.trend.deleted_revision" = "已删除的修订";
+"galaxyssi.health.trend.recorded_reference" = "记录的参考范围";
+"galaxyssi.health.trend.report_page" = "查看原件 · 第 %lld 页";
+"galaxyssi.health.trend.table_row" = "原始表格第 %lld 行";
+"galaxyssi.health.trend.more_sources" = "显示更多来源";
 "galaxyssi.health.trend.more" = "查看更多";
 "galaxyssi.health.trend.done" = "完成";
 "galaxyssi.health.manual_source" = "手动录入";

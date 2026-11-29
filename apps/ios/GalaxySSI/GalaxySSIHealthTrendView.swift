@@ -505,11 +505,15 @@ struct GalaxySSIHealthTrendView: View {
                 Text(metricTitle(metric) + " · " + componentTitle + " · " + unit)
                 Text(aggregationTitle(aggregation) + " · " + selectedSourceTitle)
                 Text(point.day, style: .date)
+                Text(String(format: t("chart_data_count", "Records: %lld"), Int64(point.readings.count)))
                 if let value = point.value(aggregation, component: component) {
                   statistic(aggregationTitle(aggregation), value)
                 }
                 if let exact = point.extremum(aggregation, component: component),
                    let index = point.readings.firstIndex(where: { $0.id == exact.id }) {
+                  NavigationLink(t("open_revision", "Open contributing revision")) {
+                    revisionDestination(exact, point: point)
+                  }
                   Button(t("extremum", "Jump to the exact contributing revision")) {
                     if shown > index {
                       proxy.scrollTo(exact.id, anchor: .center)
@@ -521,13 +525,15 @@ struct GalaxySSIHealthTrendView: View {
                 }
               }
               ForEach(point.readings.prefix(shown)) { reading in
-                VStack(alignment: .leading, spacing: 4) {
+                NavigationLink {
+                  revisionDestination(reading, point: point)
+                } label: { VStack(alignment: .leading, spacing: 4) {
                   if let value = component.value(in: reading) { Text(number(value) + " " + unit) }
                   Text(reading.measuredAt, style: .time).foregroundColor(.secondary)
                   Text(readingSource(reading)).foregroundColor(.secondary)
                   Text(String(format: t("revision", "Revision %lld"), Int64(reading.revision)))
                     .foregroundColor(.secondary)
-                }
+                } }
                 .id(reading.id)
               }
               if point.readings.count > shown { Button(t("more", "Show more")) { shown += 30 } }
@@ -553,6 +559,11 @@ struct GalaxySSIHealthTrendView: View {
   private var canRevealAtlasTrend: Bool {
     scene == .active && allowed && !changed && !error &&
       trend?.minimum != nil && trend?.maximum != nil
+  }
+
+  private func revisionDestination(_ reading: GalaxySSIHealthReading, point: GalaxySSIHealthTrend.Point) -> some View {
+    GalaxySSIHealthTrendRecordView(records: records, request: .init(owner: records.owner,
+      dataset: records.isolatedFile, spec: trendSpec, versions: trendVersions, point: point, record: reading))
   }
 
   private func revealAtlasChart(_ proxy: ScrollViewProxy) {
