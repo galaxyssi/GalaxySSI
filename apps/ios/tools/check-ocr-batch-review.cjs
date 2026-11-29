@@ -2,9 +2,10 @@
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
 const base = '3f07b9947de452fd6ba6920eb9980bdddae2eb59', approved = 'e523a73f40502b1f38bf4028b04b65cc072f79af';
-const reviewedEditor = '3f1d22f92';
+const reviewedEditor = 'd1e637337';
 const reviewedTime = '6ba919d52';
-const reviewedStorage = '28c0fe5ac';
+const reviewedStorage = 'd1e637337';
+const reviewedPartial = 'd1e637337';
 const records = app + 'GalaxySSIHealthRecords.swift', review = app + 'GalaxySSIHealthReportReview.swift';
 const jobs = app + 'GalaxySSIHealthRecognitionJobs.swift', pdf = app + 'GalaxySSIHealthPDFText.swift';
 const model = app + 'GalaxySSIHealthOCRBatch.swift', view = app + 'GalaxySSIHealthOCRBatchView.swift';
@@ -32,6 +33,8 @@ function retained(file, text) {
     assert.equal(helpers, between(show(reviewedStorage, records), helperStart, confirmStart), 'Exact source/job/owner selection API');
     text = once(text, helpers);
     text = once(text, '    var ocrBatchSelections: [UUID: GalaxySSIHealthOCRBatch.Selection]?\n');
+    text = once(text, '    var ocrPartialDrafts: [GalaxySSIHealthOCRBatch.Draft]?\n');
+    text = once(text, '    archive.ocrPartialDrafts?.removeAll { $0.source == input.source }\n');
     const confirm = between(text, confirmStart, linkStart);
     assert.equal(confirm, between(show(reviewedTime, records), confirmStart, linkStart), 'Reviewed atomic batch save plus cap/time guard');
     text = once(text, confirm, between(show(base, records), confirmStart, linkStart));
@@ -48,7 +51,7 @@ function retained(file, text) {
 }
 function validate(file, text) {
   if ([model, view, sourceView, fixture].includes(file)) return assert.equal(text,
-    show([model, fixture].includes(file) ? reviewedTime : approved, file), 'Exact reviewed OCR batch source: ' + file);
+    show([model, fixture, view].includes(file) ? reviewedPartial : approved, file), 'Exact reviewed OCR batch source: ' + file);
   assert([records, review, jobs, pdf].includes(file));
   const expected = file === pdf ? text : show(file === review ? reviewedEditor : file === records ? reviewedStorage : approved, file);
   if (file !== pdf) assert.equal(text, expected);
@@ -91,6 +94,14 @@ if (require.main === module) {
     [records, '_ = try originals.read(job.original)', ''],
     [records, 'try GalaxySSIHealthOCRBatch.validate(versions, expected: job, archive: archive)', ''],
     [records, 'try confirmReportItems(versions, original: job.original)', ''],
+    [records, 'fields.bounded, archive.recognitionJobs?.contains(job) == true', 'true'],
+    [records, 'index.map({ drafts[$0].version }) == expected', 'true'],
+    [records, 'archive.reportReview?.first(where: { $0.source == source })?.version == reviewed', 'true'],
+    [records, 'archive.reportReview?.removeAll { $0.source == source }', ''],
+    [records, 'archive.ocrPartialDrafts?.removeAll { $0.source == input.source }', ''],
+    [review, 'dateConfirmed = false; ownership = false\n          lastFields = partialFields', 'lastFields = partialFields'],
+    [review, 'lastFields = nil; partialVersion = nil', ''],
+    [view, 'localPrefill: candidate.prefill, localJob: job', 'localPrefill: candidate.prefill'],
     [view, 'if row.selectable, let reviewed = row.reviewed', 'if let reviewed = row.reviewed'],
     [view, '!confirmation.isEmpty, confirmation == selected', '!confirmation.isEmpty'],
     [view, 'loadedOwner == records.owner, loadedDataset == records.isolatedFile', 'true'],
@@ -113,5 +124,5 @@ if (require.main === module) {
   }
   assert.equal((read(fixture).match(/^  func test/gm) || []).length, 6);
   assert.throws(() => validate(fixture, read(fixture).replace('XCTAssertEqual(rows.count, 3)', 'XCTAssertEqual(rows.count, 1)')));
-  console.log('OCR batch review source contracts: PASS; 34 negative mutations; six Swift methods authored only.');
+  console.log('OCR batch review source contracts: PASS; 42 negative mutations; six Swift methods authored only.');
 }
