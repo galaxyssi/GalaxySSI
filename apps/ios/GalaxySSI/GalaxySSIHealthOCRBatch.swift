@@ -15,6 +15,31 @@ enum GalaxySSIHealthOCRBatch {
     let versions: Set<UUID>
   }
 
+  struct Fields: Codable, Equatable {
+    var metric: GalaxySSIHealthMetric?
+    var unit: String
+    var value: String
+    var lower: String
+    var pulse: String
+    var reference: String
+    var date: Date?
+    var dateConfirmed: Bool
+    var ownership: Bool
+
+    var bounded: Bool {
+      [unit, value, lower, pulse, reference].allSatisfy { $0.utf8.count <= 2000 } &&
+        (date.map { $0.timeIntervalSince1970.isFinite } ?? true)
+    }
+  }
+
+  struct Draft: Codable, Equatable {
+    let version: UUID
+    let job: UUID
+    let jobVersion: UUID
+    let source: Review.Source
+    let fields: Fields
+  }
+
   struct Candidate: Identifiable, Equatable {
     let source: Review.Source
     let excerpt: String

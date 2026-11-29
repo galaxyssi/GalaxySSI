@@ -244,6 +244,7 @@ struct GalaxySSIHealthReportItemEditor: View {
   let sourceContext: GalaxySSIHealthOCRSourceContext
   var modelPrefill: GalaxySSIHealthReportVision.Row? = nil
   var localPrefill: GalaxySSIHealthReportVision.Row? = nil
+  var localJob: GalaxySSIHealthRecognitionJobs.Job? = nil
   var modelFasting: String? = nil
   var modelSourceIsAvailable: (() -> Bool)? = nil
   @State private var existing: GalaxySSIHealthReportReview.Item?
@@ -260,6 +261,8 @@ struct GalaxySSIHealthReportItemEditor: View {
   @State private var editorReadable = true
   @State private var editorOwner: String?
   @State private var editorDataset: URL?
+  @State private var partialVersion: UUID?
+  @State private var lastFields: GalaxySSIHealthOCRBatch.Fields?
   @State private var failed = false
 
   var body: some View {
@@ -302,7 +305,9 @@ struct GalaxySSIHealthReportItemEditor: View {
             TextField(t("pulse", "Verified pulse (optional)"), text: $pulse).keyboardType(.decimalPad)
           }
         }
-        DatePicker(t("time", "Measurement time"), selection: $date, in: ...Date().addingTimeInterval(localPrefill == nil ? 0 : 60))
+        DatePicker(t("time", "Measurement time"), selection: Binding(get: { date }, set: {
+          date = $0; dateChosen = true; dateConfirmed = false
+        }), in: ...Date().addingTimeInterval(localPrefill == nil ? 0 : 60))
         if localPrefill != nil && dateChosen && date.timeIntervalSince1970 <= 0 {
           Text(t("invalid_time", "Measurement time must be after 1970-01-01.")).foregroundColor(.secondary)
         }
@@ -325,7 +330,8 @@ struct GalaxySSIHealthReportItemEditor: View {
     .galaxySSIHealthTheme()
     .privacySensitive()
     .onAppear(perform: load)
-    .onChange(of: date) { _ in dateConfirmed = false; if editorReadable { dateChosen = true } }
+    .onChange(of: partialFields) { _ in savePartial() }
+    .onDisappear { savePartial() }
     .onChange(of: scene) { if $0 != .active { revoke() } }
     .onChange(of: records.owner) { _ in revoke() }
     .onChange(of: records.isolatedFile) { _ in revoke() }
@@ -345,7 +351,23 @@ struct GalaxySSIHealthReportItemEditor: View {
     do {
       guard editorReadable, scene == .active, UIApplication.shared.isProtectedDataAvailable else { return }
       editorOwner = records.owner; editorDataset = records.isolatedFile
-      existing = try records.load().reportReview?.first { $0.source == source }
+      let archive = try records.load()
+      existing = archive.reportReview?.first { $0.source == source }
+      if let localJob {
+        guard archive.recognitionJobs?.contains(localJob) == true else { throw GalaxySSIHealthRecords.Failure.stale }
+        if let draft = archive.ocrPartialDrafts?.first(where: {
+          $0.source == source && $0.job == localJob.id && $0.jobVersion == localJob.version
+        }) {
+          partialVersion = draft.version
+          let fields = draft.fields
+          metric = fields.metric; unit = fields.unit; value = fields.value; lower = fields.lower
+          pulse = fields.pulse; reference = fields.reference
+          date = fields.date ?? Date(); dateChosen = fields.date != nil
+          dateConfirmed = false; ownership = false
+          lastFields = partialFields
+          return
+        }
+      }
       if let reading = existing?.reading {
         metric = reading.metric
         unit = reading.unit
@@ -371,10 +393,30 @@ struct GalaxySSIHealthReportItemEditor: View {
         value = row.notation
         reference = row.reference ?? ""
       }
+      lastFields = partialFields
+    } catch { failed = true; editorReadable = false }
+  }
+
+  private var partialFields: GalaxySSIHealthOCRBatch.Fields {
+    .init(metric: metric, unit: unit, value: value, lower: lower, pulse: pulse, reference: reference,
+      date: dateChosen ? date : nil, dateConfirmed: dateConfirmed, ownership: ownership)
+  }
+
+  private func savePartial() {
+    guard let localJob, editorReadable, let lastFields, lastFields != partialFields,
+          editorOwner == records.owner, editorDataset == records.isolatedFile,
+          UIApplication.shared.isProtectedDataAvailable else { return }
+    do {
+      partialVersion = try records.saveOCRPartialDraft(job: localJob, source: source, fields: partialFields,
+        replacing: partialVersion, reviewed: existing?.version)
+      existing = nil
+      self.lastFields = partialFields
     } catch { failed = true }
   }
 
   private func stage() {
+    savePartial()
+    guard localJob == nil || lastFields == partialFields else { failed = true; return }
     guard editorReadable, editorOwner == records.owner, editorDataset == records.isolatedFile,
           UIApplication.shared.isProtectedDataAvailable,
           localPrefill == nil || (dateChosen && date.timeIntervalSince1970 > 0) else { return }
@@ -396,14 +438,23 @@ struct GalaxySSIHealthReportItemEditor: View {
       reported: typed, reportedNotation: metric.laboratory ? raw : nil, unitOverride: unit,
       referenceInterval: metric.laboratory && !interval.isEmpty ? interval : nil, reportSource: source)
     do {
+      if let localJob {
+        let archive = try records.load()
+        guard archive.recognitionJobs?.contains(localJob) == true,
+              archive.ocrPartialDrafts?.first(where: { $0.source == source })?.version == partialVersion
+        else { throw GalaxySSIHealthRecords.Failure.stale }
+      }
       try records.stageReportItem(.init(version: UUID(), source: source, excerpt: excerpt, reading: reading),
                                   replacing: existing?.version)
+      editorReadable = false
       dismiss()
     } catch { failed = true }
   }
 
   private func revoke() {
+    savePartial()
     editorReadable = false; existing = nil; metric = nil
+    lastFields = nil; partialVersion = nil
     value = ""; lower = ""; pulse = ""; reference = ""; unit = ""
     date = Date(); dateChosen = false; dateConfirmed = false; ownership = false; dismiss()
   }

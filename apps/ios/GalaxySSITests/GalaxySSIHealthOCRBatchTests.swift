@@ -110,8 +110,24 @@ final class GalaxySSIHealthOCRBatchTests: XCTestCase {
     let page = try XCTUnwrap(fixture(["Weight 60 kg", "Weight 61 kg"]).pages.first)
     try records.commitRecognitionPage(id: queued.id, run: run, page: page)
     let job = try XCTUnwrap(records.load().recognitionJobs?.first)
-    let items = Batch.candidates(job: job).map(reviewed)
+    var items = Batch.candidates(job: job).map(reviewed)
     for item in items { try records.stageReportItem(item, replacing: nil) }
+    let oldSelection = Set(items.map(\.version))
+    let fields = Batch.Fields(metric: .weight, unit: "", value: "unfinished-synthetic-value",
+      lower: "", pulse: "", reference: "", date: nil, dateConfirmed: false, ownership: false)
+    let partial = try records.saveOCRPartialDraft(job: job, source: items[0].source, fields: fields,
+      replacing: nil, reviewed: items[0].version)
+    XCTAssertEqual(try records.load().ocrPartialDrafts?.first?.fields, fields)
+    XCTAssertNil(try records.load().reportReview?.first { $0.source == items[0].source })
+    XCTAssertThrowsError(try records.confirmOCRBatch(job: job, versions: oldSelection, originals: originals))
+    XCTAssertThrowsError(try records.saveOCRPartialDraft(job: job, source: items[0].source, fields: fields,
+      replacing: nil, reviewed: nil))
+    XCTAssertEqual(try records.load().ocrPartialDrafts?.first?.version, partial)
+    XCTAssertNil(try Data(contentsOf: file).range(of: Data(fields.value.utf8)))
+    let updated = Review.Item(version: UUID(), source: items[0].source, excerpt: items[0].excerpt, reading: items[0].reading)
+    try records.stageReportItem(updated, replacing: nil)
+    items[0] = updated
+    XCTAssertEqual(try records.load().ocrPartialDrafts?.count, 0)
     let selected = Set(items.map(\.version))
     try records.saveOCRBatchSelection(job: job, versions: selected)
     XCTAssertEqual(try records.load().ocrBatchSelections?[job.id]?.versions, selected)

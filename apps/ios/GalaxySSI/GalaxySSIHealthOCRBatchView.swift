@@ -43,7 +43,7 @@ struct GalaxySSIHealthOCRBatchView: View {
             } else {
               NavigationLink {
                 GalaxySSIHealthReportItemEditor(records: records, source: candidate.source, excerpt: candidate.excerpt,
-                  sourceContext: context(candidate, job: job), localPrefill: candidate.prefill)
+                  sourceContext: context(candidate, job: job), localPrefill: candidate.prefill, localJob: job)
               } label: { Label(t("edit", "Verify or edit fields"), systemImage: "pencil") }
               if row.selectable, let reviewed = row.reviewed {
                 Toggle(t("select", "Select reviewed measurement"), isOn: Binding(
