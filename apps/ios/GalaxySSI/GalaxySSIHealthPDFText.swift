@@ -48,17 +48,26 @@ enum GalaxySSIHealthPDFText {
     let crop = page.bounds(for: .cropBox)
     guard !crop.isEmpty, crop.width.isFinite, crop.height.isFinite else { throw Failure.invalid }
     let rendered = page.pageRef.flatMap(render)
-    let native = page.selection(for: crop)?.selectionsByLine().prefix(1_000).enumerated().compactMap { index, line -> Region? in
+    let lines = page.selection(for: crop)?.selectionsByLine() ?? []
+    var nativeComplete = lines.count <= 1_000
+    var characters = 0
+    let native = lines.prefix(1_000).enumerated().compactMap { index, line -> Region? in
+      let raw = line.string ?? ""
+      characters += raw.unicodeScalars.count
+      if characters > 50_000 || !GalaxySSIHealthPDFNativeProbe.textIsMappable(raw) { nativeComplete = false; return nil }
       guard let text = usable(line.string) else { return nil }
       let bounds = line.bounds(for: page).intersection(crop)
-      guard !bounds.isEmpty, !bounds.isNull, bounds.width.isFinite, bounds.height.isFinite else { return nil }
+      guard !bounds.isEmpty, !bounds.isNull, bounds.width.isFinite, bounds.height.isFinite
+      else { nativeComplete = false; return nil }
       let highlight = rendered.flatMap {
         normalizedTopOrigin(bounds.applying($0.transform), in: $0.viewport)
       }
+      if highlight == nil { nativeComplete = false }
       return Region(id: index, text: text, bounds: bounds, highlight: highlight)
-    } ?? []
-    if !forceOCR,
-       native.reduce(0, { $0 + $1.text.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.count }) >= 12 {
+    }
+    if !forceOCR, nativeComplete,
+       native.contains(where: { $0.text.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.count >= 3 }),
+       let reference = page.pageRef, try GalaxySSIHealthPDFNativeProbe.allowsNative(reference) {
       return Result(method: .native, regions: native, crop: crop, rotation: page.rotation, preview: rendered?.image)
     }
 

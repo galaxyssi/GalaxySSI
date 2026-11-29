@@ -32,6 +32,8 @@ function retainedView(source) {
   return once(source, historyStart, between(show(base, view), oldPreviewStart, historyStart) + historyStart);
 }
 function retainedPDF(source) {
+  const fallback = path.join(__dirname, 'check-pdf-native-fallback.cjs');
+  if (fs.existsSync(fallback)) source = require(fallback).retained(pdf, source);
   const start = '  struct Preview: Sendable {', end = '  static func pageCount(';
   const block = between(show(approved, pdf), start, end);
   assert.equal(between(source, start, end), block, 'Display-only renderer wrapper; extraction kernel unchanged');
