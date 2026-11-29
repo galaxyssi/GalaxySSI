@@ -25,10 +25,42 @@ enum GalaxySSIHealthAgentLab {
     let conversation: String
     let through: Date
     var overviewConsent: UUID? = nil
+    var basis: String? = nil
     var actionID: String { "local-lab-review:" + record.id.uuidString }
     func permits(_ policy: Policy) -> Bool {
       policy.allowed && overviewConsent != nil && overviewConsent == policy.event
     }
+    func matches(_ concern: GalaxySSIHealthCare.Concern, archive: GalaxySSIHealthRecords.Archive, now: Date) -> Bool {
+      guard let basis, basis.count == 64, concern.assessment.record == record else { return false }
+      return GalaxySSIHealthAgentLab.recheckBasis(concern, archive: archive, now: now) == basis
+    }
+  }
+
+  private struct RecheckBasis: Encodable {
+    let concern: UUID
+    let metric: GalaxySSIHealthMetric
+    let assessment: GalaxySSIHealthCare.Assessment
+    let context: GalaxySSIHealthCare.Context?
+    let target: GalaxySSIHealthCare.Target?
+    let targetRevision: Int?
+    let profile: GalaxySSIHealthCareProfileScope.Link?
+    let profileEpoch: UUID?
+    let questions: UUID?
+    let revisions: [GalaxySSIHealthCare.Record]
+  }
+
+  static func recheckBasis(_ concern: GalaxySSIHealthCare.Concern, archive: GalaxySSIHealthRecords.Archive, now: Date) -> String? {
+    guard now.timeIntervalSince1970.isFinite, concern.metric.laboratory,
+      let record = concern.assessment.record, record.revision > 0 else { return nil }
+    let readings = archive.current.filter { $0.metric == concern.metric && $0.isValid && $0.measuredAt <= now }
+    guard readings.first.map(GalaxySSIHealthCare.Record.init) == record,
+      GalaxySSIHealthCare.assess(readings, context: concern.context) == concern.assessment else { return nil }
+    // Retain revisions, including tombstones: deleting a later result must not revive an old basis.
+    let revisions = archive.revisions.filter { $0.metric == concern.metric }.map(GalaxySSIHealthCare.Record.init)
+    let digest = AgentModelLoopRecoveryIdentity.sha256(RecheckBasis(concern: concern.id, metric: concern.metric,
+      assessment: concern.assessment, context: concern.context, target: concern.target, targetRevision: concern.targetRevision,
+      profile: concern.profileScope, profileEpoch: concern.profileScopeEpoch, questions: concern.questionRevision, revisions: revisions))
+    return digest.count == 64 ? digest : nil
   }
   struct Snapshot {
     let day: Date?
@@ -110,9 +142,11 @@ extension GalaxySSIHealthRecords {
       let permission = archive.localCarePermission, Self.careFollowUpPreferences(archive) != nil else { throw Failure.permission }
     guard archive.current.first(where: { $0.id == expected.id }) == expected,
       let concern = archive.localCare?.current[expected.metric.rawValue], ![.paused, .closed].contains(concern.stage),
+      concern.assessment.record == GalaxySSIHealthCare.Record(expected),
+      let basis = GalaxySSIHealthAgentLab.recheckBasis(concern, archive: archive, now: now),
       localCareProfileIsCurrent(concern.profileScope) else { throw Failure.stale }
     let ref = GalaxySSIHealthAgentLab.Recheck(record: .init(expected), permission: permission, conversation: conversation,
-      through: through, overviewConsent: overviewConsent)
+      through: through, overviewConsent: overviewConsent, basis: basis)
     guard archive.localCareFollowUps?[ref.actionID]?.id == token else { throw Failure.stale }
     archive.localCareFollowUps = archive.localCareFollowUps ?? [:]
     archive.localCareFollowUps?[ref.actionID] = .init(id: UUID(), actionID: ref.actionID, concernID: concern.id,
@@ -121,13 +155,14 @@ extension GalaxySSIHealthRecords {
     NotificationCenter.default.post(name: Self.recordsChanged, object: owner)
   }
 
-  func localLabRecheckIsCurrent(_ reminder: GalaxySSIHealthCareFollowUp.Reminder, archive: Archive) -> Bool {
+  func localLabRecheckIsCurrent(_ reminder: GalaxySSIHealthCareFollowUp.Reminder, archive: Archive, now: Date = Date()) -> Bool {
     guard let ref = reminder.labReview, reminder.appointment == nil, reminder.journalReview == nil,
       ref.permits(GalaxySSIHealthAgentLab.Policy(archive)),
       ref.actionID == reminder.actionID, archive.derivesOverview == true, archive.localCareAllowed == true,
       ref.record.revision > 0, ref.through.timeIntervalSince1970.isFinite, ref.through.timeIntervalSince1970 > 0,
       archive.localCarePermission == ref.permission, let concern = archive.localCare?.current[reminder.metric.rawValue],
       concern.id == reminder.concernID, ![.paused, .closed].contains(concern.stage), localCareProfileIsCurrent(concern.profileScope),
+      ref.matches(concern, archive: archive, now: now),
       let row = archive.current.first(where: { $0.id == ref.record.id }), row.metric == reminder.metric,
       row.metric.laboratory, row.isValid, row.measuredAt <= ref.through, GalaxySSIHealthCare.Record(row) == ref.record else { return false }
     return true

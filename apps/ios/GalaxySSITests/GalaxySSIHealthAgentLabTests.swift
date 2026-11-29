@@ -197,4 +197,93 @@ final class GalaxySSIHealthAgentLabTests: XCTestCase {
     let rows = try XCTUnwrap(root["measurements"] as? [[String: String]])
     XCTAssertNil(rows.first?["notes"])
   }
+
+  private func recheckFixture() throws -> (GalaxySSIHealthRecords.Archive, GalaxySSIHealthCare.Concern, GalaxySSIHealthAgentLab.Recheck) {
+    var row = reading(-60); row.revision = 1
+    var archive = GalaxySSIHealthRecords.Archive(); archive.revisions = [row]
+    let assessment = try XCTUnwrap(GalaxySSIHealthCare.assess([row], context: nil))
+    let concern = GalaxySSIHealthCare.Concern(id: UUID(), metric: row.metric, revision: 1,
+      updatedAt: now, assessment: assessment, stage: .verify)
+    let basis = try XCTUnwrap(GalaxySSIHealthAgentLab.recheckBasis(concern, archive: archive, now: now))
+    let ref = GalaxySSIHealthAgentLab.Recheck(record: .init(row), permission: UUID(), conversation: "fixture",
+      through: now, overviewConsent: UUID(), basis: basis)
+    return (archive, concern, ref)
+  }
+
+  func testRecheckBasisRejectsNewLatestResultBeforeAndAfterReconciliation() throws {
+    let (initial, initialConcern, ref) = try recheckFixture()
+    var archive = initial, concern = initialConcern
+    XCTAssertTrue(ref.matches(concern, archive: archive, now: now))
+    var newer = reading(-10); newer.revision = 1; newer.value = 9
+    archive.revisions.append(newer)
+    XCTAssertFalse(ref.matches(concern, archive: archive, now: now))
+    concern.assessment = try XCTUnwrap(GalaxySSIHealthCare.assess(archive.current, context: nil))
+    XCTAssertFalse(ref.matches(concern, archive: archive, now: now))
+    let fresh = try XCTUnwrap(GalaxySSIHealthAgentLab.recheckBasis(concern, archive: archive, now: now))
+    XCTAssertNotEqual(fresh, ref.basis)
+  }
+
+  func testRecheckBasisRetainsMetricHistoryEvenAfterAnAddedRecordIsDeleted() throws {
+    let (initial, concern, ref) = try recheckFixture()
+    var archive = initial
+    var older = reading(-60 * 86_400); older.revision = 1
+    archive.revisions.append(older)
+    XCTAssertEqual(GalaxySSIHealthCare.assess(archive.current, context: nil), concern.assessment)
+    XCTAssertFalse(ref.matches(concern, archive: archive, now: now))
+    older.revision = 2; older.deleted = true; archive.revisions.append(older)
+    XCTAssertEqual(archive.current.map(\.id), [ref.record.id])
+    XCTAssertFalse(ref.matches(concern, archive: archive, now: now))
+  }
+
+  func testRecheckBasisIgnoresUnrelatedMetricAndFeedbackOnlyChanges() throws {
+    let (initial, initialConcern, ref) = try recheckFixture()
+    var archive = initial, concern = initialConcern
+    var steps = GalaxySSIHealthReading(metric: .steps, measuredAt: now, value: 500)
+    steps.revision = 1; archive.revisions.append(steps)
+    concern.revision += 1; concern.updatedAt = now.addingTimeInterval(1); concern.reviewNote = "Feedback only"
+    XCTAssertTrue(ref.matches(concern, archive: archive, now: now))
+  }
+
+  func testRecheckBasisChangesWithTargetProfileQuestionAndContext() throws {
+    let (archive, concern, ref) = try recheckFixture()
+    var changed = concern; changed.targetRevision = 1
+    XCTAssertFalse(ref.matches(changed, archive: archive, now: now))
+    changed = concern; changed.target = .init(value: "fixture target", source: "fixture", rationale: "fixture",
+      confirmedBy: "user", confirmedAt: now)
+    XCTAssertFalse(ref.matches(changed, archive: archive, now: now))
+    changed = concern; changed.profileScopeEpoch = UUID()
+    XCTAssertFalse(ref.matches(changed, archive: archive, now: now))
+    changed = concern; changed.questionRevision = UUID()
+    XCTAssertFalse(ref.matches(changed, archive: archive, now: now))
+    changed = concern; changed.context = .init(record: ref.record, applicability: .excluded)
+    XCTAssertFalse(ref.matches(changed, archive: archive, now: now))
+    XCTAssertFalse(ref.matches(concern, archive: archive, now: Date(timeIntervalSince1970: .nan)))
+  }
+
+  func testLegacyAndMalformedRecheckBasisCannotBeInventedOnDecode() throws {
+    let (archive, concern, original) = try recheckFixture()
+    let restored = try JSONDecoder().decode(GalaxySSIHealthAgentLab.Recheck.self, from: JSONEncoder().encode(original))
+    XCTAssertTrue(restored.matches(concern, archive: archive, now: now))
+    var legacy = restored; legacy.basis = nil
+    let decoded = try JSONDecoder().decode(GalaxySSIHealthAgentLab.Recheck.self, from: JSONEncoder().encode(legacy))
+    XCTAssertNil(decoded.basis)
+    XCTAssertFalse(decoded.matches(concern, archive: archive, now: now))
+    legacy.basis = "unbound"
+    XCTAssertFalse(legacy.matches(concern, archive: archive, now: now))
+  }
+
+  @MainActor func testSharedRecheckValidatorRejectsUnreconciledNewResults() throws {
+    let (initial, concern, ref) = try recheckFixture()
+    var archive = initial
+    archive.derivesOverview = true; archive.localCareAllowed = true; archive.localCarePermission = ref.permission
+    archive.privacyEvents = [.init(id: try XCTUnwrap(ref.overviewConsent), at: now, scope: .overview, enabled: true)]
+    var ledger = GalaxySSIHealthCare.Ledger(); ledger.current[concern.metric.rawValue] = concern
+    archive.localCare = ledger
+    let reminder = GalaxySSIHealthCareFollowUp.Reminder(id: UUID(), actionID: ref.actionID,
+      concernID: concern.id, metric: concern.metric, requestedAt: now.addingTimeInterval(86_400), labReview: ref)
+    let records = GalaxySSIHealthRecords(owner: "basis-fixture", secrets: InMemorySecretStore())
+    XCTAssertTrue(records.localLabRecheckIsCurrent(reminder, archive: archive, now: now))
+    var newer = reading(-10); newer.revision = 1; archive.revisions.append(newer)
+    XCTAssertFalse(records.localLabRecheckIsCurrent(reminder, archive: archive, now: now))
+  }
 }

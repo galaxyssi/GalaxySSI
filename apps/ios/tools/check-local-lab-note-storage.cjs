@@ -18,6 +18,8 @@ const changes = [
     '      conditions.utf8.count <= 512 && GalaxySSIHealthReading.notesFitStorage(notes) && (referenceInterval?.utf8.count ?? 0) <= 512']
 ];
 function retainedRecords(source, required = false) {
+  const basis = path.join(__dirname, 'check-local-lab-recheck-basis.cjs');
+  if (fs.existsSync(basis)) source = require(basis).retainedRecords(source);
   if (required) assert(source.includes(helper), 'Bounded legacy-preserving storage policy required');
   if (source.includes(helper)) {
     assert.equal(source.split(helper).length, 2); source = source.replace(helper, '');
@@ -30,11 +32,15 @@ function retainedRecords(source, required = false) {
   return source;
 }
 function retainedCore(source) {
+  const basis = path.join(__dirname, 'check-local-lab-recheck-basis.cjs');
+  if (fs.existsSync(basis)) source = require(basis).retainedCore(source);
   const before = 'result.utf16.count <= 2_000, result.utf8.count <= 4_096';
   const after = 'result.utf16.count <= 2_000, GalaxySSIHealthReading.notesFitStorage(result)';
   assert.equal(source.split(after).length, 2); return source.replace(after, before);
 }
 function retainedFixture(source) {
+  const basis = path.join(__dirname, 'check-local-lab-recheck-basis.cjs');
+  if (fs.existsSync(basis)) source = require(basis).retainedFixture(source);
   const begin = source.indexOf('\n  func testHealthNoteStorageKeepsLegacyByteEnvelopeAndBoundsUnicodeExtension()');
   assert(begin > 0); assert.equal((source.match(/func test/g) || []).length, 17);
   const before = 'XCTAssertThrowsError(try GalaxySSIHealthAgentLab.appendingSelfReportedNote("x", to: String(repeating: "\\u{754C}", count: 1_370), language: "en"))';
@@ -71,5 +77,5 @@ if (require.main === module) {
   const editor = read(app + 'GalaxySSIHealthCenterView.swift');
   assert(editor.includes('reading.notes = draft.notes')); assert(editor.includes('records.write(reading,'));
   console.log('Lab note storage: shared bounded 4096-byte legacy OR 2000-UTF16/6000-byte policy, exact source inverses and ' + negatives +
-    ' negative source mutations passed. Seventeen Swift fixture methods authored, NOT executed.');
+    ' negative source mutations passed. Earlier storage fixture contracts retained, Swift NOT executed.');
 }

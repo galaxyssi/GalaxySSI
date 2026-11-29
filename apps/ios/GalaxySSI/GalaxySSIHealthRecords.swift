@@ -2327,7 +2327,7 @@ struct GalaxySSIHealthRecords {
 
   private func careReminderIsCurrent(_ reminder: GalaxySSIHealthCareFollowUp.Reminder, archive: Archive,
       now: Date, verifyOriginal: Bool = true) -> Bool {
-    if reminder.labReview != nil { return localLabRecheckIsCurrent(reminder, archive: archive) }
+    if reminder.labReview != nil { return localLabRecheckIsCurrent(reminder, archive: archive, now: now) }
     if reminder.appointment != nil { return appointmentReminderIsCurrent(reminder, archive: archive, now: now) }
     if reminder.journalReview != nil { return visitReviewIsCurrent(reminder, archive: archive) }
     return careFollowUpIsCurrent(concernID: reminder.concernID, metric: reminder.metric, actionID: reminder.actionID,

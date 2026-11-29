@@ -39,9 +39,14 @@ function invert(source, changes, file) {
   assert.equal(source, old(file), file + ': all original permissions, revision, consent and record policies unchanged');
   return source;
 }
-const retainedCore = s => invert(s, coreChanges, coreFile);
+function basisScope(source, method) {
+  const scope = path.join(__dirname, 'check-local-lab-recheck-basis.cjs');
+  return fs.existsSync(scope) ? require(scope)[method](source) : source;
+}
+const retainedCore = s => invert(basisScope(s, 'retainedCore'), coreChanges, coreFile);
 const retainedView = s => invert(s, viewChanges, viewFile);
 function retainedFixture(source) {
+  source = basisScope(source, 'retainedFixture');
   const marker = '\n  func testSelfReportedNoteKeepsPriorContentAndUsesReviewedLanguage()';
   const begin = source.indexOf(marker); assert(begin > 0);
   assert.equal((source.match(/func test/g) || []).length, 17);
@@ -108,5 +113,5 @@ if (require.main === module) {
   const storage = require('./check-local-lab-note-storage.cjs');
   assert(storage.retainedRecords(read(app + 'GalaxySSIHealthRecords.swift')).includes('conditions.utf8.count <= 512, notes.utf8.count <= 4096,'), 'Original row policies retained outside bounded note extension');
   console.log('Self-reported lab notes: exact append/language/UTF16/byte/UI deltas and ' + negatives +
-    ' negative source mutations passed; seventeen Swift fixture methods authored, NOT executed.');
+    ' negative source mutations passed; earlier self-note fixture contracts retained, Swift NOT executed.');
 }

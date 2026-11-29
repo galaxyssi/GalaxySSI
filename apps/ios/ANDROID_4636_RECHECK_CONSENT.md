@@ -80,3 +80,34 @@ draft/Codable reuse, encrypted write/reopen/stale-revision rejection, and option
 export plus CSV reimport. The previous byte-mismatch fixture now expects admission.
 All seventeen methods remain uncompiled/unexecuted; these are not native storage,
 backup migration, encryption, export/import or UI acceptance results.
+
+## Original Recheck Basis
+
+Android checks the selected measurement against the current concern and binds
+the reminder to inputVersion plus context, target, profile and question basis.
+The prior iOS validator could keep an old reminder eligible after another result
+arrived, or after those review inputs changed.
+
+New confirmations require the selected record to be the concern's current
+assessment record. The saved optional basis is a digest of the concern ID,
+metric, assessment, context, target/revision, profile scope/epoch, question
+revision and every stored revision of that metric, including tombstones.
+No extra clinical snapshot is stored or sent to a model. The live assessment is
+re-derived before accepting the basis, including when a newer record has not
+yet been reconciled into the saved concern. Add-then-delete cannot restore the
+original digest; unrelated metrics and feedback-only changes do not alter it.
+
+The shared validator checks this original basis on listing, delivery and open;
+its caller's clock is propagated rather than replaced with a second Date().
+Missing legacy proof remains decodable but ineligible until explicit rescheduling
+through the existing exact-token replacement flow. No automatic reconfirmation,
+replay, reminder deletion, new permission or profile-analysis grant is added.
+The existing separate iOS selected-profile permission model is not replaced by
+an inferred mapping from Android field names.
+
+Six more fixture methods cover new results before/after reconciliation,
+add/delete metric history, unrelated metric and feedback stability, changed
+review inputs, missing/malformed decoded proof and the shared validator. All twenty-three Swift methods
+remain uncompiled/unexecuted. Hashing/revalidation is synchronous, not a new
+database transaction or cross-process CAS; native performance, notification
+queue cancellation and storage/restore acceptance remain unverified.

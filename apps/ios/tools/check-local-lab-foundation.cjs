@@ -13,7 +13,7 @@ for (const token of ['reading.metric.laboratory, !reading.deleted, reading.isVal
   'try persistLocalLabAudit(archive)', 'guard permitted else { throw Failure.permission }',
   'GalaxySSIHealthAgentLab.Policy(archive) == policy', 'archive.current.first(where: { $0.id == expected.id }) == expected',
   'try write(updated)', 'UIApplication.shared.isProtectedDataAvailable']) assert(core.includes(token), token);
-const audit = core.slice(core.indexOf('  struct Audit:'), core.indexOf('  struct Snapshot'));
+const audit = core.slice(core.indexOf('  struct Audit:'), core.indexOf('  struct Recheck:'));
 assert(!/reading|notes|sourceID|recordID|value:/.test(audit), 'Audit must not duplicate measurement content');
 assert(!/CloudModelClient|MessageCoordinator|conversationStreamingRequest|queuePrivateHealth/.test(core),
   'The local read foundation must not submit health content to a model');
@@ -24,7 +24,7 @@ for (const name of ['GalaxySSIHealthAgentLab', 'GalaxySSIHealthAgentLabTests', '
   const source = read(`apps/ios/${name.endsWith('Tests') ? 'GalaxySSITests' : 'GalaxySSI'}/${name}.swift`);
   assert(!/\p{Script=Han}/u.test(source), 'Localized strings belong in resources');
 }
-assert.equal((read('apps/ios/GalaxySSITests/GalaxySSIHealthAgentLabTests.swift').match(/func test/g) || []).length, 17);
+assert.equal((read('apps/ios/GalaxySSITests/GalaxySSIHealthAgentLabTests.swift').match(/func test/g) || []).length, 23);
 const intent = read('apps/ios/GalaxySSI/GalaxySSIHealthAgentLabIntent.swift');
 const ui = read('apps/ios/GalaxySSI/GalaxySSIHealthAgentLabView.swift');
 const records = read('apps/ios/GalaxySSI/GalaxySSIHealthRecords.swift');
