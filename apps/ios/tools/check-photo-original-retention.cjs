@@ -35,6 +35,9 @@ function retained(file, source) {
   return show(base, file);
 }
 function normalizeCompanions(file, source) {
+  const notes = path.join(__dirname, 'check-local-lab-note-storage.cjs');
+  if (file === app + 'GalaxySSIHealthRecords.swift' && fs.existsSync(notes))
+    source = require(notes).retainedRecords(source);
   const structured = path.join(__dirname, 'check-structured-originals.cjs');
   if ([app + 'GalaxySSIHealthOriginalStore.swift', app + 'GalaxySSIHealthRecords.swift'].includes(file) && fs.existsSync(structured))
     source = require(structured).retained(file, source);
