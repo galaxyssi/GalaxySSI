@@ -1,12 +1,13 @@
 // Source contracts, not Swift execution or native picker/storage acceptance.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
-const base = 'c6bad3465c673dfb2dcecb23b095185c129c7447', approved = 'd964b54c3';
+const base = 'c6bad3465c673dfb2dcecb23b095185c129c7447', approved = 'b646e73e2';
 const view = app + 'GalaxySSIHealthMeasurementExport.swift', model = app + 'GalaxySSIHealthMeasurementSave.swift';
 const fixture = 'apps/ios/GalaxySSITests/GalaxySSIHealthMeasurementSaveTests.swift';
 const store = app + 'GalaxySSIHealthOriginalStore.swift';
 const linked = app + 'GalaxySSIHealthLinkedExport.swift';
 const artifactModule = app + 'GalaxySSIHealthScopedExportPreparation.swift';
+const sourceModule = app + 'GalaxySSIHealthLinkedSourcePreparation.swift';
 const clean = s => s.replace(/\r\n/g, '\n'), memo = new Map();
 const read = f => clean(fs.readFileSync(path.join(root, f), 'utf8'));
 function show(ref, file) {
@@ -29,26 +30,47 @@ function retainedStore(source) {
       source = source.replace(current, previous);
     }
   }
+  const start = '  func linkedExportReadSnapshot(';
+  if (source.includes(start)) {
+    const block = between(show(approved, store), start, '  func stageScopedExport(');
+    assert.equal(between(source, start, '  func stageScopedExport('), block, 'Exact bounded read capability');
+    source = source.replace(block, '');
+  }
   return source;
 }
 const packageBlock = source => between(source, '  struct Package {', '  @MainActor\n  static func prepare(');
 function retainedLinked(source) {
   const current = packageBlock(source), previous = packageBlock(show(base, linked));
-  if (current === previous) return source;
-  assert.equal(current, packageBlock(show(approved, linked)), 'Exact immutable linked encoding input');
-  return source.replace(current, previous);
+  if (current !== previous) {
+    assert.equal(current, packageBlock(show(approved, linked)), 'Exact immutable linked encoding input');
+    source = source.replace(current, previous);
+  }
+  const from = '  @MainActor\n  static func prepare(', to = '  static func digest(';
+  const old = between(show(base, linked), from, to), revised = between(show(approved, linked), from, to);
+  const kind = '      else if original.sha256 != report.sha256 ||';
+  const guarded = '      else if !original.kind.isReport || original.sha256 != report.sha256 ||';
+  const variants = [old, old.replace(kind, guarded)];
+  const found = between(source, from, to);
+  if (!variants.includes(found)) {
+    const index = [revised, revised.replace(kind, guarded)].indexOf(found);
+    assert(index >= 0, 'Exact cached manifest pipeline with optional structured-report guard');
+    source = source.replace(found, variants[index]);
+  }
+  return source;
 }
 function validate(file, source) {
   if (file === store) {
     assert.equal(verifier(source), verifier(show(approved, store)));
-    assert.equal(staging(source), staging(show(approved, store))); return;
+    assert.equal(staging(source), staging(show(approved, store)));
+    assert.equal(between(source, '  func linkedExportReadSnapshot(', '  func stageScopedExport('),
+      between(show(approved, store), '  func linkedExportReadSnapshot(', '  func stageScopedExport(')); return;
   }
-  if (file === linked) { assert.equal(packageBlock(source), packageBlock(show(approved, linked))); return; }
+  if (file === linked) { retainedLinked(source); return; }
   assert.equal(source, show(approved, file), 'Exact owned measurement-save source: ' + file);
 }
 module.exports = {validate, retainedStore, retainedLinked};
 if (require.main === module) {
-  for (const file of [view, model, fixture, artifactModule]) validate(file, read(file));
+  for (const file of [view, model, fixture, artifactModule, sourceModule]) validate(file, read(file));
   validate(linked, read(linked));
   validate(store, read(store));
   const revised = verifier(read(store));
@@ -69,6 +91,12 @@ if (require.main === module) {
   const rootStart = '    let root = try directory().appendingPathComponent("scoped-exports-v1"';
   assert.equal(between(revisedStage, rootStart, '    return (root, occupied)'),
     between(legacyStage, rootStart, '    guard occupied + data.count + 28'), 'Existing protected directory and final artifact expiry/accounting retained');
+  let payload = between(read(store), '  private nonisolated static func verifiedPayload(', '  func previewRemoval(');
+  payload = payload.replace('  private nonisolated static func verifiedPayload(_ file: FileHandle, original: Original,\n                                                 key: SymmetricKey, owner: String) throws -> Data {',
+    '  private func verifiedPayload(_ file: FileHandle, original: Original, key: SymmetricKey) throws -> Data {');
+  payload = payload.replace('binding(owner: owner, original.id, original.sha256)', 'binding(original.id, original.sha256)');
+  assert.equal(payload, between(show(base, store), '  private func verifiedPayload(', '  func previewRemoval('),
+    'Shared payload verifier retains exact prior AEAD/length/digest behavior');
   const current = read(view), previous = show(base, view);
   assert(!/\bverifying\b/.test(current), 'Removed verifying state has no dangling UI references');
   const marker = 'struct GalaxySSIHealthMeasurementExportView: View {';
@@ -82,16 +110,20 @@ if (require.main === module) {
     'Measurement selection, encoders and receipt schema remain unchanged');
   const document = 'private struct HealthMeasurementDocument: FileDocument {';
   assert.equal(current.slice(current.indexOf(document)), previous.slice(previous.indexOf(document)), 'Encrypted FileDocument behavior remains unchanged');
-  assert.equal(between(current, '  private func stamps(', '  private var saveScope:'),
+  let helpers = between(current, '  private func stamps(', '  private var saveScope:');
+  helpers = helpers.replace(between(helpers, '  private func readLinkedSources(', '  private var originalStore:'), '');
+  helpers = helpers.replace('choices: GalaxySSIHealthLinkedExport.Choices,\n                      sources: GalaxySSIHealthLinkedSourcePreparation.Cache? = nil)', 'choices: GalaxySSIHealthLinkedExport.Choices)');
+  helpers = helpers.replace('tableEvidence: archive.tableEvidence ?? [], sources: sources)', 'tableEvidence: archive.tableEvidence ?? [])');
+  assert.equal(helpers,
     between(previous, '  private func stamps(', '  private func discardPendingExport('), 'Record revision, linked manifest and original-store helpers remain unchanged');
   assert.equal(between(current, '  private func confirmationText(', 'private struct MeasurementSavePresenter:')
-    .replace('.disabled(saveRequest != nil || preparation != nil)', '.disabled(verifying)'),
+    .replace('.disabled(saveRequest != nil || preparation != nil || previewRequest != nil)', '.disabled(verifying)'),
     between(previous, '  private func confirmationText(', document), 'Confirmation, manifest disclosures and existing localization remain unchanged');
   const project = 'apps/ios/GalaxySSI.xcodeproj/project.pbxproj';
-  const entries = show(approved, project).split('\n').filter(line => /GalaxySSIHealth(?:MeasurementSave(?:Tests)?|ScopedExportPreparation)\.swift/.test(line));
-  assert.equal(entries.length, 12);
+  const entries = show(approved, project).split('\n').filter(line => /GalaxySSIHealth(?:MeasurementSave(?:Tests)?|ScopedExportPreparation|LinkedSourcePreparation)\.swift/.test(line));
+  assert.equal(entries.length, 16);
   for (const line of entries) assert.equal(read(project).split(line).length, 2, 'Owned Xcode registration retained');
-  assert.equal((read(fixture).match(/  func test/g) || []).length, 23);
+  assert.equal((read(fixture).match(/  func test/g) || []).length, 30);
   let archive = packageBlock(read(linked));
   archive = archive.replace(between(archive, '    func zip(measurements: Data, format:', '    func encodingInput('), '');
   archive = archive.replace('    func encodingInput(format: GalaxySSIHealthMeasurementExport.Format) throws -> EncodingInput {',
@@ -99,12 +131,61 @@ if (require.main === module) {
   archive = archive.replace(between(archive, '      return .init(path: path, manifest: manifest,', '      let entries = '), '');
   archive = archive.replace(' + files.map { AgentRuntimeProjectArchiveEntry(path: $0.path, data: $0.data) }', ' + files');
   assert.equal(archive, packageBlock(show(base, linked)), 'ZIP manifest schema, entry order/content, size bound and builder remain unchanged');
+  let pipeline = between(read(linked), '  @MainActor\n  static func prepare(', '  static func digest(');
+  pipeline = pipeline.replace(between(read(linked), '  @MainActor\n  static func sourceReadPlan(', '  static func digest('), '');
+  pipeline = pipeline.replace('tableEvidence: [GalaxySSIHealthTableImport.Evidence] = [],\n                      sources: GalaxySSIHealthLinkedSourcePreparation.Cache? = nil)',
+    'tableEvidence: [GalaxySSIHealthTableImport.Evidence] = [])');
+  pipeline = pipeline.replace(between(pipeline, '      if let sources {\n        let current = try sourceReadPlan(', '      return try prepare('), '');
+  pipeline = pipeline.replace('lease: lease, sources: sources)', 'lease: lease)');
+  pipeline = pipeline.replace('tableEvidence: [GalaxySSIHealthTableImport.Evidence], lease: GalaxySSIHealthOriginalStore.RestoreLease,\n    sources: GalaxySSIHealthLinkedSourcePreparation.Cache?)',
+    'tableEvidence: [GalaxySSIHealthTableImport.Evidence], lease: GalaxySSIHealthOriginalStore.RestoreLease)');
+  let legacyPipeline = between(show(base, linked), '  @MainActor\n  static func prepare(', '  static func digest(');
+  const metadataEnd = '    let reports = Dictionary(grouping:';
+  pipeline = pipeline.replace(between(pipeline, '    let originals: [UUID:', metadataEnd),
+    between(legacyPipeline, '    let listing = try store.list(', metadataEnd));
+  pipeline = pipeline.replace('func verified(_ path: String, expected: String, cachedDigest: String? = nil, read:',
+    'func verified(_ path: String, expected: String, read:');
+  pipeline = pipeline.replace('(cachedDigest ?? digest(data)) != expected', 'digest(data) != expected');
+  pipeline = pipeline.replace('        let exists = try !removed.contains(report.original) &&\n          (sources?.plan.reader.present.contains(report.original) ?? store.containsOriginalFile(report.original))',
+    '        let exists = try !removed.contains(report.original) && store.containsOriginalFile(report.original)');
+  pipeline = pipeline.replace(`      else {
+        status = try verified(path, expected: report.sha256, cachedDigest: sources?.reportDigest(original)) {
+          if let sources { return try sources.report(original) }
+          return try store.read(original, lease: lease)
+        }
+      }`, '      else { status = try verified(path, expected: report.sha256) { try store.read(original, lease: lease) } }');
+  pipeline = pipeline.replace(`      else if let batch, !batch.data.isEmpty {
+        status = try verified(path, expected: table.sha256, cachedDigest: sources?.tableDigest(batch.id)) {
+          if let sources { return try sources.table(batch) }
+          return batch.data
+        }
+      }`, '      else if let batch, !batch.data.isEmpty { status = try verified(path, expected: table.sha256) { batch.data } }');
+  if (pipeline.includes('!original.kind.isReport'))
+    legacyPipeline = legacyPipeline.replace('else if original.sha256 != report.sha256 ||', 'else if !original.kind.isReport || original.sha256 != report.sha256 ||');
+  assert.equal(pipeline, legacyPipeline, 'Exact no-cache legacy selection/status/dedup/budget/path/ordering kernel after explicit cache hooks are reversed');
   const resources = app + 'zh-Hans.lproj/Localizable.strings';
   for (const key of ['preparing', 'cancel_preparation']) {
     const lines = s => s.split('\n').filter(line => line.startsWith('"galaxyssi.health.export.' + key + '" = '));
     assert.equal(lines(read(resources)).length, 1); assert.deepEqual(lines(read(resources)), lines(show(approved, resources)));
   }
   const mutations = [
+    [store, 'guard selected.contains(id), let original', 'guard let original'],
+    [store, 'originals.allSatisfy({ index.originals[$0.key] == $0.value })', 'true'],
+    [store, 'selected.isDisjoint(with: removed)', 'true'],
+    [store, 'owner == other.owner && dataset == other.dataset && directory == other.directory && key == other.key', 'true'],
+    [store, 'guard try GalaxySSIHealthScopedExportPreparation.stamp(file) == expected', 'guard true'],
+    [sourceModule, 'reader.matches(other.reader) && selected == other.selected && tables == other.tables', 'true'],
+    [sourceModule, 'if table.expected.contains(hash)', 'if true'],
+    [sourceModule, 'bytes <= 48 * 1024 * 1024', 'true'],
+    [sourceModule, 'if cancellation.isCancelled', 'if false'],
+    [sourceModule, 'plan.reader.originals[original.id] == original', 'true'],
+    [sourceModule, 'table.name == batch.name, table.data == batch.data', 'true'],
+    [linked, 'guard sources.plan.matches(current)', 'guard true'],
+    [linked, 'guard reports.count + tables.count <= 20_000', 'guard true'],
+    [view, '.task(id: previewRequest)', '.task(id: 1)'],
+    [view, 'guard ownsPreview(request) else', 'guard true else'],
+    [view, 'previewScope != nil && request.mayPublish(previewRequest', 'request.mayPublish(previewRequest'],
+    [view, 'Task.detached(priority: .userInitiated) { try plan.prepare(cancellation: cancellation) }', 'Task(priority: .userInitiated) { try plan.prepare(cancellation: cancellation) }'],
     [store, 'guard prepared.owner == owner, prepared.dataset == restoreRecordsFile, prepared.directory == (try directory())', 'guard true'],
     [store, 'prepared.key == key', 'true'],
     [store, 'try GalaxySSIHealthScopedExportPreparation.stamp(prepared.reservation.file) == prepared.stamp', 'true'],
@@ -123,7 +204,7 @@ if (require.main === module) {
     [view, 'onCancel: { cancellation.cancel(); sealing.cancel() }', 'onCancel: {}'],
     [view, 'defer { staged.discard() }', '// preparation cleanup removed'],
     [model, '1...GalaxySSIHealthOriginalStore.maximumScopedExportBytes', '1...64 * 1024 * 1024'],
-    [view, '.disabled(saveRequest != nil || preparation != nil)', '.disabled(verifying)'],
+    [view, '.disabled(saveRequest != nil || preparation != nil || previewRequest != nil)', '.disabled(verifying)'],
     [model, 'current == self && self.scope == scope && active && unlocked', 'true'],
     [model, 'let result = try bundle?.zip(measurements: data) ?? data', 'let result = data'],
     [view, '.task(id: preparation)', '.task(id: 1)'],
@@ -131,7 +212,7 @@ if (require.main === module) {
     [view, 'guard ownsPreparation(request), !Task.isCancelled, let snapshot else', 'guard let snapshot else'],
     [view, 'guard ownsPreparation(request), !Task.isCancelled else', 'guard !Task.isCancelled else'],
     [view, 'guard stamps(current) == snapshot.revisions', 'guard true'],
-    [view, 'try linked(current, archive: currentArchive, choices: snapshot.originals).links == snapshot.manifest', 'true'],
+    [view, 'try linked(current, archive: currentArchive, choices: snapshot.originals, sources: sources).links == snapshot.manifest', 'true'],
     [view, 'guard ownsPreparation(request) else { artifact.discard(); return }', 'guard true else { return }'],
     [view, 'snapshot?.context == request.scope && request.mayPublish', 'request.mayPublish'],
     [view, '.onChange(of: notes) { _ in invalidatePreparation() }', '.onChange(of: notes) { _ in }'],
@@ -179,9 +260,10 @@ if (require.main === module) {
   ];
   for (const [file, from, to] of mutations) {
     const source = read(file);
-    const target = file === store ? (staging(source).includes(from) ? staging(source) : verifier(source)) : source;
+    const readScope = file === store ? between(source, '  func linkedExportReadSnapshot(', '  func stageScopedExport(') : '';
+    const target = file === store ? (staging(source).includes(from) ? staging(source) : readScope.includes(from) ? readScope : verifier(source)) : source;
     assert(target.includes(from), from);
     assert.throws(() => validate(file, source.replace(target, target.replace(from, to))), undefined, from);
   }
-  console.log('Measurement save ownership source contracts passed; ' + mutations.length + ' negative mutations. Twenty-three authored Swift fixtures unexecuted.');
+  console.log('Measurement save ownership source contracts passed; ' + mutations.length + ' negative mutations. Thirty authored Swift fixtures unexecuted.');
 }
