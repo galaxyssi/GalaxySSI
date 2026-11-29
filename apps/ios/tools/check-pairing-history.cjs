@@ -39,6 +39,8 @@ function retainedPairingServices(source) {
   return source.replace(defaults, defaults.replace('deleteMessages: Bool = false', 'deleteMessages: Bool = true').replace('preserveHistory: Bool = true', 'preserveHistory: Bool = false'));
 }
 function retainedPairingStore(source) {
+  const proactive = path.join(__dirname, 'check-proactive-state-commit.cjs');
+  if (fs.existsSync(proactive)) source = require(proactive).retained('apps/ios/GalaxySSI/GalaxySSIStore.swift', source);
   const pin = path.join(__dirname, 'check-pinned-desktop-capability.cjs');
   if (fs.existsSync(pin)) source = require(pin).retainedStore(source);
   const cloud = path.join(__dirname, 'check-cloud-tool-invocation-journal.cjs');
