@@ -25,13 +25,19 @@ internal data class CollaborationWorkspaceAccess(
     val nodeId: String = "",
     val personId: String = "",
     val dependencyNodes: Set<String> = emptySet(),
-    val pinnedReads: Set<String> = emptySet()
+    val pinnedReads: Set<String> = emptySet(),
+    // Transient narrowing for an authenticated read-only Desktop research worker.
+    val assignedOriginalsOnly: Boolean = false
 ) {
-    fun canRead(revision: JSONObject): Boolean = revision.optString("group_id") == groupId &&
-        (revision.optString("turn_id") != turnId || revision.optString("run_id") == runId &&
-            (revision.optLong("round") < round || nodeId.isNotBlank() && revision.optString("node_id") == nodeId ||
-                revision.optString("node_id") in dependencyNodes ||
-                pinnedReads.isNotEmpty() && CollaborationMilestoneDispatch.grant(revision)?.let(pinnedReads::contains) == true))
+    fun canRead(revision: JSONObject): Boolean {
+        if (revision.optString("group_id") != groupId) return false
+        if (revision.optString("turn_id") != turnId) return !assignedOriginalsOnly
+        if (revision.optString("run_id") != runId) return false
+        if (!assignedOriginalsOnly && revision.optLong("round") < round) return true
+        val node = revision.optString("node_id")
+        return node.isNotBlank() && (node == nodeId || node in dependencyNodes) ||
+            pinnedReads.isNotEmpty() && CollaborationMilestoneDispatch.grant(revision)?.let(pinnedReads::contains) == true
+    }
 
     companion object {
         fun from(execution: AgentTeamMemberExecutionContext) = CollaborationWorkspaceAccess(

@@ -42,6 +42,41 @@ class CollaborationMemberRecallTest {
         }
     }
 
+    @Test fun researchObserverCanReadOnlyItsBoundDraftAndDependencyOriginals() {
+        val reviewer = owner.copy(deliveryMode = AgentDeliveryMode.OBSERVE)
+        val research = group.copy(workflow = CollaborationWorkflow.RESEARCH)
+        val grant = CollaborationMemberRecall.admitted(binding.copy(dependencyNodes = setOf("draft")), reviewer,
+            research, AgentTeamUserControl.RUN)!!
+        fun row(node: String) = JSONObject().put("group_id", grant.groupId).put("run_id", grant.runId)
+            .put("turn_id", grant.turnId).put("round", grant.round).put("node_id", node)
+        assertTrue(grant.assignedOriginalsOnly)
+        assertTrue(grant.canRead(row("draft")))
+        assertTrue(grant.canRead(row(grant.nodeId)))
+        assertFalse(grant.canRead(row("unassigned").put("round", 0)))
+        assertFalse(grant.canRead(row("draft").put("turn_id", "earlier")))
+        assertFalse(grant.canRead(row("draft").put("run_id", "other")))
+        assertFalse(grant.canRead(row("draft").put("group_id", "other")))
+        assertNull(CollaborationMemberRecall.admitted(binding, reviewer, group, AgentTeamUserControl.RUN))
+        assertNull(CollaborationMemberRecall.admitted(binding, reviewer, research, AgentTeamUserControl.PAUSE))
+        assertNull(CollaborationMemberRecall.admitted(binding, reviewer.copy(deliveryMode = AgentDeliveryMode.IGNORE),
+            research, AgentTeamUserControl.RUN))
+        assertNull(CollaborationMemberRecall.admitted(binding, reviewer,
+            research.copy(members = emptyList()), AgentTeamUserControl.RUN))
+        assertFalse(CollaborationMemberRecall.admitted(binding, owner, research, AgentTeamUserControl.RUN)!!.assignedOriginalsOnly)
+    }
+
+    @Test fun observerSelectorsCannotBrowseWholeGroupOrChooseAnotherAssignment() {
+        val contract = mapOf("mode" to "goal_contract", "section" to "context:Dependency evidence")
+        val draft = mapOf("mode" to "workspace", "object_id" to "draft", "revision" to 2)
+        assertTrue(CollaborationScopedRecall.assignedOriginalRequest(contract + ("cursor" to "page2")))
+        assertTrue(CollaborationScopedRecall.assignedOriginalRequest(draft + ("offset" to 100)))
+        for (bad in listOf(mapOf("mode" to "workspace"), draft - "revision", draft + ("revision" to 0),
+            draft + ("group_id" to "elsewhere"), mapOf("mode" to "archive"), mapOf("mode" to "team_updates"),
+            contract - "section", contract + ("section" to "context:Group history"), contract + ("node_id" to "other"))) {
+            assertFalse(CollaborationScopedRecall.assignedOriginalRequest(bad))
+        }
+    }
+
     @Test fun replayReauthenticatesWithoutContentOrCachedSuccessAndCannotSwitchAssignment() {
         val request = JSONObject().apply {
             AgentResultRecoveryClient.FIELDS.forEach { put(it, if (it == "agent_id") "codex" else it) }

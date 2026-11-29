@@ -47,7 +47,7 @@ internal object AndroidCollaborationRemoteRecall {
                     else CollaborationEvidenceLedger(app).confirmPage(CollaborationPeerUpdates.combinedReadAccess(app, binding), arguments.getString("evidence_id"),
                         arguments.getString("sha256"), arguments.optInt("offset", 0), hash)
                 } else {
-                    val sync = AndroidCollaborationRemoteEvidence.refresh(app, request, desktop, binding)
+                    val sync = if (binding.assignedOriginalsOnly) null else AndroidCollaborationRemoteEvidence.refresh(app, request, desktop, binding)
                     val value = JSONObject(CollaborationCloudRecall.execute(app, binding, request.getJSONObject("arguments"),
                         recordCoverage = false))
                     sync?.let { value.put("host_evidence_sync", it) }
@@ -91,6 +91,9 @@ internal object AndroidCollaborationRemoteRecall {
                 !CollaborationMemberRecall.codexContact(AppStore.contactById(context, observation.contactId), desktop)) return null
             val binding = CollaborationMemberRecall.assignment(context, AgentPendingDelivery(observation.sourceMessageId,
                 observation.conversationId, observation.turnId, observation.taskId, observation.contactId)) ?: return null
+            if (binding.assignedOriginalsOnly && (request.optString("type") != CollaborationRemoteRecallProtocol.REQUEST ||
+                    request.optString("contract") != CollaborationRemoteRecallProtocol.CONTRACT ||
+                    request.optString("phase") !in setOf(CollaborationRemoteRecallProtocol.AUTHORIZE, "read"))) return null
             val generation = AgentConnectorResponseStore.memberGeneration(context, observation)
             return when (generation) {
                 CollaborationMemberRecall.Generation.CURRENT -> CollaborationMemberRecall.Probe(binding)

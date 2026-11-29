@@ -16,6 +16,8 @@ internal object CollaborationLateResult {
                 context = request.context + member.context + mapOf("team_id" to checkpoint.definition.teamId,
                     "team_role" to member.role, "agent_instance_id" to member.memberId)),
             AgentSubagentContextHandoff("", emptyList(), 0, 0, false), 1,
-            AgentSubagentProvenance(source = "late-managed-response", sourceId = response.sourceMessageId.toString()))
+            AgentSubagentProvenance(source = "late-managed-response", sourceId = response.sourceMessageId.toString())).let {
+            try { CollaborationReviewOriginals.bindForExecution(checkpoint, it) } catch (_: IllegalStateException) { null }
+        }
     }
 }

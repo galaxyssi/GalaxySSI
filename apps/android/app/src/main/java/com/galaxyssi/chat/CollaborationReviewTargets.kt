@@ -76,7 +76,9 @@ internal object CollaborationReviewTargets {
         context[MILESTONE_CONTEXT]?.takeIf(String::isNotBlank)?.let { put(MILESTONES, JSONArray(it)) }
     }
 
-    fun instructions() = "For independent_review=true, review_targets optionally lists the exact work IDs whose artifacts " +
+    fun instructions() = "For a final review of another member's draft, use independent_review=true and bind its work ID " +
+        "or exact published review milestone. Do not dispatch a reviewer with only a role description. " +
+        "For independent_review=true, review_targets optionally lists the exact work IDs whose artifacts " +
         "are being reviewed; each must also be in depends_on and have a different, known author. " +
         "depends_on contains ALL required inputs, including the reviewer's own independently collected test data. " +
         "Without review_targets, every dependency is treated as a review target. Do not disable independence or drop " +

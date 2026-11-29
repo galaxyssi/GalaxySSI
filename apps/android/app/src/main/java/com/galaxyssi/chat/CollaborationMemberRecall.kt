@@ -23,14 +23,21 @@ internal object CollaborationMemberRecall {
         val binding = CollaborationEvidenceLedger(context).binding(delivery.sourceMessageId,
             delivery.conversationId, delivery.turnId) ?: return null
         val owner = EncryptedAgentManagedResponseLedger(context).pendingOwner(delivery) ?: return null
-        return binding.takeIf { matches(it, owner, CollaborationGroupStore(context).load(it.groupId),
-            AgentTeamDurableControl(context).get(it.runId)) }
+        return admitted(binding, owner, CollaborationGroupStore(context).load(binding.groupId),
+            AgentTeamDurableControl(context).get(binding.runId))
     }
+
+    internal fun admitted(binding: CollaborationWorkspaceAccess, owner: AgentManagedResponseRecord,
+        group: CollaborationGroup?, control: AgentTeamUserControl): CollaborationWorkspaceAccess? =
+        if (!matches(binding, owner, group, control)) null
+        else binding.copy(assignedOriginalsOnly = owner.deliveryMode == AgentDeliveryMode.OBSERVE)
 
     internal fun matches(binding: CollaborationWorkspaceAccess, owner: AgentManagedResponseRecord,
         group: CollaborationGroup?, control: AgentTeamUserControl): Boolean =
         control == AgentTeamUserControl.RUN && owner.state == AgentManagedResponseState.PENDING &&
-            owner.deliveryMode == AgentDeliveryMode.RESPOND && binding.groupId == owner.conversationId &&
+            (owner.deliveryMode == AgentDeliveryMode.RESPOND ||
+                owner.deliveryMode == AgentDeliveryMode.OBSERVE && group?.workflow == CollaborationWorkflow.RESEARCH) &&
+            binding.groupId == owner.conversationId &&
             binding.turnId == owner.turnId && binding.runId == owner.supervisorRunId &&
             binding.nodeId.isNotBlank() && binding.personId.isNotBlank() &&
             (owner.agentId == owner.contactId || owner.agentId == "codex") &&
