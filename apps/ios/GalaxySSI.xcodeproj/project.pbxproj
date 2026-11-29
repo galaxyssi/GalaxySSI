@@ -7,6 +7,12 @@
   objects = {
 
 /* Begin PBXBuildFile section */
+    C46960000000000000000001 /* AgentPinnedDesktopCodexCapability.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46960000000000000000002 /* AgentPinnedDesktopCodexCapability.swift */; };
+    C46980000000000000000001 /* AgentPinnedDesktopTeam.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46980000000000000000002 /* AgentPinnedDesktopTeam.swift */; };
+    C46980000000000000000003 /* GalaxySSIPinnedDesktopTeamView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46980000000000000000004 /* GalaxySSIPinnedDesktopTeamView.swift */; };
+    C46980000000000000000005 /* AgentPinnedDesktopTeamTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46980000000000000000006 /* AgentPinnedDesktopTeamTests.swift */; };
+    C46980000000000000000007 /* AgentPinnedDesktopOutboxTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46980000000000000000008 /* AgentPinnedDesktopOutboxTests.swift */; };
+    C46960000000000000000003 /* AgentPinnedDesktopCodexCapabilityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46960000000000000000004 /* AgentPinnedDesktopCodexCapabilityTests.swift */; };
     C46940000000000000000005 /* CloudToolInvocationDatabase.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46940000000000000000006 /* CloudToolInvocationDatabase.swift */; };
     C46940000000000000000001 /* CloudToolInvocationJournal.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46940000000000000000002 /* CloudToolInvocationJournal.swift */; };
     C46940000000000000000003 /* CloudToolInvocationJournalTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46940000000000000000004 /* CloudToolInvocationJournalTests.swift */; };
@@ -2481,6 +2487,12 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+    C46960000000000000000002 /* AgentPinnedDesktopCodexCapability.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentPinnedDesktopCodexCapability.swift; sourceTree = "<group>"; };
+    C46980000000000000000002 /* AgentPinnedDesktopTeam.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentPinnedDesktopTeam.swift; sourceTree = "<group>"; };
+    C46980000000000000000004 /* GalaxySSIPinnedDesktopTeamView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIPinnedDesktopTeamView.swift; sourceTree = "<group>"; };
+    C46980000000000000000006 /* AgentPinnedDesktopTeamTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentPinnedDesktopTeamTests.swift; sourceTree = "<group>"; };
+    C46980000000000000000008 /* AgentPinnedDesktopOutboxTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentPinnedDesktopOutboxTests.swift; sourceTree = "<group>"; };
+    C46960000000000000000004 /* AgentPinnedDesktopCodexCapabilityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentPinnedDesktopCodexCapabilityTests.swift; sourceTree = "<group>"; };
     C46940000000000000000006 /* CloudToolInvocationDatabase.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudToolInvocationDatabase.swift; sourceTree = "<group>"; };
     C46940000000000000000002 /* CloudToolInvocationJournal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudToolInvocationJournal.swift; sourceTree = "<group>"; };
     C46940000000000000000004 /* CloudToolInvocationJournalTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudToolInvocationJournalTests.swift; sourceTree = "<group>"; };
@@ -6301,6 +6313,9 @@
         A20000000000000000009B35 /* AgentModelObservationHistory.swift */,
         B20000000000000000000297 /* AgentModelLoopJournal.swift */,
         B20000000000000000000298 /* AgentInitialPlanningJournal.swift */,
+        C46960000000000000000002 /* AgentPinnedDesktopCodexCapability.swift */,
+        C46980000000000000000002 /* AgentPinnedDesktopTeam.swift */,
+        C46980000000000000000004 /* GalaxySSIPinnedDesktopTeamView.swift */,
         C46940000000000000000002 /* CloudToolInvocationJournal.swift */,
         C46940000000000000000006 /* CloudToolInvocationDatabase.swift */,
         C46930000000000000000002 /* AgentPlanningRecoveryScope.swift */,
@@ -7297,6 +7312,9 @@
         A20000000000000000000236 /* AgentModelPlannerContactResolverTests.swift */,
         A20000000000000000000237 /* GalaxySSILinkTransportDiagnosticsTests.swift */,
         A20000000000000000000238 /* CloudModelToolLoopAgentPlanningProviderTests.swift */,
+        C46960000000000000000004 /* AgentPinnedDesktopCodexCapabilityTests.swift */,
+        C46980000000000000000006 /* AgentPinnedDesktopTeamTests.swift */,
+        C46980000000000000000008 /* AgentPinnedDesktopOutboxTests.swift */,
         C46940000000000000000004 /* CloudToolInvocationJournalTests.swift */,
         A20000000000000000000239 /* AgentConnectorTerminalStatusResolverTests.swift */,
         A20000000000000000000240 /* AgentConnectorTaskStatusRecorderTests.swift */,
@@ -8803,6 +8821,9 @@
         A10000000000000000009B35 /* AgentModelObservationHistory.swift in Sources */,
         B10000000000000000000297 /* AgentModelLoopJournal.swift in Sources */,
         B10000000000000000000298 /* AgentInitialPlanningJournal.swift in Sources */,
+        C46960000000000000000001 /* AgentPinnedDesktopCodexCapability.swift in Sources */,
+        C46980000000000000000001 /* AgentPinnedDesktopTeam.swift in Sources */,
+        C46980000000000000000003 /* GalaxySSIPinnedDesktopTeamView.swift in Sources */,
         C46940000000000000000001 /* CloudToolInvocationJournal.swift in Sources */,
         C46940000000000000000005 /* CloudToolInvocationDatabase.swift in Sources */,
         C46930000000000000000001 /* AgentPlanningRecoveryScope.swift in Sources */,
@@ -9906,6 +9927,9 @@
         A10000000000000000000236 /* AgentModelPlannerContactResolverTests.swift in Sources */,
         A10000000000000000000237 /* GalaxySSILinkTransportDiagnosticsTests.swift in Sources */,
         A10000000000000000000238 /* CloudModelToolLoopAgentPlanningProviderTests.swift in Sources */,
+        C46960000000000000000003 /* AgentPinnedDesktopCodexCapabilityTests.swift in Sources */,
+        C46980000000000000000005 /* AgentPinnedDesktopTeamTests.swift in Sources */,
+        C46980000000000000000007 /* AgentPinnedDesktopOutboxTests.swift in Sources */,
         C46940000000000000000003 /* CloudToolInvocationJournalTests.swift in Sources */,
         A10000000000000000000239 /* AgentConnectorTerminalStatusResolverTests.swift in Sources */,
         A10000000000000000000240 /* AgentConnectorTaskStatusRecorderTests.swift in Sources */,
