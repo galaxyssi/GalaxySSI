@@ -481,7 +481,11 @@ actor AgentBlobOutgoingCoordinator {
   }
 
   func generation(_ transferID: String) -> Int? {
-    (try? loadJobs().first { $0.transferId == transferID }).map { $0.fileRetryGeneration ?? 0 }
+    try? storedReceiptGeneration(transferID)
+  }
+
+  func storedReceiptGeneration(_ transferID: String) throws -> Int? {
+    try loadJobs().first { $0.transferId == transferID }.map { $0.fileRetryGeneration ?? 0 }
   }
 
   func holdRecoverable(_ payload: [String: Any], attachment: AgentPreparedOutboundAttachment, link: ServerLink) throws -> Bool {
@@ -547,10 +551,13 @@ actor AgentBlobOutgoingCoordinator {
     attachment: AgentPreparedOutboundAttachment
   ) async throws -> Bool {
     var jobs = try loadJobs()
-    guard let index = jobs.firstIndex(where: { $0.transferId == attachment.transferId }),
+    guard link.paired,
+          let index = jobs.firstIndex(where: { $0.transferId == attachment.transferId }),
           jobs[index].desktopId == link.desktopId,
           jobs[index].desktopFingerprint == link.routes.remoteFingerprint,
           jobs[index].clientRouteId == link.routes.clientRouteId,
+          jobs[index].retryReserved != true,
+          attachment.fileRetryGeneration == (jobs[index].fileRetryGeneration ?? 0),
           AgentFileRetryPolicy.generation(payload) == (jobs[index].fileRetryGeneration ?? 0),
           AgentBlobProtocol.receiptMatches(attachment: attachment, receipt: payload) else {
       return false
@@ -574,7 +581,10 @@ actor AgentBlobOutgoingCoordinator {
         // The relay already discarded the authenticated blob.
       }
     }
-    _ = jobs.remove(at: index)
+    // An actor can register, retry or cancel jobs while relay cleanup is awaiting.
+    jobs = try loadJobs()
+    guard let current = jobs.firstIndex(of: job) else { return false }
+    _ = jobs.remove(at: current)
     try saveJobs(jobs)
     try? fileManager.removeItem(at: stagingURL(job.transferId))
     return true
