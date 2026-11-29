@@ -47,14 +47,22 @@ enum AgentDesktopArtifactActions {
   }
 
   static func verifyZip(data: Data, requiredParts: Set<String> = [],
+                        maximumEntries: Int = maximumArchiveEntries,
+                        maximumExpandedBytes: Int64 = maximumExtractedBytes,
+                        packagePaths: Bool = false, checkCancellation: () throws -> Void = {},
                         validateEntry: (String, Data) throws -> Void = { _, _ in }) throws {
-    let entries = try inspectZip(data: data, maximumEntries: maximumArchiveEntries)
-    guard !entries.isEmpty, entries.reduce(Int64(0), { $0 + $1.sizeBytes }) <= maximumExtractedBytes,
+    guard (1...10_000).contains(maximumEntries), (1...maximumExtractedBytes).contains(maximumExpandedBytes)
+    else { throw AgentDesktopArtifactActionError.unsafeArchive("Invalid ZIP verification budget") }
+    try checkCancellation()
+    let entries = try inspectZip(data: data, maximumEntries: maximumEntries, packagePaths: packagePaths)
+    guard !entries.isEmpty, entries.reduce(Int64(0), { $0 + $1.sizeBytes }) <= maximumExpandedBytes,
           requiredParts.isSubset(of: Set(entries.map(\.path))) else {
       throw AgentDesktopArtifactActionError.unsafeArchive("Archive is over the expansion limit or missing required parts")
     }
     for entry in entries {
+      try checkCancellation()
       let bytes = try extract(entry, from: data)
+      try checkCancellation()
       try validateEntry(entry.path, bytes)
     }
   }
@@ -122,7 +130,7 @@ enum AgentDesktopArtifactActions {
     return try inspectZip(data: Data(contentsOf: source), maximumEntries: maximumEntries)
   }
 
-  private static func inspectZip(data: Data, maximumEntries: Int) throws -> [StoredZipEntry] {
+  private static func inspectZip(data: Data, maximumEntries: Int, packagePaths: Bool = false) throws -> [StoredZipEntry] {
     guard let eocd = endOfCentralDirectoryOffset(in: data),
           let disk = data.uint16LE(at: eocd + 4),
           let centralDisk = data.uint16LE(at: eocd + 6),
@@ -180,7 +188,14 @@ enum AgentDesktopArtifactActions {
         throw AgentDesktopArtifactActionError.unsafeArchive("ZIP entry header is truncated")
       }
       let isDirectory = rawPath.hasSuffix("/") || rawPath.hasSuffix("\\")
-      let cleanPath = try safeArchiveParts(rawPath).joined(separator: "/")
+      let cleanPath: String
+      if packagePaths {
+        guard !rawPath.isEmpty, !rawPath.hasPrefix("/"), !rawPath.contains("\\"),
+              !rawPath.split(separator: "/", omittingEmptySubsequences: false).contains("..") else {
+          throw AgentDesktopArtifactActionError.unsafeArchive("Office package entry uses an unsafe path")
+        }
+        cleanPath = rawPath
+      } else { cleanPath = try safeArchiveParts(rawPath).joined(separator: "/") }
       guard seen.insert(cleanPath).inserted else {
         throw AgentDesktopArtifactActionError.unsafeArchive("Archive contains duplicate entries")
       }

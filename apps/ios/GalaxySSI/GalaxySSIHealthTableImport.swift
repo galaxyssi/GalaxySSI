@@ -292,50 +292,71 @@ enum GalaxySSIHealthTableImport {
   }
 
   private static func parseCSV(_ data: Data) throws -> Table {
-    guard String(data: data, encoding: .utf8) != nil else { throw Failure.malformed }
-    let bytes = Array(data)
-    var index = bytes.starts(with: [239, 187, 191]) ? 3 : 0
+    let rows = try csvRecords(data)
+    guard let header = rows.first, header.count >= 2, rows.count > 1,
+          rows.dropFirst().allSatisfy({ $0.count <= header.count }) else { throw Failure.malformed }
+    return Table(headers: header, rows: Array(rows.dropFirst()))
+  }
+
+  static func csvRecords(_ data: Data, sampleOnly: Bool = false, delimiter: UInt8 = 44) throws -> [[String]] {
+    let budget = sampleOnly ? GalaxySSIHealthStructuredText.maximumBytes : maximumBytes
+    let sourceLimit = sampleOnly ? GalaxySSIHealthOriginalStore.maximumStructuredFileBytes : maximumBytes
+    guard !data.isEmpty, data.count <= sourceLimit, [UInt8(44), 59, 9].contains(delimiter), sampleOnly || delimiter == 44
+    else { throw Failure.limit }
+    try Task.checkCancellation()
+    if !sampleOnly {
+      guard String(data: data, encoding: .utf8) != nil else { throw Failure.malformed }
+    }
+    var input = try GalaxySSIHealthCSVInput(data, budget: budget, allowsUTF16: sampleOnly)
+    let fieldBytes = sampleOnly ? GalaxySSIHealthStructuredText.maximumCellUnits * (input.width == 1 ? 3 : 2) : 8_192
+    var lastCancellationCheck = input.cursor
     var rows: [[String]] = [], row: [String] = [], field: [UInt8] = []
     var quoted = false, closed = false
     func endField() throws {
-      guard row.count < maximumColumns, field.count <= 8_192 else { throw Failure.limit }
-      row.append(String(decoding: field, as: UTF8.self))
+      guard row.count < (sampleOnly ? 16_384 : maximumColumns), field.count <= fieldBytes else { throw Failure.limit }
+      let value: String
+      if sampleOnly { value = try input.decoded(field) }
+      else { value = String(decoding: field, as: UTF8.self) }
+      guard !sampleOnly || value.utf16.count <= GalaxySSIHealthStructuredText.maximumCellUnits else { throw Failure.limit }
+      row.append(value)
       field.removeAll(keepingCapacity: true)
       closed = false
     }
     func endRow() throws {
       try endField()
-      if row.contains(where: { !$0.isEmpty }) {
-        guard rows.count < maximumRows + 1 else { throw Failure.limit }
+      if sampleOnly || row.contains(where: { !$0.isEmpty }) {
+        guard rows.count < (sampleOnly ? 21 : maximumRows + 1) else { throw Failure.limit }
         rows.append(row)
       }
       row.removeAll(keepingCapacity: true)
     }
-    while index < bytes.count {
-      let byte = bytes[index]
-      index += 1
+    while true {
+      if sampleOnly, rows.count == 21 { return rows }
+      if input.cursor - lastCancellationCheck >= 4096 {
+        try Task.checkCancellation()
+        lastCancellationCheck = input.cursor
+      }
+      guard let byte = try input.next() else { break }
       if quoted {
         if byte == 34 {
-          if index < bytes.count, bytes[index] == 34 { field.append(34); index += 1 }
+          if try input.peek() == 34 { input.append(34, to: &field); _ = try input.next() }
           else { quoted = false; closed = true }
-        } else { field.append(byte) }
-      } else if byte == 44 {
+        } else { input.append(byte, to: &field) }
+      } else if byte == UInt16(delimiter) {
         try endField()
       } else if byte == 13 || byte == 10 {
-        if byte == 13, index < bytes.count, bytes[index] == 10 { index += 1 }
+        if byte == 13, try input.peek() == 10 { _ = try input.next() }
         try endRow()
       } else if !closed, byte == 34, field.isEmpty {
         quoted = true
       } else if !closed, byte != 34 {
-        field.append(byte)
+        input.append(byte, to: &field)
       } else { throw Failure.malformed }
-      if field.count > 8_192 { throw Failure.limit }
+      if field.count > fieldBytes { throw Failure.limit }
     }
     guard !quoted else { throw Failure.malformed }
     if !row.isEmpty || !field.isEmpty || closed { try endRow() }
-    guard let header = rows.first, header.count >= 2, rows.count > 1,
-          rows.dropFirst().allSatisfy({ $0.count <= header.count }) else { throw Failure.malformed }
-    return Table(headers: header, rows: Array(rows.dropFirst()))
+    return rows
   }
 
   private struct JSONRow: Decodable {

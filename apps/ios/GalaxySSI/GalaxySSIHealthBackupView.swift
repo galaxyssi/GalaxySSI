@@ -18,15 +18,21 @@ struct GalaxySSIHealthBackupView: View {
   @State private var task: Task<Void, Never>?
   @State private var token: UUID?
   @State private var choosing = false
+  @State private var inputRequest: GalaxySSIHealthBackupOperation.InputRequest?
   @State private var exporting = false
-  @State private var generationID: UUID?
-  @State private var saveAttempt: GalaxySSIHealthBackupHistory.Entry?
+  @State private var generationRequest: GalaxySSIHealthBackupOperation.Request?
+  @State private var saveAttempt: GalaxySSIHealthBackupOperation.Request?
   @State private var exportDocument: BackupFile?
   @State private var verifyingSave = false
+  @State private var savePreparing = false
+  @State private var verificationTask: Task<Void, Never>?
   @State private var entries: [GalaxySSIHealthBackupHistory.Entry] = []
   @State private var historyLoaded = false
   @State private var historyLimit = 10
   @State private var saveUnverified = false
+  @State private var visible = false
+
+  private var generationID: UUID? { generationRequest?.entry.id }
 
   private var history: GalaxySSIHealthBackupHistory {
     GalaxySSIHealthBackupHistory(owner: records.owner, secrets: records.secrets)
@@ -37,6 +43,8 @@ struct GalaxySSIHealthBackupView: View {
   @State private var restorePreview: GalaxySSIHealthPortableBackup.RestorePreview?
   @State private var acknowledged = false
   @State private var restored = false
+  @State private var latestRestoreReceipt: GalaxySSIHealthRestoreReceipt?
+  @State private var pendingRestore: GalaxySSIHealthPortableBackup.RestoreResult?
   @State private var shownConflicts = 30
   @State private var replacements: Set<UUID> = []
 
@@ -56,16 +64,13 @@ struct GalaxySSIHealthBackupView: View {
             }
             if entry == .all || entry == .verify {
               Button(t("choose", "Choose backup to verify")) {
-                reset()
-                choosing = true
+                chooseBackup(restoring: false)
               }
               .disabled(task != nil)
             }
             if entry == .all || entry == .restore {
               Button(t("choose_restore", "Choose backup to restore")) {
-                reset()
-                restoring = true
-                choosing = true
+                chooseBackup(restoring: true)
               }
               .disabled(task != nil)
             }
@@ -80,9 +85,27 @@ struct GalaxySSIHealthBackupView: View {
         Group {
           if entry == .all || entry == .history { historySection }
           if saveUnverified { Text(t("save_unverified", "The external file could not be verified.")) }
-          if verifyingSave { ProgressView(t("working", "Processing backup")) }
+          if verifyingSave {
+            ProgressView(t("working", "Processing backup"))
+            Button(GalaxySSILocalization.string("galaxyssi.common.cancel", fallback: "Cancel", language: language), action: cancelSaveVerification)
+          }
           if saveAttempt != nil && !verifyingSave {
-            Button(t("dismiss_save", "Dismiss unverified save")) { finishSave(.failure(CancellationError())) }
+            Button(t("dismiss_save", "Dismiss unverified save")) {
+              if let attempt = saveAttempt { finishSave(attempt, result: .failure(CancellationError())) }
+            }
+          }
+          if let latestRestoreReceipt {
+            Section {
+              GalaxySSIHealthRestoreReceiptRows(receipt: latestRestoreReceipt)
+            }
+          }
+          if entry == .all || entry == .restore || entry == .history {
+            Section {
+              NavigationLink(destination: GalaxySSIHealthRestoreHistoryView(records: records)) {
+                Label(GalaxySSILocalization.string("galaxyssi.health.restore_receipt.title", fallback: "Restore history", language: language),
+                      systemImage: "clock.arrow.circlepath")
+              }
+            }
           }
         }
         if let outcome {
@@ -92,15 +115,28 @@ struct GalaxySSIHealthBackupView: View {
               Button(t("save", "Save encrypted backup")) {
                 if let entry = entries.first(where: { $0.id == generationID }) { save(entry) }
               }
-              .disabled(saveAttempt != nil)
+              .disabled(task != nil || saveAttempt != nil)
             }
           }
         }
         if let restorePreview { restoreSection(restorePreview) }
         if restored { Text(t("restored", "Health backup restored")) }
-        if task != nil { ProgressView(t("working", "Processing backup")) }
+        if pendingRestore != nil {
+          Section(t("originals_pending", "Original file recovery pending")) {
+            Text(t("originals_pending_note", "Measurements were committed. Some original files are not yet available."))
+              .foregroundColor(.secondary)
+            Button(t("originals_retry", "Retry original file recovery"), action: resumeRestore).disabled(task != nil)
+          }
+        }
+        if task != nil {
+          ProgressView(t("working", "Processing backup"))
+          if inputRequest != nil || savePreparing {
+            Button(GalaxySSILocalization.string("galaxyssi.common.cancel", fallback: "Cancel", language: language), action: reset)
+          }
+        }
         if error {
-          Text(restoring ? t("restore_failed", "Could not restore this backup. Check its password, owner and contents, or reopen it if local data changed.") :
+          Text(pendingRestore != nil ? t("originals_retry_failed", "Original files are still unavailable. The committed measurements were not imported again.") :
+            restoring ? t("restore_failed", "Could not restore this backup. Check its password, owner and contents, or reopen it if local data changed.") :
             t("failed", "Could not prepare or verify this backup. Check its size, password and contents."))
             .foregroundColor(.secondary)
         }
@@ -109,34 +145,44 @@ struct GalaxySSIHealthBackupView: View {
     .navigationTitle(t("title", "Health Backup"))
     .galaxySSIHealthTheme()
     .onAppear {
-      guard !historyLoaded else { return }
-      do {
-        try history.recover()
-        entries = try history.entries()
-        historyLoaded = true
-      } catch { error = true }
+      visible = true
+      if !historyLoaded { reloadHistory(recover: true) }
     }
     .onChange(of: scene) { phase in
-      if phase == .background && !exporting { reset() }
+      if phase == .active { reloadHistory(recover: true) }
+      else if phase == .background && (!exporting || verifyingSave) { reset() }
     }
-    .onDisappear { reset() }
-    .fileImporter(isPresented: $choosing, allowedContentTypes: [.data]) { result in
-      guard scene != .background else { return }
-      do {
-        let url = try result.get()
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        guard let data = try handle.read(upToCount: GalaxySSIHealthPortableBackup.maximumFileBytes + 1),
-              !data.isEmpty, data.count <= GalaxySSIHealthPortableBackup.maximumFileBytes
-        else { throw GalaxySSIHealthPortableBackup.Failure.limit }
-        verificationInput = data
-      } catch { error = true }
+    .onChange(of: records.owner) { _ in
+      clearSavePresentation(); reset(); entries = []; historyLoaded = false
+      reloadHistory(recover: true)
     }
-    .fileExporter(isPresented: $exporting, document: exportDocument, contentType: .data,
-                  defaultFilename: "GalaxySSI-Health.galaxyhealth") { result in
-      finishSave(result)
+    .onChange(of: records.isolatedFile) { _ in clearSavePresentation(); reset() }
+    .onReceive(NotificationCenter.default.publisher(for: GalaxySSIHealthBackupHistory.changed)) {
+      if $0.object as? String == records.owner, historyLoaded { reloadHistory() }
+    }
+    .onReceive(NotificationCenter.default.publisher(for: .galaxySSIRuntimePlaintextWillClear)) { _ in
+      clearSavePresentation(); reset(); entries = []; historyLoaded = false
+    }
+    .onDisappear {
+      visible = false
+      reset()
+      entries = []; historyLoaded = false
+    }
+    .background {
+      if let request = inputRequest {
+        BackupImportPresenter(request: request, choosing: Binding(
+          get: { inputRequest === request && choosing },
+          set: { if inputRequest === request { choosing = $0 } }), completed: importSelected)
+          .id(request.token)
+      }
+    }
+    .background {
+      if let attempt = saveAttempt, let document = exportDocument {
+        BackupSavePresenter(attempt: attempt, document: document, exporting: Binding(
+          get: { saveAttempt === attempt && exporting },
+          set: { if saveAttempt === attempt { exporting = $0 } }), completed: finishSave)
+          .id(attempt.token)
+      }
     }
   }
 
@@ -156,9 +202,10 @@ struct GalaxySSIHealthBackupView: View {
           if entry.latestSave == .unverified || entry.latestSave == .interrupted {
             Text(t("save_unverified", "The external file could not be verified.")).foregroundColor(.secondary)
           }
+          if entry.latestSave == .pending { Text(t("save_pending", "Saving backup")) }
           if history.hasCopy(entry) {
             Button(t("save", "Save encrypted backup")) { save(entry) }
-              .disabled(task != nil || saveAttempt != nil)
+              .disabled(task != nil || saveAttempt != nil || history.isSaving(entry))
           }
         }
       }
@@ -168,36 +215,144 @@ struct GalaxySSIHealthBackupView: View {
     }
   }
 
-  private func save(_ entry: GalaxySSIHealthBackupHistory.Entry) {
-    guard scene == .active, saveAttempt == nil else { return }
-    do {
-      let data = try history.readCopy(entry)
-      saveAttempt = try history.beginSave(entry.id)
-      exportDocument = BackupFile(data: data)
-      saveUnverified = false
-      exporting = true
-    } catch { error = true }
+  private func chooseBackup(restoring: Bool) {
+    guard visible, scene == .active, task == nil else { return }
+    reset()
+    self.restoring = restoring
+    inputRequest = .init(owner: records.owner, dataset: records.isolatedFile, restoring: restoring)
+    choosing = true
   }
 
-  private func finishSave(_ result: Result<URL, Error>) {
-    guard let attempt = saveAttempt, !verifyingSave else { return }
+  private func importSelected(_ request: GalaxySSIHealthBackupOperation.InputRequest, result: Result<URL, Error>) {
+    guard visible, request.matches(inputRequest, owner: records.owner, dataset: records.isolatedFile),
+          scene != .background, task == nil else { return }
+    choosing = false
+    let url: URL
+    do { url = try result.get() }
+    catch {
+      inputRequest = nil
+      let failure = error as NSError
+      self.error = !(failure.domain == NSCocoaErrorDomain && failure.code == NSUserCancelledError)
+      return
+    }
+    let job = UUID()
+    token = job
+    task = Task {
+      let worker = Task.detached(priority: .utility) { try GalaxySSIHealthBackupOperation.readInput(url) }
+      do {
+        let data = try await withTaskCancellationHandler(operation: { try await worker.value },
+                                                         onCancel: { worker.cancel() })
+        try Task.checkCancellation()
+        guard token == job, inputRequest === request else { return }
+        guard visible, request.matches(inputRequest, owner: records.owner, dataset: records.isolatedFile),
+              scene != .background else { reset(); return }
+        verificationInput = data
+        restoring = request.restoring
+        inputRequest = nil
+      } catch {
+        guard token == job, inputRequest === request else { return }
+        guard visible, request.matches(inputRequest, owner: records.owner, dataset: records.isolatedFile),
+              scene != .background else { reset(); return }
+        inputRequest = nil
+        self.error = !(error is CancellationError)
+      }
+      task = nil; token = nil
+    }
+  }
+
+  private func save(_ entry: GalaxySSIHealthBackupHistory.Entry) {
+    guard visible, scene == .active, task == nil, saveAttempt == nil else { return }
+    do {
+      let targetHistory = history, dataset = records.isolatedFile
+      let plan = try targetHistory.savePlan(entry)
+      let job = UUID()
+      token = job; savePreparing = true; error = false
+      task = Task {
+        let worker = Task.detached(priority: .utility) { try plan.read() }
+        do {
+          let prepared = try await withTaskCancellationHandler(operation: { try await worker.value },
+                                                               onCancel: { worker.cancel() })
+          try Task.checkCancellation()
+          guard token == job else { return }
+          guard visible, scene != .background, records.owner == targetHistory.owner, records.isolatedFile == dataset
+          else { reset(); return }
+          let (data, attempt) = try targetHistory.adoptSave(prepared)
+          saveAttempt = attempt
+          exportDocument = BackupFile(data: data)
+          saveUnverified = false
+          exporting = true
+        } catch {
+          guard token == job else { return }
+          guard visible, scene != .background, records.owner == targetHistory.owner, records.isolatedFile == dataset
+          else { reset(); return }
+          self.error = !(error is CancellationError)
+        }
+        task = nil; token = nil; savePreparing = false
+      }
+    } catch { self.error = true }
+  }
+
+  private func finishSave(_ attempt: GalaxySSIHealthBackupOperation.Request, result: Result<URL, Error>) {
+    guard visible, let current = saveAttempt, current === attempt, !verifyingSave else { return }
+    guard attempt.scope.owner == records.owner else { clearSavePresentation(); return }
+    guard scene != .background else { cancelSaveVerification(); return }
+    let targetHistory = history
     verifyingSave = true
-    Task {
+    verificationTask = Task {
       let verified: Bool
       if case .success(let url) = result {
-        verified = await Task.detached(priority: .utility) {
-          (try? GalaxySSIHealthBackupHistory.verifyDestination(url, entry: attempt)) == true
-        }.value
+        let worker = Task.detached(priority: .utility) {
+          try GalaxySSIHealthBackupHistory.verifyDestination(url, entry: attempt.entry,
+            checkCancellation: { try Task.checkCancellation() })
+        }
+        do {
+          verified = try await withTaskCancellationHandler(operation: { try await worker.value },
+                                                            onCancel: { worker.cancel() })
+        } catch { verified = false }
       } else { verified = false }
+      guard visible, let current = saveAttempt, current === attempt else { return }
+      guard attempt.scope.owner == records.owner else { clearSavePresentation(); return }
+      guard scene != .background else { cancelSaveVerification(); return }
+      let refreshed: [GalaxySSIHealthBackupHistory.Entry]?
       do {
-        try history.finishSave(attempt.id, verified: verified)
-        entries = try history.entries()
-        saveUnverified = !verified
-      } catch { error = true }
+        try targetHistory.finishSave(attempt, verified: verified)
+        refreshed = try targetHistory.entries()
+      } catch { refreshed = nil }
+      guard visible, let current = saveAttempt, current === attempt else { return }
+      if let refreshed { entries = refreshed; saveUnverified = !verified }
+      else { error = true }
       saveAttempt = nil
       exportDocument = nil
       verifyingSave = false
+      verificationTask = nil
     }
+  }
+
+  private func cancelSaveVerification() {
+    verificationTask?.cancel()
+    if let attempt = saveAttempt {
+      do {
+        try history.finishSave(attempt, verified: false)
+        entries = try history.entries()
+        saveUnverified = true
+      } catch { self.error = true }
+    }
+    clearSavePresentation()
+  }
+
+  private func clearSavePresentation() {
+    verificationTask?.cancel(); verificationTask = nil
+    if let attempt = saveAttempt { GalaxySSIHealthBackupOperation.release(attempt) }
+    saveAttempt = nil; exportDocument = nil; exporting = false; verifyingSave = false
+  }
+
+  private func reloadHistory(recover: Bool = false) {
+    guard visible, scene == .active else { return }
+    do {
+      if recover { try history.recover() }
+      entries = try history.entries()
+      historyLoaded = true
+    } catch { self.error = true }
   }
 
   private var passwordForm: some View {
@@ -304,28 +459,30 @@ struct GalaxySSIHealthBackupView: View {
   }
 
   private func preview() {
-    guard scene == .active else { return }
+    guard visible, scene == .active else { return }
     reset()
     do { plan = try GalaxySSIHealthPortableBackup.plan(records: records, originals: originals) }
-    catch { error = true }
+    catch { self.error = true }
   }
 
   private func generate() {
-    guard scene == .active, let plan, password == repeated else { return }
+    guard visible, scene == .active, task == nil, let plan, password == repeated else { return }
     do {
       let (bytes, summary) = try GalaxySSIHealthPortableBackup.prepare(plan, records: records, originals: originals)
-      generationID = try history.begin()
+      generationRequest = try history.beginGeneration()
       entries = try history.entries()
       run { [secret = password] in
         .created(try GalaxySSIHealthPortableBackup.seal(bytes, password: secret), summary)
       }
     } catch {
-      password = ""; repeated = ""; error = true
+      if let generationRequest { GalaxySSIHealthBackupOperation.release(generationRequest) }
+      generationRequest = nil
+      password = ""; repeated = ""; self.error = true
     }
   }
 
   private func verify() {
-    guard scene == .active, let verificationInput else { return }
+    guard visible, scene == .active, task == nil, let verificationInput else { return }
     run { [secret = password, restoring] in
       if restoring { return .unlocked(try GalaxySSIHealthPortableBackup.unlock(verificationInput, password: secret)) }
       return .verified(try GalaxySSIHealthPortableBackup.verify(verificationInput, password: secret))
@@ -333,17 +490,31 @@ struct GalaxySSIHealthBackupView: View {
   }
 
   private func restore() {
-    guard scene == .active, acknowledged, let restoreInput, let restorePreview else { return }
+    guard visible, scene == .active, task == nil, acknowledged, let restoreInput, let restorePreview else { return }
     do {
-      try GalaxySSIHealthPortableBackup.restore(restoreInput, expected: restorePreview, records: records,
-                                                originals: originals, replacing: replacements)
+      let previousReceipts = try records.load().restoreReceipts ?? []
+      let result = try GalaxySSIHealthPortableBackup.restore(restoreInput, expected: restorePreview, records: records,
+                                                            originals: originals, replacing: replacements)
+      let receipt = (try? records.load())?.restoreHistory?.first { !previousReceipts.contains($0.id) }
       reset()
-      restored = true
+      latestRestoreReceipt = receipt
+      restored = result.originalsReady
+      pendingRestore = result.originalsReady ? nil : result
     } catch {
       reset()
       restoring = true
-      error = true
+      self.error = true
     }
+  }
+
+  private func resumeRestore() {
+    guard scene == .active, task == nil, let pendingRestore else { return }
+    do {
+      try GalaxySSIHealthPortableBackup.resumeRestore(pendingRestore, records: records, originals: originals)
+      self.pendingRestore = nil
+      restored = true
+      error = false
+    } catch { self.error = true }
   }
 
   private func run(_ work: @escaping @Sendable () throws -> WorkResult) {
@@ -355,11 +526,12 @@ struct GalaxySSIHealthBackupView: View {
       do {
         let result = try await withTaskCancellationHandler(operation: { try await worker.value },
                                                            onCancel: { worker.cancel() })
-        guard token == request, scene != .background else { return }
+        guard token == request else { return }
+        guard visible, scene != .background else { reset(); return }
         switch result {
         case .created(let data, let summary):
-          guard let generationID else { throw GalaxySSIHealthPortableBackup.Failure.stale }
-          try history.publish(data, id: generationID)
+          guard let generationRequest else { throw GalaxySSIHealthPortableBackup.Failure.stale }
+          try history.publish(data, request: generationRequest)
           entries = try history.entries()
           generated = BackupFile(data: data)
           outcome = summary
@@ -371,32 +543,70 @@ struct GalaxySSIHealthBackupView: View {
         plan = nil
         verificationInput = nil
       } catch {
-        guard token == request, scene != .background else { return }
+        guard token == request else { return }
+        guard visible, scene != .background else { reset(); return }
         if generationID != nil {
+          if let generationRequest { GalaxySSIHealthBackupOperation.release(generationRequest) }
           try? history.recover()
           if let refreshed = try? history.entries() { entries = refreshed }
         }
-        error = true
+        self.error = true
       }
       task = nil
     }
   }
 
   private func reset() {
+    clearSavePresentation()
+    savePreparing = false
+    inputRequest = nil; choosing = false
+    if let generationRequest { GalaxySSIHealthBackupOperation.release(generationRequest) }
     if generationID != nil, task != nil, saveAttempt == nil {
       try? history.recover()
       if let refreshed = try? history.entries() { entries = refreshed }
     }
-    generationID = nil
+    generationRequest = nil
     task?.cancel(); task = nil; token = nil
     password = ""; repeated = ""
     plan = nil; verificationInput = nil; generated = nil; outcome = nil; error = false
     restoring = false; restoreInput = nil; restorePreview = nil; acknowledged = false; restored = false; shownConflicts = 30
+    pendingRestore = nil
     replacements = []
+    latestRestoreReceipt = nil
   }
 
   private func t(_ key: String, _ fallback: String) -> String {
     GalaxySSILocalization.string("galaxyssi.health.backup." + key, fallback: fallback, language: language)
+  }
+}
+
+@MainActor
+private struct BackupImportPresenter: View {
+  let request: GalaxySSIHealthBackupOperation.InputRequest
+  @Binding var choosing: Bool
+  let completed: @MainActor (GalaxySSIHealthBackupOperation.InputRequest, Result<URL, Error>) -> Void
+
+  var body: some View {
+    Color.clear.frame(width: 0, height: 0)
+      .fileImporter(isPresented: $choosing, allowedContentTypes: [.data]) { result in
+        completed(request, result)
+      }
+  }
+}
+
+@MainActor
+private struct BackupSavePresenter: View {
+  let attempt: GalaxySSIHealthBackupOperation.Request
+  let document: BackupFile
+  @Binding var exporting: Bool
+  let completed: @MainActor (GalaxySSIHealthBackupOperation.Request, Result<URL, Error>) -> Void
+
+  var body: some View {
+    Color.clear.frame(width: 0, height: 0)
+      .fileExporter(isPresented: $exporting, document: document, contentType: .data,
+                    defaultFilename: "GalaxySSI-Health.galaxyhealth") { result in
+        completed(attempt, result)
+      }
   }
 }
 

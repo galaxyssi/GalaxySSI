@@ -71,6 +71,9 @@ struct GalaxySSIHealthOriginalsView: View {
   @State private var selection: Set<UUID> = []
   @State private var preview: Preview?
   @State private var importing = false
+  @State private var importScope: GalaxySSIHealthOriginalImportSource.Scope?
+  @State private var importRequest: GalaxySSIHealthOriginalImportSource.Request?
+  @State private var importFinalizationPending = false
   @State private var confirming = false
   @State private var exporting = false
   @State private var exportDocument: OriginalExportDocument?
@@ -79,7 +82,7 @@ struct GalaxySSIHealthOriginalsView: View {
   @State private var pendingSingle: GalaxySSIHealthOriginalStore.Original?
   @State private var reviewAfterPreview = false
   @State private var singleVerified = false
-  @State private var exportAttempt: GalaxySSIHealthOriginalStore.ExportAttempt?
+  @State private var exportAttempt: GalaxySSIHealthOriginalExportSave.Request?
   @State private var verifying = false
   @State private var receiptFailed = false
   @State private var preparedForShare = false
@@ -118,7 +121,7 @@ struct GalaxySSIHealthOriginalsView: View {
     var id: UUID { original.id }
     var name: String { original.name }
     var image: UIImage?
-    var pdf: PDFDocument?
+    var pdf: Data?
   }
 
   var body: some View {
@@ -127,7 +130,7 @@ struct GalaxySSIHealthOriginalsView: View {
         if scene == .active {
           if let item = exactOriginal {
             Button { open(item) } label: {
-              Label(item.name, systemImage: item.kind == .pdf ? "doc.text" : "photo")
+              Label(item.name, systemImage: item.kind == .image ? "photo" : "doc.text")
             }
           }
           if error {
@@ -165,7 +168,7 @@ struct GalaxySSIHealthOriginalsView: View {
       reload()
       if scene == .active, pickOnAppear, !didAutoPick {
         didAutoPick = true
-        importing = true
+        presentImport()
       }
     }
     .onChange(of: filter) { _ in shown = 30 }
@@ -174,6 +177,15 @@ struct GalaxySSIHealthOriginalsView: View {
     .task(id: searchRequest) { [request = searchRequest] in
       if let request { await runSearch(request) }
     }
+    .task(id: importRequest) { [request = importRequest] in
+      if let request { await readImport(request) }
+    }
+    .onDisappear(perform: cancelImport)
+    .onChange(of: store.owner) { _ in cancelImport() }
+    .onChange(of: store.restoreRecordsFile) { _ in cancelImport() }
+    .onChange(of: store.fixtureDirectory) { _ in cancelImport() }
+    .onReceive(NotificationCenter.default.publisher(for: .galaxySSIRuntimePlaintextWillClear)) { _ in cancelImport() }
+    .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in cancelImport() }
     .onReceive(NotificationCenter.default.publisher(for: GalaxySSIHealthRecords.recordsChanged)) { event in
       if event.object as? String == store.owner { searchGeneration = UUID() }
     }
@@ -181,6 +193,7 @@ struct GalaxySSIHealthOriginalsView: View {
       if phase == .background { query = "" }
       if phase == .active { reload() }
       else {
+        cancelImport()
         searchResult = nil
         failedSearch = nil
         zipReview = nil
@@ -206,14 +219,31 @@ struct GalaxySSIHealthOriginalsView: View {
   @ViewBuilder private var libraryRows: some View {
       if scene == .active && !exporting {
         Section {
-          Button { importing = true } label: { Label(t("import", "Import original"), systemImage: "plus") }
+          Button(action: presentImport) { Label(t("import", "Import original"), systemImage: "plus") }
+            .disabled(importRequest != nil)
+          if importRequest != nil {
+            HStack {
+              ProgressView(t("reading_import", "Preparing original"))
+              Spacer()
+              Button(action: cancelImport) { Image(systemName: "xmark").frame(width: 44, height: 44) }
+                .buttonStyle(.borderless).accessibilityLabel(t("cancel_import", "Cancel import"))
+                .help(t("cancel_import", "Cancel import"))
+            }
+          }
+          if importFinalizationPending {
+            Text(t("import_pending", "Original registered; local file setup is still pending."))
+              .font(.footnote).foregroundColor(.secondary)
+            Button { reload(); if !error { importFinalizationPending = false } } label: {
+              Label(t("retry_import", "Retry local file setup"), systemImage: "arrow.clockwise")
+            }
+          }
           searchField
           let available = listing.map { dateFiltered($0.originals) } ?? []
           let photos = available.filter { $0.kind == .image }.count
           Picker(t("type", "File type"), selection: $filter) {
             tabTitle(t("tab_all", "All"), count: available.count).tag("all")
             tabTitle(t("tab_photos", "Photos"), count: photos).tag("image")
-            tabTitle(t("tab_files", "Files"), count: available.count - photos).tag("pdf")
+            tabTitle(t("tab_files", "Files"), count: available.count - photos).tag("file")
           }
           .pickerStyle(.segmented)
           Picker(t("date_filter", "Import date"), selection: $recentDays) {
@@ -297,7 +327,8 @@ struct GalaxySSIHealthOriginalsView: View {
   }
 
   private func destinationActions<Content: View>(_ content: Content) -> some View {
-    content
+    let capturedImportScope = importScope
+    return content
     .sheet(item: $zipReview, onDismiss: generateConfirmedZIP) { review in
       NavigationView {
         List {
@@ -324,10 +355,15 @@ struct GalaxySSIHealthOriginalsView: View {
       }
       .navigationViewStyle(.stack)
     }
-    .fileImporter(isPresented: $importing, allowedContentTypes: [.image, .pdf]) { result in
-      guard scene == .active else { return }
-      do { try store.importFile(result.get()); reload() }
-      catch { error = true }
+    .fileImporter(isPresented: $importing, allowedContentTypes: [.image, .pdf] + GalaxySSIHealthStructuredOriginal.contentTypes) { result in
+      guard let capturedImportScope, capturedImportScope == importScope, scene == .active, UIApplication.shared.isProtectedDataAvailable,
+            capturedImportScope.matches(owner: store.owner, dataset: store.restoreRecordsFile, root: store.fixtureDirectory) else { return }
+      importScope = nil
+      do { importRequest = .init(scope: capturedImportScope, url: try result.get()) }
+      catch {
+        let failure = error as NSError
+        if failure.domain != NSCocoaErrorDomain || failure.code != NSUserCancelledError { self.error = true }
+      }
     }
     .confirmationDialog(t("plain_original", "Save an unencrypted copy of this original?"),
                         isPresented: $confirming, titleVisibility: .visible) {
@@ -356,7 +392,7 @@ struct GalaxySSIHealthOriginalsView: View {
       switch result {
       case .success(let url): verify(url, attempt: attempt)
       case .failure:
-        do { try store.finishExport(id: attempt.id, verified: false) } catch {}
+        do { try store.finishExportSave(attempt, verified: false) } catch {}
         receiptFailed = true
       }
     }
@@ -400,9 +436,11 @@ struct GalaxySSIHealthOriginalsView: View {
             Label(GalaxySSIHealthReportReview.text("evidence", "Linked report evidence", language: language),
                   systemImage: "link")
           }
-          GalaxySSIHealthOriginalPDFPreview(document: pdf, name: item.name)
+          GalaxySSIHealthOriginalPDFPreview(data: pdf, name: item.name)
         } else if let image = item.image {
           Image(uiImage: image).resizable().scaledToFit().accessibilityLabel(Text(item.name))
+        } else if item.original.kind == .structured {
+          GalaxySSIHealthStructuredOriginalView(store: store, original: item.original)
         }
         }.padding()
       }
@@ -418,6 +456,47 @@ struct GalaxySSIHealthOriginalsView: View {
       }
       .navigationViewStyle(.stack)
     }
+  }
+
+  private func presentImport() {
+    guard scene == .active, UIApplication.shared.isProtectedDataAvailable, importRequest == nil, !importing else { return }
+    importScope = .init(owner: store.owner, dataset: store.restoreRecordsFile, root: store.fixtureDirectory)
+    importFinalizationPending = false
+    importing = true
+  }
+
+  private func cancelImport() {
+    importRequest = nil; importScope = nil; importing = false
+    importFinalizationPending = false
+  }
+
+  private func readImport(_ request: GalaxySSIHealthOriginalImportSource.Request) async {
+    defer { if importRequest == request { importRequest = nil } }
+    guard ownsImport(request), !Task.isCancelled else { return }
+    do {
+      let url = request.url
+      let worker = Task.detached(priority: .userInitiated) { try GalaxySSIHealthOriginalImportSource.read(url) }
+      let source = try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
+      try Task.checkCancellation()
+      guard ownsImport(request) else { return }
+      let plan = try store.planImport(source)
+      let preparation = Task.detached(priority: .userInitiated) { try plan.prepare() }
+      let prepared = try await withTaskCancellationHandler(operation: { try await preparation.value }, onCancel: { preparation.cancel() })
+      defer { prepared.discard() }
+      try Task.checkCancellation()
+      guard ownsImport(request) else { return }
+      switch try store.commitImport(prepared) {
+      case .stored, .reused: reload()
+      case .pendingFiles: importFinalizationPending = true
+      }
+    } catch {
+      if ownsImport(request), !Task.isCancelled { self.error = true }
+    }
+  }
+
+  private func ownsImport(_ request: GalaxySSIHealthOriginalImportSource.Request) -> Bool {
+    importRequest == request && scene == .active && UIApplication.shared.isProtectedDataAvailable &&
+      request.scope.matches(owner: store.owner, dataset: store.restoreRecordsFile, root: store.fixtureDirectory)
   }
 
   private var searchField: some View {
@@ -469,7 +548,7 @@ struct GalaxySSIHealthOriginalsView: View {
   }
 
   private func filtered(_ originals: [GalaxySSIHealthOriginalStore.Original]) -> [GalaxySSIHealthOriginalStore.Original] {
-    dateFiltered(originals).filter { filter == "all" || $0.kind.rawValue == filter }
+    dateFiltered(originals).filter { filter == "all" || (filter == "file" ? $0.kind != .image : $0.kind.rawValue == filter) }
   }
 
   private func fileRow(_ item: GalaxySSIHealthOriginalStore.Original) -> some View {
@@ -540,7 +619,7 @@ struct GalaxySSIHealthOriginalsView: View {
     do { removal = try store.previewRemoval(item) }
     catch GalaxySSIHealthOriginalStore.Failure.stale { removalChanged() }
     catch GalaxySSIHealthInstruction.Failure.sourceInUse { removalSourceInUse() }
-    catch { error = true }
+    catch { self.error = true }
   }
 
   private func remove(_ review: GalaxySSIHealthOriginalStore.RemovalPreview) {
@@ -555,7 +634,7 @@ struct GalaxySSIHealthOriginalsView: View {
       }
     } catch GalaxySSIHealthOriginalStore.Failure.stale { removalChanged() }
     catch GalaxySSIHealthInstruction.Failure.sourceInUse { removalSourceInUse() }
-    catch { error = true }
+    catch { self.error = true }
   }
 
   private func removalSourceInUse() {
@@ -577,7 +656,7 @@ struct GalaxySSIHealthOriginalsView: View {
       searchGeneration = UUID()
       selection.formIntersection(current.originals.map(\.id))
       error = false
-    } catch { listing = nil; error = true }
+    } catch { listing = nil; self.error = true }
   }
 
   private func loadExact(_ reference: GalaxySSIHealthDataFiles.Reference) {
@@ -591,22 +670,25 @@ struct GalaxySSIHealthOriginalsView: View {
       }
     } catch {
       exactOriginal = nil
-      error = true
+      self.error = true
     }
   }
 
   private func open(_ item: GalaxySSIHealthOriginalStore.Original) {
     guard scene == .active else { return }
+    if item.kind == .structured {
+      preview = Preview(original: item)
+      return
+    }
     do {
       let data = try store.read(item)
       if item.kind == .pdf {
-        guard let pdf = PDFDocument(data: data), pdf.isLocked || pdf.pageCount > 0 else { error = true; return }
-        preview = Preview(original: item, pdf: pdf)
+        preview = Preview(original: item, pdf: data)
       } else {
         guard let image = Self.thumbnail(data, maximum: 1_200) else { error = true; return }
         preview = Preview(original: item, image: image)
       }
-    } catch { error = true }
+    } catch { self.error = true }
   }
 
   private func singleSaveButton(_ item: GalaxySSIHealthOriginalStore.Original) -> some View {
@@ -636,7 +718,8 @@ struct GalaxySSIHealthOriginalsView: View {
     do {
       let data = try store.read(item)
       guard let type = UTType(filenameExtension: item.fileExtension),
-            (item.kind == .pdf ? type.conforms(to: .pdf) : type.conforms(to: .image))
+            (item.kind == .structured ? GalaxySSIHealthStructuredOriginal.extensions.contains(item.fileExtension) :
+              (item.kind == .pdf ? type.conforms(to: .pdf) : type.conforms(to: .image)))
       else { throw GalaxySSIHealthOriginalStore.Failure.invalid }
       exportAttempt = nil
       singleAttempt = item
@@ -671,14 +754,15 @@ struct GalaxySSIHealthOriginalsView: View {
     guard scene == .active, !verifying else { return }
     receiptFailed = false
     do {
-      let (data, attempt) = try store.prepareExport(selected)
+      let (_, prepared) = try store.prepareExport(selected)
+      let (data, attempt) = try store.beginExportSave(prepared)
       singleAttempt = nil
       exportAttempt = attempt
       exportType = .zip
       exportDocument = OriginalExportDocument(data: data)
       exporting = true
     }
-    catch { error = true }
+    catch { self.error = true }
   }
 
   private func reviewZIP(saveToFiles: Bool) {
@@ -699,7 +783,7 @@ struct GalaxySSIHealthOriginalsView: View {
     confirmedZIP = nil
     guard scene == .active, !verifying else { return }
     do { try store.validateOriginalSelection(review.originals) }
-    catch { reload(); error = true; return }
+    catch { reload(); self.error = true; return }
     if review.saveToFiles {
       export(review.originals)
       return
@@ -709,17 +793,17 @@ struct GalaxySSIHealthOriginalsView: View {
       _ = try store.prepareExport(review.originals)
       preparedForShare = true
       error = false
-    } catch { error = true }
+    } catch { self.error = true }
   }
 
-  private func verify(_ url: URL, attempt: GalaxySSIHealthOriginalStore.ExportAttempt) {
+  private func verify(_ url: URL, attempt: GalaxySSIHealthOriginalExportSave.Request) {
     verifying = true
     Task {
       let verified = await Task.detached(priority: .utility) {
-        (try? GalaxySSIHealthOriginalStore.verifyDestination(url, for: attempt)) == true
+        (try? GalaxySSIHealthOriginalStore.verifyDestination(url, for: attempt.export)) == true
       }.value
       do {
-        try store.finishExport(id: attempt.id, verified: verified)
+        try store.finishExportSave(attempt, verified: verified)
         receiptFailed = !verified
       } catch { receiptFailed = true }
       verifying = false
@@ -750,13 +834,13 @@ struct GalaxySSIHealthOriginalsView: View {
         if let image {
           Image(uiImage: image).resizable().scaledToFit()
         } else {
-          Image(systemName: item.kind == .pdf ? "doc.richtext" : "photo")
+          Image(systemName: item.kind == .image ? "photo" : "doc.richtext")
         }
       }
       .clipped()
       .accessibilityHidden(true)
       .task(id: item.id) { @MainActor in
-        guard scene == .active, !Task.isCancelled, let data = try? store.read(item) else { return }
+        guard scene == .active, !Task.isCancelled, item.kind.isReport, let data = try? store.read(item) else { return }
         if item.kind == .pdf {
           image = PDFDocument(data: data)?.page(at: 0)?.thumbnail(of: CGSize(width: 240, height: 240), for: .cropBox)
         } else {
@@ -768,57 +852,6 @@ struct GalaxySSIHealthOriginalsView: View {
     }
   }
 
-@MainActor
-private struct GalaxySSIHealthOriginalPDFPreview: View {
-  let document: PDFDocument
-  let name: String
-  @State private var unlocked = false
-  @State private var failed = false
-
-  var body: some View {
-    if unlocked || !document.isLocked {
-      PDFPages(document: document, name: name)
-    } else {
-      GalaxySSIHealthPDFPasswordForm(failed: failed) { password in
-        unlocked = document.unlock(withPassword: password) && !document.isLocked && document.pageCount > 0
-        failed = !unlocked
-      }
-    }
-  }
-}
-
-private struct PDFPages: View {
-    @Environment(\.galaxySSIInterfaceLanguage) private var language
-    let document: PDFDocument
-    let name: String
-    @State private var index = 0
-    @State private var image: UIImage?
-
-    var body: some View {
-      VStack {
-        if let image {
-          Image(uiImage: image).resizable().scaledToFit().accessibilityLabel(Text(name))
-        }
-        HStack {
-          Button { index -= 1 } label: { Image(systemName: "chevron.left").frame(width: 44, height: 44) }
-            .disabled(index == 0)
-            .accessibilityLabel(Text(t("previous_page", "Previous page")))
-          Text(String(format: t("page", "Page %lld of %lld"), Int64(index + 1), Int64(document.pageCount)))
-          Button { index += 1 } label: { Image(systemName: "chevron.right").frame(width: 44, height: 44) }
-            .disabled(index >= document.pageCount - 1)
-            .accessibilityLabel(Text(t("next_page", "Next page")))
-        }
-      }
-      .task(id: index) { @MainActor in
-        guard !Task.isCancelled else { return }
-        image = document.page(at: index)?.thumbnail(of: CGSize(width: 1_200, height: 1_200), for: .cropBox)
-      }
-    }
-
-    private func t(_ key: String, _ fallback: String) -> String {
-      GalaxySSILocalization.string("galaxyssi.health.originals." + key, fallback: fallback, language: language)
-    }
-  }
 }
 
 @MainActor
@@ -836,6 +869,7 @@ struct OriginalExportHistory: View {
   @State private var confirmShare = false
   @State private var shareFailure = false
   @State private var sharing: SharePayload?
+  @State private var savingExport = false
 
   private struct SharePayload: Identifiable {
     let id: UUID
@@ -887,9 +921,15 @@ struct OriginalExportHistory: View {
     .navigationTitle(t("file_save_history", "File save history"))
     .galaxySSIHealthTheme()
     .onAppear(perform: reload)
+    .onReceive(NotificationCenter.default.publisher(for: GalaxySSIHealthOriginalStore.indexChanged)) {
+      if $0.object as? String == store.owner { reload() }
+    }
     .onChange(of: scene) {
       if $0 == .active { reload() }
-      else { selected = nil; history = []; singleHistory = []; confirmShare = false; sharing = nil }
+      else {
+        if !savingExport { selected = nil }
+        history = []; singleHistory = []; confirmShare = false; sharing = nil
+      }
     }
     .sheet(item: $selected) { entry in
       NavigationView {
@@ -903,10 +943,12 @@ struct OriginalExportHistory: View {
               ForEach(entry.originals.prefix(scopeLimit)) { item in Text(item.name) }
               if entry.originals.count > scopeLimit { Button(t("more", "Show more")) { scopeLimit += 30 } }
             }
+            GalaxySSIHealthOriginalExportSaveControl(store: store, attempt: entry) { savingExport = $0 }
             if store.hasShareArtifact(entry) {
               Button { confirmShare = true } label: {
                 Label(t("share_zip", "Share ZIP"), systemImage: "square.and.arrow.up")
               }
+              .disabled(savingExport)
             } else {
               Text(t("artifact_unavailable", "The private ZIP is no longer available.")).foregroundColor(.secondary)
             }
@@ -916,7 +958,7 @@ struct OriginalExportHistory: View {
         .navigationTitle(t("export_history", "ZIP export history"))
         .galaxySSIHealthTheme()
         .toolbar { ToolbarItem(placement: .confirmationAction) {
-          Button(t("close", "Close")) { selected = nil }
+          Button(t("close", "Close")) { selected = nil }.disabled(savingExport)
         } }
         .confirmationDialog(t("share_plain_zip", "Share this unencrypted ZIP?"), isPresented: $confirmShare,
                             titleVisibility: .visible) {
@@ -942,7 +984,12 @@ struct OriginalExportHistory: View {
 
   private func reload() {
     guard scene == .active else { return }
-    do { history = try store.exportHistory(); unavailable = false }
+    do {
+      try store.recoverExportSaves()
+      history = try store.exportHistory()
+      if let selected { self.selected = history.first(where: { $0.id == selected.id }) }
+      unavailable = false
+    }
     catch { history = []; unavailable = true }
     do { singleHistory = try store.singleSaveHistory(); singleHistoryUnavailable = false }
     catch { singleHistory = []; singleHistoryUnavailable = true }
@@ -979,7 +1026,7 @@ private struct OriginalZIPShareSheet: UIViewControllerRepresentable {
 }
 
 private struct OriginalExportDocument: FileDocument {
-  static var readableContentTypes: [UTType] { [.zip, .pdf, .image] }
+  static var readableContentTypes: [UTType] { [.zip, .pdf, .image] + GalaxySSIHealthStructuredOriginal.contentTypes }
   let data: Data
 
   init(data: Data) { self.data = data }

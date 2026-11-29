@@ -202,7 +202,8 @@ final class AgentKnowledgeGapResearchBridge: @unchecked Sendable {
     }
   }
 
-  private func observeLocked(_ gap: AgentKnowledgeGap, enabled: Bool) {
+  private func observeLocked(_ observed: AgentKnowledgeGap, enabled: Bool) {
+    guard let gap = governance.gap(id: observed.id), governance.lastErrorDescription.isEmpty else { return }
     if gap.status == .resolved {
       governance.decisions().filter { $0.evidenceRefs.contains("knowledge-gap:\(gap.id)") && $0.outcome == "pending" }
         .forEach {
@@ -219,6 +220,16 @@ final class AgentKnowledgeGapResearchBridge: @unchecked Sendable {
     var state = researchStore.state()
     guard researchStore.lastErrorDescription.isEmpty else { return }
     let sourceEventId = "knowledge-gap:\(gap.id)"
+    let existing = state.tasks.filter { $0.sourceEventId == sourceEventId }
+    if !existing.isEmpty {
+      guard enabled, existing.count == 1, let task = existing.first,
+            [.open, .researching].contains(gap.status),
+            [.queued, .running, .waitingForResource, .scheduled].contains(task.status),
+            task.sourceConversationIds == sources, task.sourceConversationId == sources.sorted().first,
+            task.topic == gap.topic, task.question == String(gap.unknownQuestions.joined(separator: "\n").prefix(4_000)) else { return }
+      recordQueuedResearch(gap)
+      return
+    }
     guard AgentKnowledgeGapResearchPolicy.shouldQueue(
       gap: gap,
       autonomousResearchEnabled: enabled,
@@ -240,12 +251,24 @@ final class AgentKnowledgeGapResearchBridge: @unchecked Sendable {
     ))
     researchStore.save(state)
     guard researchStore.lastErrorDescription.isEmpty else { return }
-    _ = governance.updateGapStatus(id: gap.id, status: .researching)
+    recordQueuedResearch(gap)
+  }
+
+  private func recordQueuedResearch(_ gap: AgentKnowledgeGap) {
+    let reference = "knowledge-gap:\(gap.id)"
+    let decisions = governance.decisions()
+    guard governance.lastErrorDescription.isEmpty else { return }
+    if gap.status != .researching {
+      guard governance.updateGapStatus(id: gap.id, status: .researching) != nil else { return }
+    }
+    guard !decisions.contains(where: { $0.evidenceRefs.contains(reference) &&
+      $0.decision == "Queue bounded background research" }) else { return }
     _ = governance.appendDecision(AgentDecisionLogEntry(
+      id: "knowledge-gap-research:\(gap.id)",
       question: "How should GalaxySSI close the evidence gap for \(gap.topic)?",
       decision: "Queue bounded background research",
       alternatives: ["Wait for user evidence", "Leave the result unverified"],
-      evidenceRefs: [sourceEventId] + gap.sourceRunIds.map { "run:\($0)" },
+      evidenceRefs: [reference] + gap.sourceRunIds.map { "run:\($0)" },
       rationale: "The outcome contract is missing evidence and the gap exceeded the research threshold.",
       relatedGoal: gap.relatedGoal
     ))
@@ -278,6 +301,7 @@ final class AgentProtocolEndpointGrantStore {
   private let secrets: GalaxySSISecretStore
   private let key: String
   private let lock = NSRecursiveLock()
+  private(set) var lastErrorDescription = ""
 
   init(
     defaults: UserDefaults = .standard,
@@ -297,31 +321,53 @@ final class AgentProtocolEndpointGrantStore {
     value.identityFingerprint = String(value.identityFingerprint.trimmingCharacters(in: .whitespacesAndNewlines).prefix(256))
     value.updatedAtMillis = AgentEvalClock.nowMillis()
     guard !value.endpointId.isEmpty, !value.identityFingerprint.isEmpty else { return false }
-    locked {
-      var state = load()
+    return locked {
+      guard var state = load() else { return false }
       state.grants[value.id] = value
-      persist(state)
+      return persist(state)
     }
-    return true
   }
 
   func get(protocolKind: AgentStandardProtocol, endpointId: String) -> AgentProtocolEndpointGrant? {
-    locked { load().grants["\(protocolKind.rawValue):\(endpointId.trimmingCharacters(in: .whitespacesAndNewlines))"] }
+    locked { load()?.grants["\(protocolKind.rawValue):\(endpointId.trimmingCharacters(in: .whitespacesAndNewlines))"] }
   }
 
   func list() -> [AgentProtocolEndpointGrant] {
-    locked { load().grants.values.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending } }
+    locked {
+      guard let state = load() else { return [] }
+      return state.grants.values.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+    }
   }
 
-  private func load() -> State {
+  private func load() -> State? {
+    guard GalaxySSIEncryptedUserDefaultsStore.contains(defaults: defaults, key: key) else {
+      guard defaults.object(forKey: key) == nil else {
+        lastErrorDescription = "protocol_grants_read_failed"
+        return nil
+      }
+      lastErrorDescription = ""
+      return State()
+    }
     guard let data = GalaxySSIEncryptedUserDefaultsStore.load(defaults: defaults, key: key, secrets: secrets),
-          let state = try? JSONDecoder().decode(State.self, from: data) else { return State() }
+          let state = try? JSONDecoder().decode(State.self, from: data) else {
+      lastErrorDescription = "protocol_grants_read_failed"
+      return nil
+    }
+    lastErrorDescription = ""
     return state
   }
 
-  private func persist(_ state: State) {
-    guard let data = try? JSONEncoder().encode(state) else { return }
-    _ = GalaxySSIEncryptedUserDefaultsStore.write(data, defaults: defaults, key: key, secrets: secrets)
+  private func persist(_ state: State) -> Bool {
+    guard let data = try? JSONEncoder().encode(state) else {
+      lastErrorDescription = "protocol_grants_encode_failed"
+      return false
+    }
+    guard GalaxySSIEncryptedUserDefaultsStore.write(data, defaults: defaults, key: key, secrets: secrets) else {
+      lastErrorDescription = "protocol_grants_write_failed"
+      return false
+    }
+    lastErrorDescription = ""
+    return true
   }
 
   private func locked<T>(_ work: () -> T) -> T {

@@ -155,7 +155,7 @@ enum GalaxySSIHealthLinkedExport {
       let path = original.entryPath
       let status: Status
       if !selected { status = .unselected }
-      else if original.sha256 != report.sha256 ||
+      else if !original.kind.isReport || original.sha256 != report.sha256 ||
         (original.kind == .image && (!report.fromOCR || report.page != 0)) { status = .mismatched }
       else {
         status = try verified(path, expected: report.sha256, cachedDigest: sources?.reportDigest(original)) {
