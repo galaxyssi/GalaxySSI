@@ -177,10 +177,12 @@ struct GalaxySSIHealthKitImportView: View {
     run { owned in
       let provider = GalaxySSIHealthKitImport()
       try await provider.authorize(selection)
-      try await awaitForeground(owned)
+      try await waitForForeground(owned)
+      try requireCurrent(owned)
       let rows = try await provider.read(selection, interval: interval, calendar: local,
         onSourceRead: { recordRead($0, $1, request: owned) })
-      try await awaitForeground(owned)
+      try await waitForForeground(owned)
+      try requireCurrent(owned)
       guard scene == .active, selection == scopes else { throw GalaxySSIHealthKitImport.Failure.changed }
       preview = Preview(request: owned, scopes: selection, interval: interval, calendar: local, rows: rows)
     }
@@ -193,7 +195,8 @@ struct GalaxySSIHealthKitImportView: View {
         expected.scopes, interval: expected.interval, calendar: expected.calendar,
         onSourceRead: { recordRead($0, $1, request: owned) }
       )
-      try await awaitForeground(owned)
+      try await waitForForeground(owned)
+      try requireCurrent(owned)
       guard scene == .active, expected.scopes == scopes,
             GalaxySSIHealthKitImport.stamp(fresh) == GalaxySSIHealthKitImport.stamp(expected.rows)
       else { preview = nil; throw GalaxySSIHealthKitImport.Failure.changed }
@@ -278,7 +281,7 @@ struct GalaxySSIHealthKitImportView: View {
     guard current(owned, allowInactive: allowInactive) else { throw GalaxySSIHealthKitImport.Failure.changed }
   }
 
-  private func awaitForeground(_ owned: GalaxySSIHealthKitImportRequest) async throws {
+  private func waitForForeground(_ owned: GalaxySSIHealthKitImportRequest) async throws {
     for _ in 0..<80 {
       try requireCurrent(owned, allowInactive: true)
       if pagePhase == .active { return }
