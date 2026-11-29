@@ -3,7 +3,11 @@ const assert = require('node:assert/strict'), fs = require('node:fs'), path = re
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
 const base = 'c6bad3465c673dfb2dcecb23b095185c129c7447', approved = '4f673a5a6f5742d89f50f849cc6823d880666999';
 const android = 'b687358302662293cd6a648b8ba0b04422572a7b', file = app + 'GalaxySSIHealthDataFilesView.swift';
-const clean = s => s.replace(/\r\n/g, '\n'), read = f => clean(fs.readFileSync(path.join(root, f), 'utf8')), memo = new Map();
+const clean = s => s.replace(/\r\n/g, '\n'), read = f => {
+  const text = clean(fs.readFileSync(path.join(root, f), 'utf8'));
+  const tool = path.join(__dirname, 'check-health-source-overview.cjs');
+  return fs.existsSync(tool) ? require(tool).retained(f, text) : text;
+}, memo = new Map();
 function show(ref, name) {
   const key = ref + ':' + name;
   if (!memo.has(key)) memo.set(key, clean(cp.execFileSync('git', ['show', key],
