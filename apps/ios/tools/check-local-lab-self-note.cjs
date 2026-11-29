@@ -49,7 +49,22 @@ function retainedFixture(source) {
   assert.equal(previous, old('apps/ios/GalaxySSITests/GalaxySSIHealthAgentLabTests.swift'), 'All ten previous fixture bodies unchanged');
   return previous;
 }
-module.exports = {retainedCore, retainedView, retainedFixture};
+const strings = app + 'zh-Hans.lproj/Localizable.strings';
+const line = '"galaxyssi.health.local_lab.self_note" = "\u672c\u4eba\u8865\u5145\uff1a%@";\n';
+function labStrings(source) {
+  const values = new Map();
+  for (const m of source.matchAll(/^"galaxyssi\.health\.local_lab\.([^"\n]+)" = ("(?:[^"\\]|\\.)*");$/gm)) {
+    assert(!values.has(m[1]), 'Duplicate lab resource: ' + m[1]); values.set(m[1], JSON.parse(m[2]));
+  }
+  return values;
+}
+function validateResources(source) {
+  const expected = labStrings(old(strings)); assert(!expected.has('self_note'));
+  expected.set('self_note', '\u672c\u4eba\u8865\u5145\uff1a%@');
+  const entries = m => [...m.entries()].sort(([a], [b]) => a.localeCompare(b));
+  assert.deepEqual(entries(labStrings(source)), entries(expected), 'All original lab copy retained; only the self-note label added');
+}
+module.exports = {retainedCore, retainedView, retainedFixture, validateResources};
 if (require.main === module) {
   const core = read(coreFile), view = read(viewFile); retainedCore(core); retainedView(view);
   let negatives = 0;
@@ -65,10 +80,13 @@ if (require.main === module) {
   for (const token of ['testSelfReportedSupplementUsesUTF16RatherThanGraphemeLength',
     'testSelfReportedNoteRejectsCumulativeOverflowWithoutTruncatingPriorNotes', 'count: 250', 'count: 251',
     'count: 501', 'result.utf16.count, 2_000', 'count: 1_370', 'language: "zh-Hans"']) assert(fixture.includes(token), token);
-  const strings = app + 'zh-Hans.lproj/Localizable.strings';
-  const line = '"galaxyssi.health.local_lab.self_note" = "\u672c\u4eba\u8865\u5145\uff1a%@";\n';
-  assert.equal(read(strings).split(line).length, 2);
-  assert.equal(read(strings).replace(line, ''), old(strings), 'Only one translated resource added');
+  const resources = read(strings); validateResources(resources);
+  assert.doesNotThrow(() => validateResources(resources + '\n"fixture.unrelated" = "Other PR";\n'));
+  for (const altered of [resources.replace(line, ''), resources + line,
+    resources.replace(line, '"galaxyssi.health.local_lab.self_note" = "%@";\n'),
+    resources.replace('"galaxyssi.health.local_lab.note" =', '"fixture.removed_note" =')]) {
+    assert.throws(() => validateResources(altered)); negatives++;
+  }
   for (const [locale, label] of [['values', 'Self-reported: %1$s'], ['values-zh', '\u672c\u4eba\u8865\u5145\uff1a%1$s']]) {
     assert(read('apps/android/app/src/main/res/' + locale + '/health_agent_lab.xml').includes('<string name="health_agent_self_note">' + label + '</string>'));
   }
