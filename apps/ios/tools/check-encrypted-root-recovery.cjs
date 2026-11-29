@@ -79,7 +79,8 @@ function validate() {
     'galaxyssi.security_center.revoke_device_subtitle': 'c1a85545b107b89f353fe73c7003008cbf5629ed',
     'galaxyssi.security_center.revoke_all_pc_hero_subtitle': 'c1a85545b107b89f353fe73c7003008cbf5629ed',
     'galaxyssi.health.photo_capture.take': 'ca3d2e0cf328a257eaf5769b3156f7aa148def85',
-    'galaxyssi.health.photo_capture.album': 'ca3d2e0cf328a257eaf5769b3156f7aa148def85'
+    'galaxyssi.health.photo_capture.album': 'ca3d2e0cf328a257eaf5769b3156f7aa148def85',
+    'galaxyssi.health.report_review.export_links': '7108cd38df292971d1a35c98b8016a41f0181083'
   };
   for (const line of old(strings).split('\n').filter(line => line.startsWith('"'))) {
     if (resourceLines.has(line)) continue;
@@ -87,7 +88,7 @@ function validate() {
     assert(ref, 'Existing localized entry retained: ' + key);
     const approved = clean(cp.execFileSync('git', ['show', ref + ':' + strings], {cwd: root, encoding: 'utf8', maxBuffer: 16000000}))
       .split('\n').find(entry => entry.startsWith('"' + key + '" ='));
-    assert(approved && resourceLines.has(approved), 'Only exact separately approved pairing/photo translation: ' + key);
+    assert(approved && resourceLines.has(approved), 'Only exact separately approved pairing/photo/evidence translation: ' + key);
   }
   const workspace = 'apps/ios/tools/check-workspace-index-scope.cjs';
   let parent = once(read(workspace), "  source = require('./check-encrypted-root-recovery.cjs').retained('apps/ios/GalaxySSI/GalaxySSIStore.swift', source);\n");
