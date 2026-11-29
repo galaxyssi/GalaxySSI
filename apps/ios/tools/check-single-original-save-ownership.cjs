@@ -42,6 +42,10 @@ function retained(file, source) {
       '  @State private var singleVerification: GalaxySSIHealthSingleOriginalSave.Verification?\n' +
       '  @State private var singleSaveVisible = false\n';
     source = once(source, states, '  @State private var singleAttempt: GalaxySSIHealthOriginalStore.Original?\n');
+    source = once(source, '        if !exporting && singleAttempt == nil { exportDocument = nil }',
+      '        if !exporting { exportDocument = nil }');
+    source = once(source, '    .onChange(of: exporting) { if !$0 && singleAttempt == nil { exportDocument = nil } }',
+      '    .onChange(of: exporting) { if !$0 { exportDocument = nil } }');
     source = once(source, '        Text(item.name + "\\n" + (UTType(filenameExtension: item.fileExtension)?.preferredMIMEType ?? "application/octet-stream") +\n' +
       '          "\\n" + ByteCountFormatter.string(fromByteCount: Int64(item.bytes), countStyle: .file))',
       '        Text(item.name + "\\n" + ByteCountFormatter.string(fromByteCount: Int64(item.bytes), countStyle: .file))');
@@ -118,6 +122,8 @@ if (require.main === module) {
     ['view', '.id(request.token)', '.id("shared")'],
     ['view', 'cancellation.cancel(); worker.cancel()', ''],
     ['view', 'singleVerified = matched && recorded', 'singleVerified = matched'],
+    ['view', 'if !exporting && singleAttempt == nil { exportDocument = nil }', 'if !exporting { exportDocument = nil }'],
+    ['view', 'if !$0 && singleAttempt == nil { exportDocument = nil }', 'if !$0 { exportDocument = nil }'],
     ['view', '?.preferredMIMEType ?? "application/octet-stream"', '?.identifier ?? "application/octet-stream"'],
     ['view', 'singleVerification == nil else { return }', 'true else { return }'],
     ['view', 'defaultFilename: request.original.name) { completed(request, $0) }', 'defaultFilename: "Original") { completed(request, $0) }']

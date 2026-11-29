@@ -14,6 +14,8 @@ This follow-up adopts the existing measurement-export ownership pattern:
 - A request-keyed native file-export presenter captures the request in its
   completion. Its binding cannot dismiss a replacement operation. The existing
   ZIP modifier cannot consume single-save callbacks or change their binding.
+  Its document remains alive if the picker dismisses before delivering completion;
+  only an owned completion or explicit invalidation removes it.
 - Destination verification uses a view-owned task and detached file read.
   Request, scope, visibility, active scene and protected data are checked again
   before recording a receipt or presenting success.

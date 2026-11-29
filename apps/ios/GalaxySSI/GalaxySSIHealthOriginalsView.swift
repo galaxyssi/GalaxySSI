@@ -199,7 +199,7 @@ struct GalaxySSIHealthOriginalsView: View {
         reviewAfterPreview = false
         confirming = false
         singleVerified = false
-        if !exporting { exportDocument = nil }
+        if !exporting && singleAttempt == nil { exportDocument = nil }
       }
     }
     )
@@ -380,7 +380,7 @@ struct GalaxySSIHealthOriginalsView: View {
     .onChange(of: scene) { if $0 == .background { cancelSingleSave() } }
     .onReceive(NotificationCenter.default.publisher(for: .galaxySSIRuntimePlaintextWillClear)) { _ in cancelSingleSave() }
     .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in cancelSingleSave() }
-    .onChange(of: exporting) { if !$0 { exportDocument = nil } }
+    .onChange(of: exporting) { if !$0 && singleAttempt == nil { exportDocument = nil } }
     .sheet(item: $preview, onDismiss: {
       if scene == .active, let item = evidenceAfterPreview { reportEvidenceOriginal = item }
       evidenceAfterPreview = nil
