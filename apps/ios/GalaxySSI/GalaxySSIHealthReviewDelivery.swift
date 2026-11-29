@@ -85,6 +85,18 @@ enum GalaxySSIHealthReviewDelivery {
     return UUID(uuidString: String(identifier.dropFirst(prefix.count)))
   }
 
+  @MainActor
+  static func reportOriginal(for job: GalaxySSIHealthReviewReminders.Job,
+                             in originals: [GalaxySSIHealthOriginalStore.Original],
+                             reviews: [GalaxySSIHealthReportReview.Item]) -> GalaxySSIHealthOriginalStore.Original? {
+    guard job.kind == .report,
+          let item = originals.first(where: { $0.id == job.target && $0.kind.isReport }),
+          reviews.contains(where: {
+            $0.source.original == item.id && $0.source.sha256 == item.sha256 && job.versions.contains($0.version)
+          }) else { return nil }
+    return item
+  }
+
   static func request(_ ticket: Ticket, title: String, body: String, now: Date) -> UNNotificationRequest {
     let content = UNMutableNotificationContent()
     content.title = title
@@ -298,11 +310,15 @@ struct GalaxySSIHealthReviewNotificationLifecycle: ViewModifier {
     let deliveredIDs = Set(delivered.compactMap { GalaxySSIHealthReviewDelivery.token($0.request.identifier) })
     let calendar = Calendar.current
     let permitted = GalaxySSIHealthReviewDelivery.permitted(settings.authorizationStatus)
+    guard let archive = try? records.load() else { return }
+    let reviews = archive.reportReview ?? []
     var availableOriginals = Set<UUID>()
-    if (try? records.load().reportReview?.isEmpty) == false {
+    if !reviews.isEmpty {
       let store = GalaxySSIHealthOriginalStore(owner: records.owner, secrets: records.secrets)
       guard let listing = try? store.list() else { return }
-      availableOriginals = Set(listing.originals.filter { $0.kind == .pdf }.map(\.id))
+      availableOriginals = Set(GalaxySSIHealthReviewReminders.jobs(in: archive).compactMap {
+        GalaxySSIHealthReviewDelivery.reportOriginal(for: $0, in: listing.originals, reviews: reviews)?.id
+      })
     }
     guard let plan = try? records.reconcileReviewDelivery(now: Date(), calendar: calendar,
       permitted: permitted, scheduled: pendingIDs, delivered: deliveredIDs, availableOriginals: availableOriginals)
@@ -341,10 +357,9 @@ struct GalaxySSIHealthReviewNotificationLifecycle: ViewModifier {
     let original: GalaxySSIHealthOriginalStore.Original?
     if job.kind == .report {
       let originals = GalaxySSIHealthOriginalStore(owner: records.owner, secrets: records.secrets)
-      guard let item = try? originals.list().originals.first(where: { $0.id == job.target && $0.kind == .pdf }),
-            archive.reportReview?.contains(where: {
-              job.versions.contains($0.version) && $0.source.sha256 == item.sha256
-            }) == true else { return }
+      guard let listing = try? originals.list(),
+            let item = GalaxySSIHealthReviewDelivery.reportOriginal(for: job, in: listing.originals,
+              reviews: archive.reportReview ?? []) else { return }
       original = item
     } else { original = nil }
     destination = .init(records: records, job: job, original: original)
