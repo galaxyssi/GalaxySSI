@@ -3136,7 +3136,7 @@ struct GalaxySSIHealthRecords {
     selections[job.id] = .init(jobVersion: job.version, versions: versions)
     guard selections.count <= GalaxySSIHealthRecognitionJobs.maximumJobs else { throw Failure.invalid }
     archive.ocrBatchSelections = selections
-    try persist(archive)
+    try persist(archive, notify: false)
   }
 
   func confirmOCRBatch(job: GalaxySSIHealthRecognitionJobs.Job, versions: Set<UUID>,
