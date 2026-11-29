@@ -1230,6 +1230,8 @@
     A10000000000000000009876 /* GalaxySSIHealthCareProfileScope.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009876 /* GalaxySSIHealthCareProfileScope.swift */; };
     A10000000000000000009877 /* GalaxySSIHealthCareProfileScopeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009877 /* GalaxySSIHealthCareProfileScopeView.swift */; };
     A10000000000000000009805 /* GalaxySSIHealthBodyView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009805 /* GalaxySSIHealthBodyView.swift */; };
+    B37150000000000000000001 /* GalaxySSIHealthBodyMechanism.swift in Sources */ = {isa = PBXBuildFile; fileRef = B37150000000000000000002 /* GalaxySSIHealthBodyMechanism.swift */; };
+    B37150000000000000000003 /* GalaxySSIHealthBodyMechanismTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B37150000000000000000004 /* GalaxySSIHealthBodyMechanismTests.swift */; };
     A10000000000000000009806 /* GalaxySSIHealthBodyText.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009806 /* GalaxySSIHealthBodyText.swift */; };
     C43330000000000000000003 /* GalaxySSIHealthAtlasDistributionPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C43330000000000000000004 /* GalaxySSIHealthAtlasDistributionPanel.swift */; };
     C43330000000000000000001 /* GalaxySSIHealthAtlasDistribution.swift in Sources */ = {isa = PBXBuildFile; fileRef = C43330000000000000000002 /* GalaxySSIHealthAtlasDistribution.swift */; };
@@ -3727,6 +3729,8 @@
     A20000000000000000009876 /* GalaxySSIHealthCareProfileScope.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthCareProfileScope.swift; sourceTree = "<group>"; };
     A20000000000000000009877 /* GalaxySSIHealthCareProfileScopeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthCareProfileScopeView.swift; sourceTree = "<group>"; };
     A20000000000000000009805 /* GalaxySSIHealthBodyView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthBodyView.swift; sourceTree = "<group>"; };
+    B37150000000000000000002 /* GalaxySSIHealthBodyMechanism.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthBodyMechanism.swift; sourceTree = "<group>"; };
+    B37150000000000000000004 /* GalaxySSIHealthBodyMechanismTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthBodyMechanismTests.swift; sourceTree = "<group>"; };
     A20000000000000000009806 /* GalaxySSIHealthBodyText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthBodyText.swift; sourceTree = "<group>"; };
     C43330000000000000000004 /* GalaxySSIHealthAtlasDistributionPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthAtlasDistributionPanel.swift; sourceTree = "<group>"; };
     C43330000000000000000002 /* GalaxySSIHealthAtlasDistribution.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthAtlasDistribution.swift; sourceTree = "<group>"; };
@@ -6976,6 +6980,7 @@
         A20000000000000000009876 /* GalaxySSIHealthCareProfileScope.swift */,
         A20000000000000000009877 /* GalaxySSIHealthCareProfileScopeView.swift */,
         A20000000000000000009805 /* GalaxySSIHealthBodyView.swift */,
+        B37150000000000000000002 /* GalaxySSIHealthBodyMechanism.swift */,
         A20000000000000000009806 /* GalaxySSIHealthBodyText.swift */,
         C43330000000000000000004 /* GalaxySSIHealthAtlasDistributionPanel.swift */,
         C43330000000000000000002 /* GalaxySSIHealthAtlasDistribution.swift */,
@@ -7149,6 +7154,7 @@
       children = (
         AC3781000000000000000004 /* GalaxySSIHealthBackupOperationTests.swift */,
         C44180000000000000000010 /* GalaxySSIHealthAtlasReadingsTests.swift */,
+        B37150000000000000000004 /* GalaxySSIHealthBodyMechanismTests.swift */,
         AC3777000000000000000004 /* GalaxySSIHealthTablePreviewGridTests.swift */,
         F37680000000000000000002 /* GalaxySSIHealthImageReviewNotificationTests.swift */,
         F37560000000000000000004 /* GalaxySSIHealthReviewCenterTests.swift */,
@@ -9648,6 +9654,7 @@
         A10000000000000000009876 /* GalaxySSIHealthCareProfileScope.swift in Sources */,
         A10000000000000000009877 /* GalaxySSIHealthCareProfileScopeView.swift in Sources */,
         A10000000000000000009805 /* GalaxySSIHealthBodyView.swift in Sources */,
+        B37150000000000000000001 /* GalaxySSIHealthBodyMechanism.swift in Sources */,
         A10000000000000000009806 /* GalaxySSIHealthBodyText.swift in Sources */,
         C43330000000000000000003 /* GalaxySSIHealthAtlasDistributionPanel.swift in Sources */,
         C43330000000000000000001 /* GalaxySSIHealthAtlasDistribution.swift in Sources */,
@@ -9820,6 +9827,7 @@
       files = (
         AC3781000000000000000003 /* GalaxySSIHealthBackupOperationTests.swift in Sources */,
         C44180000000000000000009 /* GalaxySSIHealthAtlasReadingsTests.swift in Sources */,
+        B37150000000000000000003 /* GalaxySSIHealthBodyMechanismTests.swift in Sources */,
         AC3777000000000000000003 /* GalaxySSIHealthTablePreviewGridTests.swift in Sources */,
         F37680000000000000000001 /* GalaxySSIHealthImageReviewNotificationTests.swift in Sources */,
         F37560000000000000000003 /* GalaxySSIHealthReviewCenterTests.swift in Sources */,
