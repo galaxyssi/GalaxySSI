@@ -21,7 +21,8 @@ This follow-up adopts the existing measurement-export ownership pattern:
   pending single-save work. User cancellation creates no failure receipt.
   The file provider may temporarily make the scene inactive; verification waits
   for an active, visible view rather than accepting an unowned callback.
-- The original file name is offered to the system save UI. Existing source
+- Confirmation shows the original name, MIME type and byte count. The original
+  file name is offered to the system save UI. Existing source
   authentication, checksum verification and encrypted receipt storage are reused.
 
 No export schema, retention policy or existing ZIP receipt implementation is

@@ -338,7 +338,8 @@ struct GalaxySSIHealthOriginalsView: View {
       }
     } message: {
       if let item = pendingSingle {
-        Text(item.name + "\n" + ByteCountFormatter.string(fromByteCount: Int64(item.bytes), countStyle: .file))
+        Text(item.name + "\n" + (UTType(filenameExtension: item.fileExtension)?.preferredMIMEType ?? "application/octet-stream") +
+          "\n" + ByteCountFormatter.string(fromByteCount: Int64(item.bytes), countStyle: .file))
       }
     }
     .alert(item: $removal) { review in
