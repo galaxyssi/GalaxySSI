@@ -52,7 +52,10 @@ function validate(file, source) {
   const paper = path.join(__dirname, 'check-photo-paper-hints.cjs');
   if (file.endsWith('/GalaxySSIHealthReportCrop.swift') && fs.existsSync(paper))
     source = require(paper).retained(file, source);
-  assert.equal(source, previous(file), 'Only explicit catch qualifiers and exact optional paper hints may change: ' + file);
+  const bluetooth = path.join(__dirname, 'check-bluetooth-trend-scope.cjs');
+  if (file.endsWith('/GalaxySSIHealthTrendView.swift') && fs.existsSync(bluetooth))
+    source = require(bluetooth).retained(file, source);
+  assert.equal(source, previous(file), 'Only explicit catch qualifiers and exact optional paper/Bluetooth scopes may change: ' + file);
 }
 module.exports = {retained, validate};
 if (require.main === module) {
