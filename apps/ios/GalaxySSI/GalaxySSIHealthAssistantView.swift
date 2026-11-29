@@ -325,7 +325,7 @@ struct GalaxySSIHealthAssistantView: View {
       Toggle(t("profile_permission", "Allow selected profile fields in local analysis"), isOn: Binding(
         get: { profileAllowed }, set: { value in
           do { try records.setProfileAnalysisAllowed(value); refreshPermissions() }
-          catch { error = true }
+          catch { self.error = true }
         }))
       if profileAllowed {
         ForEach(GalaxySSIHealthProfile.AnalysisField.allCases) { field in
@@ -572,13 +572,13 @@ struct GalaxySSIHealthAssistantView: View {
                                              current: current, calendar: local)
       }
     } catch GalaxySSIHealthRecords.Failure.stale { stale = true }
-    catch { error = true }
+    catch { self.error = true }
   }
 
   private func setOnline(_ allowed: Bool) {
     guard scene == .active else { return }
     do { try records.setHealthOnlinePermission(allowed); refreshPermissions() }
-    catch { error = true }
+    catch { self.error = true }
   }
 
   private func refreshPermissions() {
@@ -602,7 +602,7 @@ struct GalaxySSIHealthAssistantView: View {
       }
     } catch {
       clear(); enabled = false; online = nil; profileAllowed = false; profilePermission = nil; profileFields = []
-      clearBackgroundSelection(); error = true
+      clearBackgroundSelection(); self.error = true
     }
   }
 
@@ -663,10 +663,10 @@ struct GalaxySSIHealthAssistantView: View {
           recommendation = try analysis.recommendation(response)
         } catch {
           guard requestID == id, !Task.isCancelled else { return }
-          error = true
+          self.error = true
         }
       }
-    } catch { error = true }
+    } catch { self.error = true }
   }
 
   private func authorized(_ consent: Consent, analysis: GalaxySSIHealthAnalysis) throws -> Bool {

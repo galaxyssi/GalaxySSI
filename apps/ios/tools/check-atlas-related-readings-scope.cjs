@@ -11,7 +11,10 @@ assert.equal(changed.length, 6);
 const inventory = {schema: 1, source: {androidPR: 4418, mergeCommit: sha}, files: changed.map(([status, file]) => ({path: file, status,
   sha256: crypto.createHash("sha256").update(git(["show", sha + ":" + file])).digest("hex")}))};
 const readings = source("Readings"), row = source("RelatedReadings"), detail = source("Detail");
-const view = read("apps/ios/GalaxySSI/GalaxySSIHealthTrendView.swift"), records = read("apps/ios/GalaxySSI/GalaxySSIHealthRecords.swift");
+const trendFile = "apps/ios/GalaxySSI/GalaxySSIHealthTrendView.swift";
+const catchScope = path.join(__dirname, "check-health-assistant-catch-state.cjs");
+const view = fs.existsSync(catchScope) ? require(catchScope).retained(trendFile, read(trendFile)) : read(trendFile);
+const records = read("apps/ios/GalaxySSI/GalaxySSIHealthRecords.swift");
 const latest = readings.split("  static func latest(")[1].split("  static func snapshot(")[0];
 for (const token of ["Set(GalaxySSIHealthAtlasMetrics.forEntry(entryID))", "metrics.contains(reading.metric)", "!reading.deleted", "reading.isValid", "reading.measuredAt <= now",
   "(previous.measuredAt, previous.id.uuidString) >= (reading.measuredAt, reading.id.uuidString)"]) assert(latest.includes(token), token);

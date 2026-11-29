@@ -240,7 +240,7 @@ struct GalaxySSIHealthReportCropView: View {
       files = try store.list().originals.filter { $0.kind == .image }
       error = false
     }
-    catch { files = []; error = true }
+    catch { files = []; self.error = true }
   }
 
   private func open(_ item: GalaxySSIHealthOriginalStore.Original) {

@@ -187,7 +187,7 @@ struct GalaxySSIWeeklyHealthReportView: View {
 
   private func setPermission(_ enabled: Bool) {
     do { try records.setWeeklyReportAllowed(enabled); reload() }
-    catch { allowed = false; preview = nil; error = true }
+    catch { allowed = false; preview = nil; self.error = true }
   }
 
   private func reload() {
@@ -220,7 +220,7 @@ struct GalaxySSIWeeklyHealthReportView: View {
       preview = allowed ? GalaxySSIWeeklyHealthReport(current: archive.current,
         interval: DateInterval(start: first, end: next), metrics: metrics, through: now) : nil
       error = false
-    } catch { allowed = false; preview = nil; staleEvidence = false; confirm = false; contributor = nil; error = true }
+    } catch { allowed = false; preview = nil; staleEvidence = false; confirm = false; contributor = nil; self.error = true }
   }
 
   private func loadAssistantReport(_ link: GalaxySSIHealthAnalysis.ReportScope, archive: GalaxySSIHealthRecords.Archive) {
@@ -303,7 +303,7 @@ struct GalaxySSIWeeklyHealthReportView: View {
       }
       document = WeeklyHealthPDF(data: Self.render(lines))
       exporting = true
-    } catch { reload(); error = true }
+    } catch { reload(); self.error = true }
   }
 
   private static func render(_ lines: [String]) -> Data {

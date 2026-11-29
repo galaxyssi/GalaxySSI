@@ -11,7 +11,9 @@ assert.equal(changed.length, 7);
 const inventory = {schema: 1, source: {androidPR: 4417, mergeCommit: sha}, files: changed.map(([status, file]) => ({path: file, status,
   sha256: crypto.createHash("sha256").update(git(["show", sha + ":" + file])).digest("hex")}))};
 const state = source("State"), artwork = source("Artwork"), detail = source("Detail"), card = source("WholeBodyActions");
-const trend = read("apps/ios/GalaxySSI/GalaxySSIHealthTrendView.swift");
+const trendFile = "apps/ios/GalaxySSI/GalaxySSIHealthTrendView.swift";
+const catchScope = path.join(__dirname, "check-health-assistant-catch-state.cjs");
+const trend = fs.existsSync(catchScope) ? require(catchScope).retained(trendFile, read(trendFile)) : read(trendFile);
 for (const token of ['@Published var wholeFocus = "heart"', 'atlas.entry(wholeFocus) ?? atlas.entry("heart")',
   'guard atlas.entry(id) != nil else { return }', 'wholeFocus = id', 'wholeFocus = entry.id',
   'next.revealTrend = showTrend && tab == .values && !GalaxySSIHealthAtlasMetrics.forEntry(entry.id).isEmpty',
