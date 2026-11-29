@@ -580,10 +580,15 @@ struct GalaxySSIHealthOriginalStore {
   }
 
   private func verifiedPayload(_ file: FileHandle, original: Original, key: SymmetricKey) throws -> Data {
+    try Self.verifiedPayload(file, original: original, key: key, owner: owner)
+  }
+
+  private nonisolated static func verifiedPayload(_ file: FileHandle, original: Original,
+                                                 key: SymmetricKey, owner: String) throws -> Data {
     guard let payload = try file.read(upToCount: original.bytes + 29), payload.count == original.bytes + 28
     else { throw Failure.invalid }
     let data = try AES.GCM.open(AES.GCM.SealedBox(combined: payload), using: key,
-                                authenticating: binding(original.id, original.sha256))
+                                authenticating: binding(owner: owner, original.id, original.sha256))
     guard data.count == original.bytes, Self.digest(data) == original.sha256 else { throw Failure.invalid }
     return data
   }
@@ -741,6 +746,59 @@ struct GalaxySSIHealthOriginalStore {
     }
     pruneArtifacts(history)
     return (zip, attempt)
+  }
+
+  func linkedExportReadSnapshot(originals: [UUID: Original], referenced: Set<UUID>, selected: Set<UUID>,
+                                removed: Set<UUID>, lease: RestoreLease) throws -> LinkedExportReadSnapshot {
+    try check(lease)
+    let index = try ensureIndex(lease: lease)
+    guard Set(originals.keys).isSubset(of: referenced), selected.isSubset(of: Set(originals.keys)),
+          selected.isDisjoint(with: removed),
+          originals.allSatisfy({ index.originals[$0.key] == $0.value })
+    else { throw Failure.stale }
+    let root = try directory()
+    var stamps: [UUID: GalaxySSIHealthScopedExportPreparation.Stamp] = [:]
+    for id in originals.keys {
+      stamps[id] = try? GalaxySSIHealthScopedExportPreparation.stamp(root.appendingPathComponent(id.uuidString))
+    }
+    let relevantRemoved = removed.intersection(referenced)
+    let present = Set(referenced.filter { !relevantRemoved.contains($0) &&
+      FileManager.default.fileExists(atPath: root.appendingPathComponent($0.uuidString).path) })
+    return .init(originals: originals, removed: relevantRemoved, present: present, selected: selected, stamps: stamps,
+      owner: owner, dataset: restoreRecordsFile, directory: root, key: selected.isEmpty ? nil : try key(create: false))
+  }
+
+  struct LinkedExportReadSnapshot: Sendable {
+    let originals: [UUID: Original]
+    let removed: Set<UUID>
+    let present: Set<UUID>
+    fileprivate let selected: Set<UUID>
+    fileprivate let stamps: [UUID: GalaxySSIHealthScopedExportPreparation.Stamp]
+    fileprivate let owner: String
+    fileprivate let dataset: URL?
+    fileprivate let directory: URL
+    fileprivate let key: SymmetricKey?
+
+    func matches(_ other: LinkedExportReadSnapshot) -> Bool {
+      originals == other.originals && removed == other.removed && present == other.present && selected == other.selected && stamps == other.stamps &&
+        owner == other.owner && dataset == other.dataset && directory == other.directory && key == other.key
+    }
+
+    func read(_ id: UUID) throws -> Data {
+      try Task.checkCancellation()
+      guard selected.contains(id), let original = originals[id], let expected = stamps[id], let key else { throw Failure.invalid }
+      let file = directory.appendingPathComponent(id.uuidString)
+      guard try GalaxySSIHealthScopedExportPreparation.stamp(file) == expected else { throw Failure.stale }
+      let handle = try FileHandle(forReadingFrom: file)
+      defer { try? handle.close() }
+      guard try GalaxySSIHealthOriginalStore.readHeader(handle, id: id, key: key, owner: owner) == original
+      else { throw Failure.stale }
+      try Task.checkCancellation()
+      let data = try GalaxySSIHealthOriginalStore.verifiedPayload(handle, original: original, key: key, owner: owner)
+      try Task.checkCancellation()
+      guard try GalaxySSIHealthScopedExportPreparation.stamp(file) == expected else { throw Failure.stale }
+      return data
+    }
   }
 
   func stageScopedExport(_ data: Data) throws -> ScopedExport {

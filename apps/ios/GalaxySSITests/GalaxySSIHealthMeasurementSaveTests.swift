@@ -1,8 +1,123 @@
 import Foundation
 import XCTest
+import UIKit
 @testable import GalaxySSI
 
 final class GalaxySSIHealthMeasurementSaveTests: XCTestCase {
+  @MainActor
+  func testLinkedSourceWorkerMatchesLegacyManifestAndExactReportBytes() async throws {
+    let fixture = try linkedSourceFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let readings = [fixture.reading, fixture.reading], choices = GalaxySSIHealthLinkedExport.Choices(camera: true)
+    let legacy = try GalaxySSIHealthLinkedExport.prepare(readings, batches: [], store: fixture.store, choices: choices)
+    let plan = try GalaxySSIHealthLinkedExport.sourceReadPlan(readings, batches: [], store: fixture.store, choices: choices)
+    let cache = try await Task.detached { try plan.prepare(cancellation: Progress.discreteProgress(totalUnitCount: 1)) }.value
+    let actual = try GalaxySSIHealthLinkedExport.prepare(readings, batches: [], store: fixture.store, choices: choices, sources: cache)
+    XCTAssertEqual(actual.links, legacy.links)
+    XCTAssertEqual(actual.files, legacy.files)
+    XCTAssertEqual(actual.files.map(\.data), [fixture.bytes])
+  }
+
+  @MainActor
+  func testLinkedSourceSnapshotCannotReadAnUnselectedOriginal() throws {
+    let fixture = try linkedSourceFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let plan = try GalaxySSIHealthLinkedExport.sourceReadPlan([fixture.reading], batches: [], store: fixture.store,
+      choices: .init(uploaded: true))
+    XCTAssertTrue(plan.selected.isEmpty)
+    XCTAssertThrowsError(try plan.reader.read(fixture.original.id))
+    let cache = try plan.prepare(cancellation: Progress.discreteProgress(totalUnitCount: 1))
+    let result = try GalaxySSIHealthLinkedExport.prepare([fixture.reading], batches: [], store: fixture.store,
+      choices: .init(uploaded: true), sources: cache)
+    XCTAssertEqual(result.links.map(\.status), [.unselected])
+    XCTAssertTrue(result.files.isEmpty)
+  }
+
+  @MainActor
+  func testLinkedSourceWorkerDisclosesStableUnreadablePayload() async throws {
+    let fixture = try linkedSourceFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let file = fixture.root.appendingPathComponent(fixture.original.id.uuidString)
+    var encrypted = try Data(contentsOf: file)
+    encrypted[encrypted.count - 1] ^= 1
+    try encrypted.write(to: file, options: .atomic)
+    let choices = GalaxySSIHealthLinkedExport.Choices(camera: true)
+    let plan = try GalaxySSIHealthLinkedExport.sourceReadPlan([fixture.reading], batches: [], store: fixture.store, choices: choices)
+    let cache = try await Task.detached { try plan.prepare(cancellation: Progress.discreteProgress(totalUnitCount: 1)) }.value
+    let result = try GalaxySSIHealthLinkedExport.prepare([fixture.reading], batches: [], store: fixture.store, choices: choices, sources: cache)
+    XCTAssertEqual(result.links.map(\.status), [.unreadable])
+    XCTAssertTrue(result.files.isEmpty)
+  }
+
+  @MainActor
+  func testLinkedSourceCacheRejectsAtomicSourceReplacementAfterRead() async throws {
+    let fixture = try linkedSourceFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let choices = GalaxySSIHealthLinkedExport.Choices(camera: true)
+    let plan = try GalaxySSIHealthLinkedExport.sourceReadPlan([fixture.reading], batches: [], store: fixture.store, choices: choices)
+    let cache = try await Task.detached { try plan.prepare(cancellation: Progress.discreteProgress(totalUnitCount: 1)) }.value
+    let file = fixture.root.appendingPathComponent(fixture.original.id.uuidString), bytes = try Data(contentsOf: file)
+    try bytes.write(to: file, options: .atomic)
+    XCTAssertThrowsError(try GalaxySSIHealthLinkedExport.prepare([fixture.reading], batches: [], store: fixture.store,
+      choices: choices, sources: cache))
+  }
+
+  @MainActor
+  func testLinkedTableMismatchDoesNotConsumeIncludedOriginalBudget() async throws {
+    let root = try fixtureRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = GalaxySSIHealthOriginalStore(owner: "owner", secrets: MeasurementSaveSecrets(), fixtureDirectory: root)
+    let data = Data(repeating: 37, count: 49 * 1024 * 1024)
+    let batch = GalaxySSIHealthTableImport.Batch(id: UUID(), name: "large.csv", at: Date(), data: data, inserted: 0)
+    let reading = GalaxySSIHealthReading(metric: .weight, value: 65,
+      tableSource: .init(batch: batch.id, row: 1, sha256: "mismatched", columns: ["value": 0]))
+    let plan = try GalaxySSIHealthLinkedExport.sourceReadPlan([reading], batches: [batch], store: store, choices: .init(uploaded: true))
+    let cache = try await Task.detached { try plan.prepare(cancellation: Progress.discreteProgress(totalUnitCount: 1)) }.value
+    let result = try GalaxySSIHealthLinkedExport.prepare([reading], batches: [batch], store: store,
+      choices: .init(uploaded: true), sources: cache)
+    XCTAssertEqual(result.links.map(\.status), [.mismatched])
+    XCTAssertTrue(result.files.isEmpty)
+  }
+
+  @MainActor
+  func testLinkedSourcePlanningExcludesHistoricalSecondaryEvidence() throws {
+    let fixture = try linkedSourceFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let current = GalaxySSIHealthReading(revision: 2, metric: .weight, value: 65)
+    let historical = GalaxySSIHealthReportReview.Evidence(target: .init(record: current.id, revision: 1),
+      source: try XCTUnwrap(fixture.reading.reportSource), excerpt: "historical")
+    let plan = try GalaxySSIHealthLinkedExport.sourceReadPlan([current], batches: [], store: fixture.store,
+      choices: .init(camera: true), reportEvidence: [historical])
+    XCTAssertTrue(plan.selected.isEmpty)
+    XCTAssertTrue(plan.reader.originals.isEmpty)
+    let cache = try plan.prepare(cancellation: Progress.discreteProgress(totalUnitCount: 1))
+    XCTAssertTrue(try GalaxySSIHealthLinkedExport.prepare([current], batches: [], store: fixture.store,
+      choices: .init(camera: true), reportEvidence: [historical], sources: cache).links.isEmpty)
+  }
+
+  @MainActor
+  func testLinkedSourceWorkerHonorsCancellationBeforeDecrypting() throws {
+    let fixture = try linkedSourceFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let plan = try GalaxySSIHealthLinkedExport.sourceReadPlan([fixture.reading], batches: [], store: fixture.store, choices: .init(camera: true))
+    let cancellation = Progress.discreteProgress(totalUnitCount: 1)
+    cancellation.cancel()
+    XCTAssertThrowsError(try plan.prepare(cancellation: cancellation)) { XCTAssertTrue($0 is CancellationError) }
+  }
+
+  @MainActor
+  private func linkedSourceFixture() throws -> (root: URL, store: GalaxySSIHealthOriginalStore,
+      original: GalaxySSIHealthOriginalStore.Original, bytes: Data, reading: GalaxySSIHealthReading) {
+    let root = try fixtureRoot()
+    let store = GalaxySSIHealthOriginalStore(owner: "owner", secrets: MeasurementSaveSecrets(), fixtureDirectory: root)
+    let bytes = UIGraphicsImageRenderer(size: CGSize(width: 10, height: 10)).pngData { _ in }
+    try store.store(bytes, name: "camera.png", acquisition: .camera)
+    let original = try XCTUnwrap(store.list().originals.first)
+    let reading = GalaxySSIHealthReading(metric: .weight, value: 65,
+      reportSource: .init(original: original.id, sha256: original.sha256, page: 0, region: 0, fromOCR: true))
+    return (root, store, original, bytes, reading)
+  }
+
   @MainActor
   func testPreparedScopedExportRemainsReadableAfterAdoptionAndPrivateCleanup() async throws {
     let root = try fixtureRoot()

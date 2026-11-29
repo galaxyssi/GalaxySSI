@@ -92,9 +92,40 @@ The serialized AES-GCM/AAD format and reader are unchanged. The verifier now use
 the same 65 MiB scoped-artifact ceiling as staging (including ZIP overhead), rather
 than rejecting otherwise valid artifacts above 64 MiB.
 
+## Background Linked Sources
+
+Preview creation is now an owned asynchronous request as well. Metadata planning
+captures the exact referenced/eligible originals, per-choice read allow-list,
+current key/directory/dataset, removal/presence state and file stamps under a short
+lease. It filters secondary evidence to selected current revisions. Table DTOs
+freeze names, bytes and expected hashes without sending mutable readings or stores
+to a worker. Referenced links remain bounded at 20,000.
+
+The detached worker opens independent handles, authenticates headers/payloads and
+verifies original digests using the existing shared payload kernel. It verifies
+file stamps before/after reads, hashes selected table bytes, deduplicates originals
+and keeps the existing 48 MiB included-source budget. Mismatched table data does
+not consume that budget. Stable unreadable sources remain disclosed as unreadable;
+cancellation and stale files are not silently published as successful reads.
+
+The existing synchronous manifest builder is still authoritative for ordering,
+source locations, choices, missing/unselected/mismatched statuses and file paths.
+It optionally consumes authenticated cached bytes/digests instead of re-reading or
+rehashing payloads. Before using a cache, it rebuilds the metadata plan under a new
+short lease and requires exact context/key, source metadata, file stamp, presence,
+removal and table-input equality. The UI reloads selected record revisions after
+each await and checks the consented manifest again before adoption. Source changes
+invalidate the operation and require a fresh preview, including an atomic rewrite
+of an otherwise equal source. Stamps provide freshness, not hostile filesystem
+authentication. Unselected originals cannot be opened through the read capability.
+
+The legacy no-cache API retains its synchronous behavior; no new source parser or
+encryption format is introduced. File headers, index migration and pending restore
+reconciliation still use existing main-actor metadata/recovery paths.
+
 ## Evidence And Limits
 
-Twenty-three authored Swift fixtures cover request identity/scope/lifecycle predicates,
+Thirty authored Swift fixtures cover request identity/scope/lifecycle predicates,
 same-receipt generation separation, exact/truncated/extra/corrupt destination bytes,
 pre-cancellation, durable completion/replay rejection, wrong context/missing receipt,
 changed/terminal receipt metadata and unreadable archive failure. Three additional
@@ -105,6 +136,9 @@ exact bundle content/manifest, pre-encoding cancellation and preparation ownersh
 Seven further cases describe scoped-reader interoperability and one-time adoption,
 owner/dataset/directory rejection, key rotation, live reservations/orphan cleanup,
 candidate mutation, sealing cancellation and matching size ceilings. None were run.
+Seven more describe cached-versus-legacy manifests/exact bytes, unselected read
+denial, stable unreadable payloads, source replacement after read, mismatched table
+budget handling, historical secondary-source exclusion and source cancellation.
 Source checks compare owned files and retained encoder/document/manifest helpers,
 reject negative mutations, and verify Xcode registration. These are source evidence,
 not execution of Swift or native UI/storage paths.
@@ -112,9 +146,10 @@ not execution of Swift or native UI/storage paths.
 No Swift build, XCTest execution, simulator/device, picker/provider acceptance,
 CI inspection, IPA or live acceptance is claimed. Native presentation ordering,
 file protection, cancellation, memory pressure and receipt write/read fault behavior
-remain unverified. Linked-source loading/authentication, row/manifest construction,
-and metadata/recovery remain synchronous. Fresh manifest checking
-after await can read/decrypt sources again. Encoders/ZIP and scoped encryption/write
+remain unverified. Retained source payload reads/authentication and hashes now run
+on the worker in this UI; row/manifest construction, headers, metadata/recovery
+remain synchronous. Fresh manifest checking revalidates the metadata snapshot and
+uses authenticated cached payloads rather than repeating their decryption. Encoders/ZIP and scoped encryption/write
 work now run on workers, while planning/adoption still use short main-actor leases;
 but all byte buffers remain resident; this is not a streaming or completely
 background export rewrite, nor native memory/responsiveness acceptance.

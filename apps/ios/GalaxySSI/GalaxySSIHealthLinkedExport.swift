@@ -72,21 +72,34 @@ enum GalaxySSIHealthLinkedExport {
   static func prepare(_ readings: [GalaxySSIHealthReading], batches: [GalaxySSIHealthTableImport.Batch],
                       store: GalaxySSIHealthOriginalStore, choices: Choices,
                       reportEvidence: [GalaxySSIHealthReportReview.Evidence] = [],
-                      tableEvidence: [GalaxySSIHealthTableImport.Evidence] = []) throws -> Package {
+                      tableEvidence: [GalaxySSIHealthTableImport.Evidence] = [],
+                      sources: GalaxySSIHealthLinkedSourcePreparation.Cache? = nil) throws -> Package {
     try store.withRestoreLease { lease in
       try store.reconcileRestores(lease: lease)
+      if let sources {
+        let current = try sourceReadPlan(readings, batches: batches, store: store, choices: choices,
+          reportEvidence: reportEvidence, tableEvidence: tableEvidence, lease: lease)
+        guard sources.plan.matches(current) else { throw GalaxySSIHealthOriginalStore.Failure.stale }
+      }
       return try prepare(readings, batches: batches, store: store, choices: choices,
-                         reportEvidence: reportEvidence, tableEvidence: tableEvidence, lease: lease)
+                         reportEvidence: reportEvidence, tableEvidence: tableEvidence, lease: lease, sources: sources)
     }
   }
 
   @MainActor
   private static func prepare(_ readings: [GalaxySSIHealthReading], batches: [GalaxySSIHealthTableImport.Batch],
     store: GalaxySSIHealthOriginalStore, choices: Choices, reportEvidence: [GalaxySSIHealthReportReview.Evidence],
-    tableEvidence: [GalaxySSIHealthTableImport.Evidence], lease: GalaxySSIHealthOriginalStore.RestoreLease) throws -> Package {
-    let listing = try store.list(lease: lease)
-    let originals = Dictionary(uniqueKeysWithValues: listing.originals.map { ($0.id, $0) })
-    let removed = Set(listing.removed.map(\.id)).union(listing.pendingRemovals)
+    tableEvidence: [GalaxySSIHealthTableImport.Evidence], lease: GalaxySSIHealthOriginalStore.RestoreLease,
+    sources: GalaxySSIHealthLinkedSourcePreparation.Cache?) throws -> Package {
+    let originals: [UUID: GalaxySSIHealthOriginalStore.Original], removed: Set<UUID>
+    if let sources {
+      originals = sources.plan.reader.originals
+      removed = sources.plan.reader.removed
+    } else {
+      let listing = try store.list(lease: lease)
+      originals = Dictionary(uniqueKeysWithValues: listing.originals.map { ($0.id, $0) })
+      removed = Set(listing.removed.map(\.id)).union(listing.pendingRemovals)
+    }
     let reports = Dictionary(grouping: reportEvidence, by: \.target)
     let tables = Dictionary(grouping: tableEvidence) {
       GalaxySSIHealthReportReview.Target(record: $0.target.record, revision: $0.target.revision)
@@ -105,12 +118,12 @@ enum GalaxySSIHealthLinkedExport {
                          columns: table?.columns, secondary: secondary, status: status, sha256: expected,
                          path: status == .included ? path : nil))
     }
-    func verified(_ path: String, expected: String, read: () throws -> Data) throws -> Status {
+    func verified(_ path: String, expected: String, cachedDigest: String? = nil, read: () throws -> Data) throws -> Status {
       let check = path + ":" + expected
       if let status = checks[check] { return status }
       let status: Status
       if let data = try? read() {
-        if digest(data) != expected { status = .mismatched }
+        if (cachedDigest ?? digest(data)) != expected { status = .mismatched }
         else {
           if files[path] == nil {
             bytes += data.count
@@ -126,7 +139,8 @@ enum GalaxySSIHealthLinkedExport {
     func appendReport(_ report: GalaxySSIHealthReportReview.Source, reading: GalaxySSIHealthReading,
                       secondary: Bool) throws {
       guard let original = originals[report.original] else {
-        let exists = try !removed.contains(report.original) && store.containsOriginalFile(report.original)
+        let exists = try !removed.contains(report.original) &&
+          (sources?.plan.reader.present.contains(report.original) ?? store.containsOriginalFile(report.original))
         try append(reading, original: report.original, source: "report", location: report.page,
                    expected: report.sha256, path: nil, status: exists ? .unreadable : .missing,
                    secondary: secondary, region: report.region, evidenceKey: report.evidenceKey)
@@ -143,7 +157,12 @@ enum GalaxySSIHealthLinkedExport {
       if !selected { status = .unselected }
       else if original.sha256 != report.sha256 ||
         (original.kind == .image && (!report.fromOCR || report.page != 0)) { status = .mismatched }
-      else { status = try verified(path, expected: report.sha256) { try store.read(original, lease: lease) } }
+      else {
+        status = try verified(path, expected: report.sha256, cachedDigest: sources?.reportDigest(original)) {
+          if let sources { return try sources.report(original) }
+          return try store.read(original, lease: lease)
+        }
+      }
       try append(reading, original: original.id, source: original.acquisition?.rawValue ?? "unknown",
                  location: report.page, expected: report.sha256, path: path, status: status,
                  secondary: secondary, region: report.region, evidenceKey: report.evidenceKey)
@@ -156,7 +175,12 @@ enum GalaxySSIHealthLinkedExport {
         (["csv", "json", "xlsx"].contains(ext) ? ext : "data")
       let status: Status
       if !choices.uploaded { status = .unselected }
-      else if let batch, !batch.data.isEmpty { status = try verified(path, expected: table.sha256) { batch.data } }
+      else if let batch, !batch.data.isEmpty {
+        status = try verified(path, expected: table.sha256, cachedDigest: sources?.tableDigest(batch.id)) {
+          if let sources { return try sources.table(batch) }
+          return batch.data
+        }
+      }
       else { status = .missing }
       try append(reading, original: table.batch, source: "table", location: table.row,
                  expected: table.sha256, path: path, status: status, secondary: secondary, table: table)
@@ -171,6 +195,57 @@ enum GalaxySSIHealthLinkedExport {
     return Package(links: links, files: files.keys.sorted().compactMap { path in
       files[path].map { .init(path: path, data: $0) }
     })
+  }
+
+  @MainActor
+  static func sourceReadPlan(_ readings: [GalaxySSIHealthReading], batches: [GalaxySSIHealthTableImport.Batch],
+    store: GalaxySSIHealthOriginalStore, choices: Choices,
+    reportEvidence: [GalaxySSIHealthReportReview.Evidence] = [],
+    tableEvidence: [GalaxySSIHealthTableImport.Evidence] = []) throws -> GalaxySSIHealthLinkedSourcePreparation.Plan {
+    try store.withRestoreLease { lease in
+      try store.reconcileRestores(lease: lease)
+      return try sourceReadPlan(readings, batches: batches, store: store, choices: choices,
+        reportEvidence: reportEvidence, tableEvidence: tableEvidence, lease: lease)
+    }
+  }
+
+  @MainActor
+  private static func sourceReadPlan(_ readings: [GalaxySSIHealthReading], batches: [GalaxySSIHealthTableImport.Batch],
+    store: GalaxySSIHealthOriginalStore, choices: Choices, reportEvidence: [GalaxySSIHealthReportReview.Evidence],
+    tableEvidence: [GalaxySSIHealthTableImport.Evidence], lease: GalaxySSIHealthOriginalStore.RestoreLease)
+    throws -> GalaxySSIHealthLinkedSourcePreparation.Plan {
+    let targets = Set(readings.map { GalaxySSIHealthReportReview.Target(record: $0.id, revision: $0.revision) })
+    let reports = readings.compactMap(\.reportSource) + reportEvidence.filter { targets.contains($0.target) }.map(\.source)
+    let tables = readings.compactMap(\.tableSource) + tableEvidence.filter {
+      targets.contains(.init(record: $0.target.record, revision: $0.target.revision))
+    }.map(\.source)
+    guard reports.count + tables.count <= 20_000 else { throw GalaxySSIHealthOriginalStore.Failure.limit }
+    let listing = try store.list(lease: lease), referenced = Set(reports.map(\.original))
+    let originals = Dictionary(uniqueKeysWithValues: listing.originals.filter { referenced.contains($0.id) }.map { ($0.id, $0) })
+    var selected: Set<UUID> = []
+    for report in reports {
+      guard let original = originals[report.original], original.sha256 == report.sha256,
+            original.kind == .image || original.kind == .pdf,
+            original.kind != .image || (report.fromOCR && report.page == 0) else { continue }
+      let allowed: Bool
+      switch original.acquisition {
+      case .camera?: allowed = choices.camera
+      case .uploaded?: allowed = choices.uploaded
+      case nil: allowed = choices.unknown
+      }
+      if allowed { selected.insert(original.id) }
+    }
+    var chosenTables: [UUID: GalaxySSIHealthLinkedSourcePreparation.Table] = [:]
+    if choices.uploaded {
+      for source in tables {
+        guard let batch = GalaxySSIHealthTableImport.Batch.original(for: source.batch, in: batches), !batch.data.isEmpty else { continue }
+        chosenTables[batch.id] = .init(name: batch.name, data: batch.data,
+          expected: (chosenTables[batch.id]?.expected ?? []).union([source.sha256]))
+      }
+    }
+    let removed = Set(listing.removed.map(\.id)).union(listing.pendingRemovals)
+    return .init(reader: try store.linkedExportReadSnapshot(originals: originals, referenced: referenced, selected: selected,
+      removed: removed, lease: lease), selected: selected, tables: chosenTables)
   }
 
   static func digest(_ data: Data) -> String {
