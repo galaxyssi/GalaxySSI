@@ -758,7 +758,7 @@ struct GalaxySSIHealthOriginalStore {
     else { throw Failure.stale }
     let root = try directory()
     var stamps: [UUID: GalaxySSIHealthScopedExportPreparation.Stamp] = [:]
-    for id in originals.keys {
+    for id in selected {
       stamps[id] = try? GalaxySSIHealthScopedExportPreparation.stamp(root.appendingPathComponent(id.uuidString))
     }
     let relevantRemoved = removed.intersection(referenced)

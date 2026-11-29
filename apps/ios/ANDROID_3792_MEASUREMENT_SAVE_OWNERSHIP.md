@@ -116,7 +116,9 @@ short lease and requires exact context/key, source metadata, file stamp, presenc
 removal and table-input equality. The UI reloads selected record revisions after
 each await and checks the consented manifest again before adoption. Source changes
 invalidate the operation and require a fresh preview, including an atomic rewrite
-of an otherwise equal source. Stamps provide freshness, not hostile filesystem
+of an otherwise equal included source. Unselected content is neither opened nor
+stamped; its referenced metadata/presence still participates in the manifest.
+Stamps provide freshness, not hostile filesystem
 authentication. Unselected originals cannot be opened through the read capability.
 
 The legacy no-cache API retains its synchronous behavior; no new source parser or
