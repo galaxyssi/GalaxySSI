@@ -4,6 +4,44 @@ import XCTest
 
 final class GalaxySSIHealthBackupOperationTests: XCTestCase {
   @MainActor
+  func testRetiredPickerStillRetainedByOldCallbackCannotFinishSave() throws {
+    let fixture = try Fixture()
+    defer { fixture.cleanup() }
+    let (_, oldCallback) = try fixture.history.prepareSave(fixture.ready())
+    XCTAssertTrue(GalaxySSIHealthBackupOperation.owns(oldCallback))
+    GalaxySSIHealthBackupOperation.release(oldCallback)
+    XCTAssertFalse(GalaxySSIHealthBackupOperation.owns(oldCallback))
+    try withExtendedLifetime(oldCallback) {
+      try fixture.history.recover()
+      let before = try fixture.history.entries()
+      XCTAssertEqual(before.first?.latestSave, .interrupted)
+      XCTAssertNil(before.first?.lastVerifiedAt)
+      XCTAssertThrowsError(try fixture.history.finishSave(oldCallback, verified: true))
+      XCTAssertEqual(try fixture.history.entries(), before)
+    }
+  }
+
+  @MainActor
+  func testRetiredPickerCannotFinishNewSaveEvenBeforeReconciliation() throws {
+    let fixture = try Fixture()
+    defer { fixture.cleanup() }
+    let (_, oldCallback) = try fixture.history.prepareSave(fixture.ready())
+    GalaxySSIHealthBackupOperation.release(oldCallback)
+    let entry = try XCTUnwrap(fixture.history.entries().first)
+    let (_, current) = try fixture.history.prepareSave(entry)
+    XCTAssertNotEqual(current.token, oldCallback.token)
+    let before = try fixture.history.entries()
+    XCTAssertThrowsError(try fixture.history.finishSave(oldCallback, verified: true))
+    XCTAssertEqual(try fixture.history.entries(), before)
+    XCTAssertTrue(fixture.history.isSaving(current.entry))
+    try fixture.history.finishSave(current, verified: true)
+    let committed = try fixture.history.entries()
+    XCTAssertNotNil(committed.first?.lastVerifiedAt)
+    XCTAssertThrowsError(try fixture.history.finishSave(oldCallback, verified: false))
+    XCTAssertEqual(try fixture.history.entries(), committed)
+  }
+
+  @MainActor
   func testPreparedSaveReadsOffMainAndAdoptsOnlyOnce() async throws {
     let fixture = try Fixture()
     defer { fixture.cleanup() }

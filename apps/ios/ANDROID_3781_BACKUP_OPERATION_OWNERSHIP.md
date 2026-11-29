@@ -127,3 +127,28 @@ legacy synchronous calls, generation source preparation, preview and restore wor
 remain on MainActor. No cross-process CAS, forced interruption of OS/provider
 reads, native build/typecheck, XCTest execution, memory/latency/device acceptance,
 CI inspection, IPA, approval/merge or full Android #3781/backlog completion claim.
+
+## Retiring A Pending Files Picker
+
+Reset formerly released a save only after destination verification had started.
+A pending Files callback could therefore still retain a live request after the
+page left navigation, and later start verification while the app remained active.
+Reset now always clears save presentation/authority and cancels its retained
+verification task, including the not-yet-returned picker phase. Disappearance
+marks the page invisible before reset and clears history display state. A later
+appearance reloads/reconciles rather than reusing a stale pending display row.
+
+An explicit scene-local visible flag gates backup actions, picker/worker results,
+save receipt consumption and history refresh. Foreground/history notifications
+cannot repopulate an offscreen page. Restore entry also requires no active worker.
+This flag supplements existing owner/dataset/request checks; it is not a new
+permission, durable process marker or substitute for authentication/privacy gates.
+
+Two further Swift methods are authored only, NOT executed (nineteen total): an
+explicitly released request remains retired even when an old callback strongly
+retains it; and an unreconciled old picker cannot finish or alter a new save's
+receipt. Existing interrupted-state reconciliation and verified-time retention
+remain unchanged. Native SwiftUI/document-picker appearance/dismissal behavior,
+navigation and external file effects remain unverified. An external write may
+still finish after retirement; no automatic redispatch, deletion, verified result,
+provider cancellation or full lifecycle/device acceptance is claimed.
