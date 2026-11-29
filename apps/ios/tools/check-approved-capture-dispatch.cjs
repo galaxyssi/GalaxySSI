@@ -22,6 +22,7 @@ function section(source) {
 function retainedApprovedCaptureServices(source) {
   source = require('./check-unplanned-native-dispatch.cjs').retainedUnplannedDispatchServices(source);
   if (!source.includes('AgentApprovedCaptureDispatch.prepare(')) return source;
+  source = require('./check-browser-view-ownership.cjs').retainedBrowserServices(source);
   return source.replace(section(source), section(old(app + 'GalaxySSIServices.swift')));
 }
 function retainedCaptureEnvelope(helper) {
