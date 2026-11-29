@@ -1732,6 +1732,7 @@
     C4543000000000000000001D /* GalaxySSIHealthCareLegacyReplyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4543000000000000000001E /* GalaxySSIHealthCareLegacyReplyTests.swift */; };
     E39090000000000000000003 /* GalaxySSIHealthOCRSourceContextTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E39090000000000000000004 /* GalaxySSIHealthOCRSourceContextTests.swift */; };
     A10000000000000000000668 /* AgentOfficeDocumentExtractorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000668 /* AgentOfficeDocumentExtractorTests.swift */; };
+    F38030000000000000000001 /* GalaxySSIHealthTableBatchScopeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F38030000000000000000002 /* GalaxySSIHealthTableBatchScopeTests.swift */; };
     A10000000000000000000496 /* GlobalEventPublisherPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000496 /* GlobalEventPublisherPolicy.swift */; };
     A10000000000000000000497 /* GlobalConversationEventPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000497 /* GlobalConversationEventPolicyTests.swift */; };
     A10000000000000000000498 /* GlobalConversationContextJournal.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000498 /* GlobalConversationContextJournal.swift */; };
@@ -4219,6 +4220,7 @@
     C4543000000000000000001E /* GalaxySSIHealthCareLegacyReplyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthCareLegacyReplyTests.swift; sourceTree = "<group>"; };
     E39090000000000000000004 /* GalaxySSIHealthOCRSourceContextTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthOCRSourceContextTests.swift; sourceTree = "<group>"; };
     A20000000000000000000668 /* AgentOfficeDocumentExtractorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentOfficeDocumentExtractorTests.swift; sourceTree = "<group>"; };
+    F38030000000000000000002 /* GalaxySSIHealthTableBatchScopeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthTableBatchScopeTests.swift; sourceTree = "<group>"; };
     A20000000000000000000496 /* GlobalEventPublisherPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalEventPublisherPolicy.swift; sourceTree = "<group>"; };
     A20000000000000000000497 /* GlobalConversationEventPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalConversationEventPolicyTests.swift; sourceTree = "<group>"; };
     A20000000000000000000498 /* GlobalConversationContextJournal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalConversationContextJournal.swift; sourceTree = "<group>"; };
@@ -7547,6 +7549,7 @@
         C4543000000000000000001E /* GalaxySSIHealthCareLegacyReplyTests.swift */,
         E39090000000000000000004 /* GalaxySSIHealthOCRSourceContextTests.swift */,
         A20000000000000000000668 /* AgentOfficeDocumentExtractorTests.swift */,
+        F38030000000000000000002 /* GalaxySSIHealthTableBatchScopeTests.swift */,
         A20000000000000000000489 /* AgentPreferenceModeTests.swift */,
         A20000000000000000000491 /* AgentUntrustedEvidenceBoundaryTests.swift */,
         A20000000000000000000268 /* AgentTeamPlanBridgeTests.swift */,
@@ -10206,6 +10209,7 @@
         C4543000000000000000001D /* GalaxySSIHealthCareLegacyReplyTests.swift in Sources */,
         E39090000000000000000003 /* GalaxySSIHealthOCRSourceContextTests.swift in Sources */,
         A10000000000000000000668 /* AgentOfficeDocumentExtractorTests.swift in Sources */,
+        F38030000000000000000001 /* GalaxySSIHealthTableBatchScopeTests.swift in Sources */,
         A10000000000000000000489 /* AgentPreferenceModeTests.swift in Sources */,
         A10000000000000000000491 /* AgentUntrustedEvidenceBoundaryTests.swift in Sources */,
         A10000000000000000000268 /* AgentTeamPlanBridgeTests.swift in Sources */,
