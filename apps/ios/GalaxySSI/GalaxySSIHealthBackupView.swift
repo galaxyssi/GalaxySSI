@@ -363,7 +363,7 @@ struct GalaxySSIHealthBackupView: View {
       self.pendingRestore = nil
       restored = true
       error = false
-    } catch { error = true }
+    } catch { self.error = true }
   }
 
   private func run(_ work: @escaping @Sendable () throws -> WorkResult) {
