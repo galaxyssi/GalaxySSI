@@ -1100,6 +1100,10 @@
     AC3788000000000000000001 /* GalaxySSIHealthOriginalPDFPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3788000000000000000002 /* GalaxySSIHealthOriginalPDFPreview.swift */; };
     AC3788000000000000000003 /* GalaxySSIHealthPDFPreparationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3788000000000000000004 /* GalaxySSIHealthPDFPreparationTests.swift */; };
     E39230000000000000000001 /* GalaxySSIHealthOCRLabRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = E39230000000000000000002 /* GalaxySSIHealthOCRLabRow.swift */; };
+    F37340000000000000000001 /* GalaxySSIHealthOCRBatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = F37340000000000000000002 /* GalaxySSIHealthOCRBatch.swift */; };
+    F37340000000000000000003 /* GalaxySSIHealthOCRBatchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F37340000000000000000004 /* GalaxySSIHealthOCRBatchView.swift */; };
+    F37340000000000000000005 /* GalaxySSIHealthOCRBatchSourceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F37340000000000000000006 /* GalaxySSIHealthOCRBatchSourceView.swift */; };
+    F37340000000000000000007 /* GalaxySSIHealthOCRBatchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F37340000000000000000008 /* GalaxySSIHealthOCRBatchTests.swift */; };
     A10000000000000000009841 /* GalaxySSIHealthRecognitionJobs.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009841 /* GalaxySSIHealthRecognitionJobs.swift */; };
     A10000000000000000009852 /* GalaxySSIHealthCare.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009852 /* GalaxySSIHealthCare.swift */; };
     A10000000000000000000EA8 /* GalaxySSIHealthCarePriority.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000EA8 /* GalaxySSIHealthCarePriority.swift */; };
@@ -3597,6 +3601,10 @@
     AC3788000000000000000002 /* GalaxySSIHealthOriginalPDFPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthOriginalPDFPreview.swift; sourceTree = "<group>"; };
     AC3788000000000000000004 /* GalaxySSIHealthPDFPreparationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthPDFPreparationTests.swift; sourceTree = "<group>"; };
     E39230000000000000000002 /* GalaxySSIHealthOCRLabRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthOCRLabRow.swift; sourceTree = "<group>"; };
+    F37340000000000000000002 /* GalaxySSIHealthOCRBatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthOCRBatch.swift; sourceTree = "<group>"; };
+    F37340000000000000000004 /* GalaxySSIHealthOCRBatchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthOCRBatchView.swift; sourceTree = "<group>"; };
+    F37340000000000000000006 /* GalaxySSIHealthOCRBatchSourceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthOCRBatchSourceView.swift; sourceTree = "<group>"; };
+    F37340000000000000000008 /* GalaxySSIHealthOCRBatchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthOCRBatchTests.swift; sourceTree = "<group>"; };
     A20000000000000000009841 /* GalaxySSIHealthRecognitionJobs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthRecognitionJobs.swift; sourceTree = "<group>"; };
     A20000000000000000009852 /* GalaxySSIHealthCare.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthCare.swift; sourceTree = "<group>"; };
     A20000000000000000000EA8 /* GalaxySSIHealthCarePriority.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthCarePriority.swift; sourceTree = "<group>"; };
@@ -6804,6 +6812,9 @@
         F37380000000000000000002 /* GalaxySSIHealthPDFNativeProbe.swift */,
         AC3788000000000000000002 /* GalaxySSIHealthOriginalPDFPreview.swift */,
         E39230000000000000000002 /* GalaxySSIHealthOCRLabRow.swift */,
+        F37340000000000000000002 /* GalaxySSIHealthOCRBatch.swift */,
+        F37340000000000000000004 /* GalaxySSIHealthOCRBatchView.swift */,
+        F37340000000000000000006 /* GalaxySSIHealthOCRBatchSourceView.swift */,
         A20000000000000000009841 /* GalaxySSIHealthRecognitionJobs.swift */,
         A20000000000000000009852 /* GalaxySSIHealthCare.swift */,
         A20000000000000000000EA8 /* GalaxySSIHealthCarePriority.swift */,
@@ -7579,6 +7590,7 @@
         C4543000000000000000001A /* GalaxySSIHealthCareAgentTranscriptTests.swift */,
         C4543000000000000000001E /* GalaxySSIHealthCareLegacyReplyTests.swift */,
         E39090000000000000000004 /* GalaxySSIHealthOCRSourceContextTests.swift */,
+        F37340000000000000000008 /* GalaxySSIHealthOCRBatchTests.swift */,
         AC3850000000000000000002 /* GalaxySSIHealthTrendDeviceScopeTests.swift */,
         A20000000000000000000668 /* AgentOfficeDocumentExtractorTests.swift */,
         AC3845000000000000000006 /* GalaxySSIHealthTrendRecordTests.swift */,
@@ -9481,6 +9493,9 @@
         F37380000000000000000001 /* GalaxySSIHealthPDFNativeProbe.swift in Sources */,
         AC3788000000000000000001 /* GalaxySSIHealthOriginalPDFPreview.swift in Sources */,
         E39230000000000000000001 /* GalaxySSIHealthOCRLabRow.swift in Sources */,
+        F37340000000000000000001 /* GalaxySSIHealthOCRBatch.swift in Sources */,
+        F37340000000000000000003 /* GalaxySSIHealthOCRBatchView.swift in Sources */,
+        F37340000000000000000005 /* GalaxySSIHealthOCRBatchSourceView.swift in Sources */,
         A10000000000000000009841 /* GalaxySSIHealthRecognitionJobs.swift in Sources */,
         A10000000000000000009852 /* GalaxySSIHealthCare.swift in Sources */,
         A10000000000000000000EA8 /* GalaxySSIHealthCarePriority.swift in Sources */,
@@ -10250,6 +10265,7 @@
         C45430000000000000000019 /* GalaxySSIHealthCareAgentTranscriptTests.swift in Sources */,
         C4543000000000000000001D /* GalaxySSIHealthCareLegacyReplyTests.swift in Sources */,
         E39090000000000000000003 /* GalaxySSIHealthOCRSourceContextTests.swift in Sources */,
+        F37340000000000000000007 /* GalaxySSIHealthOCRBatchTests.swift in Sources */,
         AC3850000000000000000001 /* GalaxySSIHealthTrendDeviceScopeTests.swift in Sources */,
         A10000000000000000000668 /* AgentOfficeDocumentExtractorTests.swift in Sources */,
         AC3845000000000000000005 /* GalaxySSIHealthTrendRecordTests.swift in Sources */,

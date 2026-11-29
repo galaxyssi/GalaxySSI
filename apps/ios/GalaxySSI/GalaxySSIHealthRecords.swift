@@ -195,6 +195,8 @@ struct GalaxySSIHealthRecords {
     var tableReviews: [GalaxySSIHealthReviewReminders.TableDraft]?
     var reviewReminderState: GalaxySSIHealthReviewReminders.State?
     var recognitionJobs: [GalaxySSIHealthRecognitionJobs.Job]?
+    var ocrBatchSelections: [UUID: GalaxySSIHealthOCRBatch.Selection]?
+    var ocrPartialDrafts: [GalaxySSIHealthOCRBatch.Draft]?
     var photoCaptureDraft: GalaxySSIHealthPhotoDraft.Batch?
     var photoReviewOriginals: [UUID: GalaxySSIHealthOriginalStore.Original]?
     var version = 1
@@ -2938,6 +2940,7 @@ struct GalaxySSIHealthRecords {
     archive.reportEvidence?.removeAll { ids.contains($0.target.record) }
     if filter == nil {
       archive.reportReview?.removeAll { $0.reading.metric == metric }
+      archive.ocrPartialDrafts?.removeAll { $0.fields.metric == metric }
       pruneReviewActions(&archive)
     }
     if let draft = archive.draft, GalaxySSIHealthMetricDeletion.includes(draft, metric: metric, filter: filter, ids: ids) {
@@ -3110,6 +3113,7 @@ struct GalaxySSIHealthRecords {
       pending.append(reviewed)
     }
     archive.reportReview = pending
+    archive.ocrPartialDrafts?.removeAll { $0.source == input.source }
     pruneReviewActions(&archive)
     try persist(archive)
     NotificationCenter.default.post(name: Self.reviewInputsChanged, object: owner)
@@ -3125,7 +3129,58 @@ struct GalaxySSIHealthRecords {
     NotificationCenter.default.post(name: Self.reviewInputsChanged, object: owner)
   }
 
+  func saveOCRBatchSelection(job: GalaxySSIHealthRecognitionJobs.Job, versions: Set<UUID>) throws {
+    var archive = try load()
+    guard versions.count <= GalaxySSIHealthOCRBatch.selectionLimit, archive.recognitionJobs?.contains(job) == true else { throw Failure.stale }
+    let rows = GalaxySSIHealthOCRBatch.rows(job: job, archive: archive)
+    guard GalaxySSIHealthOCRBatch.validSelection(versions, rows: rows) == versions else { throw Failure.stale }
+    let live = Set((archive.recognitionJobs ?? []).map(\.id))
+    var selections = (archive.ocrBatchSelections ?? [:]).filter { live.contains($0.key) }
+    selections[job.id] = .init(jobVersion: job.version, versions: versions)
+    guard selections.count <= GalaxySSIHealthRecognitionJobs.maximumJobs else { throw Failure.invalid }
+    archive.ocrBatchSelections = selections
+    try persist(archive, notify: false)
+  }
+
+  func saveOCRPartialDraft(job: GalaxySSIHealthRecognitionJobs.Job, source: GalaxySSIHealthReportReview.Source,
+                           fields: GalaxySSIHealthOCRBatch.Fields, replacing expected: UUID?, reviewed: UUID?) throws -> UUID {
+    var archive = try load()
+    guard fields.bounded, archive.recognitionJobs?.contains(job) == true,
+          GalaxySSIHealthOCRBatch.candidates(job: job).contains(where: {
+            $0.source == source && $0.source.captureSource == source.captureSource && source.recognition == nil
+          }),
+          !archive.revisions.contains(where: { $0.reportSource == source }),
+          archive.reportEvidence?.contains(where: { $0.source == source }) != true else { throw Failure.stale }
+    var drafts = (archive.ocrPartialDrafts ?? []).filter { draft in
+      archive.recognitionJobs?.contains(where: { $0.id == draft.job && $0.version == draft.jobVersion }) == true
+    }
+    let index = drafts.firstIndex { $0.source == source }
+    guard index.map({ drafts[$0].version }) == expected,
+          archive.reportReview?.first(where: { $0.source == source })?.version == reviewed else { throw Failure.stale }
+    let draft = GalaxySSIHealthOCRBatch.Draft(version: UUID(), job: job.id, jobVersion: job.version,
+      source: source, fields: fields)
+    if let index { drafts[index] = draft }
+    else { guard drafts.count < 300 else { throw Failure.invalid }; drafts.append(draft) }
+    archive.ocrPartialDrafts = drafts
+    // Editing invalidates the reviewed version before it can be batch-committed.
+    archive.reportReview?.removeAll { $0.source == source }
+    pruneReviewActions(&archive)
+    try persist(archive, notify: false)
+    NotificationCenter.default.post(name: Self.reviewInputsChanged, object: owner)
+    return draft.version
+  }
+
+  func confirmOCRBatch(job: GalaxySSIHealthRecognitionJobs.Job, versions: Set<UUID>,
+                       originals: GalaxySSIHealthOriginalStore) throws {
+    guard originals.owner == owner, originals.restoreRecordsFile == isolatedFile, job.original.kind.isReport else { throw Failure.stale }
+    _ = try originals.read(job.original)
+    let archive = try load()
+    try GalaxySSIHealthOCRBatch.validate(versions, expected: job, archive: archive)
+    try confirmReportItems(versions, original: job.original)
+  }
+
   func confirmReportItems(_ versions: Set<UUID>, original: GalaxySSIHealthOriginalStore.Original) throws {
+    guard versions.count <= GalaxySSIHealthOCRBatch.selectionLimit else { throw Failure.invalid }
     var archive = try load()
     let pending = archive.reportReview ?? []
     let chosen = pending.filter { versions.contains($0.version) }
@@ -3136,7 +3191,8 @@ struct GalaxySSIHealthRecords {
     var appended: [GalaxySSIHealthReading] = []
     for item in chosen {
       var reading = item.reading
-      guard reading.isValid, reading.revision == 0, !reading.deleted, reading.reportSource == item.source,
+      guard reading.isValid, reading.measuredAt.timeIntervalSince1970 > 0, reading.measuredAt <= Date().addingTimeInterval(60),
+            reading.revision == 0, !reading.deleted, reading.reportSource == item.source,
             !archive.revisions.contains(where: { $0.id == reading.id || $0.reportSource == item.source }),
             archive.reportEvidence?.contains(where: { $0.source == item.source }) != true,
             !(existing + appended).contains(where: { $0.sameMeasurement(as: reading) }) else { throw Failure.duplicate }
@@ -3153,7 +3209,8 @@ struct GalaxySSIHealthRecords {
 
   func linkReportDuplicates(_ selected: [UUID: GalaxySSIHealthReportReview.Target],
                             original: GalaxySSIHealthOriginalStore.Original, store: GalaxySSIHealthOriginalStore) throws {
-    guard store.owner == owner, store.restoreRecordsFile == isolatedFile,
+    guard selected.count <= GalaxySSIHealthOCRBatch.selectionLimit,
+          store.owner == owner, store.restoreRecordsFile == isolatedFile,
           original.kind == .pdf || original.kind == .image else { throw Failure.invalid }
     _ = try store.read(original)
     var archive = try load()
@@ -3711,6 +3768,16 @@ struct GalaxySSIHealthRecords {
 
   private func persist(_ archive: Archive, notify: Bool = true) throws {
     var archive = archive
+    if archive.ocrPartialDrafts != nil {
+      let jobs = archive.recognitionJobs ?? []
+      let removals = archive.originalIndex?.removals
+      let removed = (removals?.pending ?? []).union((removals?.metadata ?? []).map(\.id))
+      archive.ocrPartialDrafts = archive.ocrPartialDrafts?.filter { draft in
+        !removed.contains(draft.source.original) && jobs.contains {
+          $0.id == draft.job && $0.version == draft.jobVersion
+        }
+      }
+    }
     if let reminders = archive.localCareFollowUps, !reminders.isEmpty {
       let now = Date()
       let enabled = Self.careFollowUpPreferences(archive) != nil
