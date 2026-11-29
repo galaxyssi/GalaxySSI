@@ -1,7 +1,7 @@
 // Source contracts only; no Swift, document picker, native storage, races or restart execution.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
-const base = 'c6bad3465c673dfb2dcecb23b095185c129c7447', approved = 'ccd3c540968cdd8de877fafb630feec50e61ffcf';
+const base = 'c6bad3465c673dfb2dcecb23b095185c129c7447', approved = '3ce90336229816ae9d3b71e45289ccfca04b328d';
 const history = app + 'GalaxySSIHealthBackupHistory.swift', view = app + 'GalaxySSIHealthBackupView.swift';
 const model = app + 'GalaxySSIHealthBackupOperation.swift', fixture = 'apps/ios/GalaxySSITests/GalaxySSIHealthBackupOperationTests.swift';
 const clean = s => s.replace(/\r\n/g, '\n'), memo = new Map();
@@ -37,6 +37,12 @@ function retainedView(source) {
   assert.equal(between(source, '        if task != nil {\n', '        if error {'), progress);
   source = once(source, progress, '        if task != nil { ProgressView(t("working", "Processing backup")) }\n');
   source = once(source, '  @State private var inputRequest: GalaxySSIHealthBackupOperation.InputRequest?\n', '');
+  source = once(source, '  @State private var savePreparing = false\n', '');
+  source = once(source, '  @State private var verificationTask: Task<Void, Never>?\n', '');
+  const verificationProgress = between(expected, '          if verifyingSave {\n', '          if saveAttempt != nil && !verifyingSave');
+  assert.equal(between(source, '          if verifyingSave {\n', '          if saveAttempt != nil && !verifyingSave'), verificationProgress);
+  source = once(source, verificationProgress, '          if verifyingSave { ProgressView(t("working", "Processing backup")) }\n');
+  source = once(source, '              .disabled(task != nil || saveAttempt != nil)\n', '              .disabled(saveAttempt != nil)\n');
   for (const [start, end] of [
     ['    .onAppear {\n', '    .onDisappear { reset() }'],
     ['  private func save(_ entry:', '  private var passwordForm:'],
@@ -83,19 +89,49 @@ module.exports = {retainedView};
 if (require.main === module) {
   for (const file of [history, view, model, fixture]) validate(file, read(file));
   const current = read(history), previous = show(base, history), tail = '  func entries() throws -> [Entry]';
-  assert.equal(current.slice(current.indexOf(tail)), previous.slice(previous.indexOf(tail)), 'Private-copy checking, byte/hash destination verifier, crypto/key/context/storage/prune kernel retained verbatim');
+  const earlier = show('ccd3c540968cdd8de877fafb630feec50e61ffcf', history);
+  let retainedHistory = once(current, 'struct Entry: Codable, Identifiable, Sendable, Equatable', 'struct Entry: Codable, Identifiable, Sendable');
+  retainedHistory = once(retainedHistory, between(current, '  struct SavePlan:', '  let owner: String'), '');
+  for (const [a,b] of [['  func prepareSave(_ entry:', '  func finishSave(_ request:'],
+    ['  nonisolated static func verifyDestination(', '  private func prune(']])
+    retainedHistory = once(retainedHistory, between(current,a,b), between(earlier,a,b));
+  assert.equal(retainedHistory, earlier, 'Whole history outside declared prepared-read and cancellation hooks retained');
+  assert.equal(retainedHistory.slice(retainedHistory.indexOf(tail)), previous.slice(previous.indexOf(tail)), 'Historical copy/verification and cipher/key/context/storage/prune kernel retained after declared read hooks');
+  const prune = '  private func prune(';
+  assert.equal(current.slice(current.indexOf(prune)), previous.slice(previous.indexOf(prune)), 'Physical pruning, encryption/AAD/key and persistence untouched');
+  let verifier = between(current, '  nonisolated static func verifyDestination(', '  private func checkedPackage(');
+  verifier = once(verifier, '  nonisolated static func verifyDestination(_ url: URL, entry: Entry,\n    checkCancellation: @escaping () throws -> Void = {}) throws -> Bool {',
+    '  nonisolated static func verifyDestination(_ url: URL, entry: Entry) throws -> Bool {');
+  verifier = once(verifier, '  private nonisolated static func matches(_ url: URL, entry: Entry,\n    checkCancellation: () throws -> Void) throws -> Bool {',
+    '  private nonisolated static func matches(_ url: URL, entry: Entry) throws -> Bool {');
+  verifier = once(verifier, 'try matches(resolved, entry: entry, checkCancellation: checkCancellation)', 'try matches(resolved, entry: entry)');
+  assert.equal((verifier.match(/^ +try checkCancellation\(\)\n/gm) || []).length, 5);
+  verifier = verifier.replace(/^ +try checkCancellation\(\)\n/gm, '');
+  assert.equal(verifier, between(previous, '  nonisolated static func verifyDestination(', '  private func checkedPackage('), 'External byte/hash/handle/coordinator kernel unchanged except five cancellation hooks');
+  const adoptTail = between(current, '    let token = UUID()\n    entries[index].saveToken', '  func finishSave(_ request:');
+  assert.equal(once(adoptTail, 'return (prepared.data, request)', 'return (data, request)'),
+    between(earlier, '    let token = UUID()\n    entries[index].saveToken', '  func finishSave(_ request:'), 'Save receipt persist/register/notify sequence retained');
+  for (const token of ['plan.scope == scope, plan.file == (try package(plan.entry.id))',
+    'entries.firstIndex(where: { $0 == plan.entry })', 'try adoptSave(try savePlan(entry).read())',
+    'min(64 * 1024, length + 1 - data.count)', 'guard data.count == length, hash.finalize()',
+    'maximumFileBytes).contains(length)', 'fileprivate let data: Data']) assert(current.includes(token), token);
+  const savePlan = between(current, '  struct SavePlan:', '  let owner: String');
+  assert(!/secrets|load\(|persist\(|key\(/.test(savePlan), 'Worker plan does not capture history/keychain state');
   let publish = between(current, '  private func publishData(', '  func recover() throws {');
   publish = once(publish, '  private func publishData(_ data: Data, id: UUID, generationToken: UUID?) throws {', '  func publish(_ data: Data, id: UUID) throws {');
   publish = once(publish, ' && $0.generationToken == generationToken', '');
   publish = once(publish, '    notify()\n', '');
   assert.equal(publish, between(previous, '  func publish(', '  func recover() throws {'), 'Generation publish write sequence retained outside exact producer guard/notification');
   const ui = read(view);
-  const operation = read(model), tests = read(fixture);
+  const operation = read(model), allTests = read(fixture);
+  const saveTests = between(allTests, '  @MainActor\n  func testPreparedSaveReadsOffMainAndAdoptsOnlyOnce()', '  func testBackupInputRequestRejectsStalePickerAndForeignScope()');
+  const tests = allTests.replace(saveTests, '');
+  assert.equal(tests, show('ccd3c540968cdd8de877fafb630feec50e61ffcf', fixture), 'All eleven previous fixture methods retained');
   const newModel = between(operation, '  final class InputRequest:', '  enum Kind:');
   assert.equal(operation.replace(newModel, ''), show('85ee31c9c', model), 'Existing generation/save request authority retained');
   const newTests = between(tests, '  func testBackupInputRequestRejectsStalePickerAndForeignScope()', '  @MainActor\n  func testLegacyEntryHasNoInventedOperationTokens()');
   assert.equal(tests.replace(newTests, ''), show('85ee31c9c', fixture), 'All seven previous fixture methods retained');
-  assert.equal((tests.match(/  func test/g) || []).length, 11);
+  assert.equal((allTests.match(/  func test/g) || []).length, 17);
   for (const token of ['current === self && self.owner == owner && self.dataset == dataset',
     'NSFileCoordinator().coordinate(readingItemAt: url', 'defer { if scoped { url.stopAccessingSecurityScopedResource() } }',
     'defer { try? input.close() }', 'min(64 * 1024, maximumBytes + 1 - data.count)',
@@ -105,6 +141,16 @@ if (require.main === module) {
     'completed(request, result)', '.id(request.token)', 'inputRequest = nil; choosing = false',
     'failure.domain == NSCocoaErrorDomain && failure.code == NSUserCancelledError']) assert(ui.includes(token), token);
   assert(!ui.includes('FileHandle(forReadingFrom:'), 'Input read does not run in view callback');
+  const saving = between(ui, '  private func save(_ entry:', '  private func reloadHistory(');
+  for (const token of ['Task.detached(priority: .utility) { try plan.read() }', 'targetHistory.adoptSave(prepared)',
+    'records.owner == targetHistory.owner, records.isolatedFile == dataset', 'verificationTask = Task {',
+    'verificationTask?.cancel()', 'checkCancellation: { try Task.checkCancellation() }',
+    'guard attempt.scope.owner == records.owner']) assert(saving.includes(token), token);
+  const finish = between(saving, '  private func finishSave(', '  private func cancelSaveVerification(');
+  assert(finish.indexOf('guard let current = saveAttempt, current === attempt else') < finish.indexOf('try targetHistory.finishSave('),
+    'Current owner is checked before receipt persistence');
+  assert(saving.indexOf('guard token == job') < saving.indexOf('targetHistory.adoptSave(prepared)'), 'Owned completion before adoption');
+  assert(!saving.includes('history.prepareSave(entry)'), 'Normal UI does not invoke the legacy synchronous reader');
   assert(!ui.includes('history.beginSave(') && !ui.includes('history.finishSave(attempt.id') && !ui.includes('history.publish(data, id:'));
   const project = 'apps/ios/GalaxySSI.xcodeproj/project.pbxproj';
   const lines = show(approved, project).split('\n').filter(line => [model, fixture].some(file => line.includes(path.basename(file))));
@@ -129,14 +175,14 @@ if (require.main === module) {
     [history, 'entries[index].generationToken == nil, entries[index].saveToken == nil,', ''],
     [history, 'if entries[index].latestSave == .pending && !isSaving(entries[index])', 'if entries[index].latestSave == .pending'],
     [history, '!GalaxySSIHealthBackupOperation.isActive(entries[index].generationToken,\n        kind: .generation, entry: entries[index].id, scope: scope)', 'true'],
-    [history, 'let data = try checkedPackage(entries[index])', 'let data = Data()'],
+    [history, 'let data = try GalaxySSIHealthBackupHistory.readPackage(entry, file: file,\n        checkCancellation: checkCancellation)', 'let data = Data()'],
     [history, 'if verified { entries[index].lastVerifiedAt = Date() }', 'entries[index].lastVerifiedAt = Date()'],
     [view, 'current === attempt, !verifyingSave', '!verifyingSave'],
     [view, 'guard let current = saveAttempt, current === attempt else { return }', 'guard saveAttempt != nil else { return }'],
     [view, '.id(attempt.token)', '.id(UUID())'],
     [view, 'completed: finishSave', 'completed: { _, result in if let latest = saveAttempt { finishSave(latest, result: result) } }'],
     [view, 'try targetHistory.finishSave(attempt, verified: verified)', 'try history.finishSave(attempt, verified: verified)'],
-    [view, 'private func reset() {\n    inputRequest = nil; choosing = false\n    if let generationRequest { GalaxySSIHealthBackupOperation.release(generationRequest) }', 'private func reset() {'],
+    [view, 'private func reset() {\n    if verifyingSave { clearSavePresentation() }\n    savePreparing = false\n    inputRequest = nil; choosing = false\n    if let generationRequest { GalaxySSIHealthBackupOperation.release(generationRequest) }', 'private func reset() {'],
     [view, 'guard scene == .active, task == nil, let plan', 'guard scene == .active, let plan'],
     [view, 'clearSavePresentation(); reset(); entries = []; historyLoaded = false', 'reset(); entries = []; historyLoaded = false'],
     [view, 'guard scene != .background else { reset(); return }', 'guard scene != .background else { return }'],
@@ -147,15 +193,28 @@ if (require.main === module) {
     [view, 'completed(request, result)', 'completed(request, .failure(CancellationError()))'],
     [view, 'guard token == job, inputRequest === request', 'guard token == job'],
     [view, 'onCancel: { worker.cancel() }', 'onCancel: {}'],
-    [view, '.onChange(of: records.isolatedFile) { _ in reset() }', ''],
+    [view, '.onChange(of: records.isolatedFile) { _ in clearSavePresentation(); reset() }', ''],
     [view, 'failure.domain == NSCocoaErrorDomain && failure.code == NSUserCancelledError', 'failure.code == NSUserCancelledError'],
     [model, 'current === self && self.owner == owner && self.dataset == dataset', 'self.owner == owner'],
     [model, 'maximumBytes + 1 - data.count', 'maximumBytes - data.count'],
     [model, '    try checkCancellation()\n', ''],
-    [fixture, 'XCTAssertFalse(request.matches(next, owner: "owner", dataset: root))', 'XCTAssertTrue(request.matches(next, owner: "owner", dataset: root))']
+    [fixture, 'XCTAssertFalse(request.matches(next, owner: "owner", dataset: root))', 'XCTAssertTrue(request.matches(next, owner: "owner", dataset: root))'],
+    [history, 'entries.firstIndex(where: { $0 == plan.entry })', 'entries.firstIndex(where: { $0.id == plan.entry.id })'],
+    [history, 'plan.scope == scope, plan.file == (try package(plan.entry.id))', 'true'],
+    [history, 'length + 1 - data.count', 'length - data.count'],
+    [history, 'guard data.count == length, hash.finalize()', 'guard data.count <= length, hash.finalize()'],
+    [history, 'try adoptSave(try savePlan(entry).read())', 'throw GalaxySSIHealthPortableBackup.Failure.invalid'],
+    [view, 'records.owner == targetHistory.owner, records.isolatedFile == dataset', 'true'],
+    [view, 'verificationTask = Task {', 'Task {'],
+    [view, 'verificationTask?.cancel(); verificationTask = nil', 'verificationTask = nil'],
+    [view, 'get: { saveAttempt === attempt && exporting }', 'get: { exporting }'],
+    [view, 'set: { if saveAttempt === attempt { exporting = $0 } }', 'set: { exporting = $0 }'],
+    [view, 'guard attempt.scope.owner == records.owner else { clearSavePresentation(); return }', ''],
+    [view, '(!exporting || verifyingSave)', '!exporting'],
+    [fixture, 'XCTAssertThrowsError(try fixture.history.adoptSave(prepared))', 'XCTAssertNoThrow(try fixture.history.adoptSave(prepared))']
   ];
   for (const [file, from, to] of mutations) {
     assert(read(file).includes(from), from); assert.throws(() => validate(file, read(file).replace(from, to)), undefined, from);
   }
-  console.log(`Backup generation/save and background input ownership source, eleven authored Swift fixtures, registrations, localization and ${mutations.length} negative mutations passed; native NOT executed.`);
+  console.log(`Backup prepared-save/input ownership and cancellable verification source, seventeen authored Swift fixtures, registrations, localization and ${mutations.length} negative mutations passed; native NOT executed.`);
 }
