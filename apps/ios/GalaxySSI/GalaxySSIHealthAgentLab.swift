@@ -62,6 +62,16 @@ enum GalaxySSIHealthAgentLab {
     }
   }
 
+  static let maximumSupplementUTF16 = 500
+  static func appendingSelfReportedNote(_ note: String, to prior: String, language: String) throws -> String {
+    let clean = note.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !clean.isEmpty, note.utf16.count <= maximumSupplementUTF16 else { throw GalaxySSIHealthRecords.Failure.invalid }
+    let labelled = String(format: text("self_note", "Self-reported: %@", language), clean)
+    let result = [prior, labelled].filter { !$0.isEmpty }.joined(separator: "\n")
+    guard result.utf16.count <= 2_000, result.utf8.count <= 4_096 else { throw GalaxySSIHealthRecords.Failure.invalid }
+    return result
+  }
+
   static func snapshot(_ readings: [GalaxySSIHealthReading], policy: Policy, through: Date,
     now: Date, calendar: Calendar) throws -> Snapshot {
     guard through.timeIntervalSince1970.isFinite, through.timeIntervalSince1970 > 0,
@@ -142,18 +152,18 @@ extension GalaxySSIHealthRecords {
   }
 
   func annotateLocalLab(_ expected: GalaxySSIHealthReading, policy: GalaxySSIHealthAgentLab.Policy,
-    note: String, condition: String? = nil) throws {
-    let text = note.trimmingCharacters(in: .whitespacesAndNewlines)
+    note: String, condition: String? = nil, language: String) throws {
     guard UIApplication.shared.applicationState == .active, UIApplication.shared.isProtectedDataAvailable,
-      expected.metric.laboratory, !text.isEmpty, text.count <= 500,
+      expected.metric.laboratory,
       condition.map({ ["fasting", "non_fasting", "after_meal", "after_meal_1h", "after_meal_2h"].contains($0) }) ?? true else {
       throw Failure.invalid
     }
+    let annotated = try GalaxySSIHealthAgentLab.appendingSelfReportedNote(note, to: expected.notes, language: language)
     let archive = try load()
     guard policy.allowed, GalaxySSIHealthAgentLab.Policy(archive) == policy else { throw Failure.permission }
     guard archive.current.first(where: { $0.id == expected.id }) == expected else { throw Failure.stale }
     var updated = expected
-    updated.notes = [expected.notes, text].filter { !$0.isEmpty }.joined(separator: "\n")
+    updated.notes = annotated
     if let condition { updated.conditions = condition }
     guard updated.isValid else { throw Failure.invalid }
     try write(updated)

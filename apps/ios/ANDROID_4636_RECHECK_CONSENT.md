@@ -29,3 +29,25 @@ native scheduling, storage faults, lock/unlock or notification acceptance.
 
 No native build, XCTest, CI inspection, IPA, self-approval or merge. Android and
 Desktop sources, versions and the iOS 15 minimum remain unchanged.
+
+## Self-reported Note Follow-up
+
+Android labels each supplement with health_agent_self_note and checks a 500
+UTF-16 input limit and 2000-unit combined-note limit. The prior iOS backend
+appended unlabelled raw text and the editor counted graphemes. It now stores
+the existing-language self-reported label with trimmed text, preserves prior
+content exactly, and rejects rather than truncates either overflow. The input
+counter and save gate share the UTF-16 limit. The original iOS 4096-byte record
+limit remains stricter for some multilingual notes; it is not widened.
+
+The interface language is passed explicitly to the backend, with English fallback
+and Chinese resource text matching Android. This is a stored provenance label,
+not a claim that models enforce clinical trust or that historical unlabelled
+notes can be retroactively attributed. Existing notes are not rewritten.
+Selected condition edits, identity/permission/revision checks and the final
+record write remain unchanged. Exports include the labelled text only through
+their existing user-selected include-notes option; no new disclosure is added.
+
+Three additional Swift methods cover bilingual append and literal format tokens,
+UTF-16 emoji/whitespace bounds, combined bounds and the existing byte ceiling.
+All thirteen fixture methods are source only, not compiled or executed.

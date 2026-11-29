@@ -152,7 +152,7 @@ struct GalaxySSIHealthAgentLabView: View {
         NavigationLink(t("care_settings", "Local health review")) { GalaxySSIHealthCareView(records: records) }
       } else {
         TextEditor(text: $note).frame(minHeight: 100, maxHeight: 160).accessibilityLabel(t("note", "Add personal note"))
-        Text("\(note.count)/500").font(.caption).foregroundColor(.secondary)
+        Text("\(note.utf16.count)/\(GalaxySSIHealthAgentLab.maximumSupplementUTF16)").font(.caption).foregroundColor(.secondary)
         Picker(t("condition", "Collection condition"), selection: $condition) {
           Text(t("keep_condition", "Keep existing condition")).tag("")
           ForEach(["fasting", "non_fasting", "after_meal", "after_meal_1h", "after_meal_2h"], id: \.self) { code in
@@ -160,7 +160,7 @@ struct GalaxySSIHealthAgentLabView: View {
           }
         }
         Button { saveNote() } label: { Label(t("save", "Save"), systemImage: "checkmark") }
-          .disabled((note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && condition.isEmpty) || note.count > 500)
+          .disabled((note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && condition.isEmpty) || note.utf16.count > GalaxySSIHealthAgentLab.maximumSupplementUTF16)
       }
       Button(t("cancel", "Cancel"), role: .cancel) { selected = nil; note = ""; condition = "" }
     }
@@ -178,8 +178,8 @@ struct GalaxySSIHealthAgentLabView: View {
   private func saveNote() {
     guard available, let row = selected, let policy = snapshot?.policy else { return }
     let text = note.trimmingCharacters(in: .whitespacesAndNewlines)
-    let supplement = text.isEmpty && !condition.isEmpty ? t(condition, condition.replacingOccurrences(of: "_", with: " ")) : text
-    do { try records.annotateLocalLab(row, policy: policy, note: supplement, condition: condition.isEmpty ? nil : condition); reload() }
+    let supplement = text.isEmpty && !condition.isEmpty ? t(condition, condition.replacingOccurrences(of: "_", with: " ")) : note
+    do { try records.annotateLocalLab(row, policy: policy, note: supplement, condition: condition.isEmpty ? nil : condition, language: language); reload() }
     catch { status = t("changed", "The record or permission changed. Reopen the result.") }
   }
   private func saveReminder() {

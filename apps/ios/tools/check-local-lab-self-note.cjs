@@ -1,0 +1,82 @@
+// Source contracts only; no Swift, UI, notification or clinical/model acceptance.
+const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
+const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
+const base = 'd5fdc1c3a2f55f95f6c79e083cb986a996174566';
+const read = f => fs.readFileSync(path.join(root, f), 'utf8').replace(/\r\n/g, '\n');
+const old = f => cp.execFileSync('git', ['show', base + ':' + f], {cwd: root, encoding: 'utf8', maxBuffer: 16_000_000}).replace(/\r\n/g, '\n');
+const coreFile = app + 'GalaxySSIHealthAgentLab.swift', viewFile = app + 'GalaxySSIHealthAgentLabView.swift';
+const addition = `  static let maximumSupplementUTF16 = 500
+  static func appendingSelfReportedNote(_ note: String, to prior: String, language: String) throws -> String {
+    let clean = note.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !clean.isEmpty, note.utf16.count <= maximumSupplementUTF16 else { throw GalaxySSIHealthRecords.Failure.invalid }
+    let labelled = String(format: text("self_note", "Self-reported: %@", language), clean)
+    let result = [prior, labelled].filter { !$0.isEmpty }.joined(separator: "\\n")
+    guard result.utf16.count <= 2_000, result.utf8.count <= 4_096 else { throw GalaxySSIHealthRecords.Failure.invalid }
+    return result
+  }
+
+`;
+const coreChanges = [
+  ['', addition],
+  ['    note: String, condition: String? = nil) throws {\n    let text = note.trimmingCharacters(in: .whitespacesAndNewlines)',
+    '    note: String, condition: String? = nil, language: String) throws {'],
+  ['      expected.metric.laboratory, !text.isEmpty, text.count <= 500,\n      condition.map', '      expected.metric.laboratory,\n      condition.map'],
+  ['    let archive = try load()\n    guard policy.allowed, GalaxySSIHealthAgentLab.Policy(archive) == policy else',
+    '    let annotated = try GalaxySSIHealthAgentLab.appendingSelfReportedNote(note, to: expected.notes, language: language)\n    let archive = try load()\n    guard policy.allowed, GalaxySSIHealthAgentLab.Policy(archive) == policy else'],
+  ['    updated.notes = [expected.notes, text].filter { !$0.isEmpty }.joined(separator: "\\n")', '    updated.notes = annotated']
+];
+const viewChanges = [
+  ['Text("\\(note.count)/500")', 'Text("\\(note.utf16.count)/\\(GalaxySSIHealthAgentLab.maximumSupplementUTF16)")'],
+  ['|| note.count > 500)', '|| note.utf16.count > GalaxySSIHealthAgentLab.maximumSupplementUTF16)'],
+  ['note: supplement, condition: condition.isEmpty ? nil : condition); reload()', 'note: supplement, condition: condition.isEmpty ? nil : condition, language: language); reload()'],
+  ['    let supplement = text.isEmpty && !condition.isEmpty ? t(condition, condition.replacingOccurrences(of: "_", with: " ")) : text',
+    '    let supplement = text.isEmpty && !condition.isEmpty ? t(condition, condition.replacingOccurrences(of: "_", with: " ")) : note']
+];
+function invert(source, changes, file) {
+  for (const [before, after] of [...changes].reverse()) {
+    assert.equal(source.split(after).length, 2, file + ': exact reviewed self-note delta'); source = source.replace(after, before);
+  }
+  assert.equal(source, old(file), file + ': all original permissions, revision, consent and record policies unchanged');
+  return source;
+}
+const retainedCore = s => invert(s, coreChanges, coreFile);
+const retainedView = s => invert(s, viewChanges, viewFile);
+function retainedFixture(source) {
+  const marker = '\n  func testSelfReportedNoteKeepsPriorContentAndUsesReviewedLanguage()';
+  const begin = source.indexOf(marker); assert(begin > 0);
+  assert.equal((source.match(/func test/g) || []).length, 13);
+  const previous = source.slice(0, begin) + '}\n';
+  assert.equal(previous, old('apps/ios/GalaxySSITests/GalaxySSIHealthAgentLabTests.swift'), 'All ten previous fixture bodies unchanged');
+  return previous;
+}
+module.exports = {retainedCore, retainedView, retainedFixture};
+if (require.main === module) {
+  const core = read(coreFile), view = read(viewFile); retainedCore(core); retainedView(view);
+  let negatives = 0;
+  for (const [source, changes, validate] of [[core, coreChanges, retainedCore], [view, viewChanges, retainedView]]) {
+    for (const [before, after] of changes) { assert.throws(() => validate(source.replace(after, before))); negatives++; }
+  }
+  for (const [before, after] of [['note.utf16.count <= maximumSupplementUTF16', 'note.count <= maximumSupplementUTF16'],
+    ['result.utf16.count <= 2_000', 'true'], ['result.utf8.count <= 4_096', 'true'],
+    ['[prior, labelled]', '[prior, clean]'], ['language), clean)', '"en"), clean)']]) {
+    assert(core.includes(before)); assert.throws(() => retainedCore(core.replace(before, after))); negatives++;
+  }
+  const fixture = read('apps/ios/GalaxySSITests/GalaxySSIHealthAgentLabTests.swift'); retainedFixture(fixture);
+  for (const token of ['testSelfReportedSupplementUsesUTF16RatherThanGraphemeLength',
+    'testSelfReportedNoteRejectsCumulativeOverflowWithoutTruncatingPriorNotes', 'count: 250', 'count: 251',
+    'count: 501', 'result.utf16.count, 2_000', 'count: 1_370', 'language: "zh-Hans"']) assert(fixture.includes(token), token);
+  const strings = app + 'zh-Hans.lproj/Localizable.strings';
+  const line = '"galaxyssi.health.local_lab.self_note" = "\u672c\u4eba\u8865\u5145\uff1a%@";\n';
+  assert.equal(read(strings).split(line).length, 2);
+  assert.equal(read(strings).replace(line, ''), old(strings), 'Only one translated resource added');
+  for (const [locale, label] of [['values', 'Self-reported: %1$s'], ['values-zh', '\u672c\u4eba\u8865\u5145\uff1a%1$s']]) {
+    assert(read('apps/android/app/src/main/res/' + locale + '/health_agent_lab.xml').includes('<string name="health_agent_self_note">' + label + '</string>'));
+  }
+  assert.equal(read(app + 'GalaxySSIHealthAgentLabIntent.swift'), old(app + 'GalaxySSIHealthAgentLabIntent.swift'), 'No new routing or model disclosure');
+  const exportFile = app + 'GalaxySSIHealthMeasurementExport.swift';
+  const exportKernel = s => s.split('\n@MainActor\n')[0];
+  assert.equal(exportKernel(read(exportFile)), exportKernel(old(exportFile)), 'Export scope, note opt-in and encoding kernel unchanged');
+  assert(read(app + 'GalaxySSIHealthRecords.swift').includes('conditions.utf8.count <= 512, notes.utf8.count <= 4096,'), 'Original row byte ceiling retained');
+  console.log('Self-reported lab notes: exact append/language/UTF16/byte/UI deltas and ' + negatives +
+    ' negative source mutations passed; thirteen Swift fixture methods authored, NOT executed.');
+}

@@ -2,7 +2,16 @@
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
 const base = 'c6bad3465c673dfb2dcecb23b095185c129c7447', file = app + 'GalaxySSIHealthAgentLab.swift';
-const read = f => fs.readFileSync(path.join(root, f), 'utf8').replace(/\r\n/g, '\n');
+const read = f => {
+  const source = fs.readFileSync(path.join(root, f), 'utf8').replace(/\r\n/g, '\n');
+  const noteScope = path.join(__dirname, 'check-local-lab-self-note.cjs');
+  if (!fs.existsSync(noteScope)) return source;
+  const note = require(noteScope);
+  if (f === file) return note.retainedCore(source);
+  if (f === app + 'GalaxySSIHealthAgentLabView.swift') return note.retainedView(source);
+  if (f === 'apps/ios/GalaxySSITests/GalaxySSIHealthAgentLabTests.swift') return note.retainedFixture(source);
+  return source;
+};
 const old = f => cp.execFileSync('git', ['show', base + ':' + f], {cwd: root, encoding: 'utf8', maxBuffer: 16_000_000}).replace(/\r\n/g, '\n');
 const changes = [
   ['    let through: Date\n    var actionID:', '    let through: Date\n    var overviewConsent: UUID? = nil\n    var actionID:'],
@@ -69,5 +78,5 @@ if (require.main === module) {
   const target = records.split('  func localCareFollowUpTarget(')[1].split('  private func careReminderIsCurrent(')[0];
   assert(target.includes('careReminderIsCurrent(reminder, archive: archive, now: now)'));
   console.log('Local lab recheck: exact consent event at creation and reuse, unchanged original kernel, ' + negatives +
-    ' negative source mutations passed; ten Swift fixture methods authored, NOT executed.');
+    ' negative source mutations passed; ten retained consent fixture methods, with any self-note fixtures checked separately; Swift NOT executed.');
 }

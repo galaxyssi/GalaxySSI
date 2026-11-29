@@ -109,4 +109,33 @@ final class GalaxySSIHealthAgentLabTests: XCTestCase {
     archive.privacyEvents = [.init(at: now, scope: .overview, enabled: true)]
     XCTAssertFalse(decoded.permits(.init(archive)))
   }
+
+  func testSelfReportedNoteKeepsPriorContentAndUsesReviewedLanguage() throws {
+    let english = try GalaxySSIHealthAgentLab.appendingSelfReportedNote("  sample %@ \n", to: "Original report", language: "en")
+    XCTAssertEqual(english, "Original report\nSelf-reported: sample %@")
+    let chinese = try GalaxySSIHealthAgentLab.appendingSelfReportedNote("sample %@", to: "Original report", language: "zh-Hans")
+    XCTAssertTrue(chinese.hasPrefix("Original report\n"))
+    XCTAssertTrue(chinese.hasSuffix("sample %@"))
+    XCTAssertNotEqual(chinese, english)
+  }
+
+  func testSelfReportedSupplementUsesUTF16RatherThanGraphemeLength() throws {
+    for text in [String(repeating: "x", count: 500), String(repeating: "\u{1F680}", count: 250)] {
+      XCTAssertNoThrow(try GalaxySSIHealthAgentLab.appendingSelfReportedNote(text, to: "", language: "en"))
+    }
+    for text in [" \n ", String(repeating: "x", count: 501), String(repeating: "\u{1F680}", count: 251),
+      String(repeating: " ", count: 500) + "x"] {
+      XCTAssertThrowsError(try GalaxySSIHealthAgentLab.appendingSelfReportedNote(text, to: "", language: "en"))
+    }
+  }
+
+  func testSelfReportedNoteRejectsCumulativeOverflowWithoutTruncatingPriorNotes() throws {
+    let labelled = try GalaxySSIHealthAgentLab.appendingSelfReportedNote("x", to: "", language: "en")
+    let prior = String(repeating: "p", count: 2_000 - labelled.utf16.count - 1)
+    let result = try GalaxySSIHealthAgentLab.appendingSelfReportedNote("x", to: prior, language: "en")
+    XCTAssertEqual(result.utf16.count, 2_000)
+    XCTAssertTrue(result.hasPrefix(prior + "\n"))
+    XCTAssertThrowsError(try GalaxySSIHealthAgentLab.appendingSelfReportedNote("x", to: prior + "p", language: "en"))
+    XCTAssertThrowsError(try GalaxySSIHealthAgentLab.appendingSelfReportedNote("x", to: String(repeating: "\u{754C}", count: 1_370), language: "en"))
+  }
 }
