@@ -24,7 +24,7 @@ for (const name of ['GalaxySSIHealthAgentLab', 'GalaxySSIHealthAgentLabTests', '
   const source = read(`apps/ios/${name.endsWith('Tests') ? 'GalaxySSITests' : 'GalaxySSI'}/${name}.swift`);
   assert(!/\p{Script=Han}/u.test(source), 'Localized strings belong in resources');
 }
-assert.equal((read('apps/ios/GalaxySSITests/GalaxySSIHealthAgentLabTests.swift').match(/func test/g) || []).length, 13);
+assert.equal((read('apps/ios/GalaxySSITests/GalaxySSIHealthAgentLabTests.swift').match(/func test/g) || []).length, 17);
 const intent = read('apps/ios/GalaxySSI/GalaxySSIHealthAgentLabIntent.swift');
 const ui = read('apps/ios/GalaxySSI/GalaxySSIHealthAgentLabView.swift');
 const records = read('apps/ios/GalaxySSI/GalaxySSIHealthRecords.swift');

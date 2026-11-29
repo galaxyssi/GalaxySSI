@@ -11,7 +11,7 @@ const addition = `  static let maximumSupplementUTF16 = 500
     guard !clean.isEmpty, note.utf16.count <= maximumSupplementUTF16 else { throw GalaxySSIHealthRecords.Failure.invalid }
     let labelled = String(format: text("self_note", "Self-reported: %@", language), clean)
     let result = [prior, labelled].filter { !$0.isEmpty }.joined(separator: "\\n")
-    guard result.utf16.count <= 2_000, result.utf8.count <= 4_096 else { throw GalaxySSIHealthRecords.Failure.invalid }
+    guard result.utf16.count <= 2_000, GalaxySSIHealthReading.notesFitStorage(result) else { throw GalaxySSIHealthRecords.Failure.invalid }
     return result
   }
 
@@ -44,7 +44,7 @@ const retainedView = s => invert(s, viewChanges, viewFile);
 function retainedFixture(source) {
   const marker = '\n  func testSelfReportedNoteKeepsPriorContentAndUsesReviewedLanguage()';
   const begin = source.indexOf(marker); assert(begin > 0);
-  assert.equal((source.match(/func test/g) || []).length, 13);
+  assert.equal((source.match(/func test/g) || []).length, 17);
   const previous = source.slice(0, begin) + '}\n';
   assert.equal(previous, old('apps/ios/GalaxySSITests/GalaxySSIHealthAgentLabTests.swift'), 'All ten previous fixture bodies unchanged');
   return previous;
@@ -81,7 +81,7 @@ if (require.main === module) {
     for (const [before, after] of changes) { assert.throws(() => validate(source.replace(after, before))); negatives++; }
   }
   for (const [before, after] of [['note.utf16.count <= maximumSupplementUTF16', 'note.count <= maximumSupplementUTF16'],
-    ['result.utf16.count <= 2_000', 'true'], ['result.utf8.count <= 4_096', 'true'],
+    ['result.utf16.count <= 2_000', 'true'], ['GalaxySSIHealthReading.notesFitStorage(result)', 'true'],
     ['[prior, labelled]', '[prior, clean]'], ['language), clean)', '"en"), clean)']]) {
     assert(core.includes(before)); assert.throws(() => retainedCore(core.replace(before, after))); negatives++;
   }
@@ -105,7 +105,8 @@ if (require.main === module) {
     assert(exporter.includes(before));
     assert.throws(() => validateExport(exporter.replace(before, before.replace('includeNotes', 'true')))); negatives++;
   }
-  assert(read(app + 'GalaxySSIHealthRecords.swift').includes('conditions.utf8.count <= 512, notes.utf8.count <= 4096,'), 'Original row byte ceiling retained');
+  const storage = require('./check-local-lab-note-storage.cjs');
+  assert(storage.retainedRecords(read(app + 'GalaxySSIHealthRecords.swift')).includes('conditions.utf8.count <= 512, notes.utf8.count <= 4096,'), 'Original row policies retained outside bounded note extension');
   console.log('Self-reported lab notes: exact append/language/UTF16/byte/UI deltas and ' + negatives +
-    ' negative source mutations passed; thirteen Swift fixture methods authored, NOT executed.');
+    ' negative source mutations passed; seventeen Swift fixture methods authored, NOT executed.');
 }

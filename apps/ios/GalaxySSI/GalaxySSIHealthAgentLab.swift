@@ -68,7 +68,7 @@ enum GalaxySSIHealthAgentLab {
     guard !clean.isEmpty, note.utf16.count <= maximumSupplementUTF16 else { throw GalaxySSIHealthRecords.Failure.invalid }
     let labelled = String(format: text("self_note", "Self-reported: %@", language), clean)
     let result = [prior, labelled].filter { !$0.isEmpty }.joined(separator: "\n")
-    guard result.utf16.count <= 2_000, result.utf8.count <= 4_096 else { throw GalaxySSIHealthRecords.Failure.invalid }
+    guard result.utf16.count <= 2_000, GalaxySSIHealthReading.notesFitStorage(result) else { throw GalaxySSIHealthRecords.Failure.invalid }
     return result
   }
 

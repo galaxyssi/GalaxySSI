@@ -27,13 +27,18 @@ struct GalaxySSIHealthReading: Codable, Identifiable, Equatable {
   var normalizedMeasurementSide: String { measurementSide ?? "unspecified" }
   var normalizedMeasurementCondition: String { conditions.isBlank ? "unspecified" : conditions }
 
+  static func notesFitStorage(_ notes: String) -> Bool {
+    let bytes = notes.utf8.count
+    return bytes <= 4_096 || (bytes <= 6_000 && notes.utf16.count <= 2_000)
+  }
+
   var isValid: Bool {
     func positive(_ number: Decimal) -> Bool {
       !number.isNaN && number > 0
     }
     guard measurementSide.map({ ["left", "right", "unspecified"].contains($0) }) != false,
           measuredAt.timeIntervalSinceReferenceDate.isFinite,
-          conditions.utf8.count <= 512, notes.utf8.count <= 4096,
+          conditions.utf8.count <= 512, Self.notesFitStorage(notes),
           (reportedNotation?.utf8.count ?? 0) <= 128,
           (referenceInterval?.utf8.count ?? 0) <= 512 else { return false }
     if let reported {
@@ -84,7 +89,7 @@ struct GalaxySSIHealthDraft: Codable, Identifiable {
   var fitsStorageLimits: Bool {
     measurementSide.map({ ["left", "right", "unspecified"].contains($0) }) != false &&
       [value, diastolic, pulse].allSatisfy { $0.utf8.count <= 128 } &&
-      conditions.utf8.count <= 512 && notes.utf8.count <= 4096 && (referenceInterval?.utf8.count ?? 0) <= 512
+      conditions.utf8.count <= 512 && GalaxySSIHealthReading.notesFitStorage(notes) && (referenceInterval?.utf8.count ?? 0) <= 512
   }
 }
 

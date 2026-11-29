@@ -58,3 +58,25 @@ still fail. The unchanged main export encoder is accepted exactly; if the
 independent #4720 worker encoder is present, its existing exact full-source
 validator must pass before composition is accepted. No exporter application
 code is copied here. Removing the include-notes gate fails in either variant.
+
+## Complete Multilingual Note Storage
+
+The earlier byte-ceiling limitation above is now resolved, not silently ignored.
+Reading validation and editable drafts share a bounded union: every legacy note
+up to 4096 UTF-8 bytes remains valid; additionally, notes up to 2000 UTF-16 units
+and 6000 UTF-8 bytes are valid. New lab supplements still have the stricter 500
+input / 2000 combined UTF-16 limits. This admits the full Chinese limit without
+opening 6000-character ASCII notes or invalidating existing longer ASCII notes.
+
+The format and crypto envelope do not change; no stored note is rewritten.
+Backup restore and table import reuse reading.isValid. Existing opt-in export
+encoders and file/row/source limits remain unchanged. The editor's draft uses the
+same policy so newly admitted notes can be reopened and edited. Shared source
+guards invert only these exact three model changes before retaining their own
+complete transaction/privacy/source comparisons.
+
+Four further Swift methods cover legacy bounds and maximum Chinese admission,
+draft/Codable reuse, encrypted write/reopen/stale-revision rejection, and optional
+export plus CSV reimport. The previous byte-mismatch fixture now expects admission.
+All seventeen methods remain uncompiled/unexecuted; these are not native storage,
+backup migration, encryption, export/import or UI acceptance results.

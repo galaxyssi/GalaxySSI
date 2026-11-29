@@ -136,6 +136,65 @@ final class GalaxySSIHealthAgentLabTests: XCTestCase {
     XCTAssertEqual(result.utf16.count, 2_000)
     XCTAssertTrue(result.hasPrefix(prior + "\n"))
     XCTAssertThrowsError(try GalaxySSIHealthAgentLab.appendingSelfReportedNote("x", to: prior + "p", language: "en"))
-    XCTAssertThrowsError(try GalaxySSIHealthAgentLab.appendingSelfReportedNote("x", to: String(repeating: "\u{754C}", count: 1_370), language: "en"))
+    XCTAssertNoThrow(try GalaxySSIHealthAgentLab.appendingSelfReportedNote("x", to: String(repeating: "\u{754C}", count: 1_370), language: "en"))
+  }
+
+  func testHealthNoteStorageKeepsLegacyByteEnvelopeAndBoundsUnicodeExtension() {
+    XCTAssertTrue(GalaxySSIHealthReading.notesFitStorage(String(repeating: "x", count: 4_096)))
+    XCTAssertFalse(GalaxySSIHealthReading.notesFitStorage(String(repeating: "x", count: 4_097)))
+    XCTAssertTrue(GalaxySSIHealthReading.notesFitStorage(String(repeating: "\u{754C}", count: 2_000)))
+    XCTAssertFalse(GalaxySSIHealthReading.notesFitStorage(String(repeating: "\u{754C}", count: 2_001)))
+    XCTAssertFalse(GalaxySSIHealthReading.notesFitStorage(String(repeating: "\u{754C}", count: 2_000) + "x"))
+    XCTAssertFalse(GalaxySSIHealthReading.notesFitStorage(String(repeating: "x", count: 6_001)))
+  }
+
+  func testFullUTF16LabNoteFitsRecordDraftAndCodableRoundTrip() throws {
+    let labelled = try GalaxySSIHealthAgentLab.appendingSelfReportedNote("x", to: "", language: "zh-Hans")
+    let prior = String(repeating: "\u{754C}", count: 2_000 - labelled.utf16.count - 1)
+    var row = reading(-60)
+    row.notes = try GalaxySSIHealthAgentLab.appendingSelfReportedNote("x", to: prior, language: "zh-Hans")
+    XCTAssertEqual(row.notes.utf16.count, 2_000)
+    XCTAssertGreaterThan(row.notes.utf8.count, 4_096)
+    XCTAssertTrue(row.isValid)
+    var draft = GalaxySSIHealthDraft()
+    draft.existing = row; draft.notes = row.notes
+    XCTAssertTrue(draft.fitsStorageLimits)
+    XCTAssertEqual(try JSONDecoder().decode(GalaxySSIHealthReading.self, from: JSONEncoder().encode(row)), row)
+    draft.notes.append("x")
+    XCTAssertFalse(draft.fitsStorageLimits)
+  }
+
+  @MainActor func testUnicodeLabNotesPersistReopenAndRetainRevisionChecks() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let secrets = InMemorySecretStore(), file = root.appendingPathComponent("records")
+    let records = GalaxySSIHealthRecords(owner: "unicode-note-fixture", secrets: secrets, isolatedFile: file)
+    var row = reading(-60); row.notes = String(repeating: "\u{754C}", count: 2_000)
+    try records.write(row)
+    let reopened = GalaxySSIHealthRecords(owner: "unicode-note-fixture", secrets: secrets, isolatedFile: file)
+    var saved = try XCTUnwrap(reopened.load().current.first)
+    XCTAssertEqual(saved.notes, row.notes)
+    XCTAssertThrowsError(try reopened.write(row))
+    saved.conditions = "fasting"
+    try reopened.write(saved)
+    XCTAssertEqual(try records.load().current.first?.notes, row.notes)
+  }
+
+  func testUnicodeNotesRemainOptionalInExportsAndReimportWithoutTruncation() throws {
+    var row = reading(-60); row.notes = String(repeating: "\u{754C}", count: 2_000)
+    row.measuredAt = Date().addingTimeInterval(-60)
+    let csv = try GalaxySSIHealthMeasurementExport.encode([row], as: .csv, includeNotes: true)
+    let table = try GalaxySSIHealthTableImport.parse(csv, json: false)
+    var mapping = GalaxySSIHealthTableImport.Mapping()
+    mapping.metric = row.metric; mapping.value = try XCTUnwrap(table.headers.firstIndex(of: "value"))
+    mapping.date = try XCTUnwrap(table.headers.firstIndex(of: "measured_at"))
+    mapping.notes = try XCTUnwrap(table.headers.firstIndex(of: "notes")); mapping.confirmedUnit = true
+    let restored = try GalaxySSIHealthTableImport.preview(table, mapping: mapping, current: [])
+    XCTAssertEqual(restored.first?.reading?.notes, row.notes)
+    let excluded = try GalaxySSIHealthMeasurementExport.encode([row], as: .json, includeNotes: false)
+    let root = try XCTUnwrap(JSONSerialization.jsonObject(with: excluded) as? [String: Any])
+    let rows = try XCTUnwrap(root["measurements"] as? [[String: String]])
+    XCTAssertNil(rows.first?["notes"])
   }
 }
