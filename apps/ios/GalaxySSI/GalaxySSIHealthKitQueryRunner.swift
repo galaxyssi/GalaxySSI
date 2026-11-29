@@ -8,11 +8,10 @@ final class GalaxySSIHealthKitQueryRunner {
   enum Failure: Error { case busy }
   typealias Completion = @Sendable (Result<Value, Error>) -> Void
   private let execute: (HKQuery) -> Void
-  private let stop: (HKQuery) -> Void
   private var pending: (id: UUID, query: HKQuery, continuation: CheckedContinuation<Value, Error>)?
 
-  init(execute: @escaping (HKQuery) -> Void, stop: @escaping (HKQuery) -> Void) {
-    self.execute = execute; self.stop = stop
+  init(execute: @escaping (HKQuery) -> Void) {
+    self.execute = execute
   }
 
   func run(_ make: (@escaping Completion) -> HKQuery) async throws -> Value {
@@ -28,16 +27,16 @@ final class GalaxySSIHealthKitQueryRunner {
         execute(query)
       }
     }, onCancel: { [weak self] in
-      Task { @MainActor [weak self] in self?.finish(id, result: .failure(CancellationError()), cancel: true) }
+      // One-shot reads finish in HealthKit; retire the awaiter without using the long-running stop API.
+      Task { @MainActor [weak self] in self?.finish(id, result: .failure(CancellationError())) }
     })
     try Task.checkCancellation()
     return value
   }
 
-  private func finish(_ id: UUID, result: Result<Value, Error>, cancel: Bool = false) {
+  private func finish(_ id: UUID, result: Result<Value, Error>) {
     guard let pending, pending.id == id else { return }
     self.pending = nil
-    if cancel { stop(pending.query) }
     pending.continuation.resume(with: result)
   }
 }

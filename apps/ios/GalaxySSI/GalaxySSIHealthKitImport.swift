@@ -56,7 +56,7 @@ struct GalaxySSIHealthKitImport {
   init() {
     let store = HKHealthStore()
     self.store = store
-    queries = .init(execute: { store.execute($0) }, stop: { store.stop($0) })
+    queries = .init(execute: { store.execute($0) })
   }
   static let limit = 5_000
 

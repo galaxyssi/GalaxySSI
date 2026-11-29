@@ -12,32 +12,29 @@ final class GalaxySSIHealthKitQueryRunnerTests: XCTestCase {
     task.cancel()
     await cancelled(task)
     XCTAssertTrue(h.executed.isEmpty)
-    XCTAssertTrue(h.stopped.isEmpty)
   }
 
   @MainActor
-  func testCancellationStopsExactlyTheOwnedQueryBeforeLateCompletion() async throws {
+  func testCancellationRetiresTheOwnedWaitBeforeLateCompletion() async throws {
     let h = Harness(), task = Task { try await h.run() }
     try await started(h, count: 1)
-    h.onStop = { [weak h] in h?.completions.first?(.success(.total(99))) }
     task.cancel()
     await cancelled(task)
-    XCTAssertEqual(h.stopped.count, 1)
-    XCTAssertTrue(h.stopped.first === h.executed.first)
+    XCTAssertEqual(h.executed.count, 1)
     h.completions[0](.success(.total(100)))
     for _ in 0..<5 { await Task.yield() }
-    XCTAssertEqual(h.stopped.count, 1)
+    XCTAssertEqual(h.executed.count, 1)
   }
 
   @MainActor
-  func testDuplicateCompletionDoesNotResumeTwiceOrStopSuccessfulQuery() async throws {
+  func testDuplicateCompletionDoesNotResumeTwice() async throws {
     let h = Harness(), task = Task { try await h.run() }
     try await started(h, count: 1)
     h.completions[0](.success(.total(12)))
     h.completions[0](.success(.total(34)))
     guard case .total(let total) = try await task.value else { return XCTFail("Wrong result kind") }
     XCTAssertEqual(total, 12)
-    XCTAssertTrue(h.stopped.isEmpty)
+    XCTAssertEqual(h.executed.count, 1)
   }
 
   @MainActor
@@ -49,7 +46,7 @@ final class GalaxySSIHealthKitQueryRunnerTests: XCTestCase {
     XCTAssertEqual(h.executed.count, 1)
     h.completions[0](.success(.total(nil)))
     _ = try await first.value
-    XCTAssertTrue(h.stopped.isEmpty)
+    XCTAssertEqual(h.executed.count, 1)
   }
 
   @MainActor
@@ -64,7 +61,7 @@ final class GalaxySSIHealthKitQueryRunnerTests: XCTestCase {
     h.completions[1](.success(.samples([])))
     guard case .samples(let rows) = try await second.value else { return XCTFail("Wrong result kind") }
     XCTAssertTrue(rows.isEmpty)
-    XCTAssertTrue(h.stopped.isEmpty)
+    XCTAssertEqual(h.executed.count, 2)
   }
 
   @MainActor
@@ -114,13 +111,9 @@ final class GalaxySSIHealthKitQueryRunnerTests: XCTestCase {
   @MainActor
   private final class Harness {
     var executed: [HKQuery] = []
-    var stopped: [HKQuery] = []
     var completions: [Runner.Completion] = []
     var completed = 0
-    var onStop: (() -> Void)?
-    lazy var runner = Runner(execute: { [weak self] in self?.executed.append($0) }, stop: { [weak self] query in
-      self?.stopped.append(query); self?.onStop?()
-    })
+    lazy var runner = Runner(execute: { [weak self] in self?.executed.append($0) })
     func run() async throws -> Runner.Value {
       try await runner.run { completion in
         completions.append(completion)
