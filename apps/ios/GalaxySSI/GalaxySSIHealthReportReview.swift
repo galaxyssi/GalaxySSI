@@ -302,7 +302,7 @@ struct GalaxySSIHealthReportItemEditor: View {
             TextField(t("pulse", "Verified pulse (optional)"), text: $pulse).keyboardType(.decimalPad)
           }
         }
-        DatePicker(t("time", "Measurement time"), selection: $date, in: ...Date())
+        DatePicker(t("time", "Measurement time"), selection: $date, in: ...Date().addingTimeInterval(localPrefill == nil ? 0 : 60))
         if localPrefill != nil && dateChosen && date.timeIntervalSince1970 <= 0 {
           Text(t("invalid_time", "Measurement time must be after 1970-01-01.")).foregroundColor(.secondary)
         }
@@ -379,7 +379,7 @@ struct GalaxySSIHealthReportItemEditor: View {
           UIApplication.shared.isProtectedDataAvailable,
           localPrefill == nil || (dateChosen && date.timeIntervalSince1970 > 0) else { return }
     guard source.recognition != .model || modelSourceIsAvailable?() == true else { failed = true; return }
-    guard scene == .active, dateConfirmed, ownership, let metric, date <= Date(),
+    guard scene == .active, dateConfirmed, ownership, let metric, date <= Date().addingTimeInterval(localPrefill == nil ? 0 : 60),
           metric.units.contains(unit) || (metric.form == .laboratory && unit.isEmpty) else { failed = true; return }
     let raw = value.trimmingCharacters(in: .whitespacesAndNewlines)
     let typed = metric.laboratory ? GalaxySSIHealthReportedResult.parse(raw, metric: metric) : nil
