@@ -8,10 +8,14 @@ private enum GlobalProactiveDigestDelivery {
 }
 
 extension GalaxySSIStore {
-  func markPublicAttentionNotified(_ id: String) {
+  @discardableResult
+  func markPublicAttentionNotified(_ id: String) -> Bool {
+    let before = globalProactiveMessages
     guard let index = globalProactiveMessages.firstIndex(where: { $0.id == id && $0.notifiedAtMillis == 0 })
-    else { return }
-    globalProactiveMessages[index].notifiedAtMillis = Self.nowMillis()
+    else { return false }
+    var updated = before
+    updated[index].notifiedAtMillis = Self.nowMillis()
+    return commitGlobalProactiveMessages(expected: before, updated: updated)
   }
 
   func globalProactiveInboxItems(limit: Int = 50) -> [GlobalProactiveInboxItem] {
@@ -27,14 +31,17 @@ extension GalaxySSIStore {
   }
 
   @discardableResult
-  func appendGlobalProactiveMessage(_ message: GlobalProactiveMessage) -> GlobalProactiveMessage {
-    if let existing = globalProactiveMessages.first(where: { $0.id == message.id }) { return existing }
-    return appendGlobalProactiveMessages([message]).first ?? message
+  func appendGlobalProactiveMessage(_ message: GlobalProactiveMessage) -> GlobalProactiveMessage? {
+    if let existing = globalProactiveMessages.first(where: { $0.id == message.id }) {
+      return commitGlobalProactiveMessages(expected: globalProactiveMessages, updated: globalProactiveMessages) ? existing : nil
+    }
+    return appendGlobalProactiveMessages([message]).first
   }
 
   @discardableResult
   func appendGlobalProactiveMessages(_ messages: [GlobalProactiveMessage]) -> [GlobalProactiveMessage] {
     guard !messages.isEmpty else { return [] }
+    let before = globalProactiveMessages
     let now = Self.nowMillis()
     var seen = Set(globalProactiveMessages.map(\.id))
     let retainedFloor = globalProactiveMessages.count >= 500
@@ -51,7 +58,7 @@ extension GalaxySSIStore {
       ($0.createdAtMillis, $0.id) < ($1.createdAtMillis, $1.id)
     }.suffix(500))
     guard next != globalProactiveMessages else { return [] }
-    globalProactiveMessages = next
+    guard commitGlobalProactiveMessages(expected: before, updated: next) else { return [] }
     GlobalProactiveDeliveryBus.signalReady()
     let retained = Set(next.map(\.id))
     return additions.filter { retained.contains($0.id) }
@@ -102,18 +109,12 @@ extension GalaxySSIStore {
       ) else { continue }
 
       let dedupeKey = "global-agent:\(message.id)"
-      let alreadyPersisted = agentSessionMessages(route.conversationId).contains {
-        $0.remoteMessageId == dedupeKey || $0.turnId == dedupeKey
-      }
-      if !alreadyPersisted {
-        _ = appendIncoming(
-          globalProactiveTranscriptText(message),
-          from: "hermes",
-          remoteMessageId: dedupeKey,
-          traceStage: "global_agent_proactive_delivery",
-          conversationId: route.conversationId,
-          turnId: dedupeKey
-        )
+      guard persistGlobalProactiveTranscript(globalProactiveTranscriptText(message),
+        conversationId: route.conversationId, turnId: dedupeKey, remoteMessageId: dedupeKey,
+        traceStage: "global_agent_proactive_delivery") else {
+        releaseGlobalProactiveDelivery(messageIds: [message.id], conversationId: route.conversationId,
+          deliveryGroupId: groupId)
+        continue
       }
 
       guard completeGlobalProactiveMessage(
@@ -134,11 +135,31 @@ extension GalaxySSIStore {
       }
     }
 
-    let digestMessages = GlobalProactiveDeliveryPolicy.digestBatch(
-      messages: eligible,
+    let digestHistory = globalProactiveInterventionHistory()
+    let retryGroups = Dictionary(grouping: eligible.filter {
+      $0.target == .globalDigest && !$0.deliveryGroupId.isBlank
+    }, by: \.deliveryGroupId).values.filter { group in
+      guard let first = group.first, !first.deliveryConversationId.isBlank,
+            let destination = agentSession(id: first.deliveryConversationId),
+            GlobalProactiveConversationRouter.isEligible(destination),
+            group.count <= GlobalProactiveDigestDelivery.maximumItems,
+            globalProactiveMessages.filter({ $0.deliveryGroupId == first.deliveryGroupId }).count == group.count,
+            GlobalProactiveDeliveryPolicy.dailyBudgetAvailable(settings: settings, profile: profile,
+              history: digestHistory, nowMillis: nowMillis) else { return false }
+      return group.allSatisfy {
+        $0.deliveryConversationId == first.deliveryConversationId &&
+          GlobalProactiveDeliveryPolicy.isRecoverable($0, nowMillis: nowMillis) &&
+          GlobalProactiveDeliveryPolicy.canDeliver(message: $0, settings: settings, profile: profile,
+            history: digestHistory, nowMillis: nowMillis)
+      }
+    }.sorted { ($0.map(\.createdAtMillis).min() ?? 0, $0.first?.deliveryGroupId ?? "") <
+      ($1.map(\.createdAtMillis).min() ?? 0, $1.first?.deliveryGroupId ?? "") }
+    let digestMessages = retryGroups.first?.sorted { ($0.createdAtMillis, $0.id) < ($1.createdAtMillis, $1.id) } ??
+      GlobalProactiveDeliveryPolicy.digestBatch(
+      messages: eligible.filter { $0.deliveryGroupId.isBlank },
       settings: settings,
       profile: profile,
-      history: globalProactiveInterventionHistory(),
+      history: digestHistory,
       nowMillis: nowMillis,
       minimumItems: GlobalProactiveDigestDelivery.minimumItems,
       maximumItems: GlobalProactiveDigestDelivery.maximumItems,
@@ -171,7 +192,12 @@ extension GalaxySSIStore {
       .max { $0.updatedAt < $1.updatedAt }
 
     let target: AgentConversation?
-    if let existing {
+    if let claimedConversation = messages.first?.deliveryConversationId, !claimedConversation.isBlank {
+      guard messages.allSatisfy({ $0.deliveryConversationId == claimedConversation }),
+            let claimed = conversations.first(where: { $0.id == claimedConversation }),
+            GlobalProactiveConversationRouter.isEligible(claimed) else { return [] }
+      target = claimed
+    } else if let existing {
       target = existing
     } else if settings.autoCreateConversationsEnabled {
       target = createAgentConversation(title: title, globalTopicKey: topicKey)
@@ -202,18 +228,13 @@ extension GalaxySSIStore {
       return "\(index + 1). \(topicPrefix)\(message.content.trimmingCharacters(in: .whitespacesAndNewlines))"
     }.joined(separator: "\n\n")
     let dedupeKey = "global-agent-digest:\(groupId)"
-    let alreadyPersisted = agentSessionMessages(target.id).contains {
-      $0.remoteMessageId == dedupeKey || $0.turnId == "digest:\(groupId)"
-    }
-    if !alreadyPersisted {
-      _ = appendIncoming(
-        "\(title)\n\n\(String(content.prefix(GlobalProactiveDigestDelivery.maximumCharacters)))",
-        from: "hermes",
-        remoteMessageId: dedupeKey,
-        traceStage: "global_agent_digest_delivery",
-        conversationId: target.id,
-        turnId: "digest:\(groupId)"
-      )
+    guard persistGlobalProactiveTranscript(
+      "\(title)\n\n\(String(content.prefix(GlobalProactiveDigestDelivery.maximumCharacters)))",
+      conversationId: target.id, turnId: "digest:\(groupId)", remoteMessageId: dedupeKey,
+      traceStage: "global_agent_digest_delivery") else {
+      releaseGlobalProactiveDelivery(messageIds: messageIds, conversationId: target.id,
+        deliveryGroupId: groupId)
+      return []
     }
 
     return completeGlobalProactiveMessages(
@@ -225,6 +246,51 @@ extension GalaxySSIStore {
     )
   }
 
+  func persistGlobalProactiveTranscript(_ content: String, conversationId: String, turnId: String,
+    remoteMessageId: String, traceStage: String) -> Bool {
+    guard canReadAgentTranscript, !conversationId.isBlank, !turnId.isBlank, !remoteMessageId.isBlank,
+          let conversation = agentSession(id: conversationId),
+          GlobalProactiveConversationRouter.isEligible(conversation) else { return false }
+    let existing = agentSessionMessages(conversationId).filter {
+      $0.remoteMessageId == remoteMessageId || $0.turnId == turnId
+    }
+    guard existing.count <= 1, existing.allSatisfy({
+      !$0.isMine && !$0.isSystem && $0.contactId == "hermes" && $0.conversationId == conversationId &&
+        $0.turnId == turnId && $0.remoteMessageId == remoteMessageId && $0.content == content && $0.richOutputJson.isEmpty
+    }) else { return false }
+    let proposed = ChatMessage(contactId: "hermes", content: content, isMine: false,
+      deliveryStatus: .delivered, deliveryTrace: [DeliveryTraceEvent(stage: traceStage)],
+      conversationId: conversationId, turnId: turnId, remoteMessageId: remoteMessageId)
+    do {
+      let saved = try chatHistoryDatabase.persistTransportIncoming(proposed)
+      guard saved.richOutputJson.isEmpty else { return false }
+      if !messagesByContact["hermes", default: []].contains(where: { $0.id == saved.id }) {
+        messagesByContact["hermes", default: []].append(saved)
+        recordAgentConversationActivity(conversationId: conversationId, contactId: "hermes",
+          content: content, at: saved.createdAt)
+        save()
+      }
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  private func releaseGlobalProactiveDelivery(messageIds: Set<String>, conversationId: String,
+    deliveryGroupId: String) {
+    let before = globalProactiveMessages
+    var updated = before
+    for index in updated.indices where messageIds.contains(updated[index].id) {
+      guard updated[index].status == .delivering,
+            updated[index].deliveryConversationId == conversationId,
+            updated[index].deliveryGroupId == deliveryGroupId else { continue }
+      updated[index].status = .pending
+      updated[index].deliveryLeaseExpiresAtMillis = 0
+      updated[index].lastDeliveryError = "Transcript persistence failed"
+    }
+    if updated != before { _ = commitGlobalProactiveMessages(expected: before, updated: updated) }
+  }
+
   @discardableResult
   private func claimGlobalProactiveMessage(
     messageId: String,
@@ -233,6 +299,7 @@ extension GalaxySSIStore {
     nowMillis: Int64,
     leaseMillis: Int64 = 120_000
   ) -> Bool {
+    let before = globalProactiveMessages
     guard let index = globalProactiveMessages.firstIndex(where: { $0.id == messageId }) else { return false }
     var message = globalProactiveMessages[index]
     guard GlobalProactiveDeliveryPolicy.isRecoverable(message, nowMillis: nowMillis) else { return false }
@@ -242,8 +309,9 @@ extension GalaxySSIStore {
     message.deliveryLeaseExpiresAtMillis = max(nowMillis, 0) + max(leaseMillis, 1)
     message.deliveryAttemptCount += 1
     message.lastDeliveryError = ""
-    globalProactiveMessages[index] = message
-    return true
+    var updated = before
+    updated[index] = message
+    return commitGlobalProactiveMessages(expected: before, updated: updated)
   }
 
   private func claimGlobalProactiveMessages(
@@ -254,6 +322,7 @@ extension GalaxySSIStore {
     leaseMillis: Int64 = 120_000
   ) -> [GlobalProactiveMessage] {
     guard !messageIds.isEmpty else { return [] }
+    let before = globalProactiveMessages
     let indexes = globalProactiveMessages.indices.filter { messageIds.contains(globalProactiveMessages[$0].id) }
     guard indexes.count == messageIds.count,
           indexes.allSatisfy({ GlobalProactiveDeliveryPolicy.isRecoverable(globalProactiveMessages[$0], nowMillis: nowMillis) }) else {
@@ -271,7 +340,7 @@ extension GalaxySSIStore {
       message.lastDeliveryError = ""
       updated[index] = message
     }
-    globalProactiveMessages = updated
+    guard commitGlobalProactiveMessages(expected: before, updated: updated) else { return [] }
     return indexes.map { updated[$0] }
   }
 
@@ -283,10 +352,12 @@ extension GalaxySSIStore {
     countBudget: Bool,
     nowMillis: Int64
   ) -> Bool {
+    let before = globalProactiveMessages
     guard let index = globalProactiveMessages.firstIndex(where: { $0.id == messageId }) else { return false }
     var message = globalProactiveMessages[index]
     guard message.status == .delivering,
-          message.deliveryConversationId == conversationId else { return false }
+          message.deliveryConversationId == conversationId,
+          message.deliveryGroupId == deliveryGroupId else { return false }
     message.status = .delivered
     message.deliveryLeaseExpiresAtMillis = 0
     message.deliveredAtMillis = max(nowMillis, 0)
@@ -294,8 +365,9 @@ extension GalaxySSIStore {
     message.deliveryGroupId = deliveryGroupId
     message.deliveryBudgetCounted = message.deliveryBudgetCounted || countBudget
     message.lastDeliveryError = ""
-    globalProactiveMessages[index] = message
-    return true
+    var updated = before
+    updated[index] = message
+    return commitGlobalProactiveMessages(expected: before, updated: updated)
   }
 
   private func completeGlobalProactiveMessages(
@@ -306,11 +378,13 @@ extension GalaxySSIStore {
     nowMillis: Int64
   ) -> [GlobalProactiveMessage] {
     guard !messageIds.isEmpty else { return [] }
+    let before = globalProactiveMessages
     let indexes = globalProactiveMessages.indices.filter { messageIds.contains(globalProactiveMessages[$0].id) }
     guard indexes.count == messageIds.count,
           indexes.allSatisfy({
             let message = globalProactiveMessages[$0]
-            return message.status == .delivering && message.deliveryConversationId == conversationId
+            return message.status == .delivering && message.deliveryConversationId == conversationId &&
+              message.deliveryGroupId == deliveryGroupId
           }) else {
       return []
     }
@@ -327,7 +401,7 @@ extension GalaxySSIStore {
       message.lastDeliveryError = ""
       updated[index] = message
     }
-    globalProactiveMessages = updated
+    guard commitGlobalProactiveMessages(expected: before, updated: updated) else { return [] }
     return indexes.map { updated[$0] }
   }
 
@@ -427,14 +501,14 @@ extension GalaxySSIStore {
 
   @discardableResult
   func markGlobalProactiveInboxViewed(_ item: GlobalProactiveInboxItem) -> Bool {
+    let before = globalProactiveMessages
     let updated = GlobalProactiveInboxPolicy.markViewed(
       messages: globalProactiveMessages,
       messageIds: item.messageIds,
       nowMillis: Self.nowMillis()
     )
     guard updated != globalProactiveMessages else { return false }
-    globalProactiveMessages = Array(updated.suffix(500))
-    return true
+    return commitGlobalProactiveMessages(expected: before, updated: Array(updated.suffix(500)))
   }
 
   @discardableResult
@@ -444,6 +518,7 @@ extension GalaxySSIStore {
   ) -> Bool {
     let targetIds = inboxItem.messageIds
     guard !targetIds.isEmpty else { return false }
+    let beforeMessages = globalProactiveMessages, beforeFeedback = globalAgentFeedback
     let now = Self.nowMillis()
     var matched = 0
     var updatedMessages = globalProactiveMessages
@@ -476,12 +551,14 @@ extension GalaxySSIStore {
           createdAtMillis: now
         )
       )
-      AgentCognitiveEvalBridge.recordFeedback(messageId: message.id, kind: kind)
     }
 
     guard matched > 0 else { return false }
-    globalProactiveMessages = Array(updatedMessages.suffix(500))
-    globalAgentFeedback = Array(updatedFeedback.suffix(500))
+    guard commitGlobalProactiveState(expectedMessages: beforeMessages, messages: Array(updatedMessages.suffix(500)),
+      expectedFeedback: beforeFeedback, feedback: Array(updatedFeedback.suffix(500))) else { return false }
+    for message in updatedMessages where targetIds.contains(message.id) {
+      AgentCognitiveEvalBridge.recordFeedback(messageId: message.id, kind: kind)
+    }
     return true
   }
 }
