@@ -40,7 +40,7 @@ stale generations rejected. These Swift assertions are uncompiled and
 unexecuted, not native acceptance evidence.
 
 `node apps/ios/tools/check-stored-attachment-owner.cjs` checks the reviewed retry,
-owner and post-await commit fragments and rejects negative source mutations.
+owner and post-await commit fragments and rejects 16 negative source mutations.
 
 This is not a claim that every Android #4628 retry path has been audited. It
 does not replace all Blob actor operations or audit every failed/missing receipt
