@@ -1,6 +1,6 @@
 import SwiftUI
 
-private struct BodyLesson {
+struct BodyLesson {
   let topic: String
   let key: String
   let nodes: [String]
@@ -43,7 +43,7 @@ struct GalaxySSIHealthBodyView<Personal: View>: View {
   let personal: () -> Personal
   @State private var topic = 0
   @State private var layer = "organ"
-  @State private var step = 0
+  @State private var position = 0.0
   @State private var playing = false
   @State private var slow = false
   @State private var zoomed = false
@@ -53,6 +53,7 @@ struct GalaxySSIHealthBodyView<Personal: View>: View {
 
   private var selected: BodyLesson { BodyLesson.topics[topic] }
   private var lesson: BodyLesson { layer == "molecule" && topic < 2 ? .oxygen : selected }
+  private var step: Int { GalaxySSIHealthBodyMechanism.frame(position, steps: lesson.stepCount).step }
 
   var body: some View {
     List {
@@ -83,6 +84,7 @@ struct GalaxySSIHealthBodyView<Personal: View>: View {
         Text(t(lesson.key + "_title")).font(.headline)
         Text(t(lesson.key + "_summary"))
         diagram
+        Text(t("color_note")).font(.caption).foregroundColor(.secondary)
         Text(t("model_caption")).font(.caption).foregroundColor(.secondary)
         Text(String(format: t("step_count"), Int64(step + 1), Int64(lesson.stepCount),
                     t(lesson.key + "_s" + String(step + 1)))).font(.headline)
@@ -90,7 +92,7 @@ struct GalaxySSIHealthBodyView<Personal: View>: View {
         HStack(spacing: 20) {
           control("backward.end.fill", label: "previous_step") { jump(-1) }.disabled(step == 0)
           control(playing ? "pause.fill" : "play.fill", label: playing ? "pause" : "play") {
-            if !playing && step == lesson.stepCount - 1 { step = 0 }
+            if !playing && position >= Double(lesson.stepCount) { position = 0 }
             playing.toggle()
           }
           .disabled(reduceMotion)
@@ -133,12 +135,15 @@ struct GalaxySSIHealthBodyView<Personal: View>: View {
     .onDisappear { playing = false }
     .task(id: playing && !reduceMotion ? (slow ? 2 : 1) : 0) {
       guard playing, !reduceMotion else { return }
+      let initial = position
+      let started = ProcessInfo.processInfo.systemUptime
       while !Task.isCancelled {
-        do { try await Task.sleep(nanoseconds: slow ? 4_700_000_000 : 2_350_000_000) }
+        do { try await Task.sleep(nanoseconds: 33_333_333) }
         catch { return }
-        guard !Task.isCancelled, playing, scene == .active else { return }
-        if step >= lesson.stepCount - 1 { playing = false; return }
-        withAnimation(.easeInOut(duration: 0.25)) { step += 1 }
+        guard !Task.isCancelled, playing, !reduceMotion, scene == .active else { return }
+        position = GalaxySSIHealthBodyMechanism.advance(initial, elapsed: ProcessInfo.processInfo.systemUptime - started,
+          steps: lesson.stepCount, slow: slow)
+        if position >= Double(lesson.stepCount) { playing = false; return }
       }
     }
     .sheet(isPresented: $zoomed) {
@@ -156,18 +161,8 @@ struct GalaxySSIHealthBodyView<Personal: View>: View {
   }
 
   private var diagram: some View {
-    let edge = lesson.edge(min(step, lesson.stepCount - 1))
-    return VStack(alignment: .leading, spacing: 10) {
-      Label(t(edge.0), systemImage: "circle.fill")
-      Image(systemName: "arrow.down").accessibilityHidden(true)
-      Label(t(edge.1), systemImage: "circle.fill")
-    }
-    .foregroundColor(.accentColor)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .padding(.vertical, 8)
-    .accessibilityElement(children: .combine)
-    .id(step)
-    .transition(.opacity)
+    GalaxySSIHealthBodyMechanismDiagram(lesson: lesson, position: position, label: t)
+      .frame(height: 252)
   }
 
   private func control(_ icon: String, label: String, action: @escaping () -> Void) -> some View {
@@ -177,9 +172,9 @@ struct GalaxySSIHealthBodyView<Personal: View>: View {
 
   private func jump(_ delta: Int) {
     playing = false
-    step = min(max(0, step + delta), lesson.stepCount - 1)
+    position = GalaxySSIHealthBodyMechanism.jump(position, steps: lesson.stepCount, delta: delta)
   }
 
-  private func reset() { playing = false; step = 0 }
+  private func reset() { playing = false; position = 0 }
   private func t(_ key: String) -> String { GalaxySSIHealthBodyText.string(key, language: language) }
 }
