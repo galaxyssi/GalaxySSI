@@ -69,6 +69,7 @@ function optional(name, method, file, source) {
   return method === 'retained' ? guard[method](file, source) : guard[method](source);
 }
 function canonical(file, source) {
+  source = optional('check-stored-attachment-owner', 'retained', file, source);
   if (file.endsWith('/GalaxySSIServices.swift')) {
     for (const [name, method] of [['check-pinned-desktop-team', 'retainedServices'],
       ['check-browser-view-ownership', 'retainedBrowserServices'], ['check-unplanned-native-dispatch', 'retainedUnplannedDispatchServices'],
