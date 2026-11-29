@@ -1,7 +1,7 @@
 // Source contracts only; no Swift, HealthKit query, XCTest, authorization or device execution.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
-const base = 'c52aa599f', approved = 'e6a2f89cd3e53b3936402ce7750e6a1d56a89e7c';
+const base = 'c52aa599f', approved = '727203a9edf0d48a5a7bc588a11445ceed39f8ab';
 const core = app + 'GalaxySSIHealthKitImport.swift', view = app + 'GalaxySSIHealthKitImportView.swift';
 const runner = app + 'GalaxySSIHealthKitQueryRunner.swift', tests = 'apps/ios/GalaxySSITests/GalaxySSIHealthKitQueryRunnerTests.swift';
 const project = 'apps/ios/GalaxySSI.xcodeproj/project.pbxproj', cache = new Map();
@@ -56,8 +56,8 @@ if (require.main === module) {
   assert.equal((provider.match(/queries.run/g) || []).length, 2, 'Sample and statistics reads both retire their awaiter');
   assert(bridge.indexOf('self.pending = nil') < bridge.indexOf('pending.continuation.resume(with: result)'));
   const save = between(read(view), '  private func save(_ expected:', '  private func recordRead(');
-  const fence = save.indexOf('try await awaitForeground(owned)');
-  assert(fence >= 0 && fence < save.indexOf('records.importHealthKit(fresh)'));
+  const waited = save.indexOf('try await waitForForeground(owned)'), fence = save.indexOf('try requireCurrent(owned)');
+  assert(waited >= 0 && fence > waited && fence < save.indexOf('records.importHealthKit(fresh)'));
   const owned = show(approved, project).split('\n').filter(line => /GalaxySSIHealthKitQueryRunner(?:Tests)?\.swift/.test(line));
   assert.equal(owned.length, 8);
   for (const line of owned) assert.equal(read(project).split(line).length, 2, 'Unique app/test target registration');
@@ -79,7 +79,7 @@ if (require.main === module) {
     [view, 'pagePhase = phase', ''],
     [view, 'allowInactive && pagePhase == .inactive', 'allowInactive'],
     [view, 'if pagePhase == .active { return }', 'return'],
-    [view, 'try await awaitForeground(owned)', 'try requireCurrent(owned)'],
+    [view, 'try await waitForForeground(owned)', 'try requireCurrent(owned)'],
     [view, 'UIApplication.shared.isProtectedDataAvailable', 'true'],
     [view, '.onChange(of: records.owner) { _ in bindPage() }', ''],
     [view, '.onChange(of: records.isolatedFile) { _ in bindPage() }', ''],
