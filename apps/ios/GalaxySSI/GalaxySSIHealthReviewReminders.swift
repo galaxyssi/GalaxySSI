@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum GalaxySSIHealthReviewReminders {
   static let maximumTableDrafts = 12
@@ -86,11 +87,14 @@ enum GalaxySSIHealthReviewReminders {
 
 @MainActor
 struct GalaxySSIHealthReviewReminderView: View {
+  private typealias Center = GalaxySSIHealthReviewCenter
   @Environment(\.scenePhase) private var scene
   @Environment(\.galaxySSIInterfaceLanguage) private var language
   let records: GalaxySSIHealthRecords
   @State private var enabled = false
-  @State private var jobs: [GalaxySSIHealthReviewReminders.Job] = []
+  @State private var readable = true
+  @State private var entries: [Center.Entry] = []
+  @State private var filter = Center.Filter.pending
   @State private var originalNames: [UUID: String] = [:]
   @State private var tableNames: [UUID: String] = [:]
   @State private var hasMore = false
@@ -98,10 +102,15 @@ struct GalaxySSIHealthReviewReminderView: View {
   @State private var failed = false
   @State private var route: Route?
 
-  private struct Route: Identifiable {
-    let job: GalaxySSIHealthReviewReminders.Job
-    let original: GalaxySSIHealthOriginalStore.Original?
-    var id: String { job.id }
+  private enum Route: Identifiable {
+    case review(GalaxySSIHealthReviewReminders.Job, GalaxySSIHealthOriginalStore.Original?)
+    case table(UUID, String)
+    var id: String {
+      switch self {
+      case .review(let job, _): return job.id
+      case .table(let id, _): return "saved-table:" + id.uuidString
+      }
+    }
   }
 
   private var originals: GalaxySSIHealthOriginalStore {
@@ -110,42 +119,58 @@ struct GalaxySSIHealthReviewReminderView: View {
 
   var body: some View {
     List {
-      if scene == .active {
+      if scene == .active && readable {
         Toggle(t("enabled", "Show report and table review reminders"), isOn: Binding(
           get: { enabled }, set: { value in
             do { try records.setReviewRemindersEnabled(value); reload() } catch { failed = true }
           }))
         if enabled {
           GalaxySSIHealthReviewNotificationSettings(records: records)
-          if jobs.isEmpty { Text(t("empty", "No pending reviews")).foregroundColor(.secondary) }
-          ForEach(jobs) { job in
+          Picker(t("filter", "Reviews"), selection: $filter) {
+            Text(t("filter_pending", "Pending")).tag(Center.Filter.pending)
+            Text(t("filter_handled", "Handled")).tag(Center.Filter.handled)
+            Text(t("filter_all", "All")).tag(Center.Filter.all)
+          }.pickerStyle(.segmented)
+          if entries.isEmpty { Text(t("empty_filter", "No reviews in this view")).foregroundColor(.secondary) }
+          ForEach(entries) { entry in
             VStack(alignment: .leading, spacing: 6) {
-              Button { open(job) } label: {
-                Label(title(job), systemImage: job.kind == .report ? "doc.text.magnifyingglass" : "tablecells")
+              Button { open(entry) } label: {
+                Label(title(entry), systemImage: icon(entry))
               }
-              .disabled(job.kind == .report && originalNames[job.target] == nil)
-              HStack {
-                Button(t("snooze_hour", "Snooze for one hour")) { update(job, .snoozed(Date().addingTimeInterval(3_600))) }
-                Spacer()
-                Button(t("handled", "Mark handled")) { update(job, .handled) }
+              Text(status(entry)).font(.caption).foregroundColor(.secondary)
+              if !entry.status.complete {
+                HStack {
+                  Button(t("snooze_hour", "Snooze for one hour")) { update(entry, .snoozed(Date().addingTimeInterval(3_600))) }
+                  Spacer()
+                  Button(t("handled", "Mark handled")) { update(entry, .handled) }
+                }
+                .font(.subheadline)
+                .buttonStyle(.borderless)
               }
-              .font(.subheadline)
-              .buttonStyle(.borderless)
             }
           }
-          if hasMore { Button(t("more", "Show more reviews")) { loadPage(after: jobs.last) } }
+          if hasMore { Button(t("more", "Show more reviews")) { loadPage(after: entries.last) } }
         }
         if failed { Text(t("failed", "The review changed or is unavailable.")).foregroundColor(.secondary) }
       }
     }
     .navigationTitle(t("title", "Health Review Reminders"))
     .galaxySSIHealthTheme()
-    .onAppear(perform: reload)
+    .onAppear(perform: resume)
+    .onChange(of: filter) { _ in reload() }
+    .onChange(of: records.owner) { _ in clear(); resume() }
+    .onChange(of: records.isolatedFile) { _ in clear(); resume() }
+    .onReceive(NotificationCenter.default.publisher(for: .galaxySSIRuntimePlaintextWillClear)) { _ in suspend() }
+    .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in suspend() }
+    .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in resume() }
     .onChange(of: scene) {
-      if $0 == .active { reload() }
-      else { jobs = []; originalNames = [:]; tableNames = [:]; hasMore = false; wakeAt = nil; route = nil }
+      if $0 == .active { resume() }
+      else { suspend() }
     }
     .onReceive(NotificationCenter.default.publisher(for: GalaxySSIHealthRecords.reviewInputsChanged)) {
+      if $0.object as? String == records.owner { reload() }
+    }
+    .onReceive(NotificationCenter.default.publisher(for: GalaxySSIHealthRecords.trendInputsChanged)) {
       if $0.object as? String == records.owner { reload() }
     }
     .task(id: wakeAt) {
@@ -160,11 +185,16 @@ struct GalaxySSIHealthReviewReminderView: View {
     .sheet(item: $route, onDismiss: reload) { destination in
       NavigationView {
         Group {
-          if let original = destination.original {
-            GalaxySSIHealthReportBatchView(records: records, store: originals, original: original)
-          } else {
-            GalaxySSIHealthTableImportView(records: records, resumeReviewID: destination.job.target,
-                                            resumeReviewVersion: destination.job.versions.first)
+          switch destination {
+          case .review(let job, let original):
+            if let original {
+              GalaxySSIHealthReportBatchView(records: records, store: originals, original: original)
+            } else {
+              GalaxySSIHealthTableImportView(records: records, resumeReviewID: job.target,
+                                              resumeReviewVersion: job.versions.first)
+            }
+          case .table(let id, let digest):
+            GalaxySSIHealthTableSourceView(records: records, batchID: id, expectedDigest: digest)
           }
         }
         .toolbar { ToolbarItem(placement: .cancellationAction) {
@@ -176,19 +206,25 @@ struct GalaxySSIHealthReviewReminderView: View {
   }
 
   private func reload() { loadPage(after: nil) }
+  private func resume() { readable = true; reload() }
+  private func suspend() { readable = false; clear() }
 
-  private func loadPage(after cursor: GalaxySSIHealthReviewReminders.Job?) {
-    guard scene == .active else { return }
+  private func clear() {
+    entries = []; originalNames = [:]; tableNames = [:]; hasMore = false; wakeAt = nil; route = nil
+  }
+
+  private func loadPage(after cursor: Center.Entry?) {
+    guard scene == .active, readable, UIApplication.shared.isProtectedDataAvailable else { clear(); return }
     do {
       let archive = try records.load()
       let state = archive.reviewReminderState ?? .init()
       enabled = state.enabled
       let now = Date()
       let available = GalaxySSIHealthReviewReminders.jobs(in: archive)
-      let visible = GalaxySSIHealthReviewReminders.visible(available, state: state, now: now)
-      let page = GalaxySSIHealthReviewReminders.page(visible, after: cursor)
-      let seen = Set(jobs.map(\.key))
-      jobs = cursor == nil ? page.jobs : jobs + page.jobs.filter { !seen.contains($0.key) }
+      let candidates = Center.entries(in: archive, filter: filter, now: now)
+      let page = Center.page(candidates, after: cursor)
+      let seen = Set(entries.map(\.id))
+      entries = cursor == nil ? page.entries : entries + page.entries.filter { !seen.contains($0.id) }
       hasMore = page.hasMore
       wakeAt = enabled ? available.compactMap { job -> Date? in
         guard let entry = state.actions[job.key], entry.versions == job.versions,
@@ -196,41 +232,73 @@ struct GalaxySSIHealthReviewReminderView: View {
         return date
       }.min() : nil
       tableNames = Dictionary(uniqueKeysWithValues: (archive.tableReviews ?? []).map { ($0.id, $0.name) })
-      originalNames = jobs.contains { $0.kind == .report }
+      originalNames = entries.contains { if case .review(let job) = $0.target { return job.kind == .report }; return false }
         ? Dictionary(uniqueKeysWithValues: try originals.list().originals.map { ($0.id, $0.name) }) : [:]
       failed = false
-    } catch { jobs = []; originalNames = [:]; tableNames = [:]; hasMore = false; wakeAt = nil; failed = true }
+    } catch { clear(); failed = true }
   }
 
-  private func open(_ job: GalaxySSIHealthReviewReminders.Job) {
+  private func open(_ entry: Center.Entry) {
     do {
-      guard scene == .active else { return }
+      guard scene == .active, readable, UIApplication.shared.isProtectedDataAvailable else { return }
       let archive = try records.load()
-      guard GalaxySSIHealthReviewReminders.visible(
-        GalaxySSIHealthReviewReminders.jobs(in: archive), state: archive.reviewReminderState ?? .init(), now: Date()
-      ).contains(job) else {
+      guard Center.entries(in: archive, filter: .all, now: Date()).contains(where: { $0.matches(entry) }) else {
         throw GalaxySSIHealthRecords.Failure.stale
       }
-      let original: GalaxySSIHealthOriginalStore.Original?
-      if job.kind == .report {
-        guard let item = GalaxySSIHealthReviewDelivery.reportOriginal(for: job, in: try originals.list().originals,
-          reviews: archive.reportReview ?? [])
+      switch entry.target {
+      case .table(let batch):
+        guard let source = GalaxySSIHealthTableImport.Batch.scopedOriginal(for: batch.id, in: archive.tableBatches ?? [])
         else { throw GalaxySSIHealthRecords.Failure.stale }
-        original = item
-      } else { original = nil }
-      route = Route(job: job, original: original)
-    } catch { failed = true }
+        route = .table(batch.id, GalaxySSIHealthTableImport.digest(source.data))
+      case .review(let job):
+        try openReview(job, archive: archive)
+      }
+    } catch { reload(); failed = true }
   }
 
-  private func update(_ job: GalaxySSIHealthReviewReminders.Job, _ action: GalaxySSIHealthReviewReminders.Action) {
-    do { try records.updateReviewReminder(job, action: action); reload() }
+  private func openReview(_ job: GalaxySSIHealthReviewReminders.Job, archive: GalaxySSIHealthRecords.Archive) throws {
+    let original: GalaxySSIHealthOriginalStore.Original?
+    if job.kind == .report {
+      guard let item = GalaxySSIHealthReviewDelivery.reportOriginal(for: job, in: try originals.list().originals,
+        reviews: archive.reportReview ?? [])
+      else { throw GalaxySSIHealthRecords.Failure.stale }
+      original = item
+    } else { original = nil }
+    route = .review(job, original)
+  }
+
+  private func update(_ entry: Center.Entry, _ action: GalaxySSIHealthReviewReminders.Action) {
+    do {
+      guard scene == .active, readable, UIApplication.shared.isProtectedDataAvailable, !entry.status.complete,
+            case .review(let job) = entry.target,
+            Center.entries(in: try records.load(), filter: .pending, now: Date()).contains(where: { $0.matches(entry) })
+      else { throw GalaxySSIHealthRecords.Failure.stale }
+      try records.updateReviewReminder(job, action: action); reload()
+    }
     catch { failed = true }
   }
 
-  private func title(_ job: GalaxySSIHealthReviewReminders.Job) -> String {
-    switch job.kind {
-    case .report: return originalNames[job.target] ?? t("report", "Report review")
-    case .table: return tableNames[job.target] ?? t("table", "Table review")
+  private func title(_ entry: Center.Entry) -> String {
+    switch entry.target {
+    case .table(let batch): return batch.name
+    case .review(let job):
+      return job.kind == .report ? originalNames[job.target] ?? t("report", "Report review") :
+        tableNames[job.target] ?? t("table", "Table review")
+    }
+  }
+
+  private func icon(_ entry: Center.Entry) -> String {
+    if case .review(let job) = entry.target, job.kind == .report { return "doc.text.magnifyingglass" }
+    return "tablecells"
+  }
+
+  private func status(_ entry: Center.Entry) -> String {
+    switch entry.status {
+    case .pending: return t("filter_pending", "Pending")
+    case .snoozed(let until): return String(format: t("snoozed_until", "Snoozed until %@"), until.formatted(date: .abbreviated, time: .shortened))
+    case .handled: return t("status_handled", "Handled")
+    case .saved: return t("status_saved", "Saved")
+    case .undone: return t("status_undone", "Undone")
     }
   }
 
