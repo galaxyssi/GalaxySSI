@@ -1,7 +1,7 @@
 // Source contracts only; no Swift, document picker, native storage, races or restart execution.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
-const base = 'c6bad3465c673dfb2dcecb23b095185c129c7447', approved = '3ce90336229816ae9d3b71e45289ccfca04b328d';
+const base = 'c6bad3465c673dfb2dcecb23b095185c129c7447', approved = 'daf7931e66b757147626462a4ca8199293a074c2';
 const history = app + 'GalaxySSIHealthBackupHistory.swift', view = app + 'GalaxySSIHealthBackupView.swift';
 const model = app + 'GalaxySSIHealthBackupOperation.swift', fixture = 'apps/ios/GalaxySSITests/GalaxySSIHealthBackupOperationTests.swift';
 const clean = s => s.replace(/\r\n/g, '\n'), memo = new Map();
@@ -73,6 +73,11 @@ function retainedView(source) {
   source = once(source, presenter, '');
   const newExport = between(expected, '    .background {\n      if let attempt = saveAttempt, let document = exportDocument {', '\n  }\n\n  private var historySection:');
   const oldExport = between(previous, '    .fileExporter(isPresented: $exporting, document: exportDocument,', '\n  }\n\n  private var historySection:');
+  for (const [from, to] of [
+    ['    catch { self.error = true }\n', '    catch { error = true }\n'],
+    ['      restoring = true\n      self.error = true', '      restoring = true\n      error = true'],
+    ['        self.error = true\n      }\n      task = nil', '        error = true\n      }\n      task = nil']
+  ]) source = once(source, from, to);
   return once(source, newExport, oldExport);
 }
 function validate(file, source) {
@@ -123,6 +128,8 @@ if (require.main === module) {
   publish = once(publish, '    notify()\n', '');
   assert.equal(publish, between(previous, '  func publish(', '  func recover() throws {'), 'Generation publish write sequence retained outside exact producer guard/notification');
   const ui = read(view);
+  assert.equal(ui.split('self.error = true').length - 1, 7, 'Seven backup catch failure-state assignments are explicitly qualified');
+  assert(!/catch\s*\{\s*error\s*=/.test(ui), 'No bare failure-state assignment to the implicit catch value');
   const operation = read(model), allTests = read(fixture);
   const saveTests = between(allTests, '  @MainActor\n  func testPreparedSaveReadsOffMainAndAdoptsOnlyOnce()', '  func testBackupInputRequestRejectsStalePickerAndForeignScope()');
   const tests = allTests.replace(saveTests, '');
@@ -211,7 +218,10 @@ if (require.main === module) {
     [view, 'set: { if saveAttempt === attempt { exporting = $0 } }', 'set: { exporting = $0 }'],
     [view, 'guard attempt.scope.owner == records.owner else { clearSavePresentation(); return }', ''],
     [view, '(!exporting || verifyingSave)', '!exporting'],
-    [fixture, 'XCTAssertThrowsError(try fixture.history.adoptSave(prepared))', 'XCTAssertNoThrow(try fixture.history.adoptSave(prepared))']
+    [fixture, 'XCTAssertThrowsError(try fixture.history.adoptSave(prepared))', 'XCTAssertNoThrow(try fixture.history.adoptSave(prepared))'],
+    [view, '    catch { self.error = true }', '    catch { error = true }'],
+    [view, '      restoring = true\n      self.error = true', '      restoring = true\n      error = true'],
+    [view, '        self.error = true\n      }\n      task = nil', '        error = true\n      }\n      task = nil']
   ];
   for (const [file, from, to] of mutations) {
     assert(read(file).includes(from), from); assert.throws(() => validate(file, read(file).replace(from, to)), undefined, from);
