@@ -1,7 +1,7 @@
 // Source contracts only; no Swift, HealthKit query, XCTest, authorization or device execution.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
-const base = 'c52aa599f', approved = 'bb2e3f452a64c36f6e8f3b11b6316086fc7a4027';
+const base = 'c52aa599f', approved = 'e6a2f89cd3e53b3936402ce7750e6a1d56a89e7c';
 const core = app + 'GalaxySSIHealthKitImport.swift', view = app + 'GalaxySSIHealthKitImportView.swift';
 const runner = app + 'GalaxySSIHealthKitQueryRunner.swift', tests = 'apps/ios/GalaxySSITests/GalaxySSIHealthKitQueryRunnerTests.swift';
 const project = 'apps/ios/GalaxySSI.xcodeproj/project.pbxproj', cache = new Map();
@@ -36,7 +36,7 @@ function retained(file, text) {
       '          Button(GalaxySSILocalization.string("galaxyssi.common.cancel", fallback: "Cancel", language: language), action: clear)\n        }';
     text = once(text, progress, '        if task != nil { ProgressView() }');
     text = once(text, '    .privacySensitive()\n');
-    text = restoreBlock(text, file, '    .onAppear { visible = true; bindPage() }', '  private func prepare()',
+    text = restoreBlock(text, file, '    .onAppear { visible = true; pagePhase = scene; bindPage() }', '  private func prepare()',
       '    .onAppear { loadSourceState(); loadImportHistory() }');
     text = restoreBlock(text, file, '  private func prepare()', '  private func t(');
   }
@@ -56,7 +56,8 @@ if (require.main === module) {
   assert.equal((provider.match(/queries.run/g) || []).length, 2, 'Sample and statistics reads both retire their awaiter');
   assert(bridge.indexOf('self.pending = nil') < bridge.indexOf('pending.continuation.resume(with: result)'));
   const save = between(read(view), '  private func save(_ expected:', '  private func recordRead(');
-  assert(save.indexOf('try requireCurrent(owned)') < save.indexOf('records.importHealthKit(fresh)'));
+  const fence = save.indexOf('try await awaitForeground(owned)');
+  assert(fence >= 0 && fence < save.indexOf('records.importHealthKit(fresh)'));
   const owned = show(approved, project).split('\n').filter(line => /GalaxySSIHealthKitQueryRunner(?:Tests)?\.swift/.test(line));
   assert.equal(owned.length, 8);
   for (const line of owned) assert.equal(read(project).split(line).length, 2, 'Unique app/test target registration');
@@ -75,6 +76,11 @@ if (require.main === module) {
     [view, 'owned.matches(request, owner: pageOwner ?? "", dataset: pageDataset)', 'true'],
     [view, 'expected.request.owner == records.owner, expected.request.dataset == records.isolatedFile', 'true'],
     [view, 'try requireCurrent(owned)', ''],
+    [view, 'pagePhase = phase', ''],
+    [view, 'allowInactive && pagePhase == .inactive', 'allowInactive'],
+    [view, 'if pagePhase == .active { return }', 'return'],
+    [view, 'try await awaitForeground(owned)', 'try requireCurrent(owned)'],
+    [view, 'UIApplication.shared.isProtectedDataAvailable', 'true'],
     [view, '.onChange(of: records.owner) { _ in bindPage() }', ''],
     [view, '.onChange(of: records.isolatedFile) { _ in bindPage() }', ''],
     [view, 'if phase == .background { revokePage() }', ''],
@@ -87,5 +93,5 @@ if (require.main === module) {
     assert(read(file).includes(from), from); assert.throws(() => validate(file, read(file).replace(from, to)), undefined, from);
   }
   assert.equal((read(tests).match(/^  func test/gm) || []).length, 7);
-  console.log('HealthKit import ownership source contracts passed: 21 rejected mutations; seven synthetic Swift methods authored only.');
+  console.log('HealthKit import ownership source contracts passed: 26 rejected mutations; seven synthetic Swift methods authored only.');
 }
