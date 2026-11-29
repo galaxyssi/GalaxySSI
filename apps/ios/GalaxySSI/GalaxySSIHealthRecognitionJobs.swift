@@ -300,6 +300,11 @@ struct GalaxySSIHealthRecognitionJobsView: View {
           } label: { Text(line.text) }
         }
         NavigationLink {
+          GalaxySSIHealthOCRBatchView(records: records, originals: store, jobID: job.id)
+        } label: {
+          Text(GalaxySSIHealthOCRBatch.text("title", "Review OCR candidates", language))
+        }
+        NavigationLink {
           GalaxySSIHealthReportBatchView(records: records, store: store, original: job.original)
         } label: {
           Text(GalaxySSIHealthReportReview.text("batch", "Reviewed measurements", language: language))
