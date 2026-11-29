@@ -16,6 +16,8 @@ function revocation(source) {
   return source.slice(begin, end);
 }
 function retainedPairingServices(source) {
+  const receipt = path.join(__dirname, 'check-stored-attachment-receipt.cjs');
+  if (fs.existsSync(receipt)) source = require(receipt).retainedServices(source);
   const desktopTeam = path.join(__dirname, 'check-pinned-desktop-team.cjs');
   if (fs.existsSync(desktopTeam)) source = require(desktopTeam).retainedServices(source);
   const planning = path.join(__dirname, 'check-planning-recovery-ownership.cjs');
