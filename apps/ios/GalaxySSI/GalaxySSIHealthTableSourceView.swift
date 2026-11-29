@@ -272,7 +272,7 @@ struct GalaxySSIHealthTableSourceView: View {
       sheetID = result.sheetID
       sample = result.sample
     } catch {
-      if requestID == token, !Task.isCancelled, scene == .active { error = true }
+      if requestID == token, !Task.isCancelled, scene == .active { self.error = true }
     }
     if requestID == token { loading = false }
   }
@@ -292,7 +292,7 @@ struct GalaxySSIHealthTableSourceView: View {
       let data = try GalaxySSIHealthTableImport.exportLinkedReadings(fresh, batch: batch)
       document = TableOriginalDocument(data: data, type: .zip, name: "GalaxySSI-Health-Table.zip")
       exporting = true
-    } catch { error = true }
+    } catch { self.error = true }
   }
 
   private func selectSheet(_ id: String) {
@@ -315,7 +315,7 @@ struct GalaxySSIHealthTableSourceView: View {
       }
       document = TableOriginalDocument(data: batch.data, type: type, name: batch.name)
       exporting = true
-    } catch { error = true }
+    } catch { self.error = true }
   }
 
   private func t(_ key: String, _ fallback: String) -> String {

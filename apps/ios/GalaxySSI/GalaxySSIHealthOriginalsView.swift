@@ -490,7 +490,7 @@ struct GalaxySSIHealthOriginalsView: View {
       case .pendingFiles: importFinalizationPending = true
       }
     } catch {
-      if ownsImport(request), !Task.isCancelled { error = true }
+      if ownsImport(request), !Task.isCancelled { self.error = true }
     }
   }
 
@@ -619,7 +619,7 @@ struct GalaxySSIHealthOriginalsView: View {
     do { removal = try store.previewRemoval(item) }
     catch GalaxySSIHealthOriginalStore.Failure.stale { removalChanged() }
     catch GalaxySSIHealthInstruction.Failure.sourceInUse { removalSourceInUse() }
-    catch { error = true }
+    catch { self.error = true }
   }
 
   private func remove(_ review: GalaxySSIHealthOriginalStore.RemovalPreview) {
@@ -634,7 +634,7 @@ struct GalaxySSIHealthOriginalsView: View {
       }
     } catch GalaxySSIHealthOriginalStore.Failure.stale { removalChanged() }
     catch GalaxySSIHealthInstruction.Failure.sourceInUse { removalSourceInUse() }
-    catch { error = true }
+    catch { self.error = true }
   }
 
   private func removalSourceInUse() {
@@ -656,7 +656,7 @@ struct GalaxySSIHealthOriginalsView: View {
       searchGeneration = UUID()
       selection.formIntersection(current.originals.map(\.id))
       error = false
-    } catch { listing = nil; error = true }
+    } catch { listing = nil; self.error = true }
   }
 
   private func loadExact(_ reference: GalaxySSIHealthDataFiles.Reference) {
@@ -670,7 +670,7 @@ struct GalaxySSIHealthOriginalsView: View {
       }
     } catch {
       exactOriginal = nil
-      error = true
+      self.error = true
     }
   }
 
@@ -689,7 +689,7 @@ struct GalaxySSIHealthOriginalsView: View {
         guard let image = Self.thumbnail(data, maximum: 1_200) else { error = true; return }
         preview = Preview(original: item, image: image)
       }
-    } catch { error = true }
+    } catch { self.error = true }
   }
 
   private func singleSaveButton(_ item: GalaxySSIHealthOriginalStore.Original) -> some View {
@@ -762,7 +762,7 @@ struct GalaxySSIHealthOriginalsView: View {
       exportDocument = OriginalExportDocument(data: data)
       exporting = true
     }
-    catch { error = true }
+    catch { self.error = true }
   }
 
   private func reviewZIP(saveToFiles: Bool) {
@@ -783,7 +783,7 @@ struct GalaxySSIHealthOriginalsView: View {
     confirmedZIP = nil
     guard scene == .active, !verifying else { return }
     do { try store.validateOriginalSelection(review.originals) }
-    catch { reload(); error = true; return }
+    catch { reload(); self.error = true; return }
     if review.saveToFiles {
       export(review.originals)
       return
@@ -793,7 +793,7 @@ struct GalaxySSIHealthOriginalsView: View {
       _ = try store.prepareExport(review.originals)
       preparedForShare = true
       error = false
-    } catch { error = true }
+    } catch { self.error = true }
   }
 
   private func verify(_ url: URL, attempt: GalaxySSIHealthOriginalStore.ExportAttempt) {
