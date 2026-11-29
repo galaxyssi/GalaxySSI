@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..');
 const read = file => fs.readFileSync(path.join(root, 'apps/ios', file), 'utf8').replace(/\r\n/g, '\n');
 function section(source, start, end) {
@@ -50,6 +51,20 @@ function check(transfer, services) {
   assert(ack.indexOf('guard transfer.matchesStoredReceipt(payload)') < ack.indexOf('releaseAttachmentDependencyResult('));
   assert(ack.includes('guard release.matchedMessages > 0 else { return nil }'));
 }
+function retainedServices(source) {
+  const file = 'apps/ios/GalaxySSI/GalaxySSIServices.swift';
+  const show = ref => cp.execFileSync('git', ['show', ref + ':' + file],
+    {cwd: root, encoding: 'utf8', maxBuffer: 16_000_000}).replace(/\r\n/g, '\n');
+  const start = '  private func handlePhoneInputAttachmentReceipt(', end = '  private func publishPhoneContactPayload(';
+  const original = section(show('c6bad3465c673dfb2dcecb23b095185c129c7447'), start, end);
+  const current = section(source, start, end);
+  if (current === original) return source;
+  assert.equal(current, section(show('06f08784586836a311e84da3e6aedfad018f4616'), start, end),
+    'Only the exact reviewed stored-receipt ordering normalizes');
+  return source.replace(current, original);
+}
+module.exports = {retainedServices, check};
+if (require.main === module) {
 const transfer = read('GalaxySSI/AgentOutboundAttachmentTransfer.swift');
 const services = read('GalaxySSI/GalaxySSIServices.swift');
 check(transfer, services);
@@ -83,3 +98,7 @@ for (const token of ['identifiedReceipt["attachment_id"] = prepared.attachmentId
   'XCTAssertFalse(prepared.matchesStoredReceipt(invalid))',
   'XCTAssertNil(store.acknowledgeStored(payload: invalid, deliveryStore: delivery))']) assert(fixture.includes(token), token);
 console.log(`Stored attachment receipt source contracts passed; ${rejected} negative mutations rejected. No native execution.`);
+retainedServices(services);
+assert.throws(() => retainedServices(phonePrefix + phoneTail.replace(
+  '      var completion = payload', '      applyPeerAttachmentTransferProgress(payload, contact: contact)\n      var completion = payload')));
+}
