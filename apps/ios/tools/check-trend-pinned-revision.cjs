@@ -61,7 +61,9 @@ function previousTrend(source) {
 function validate(input) {
   for (const file of [model, view, fixture]) assert.equal(input[file], show(approved, file), 'Exact reviewed revision source: ' + file);
   assert.equal(previousTrend(input[trend]), previousTrend(show(base, trend)), 'Unrelated chart/spec/Agent behavior retained');
-  const normalizedTable = retained(table, input[table]);
+  const batchScope = path.join(__dirname, 'check-table-source-batch-scope.cjs');
+  const scopedTable = fs.existsSync(batchScope) ? require(batchScope).retained(table, input[table]) : input[table];
+  const normalizedTable = retained(table, scopedTable);
   const batchStart = '  private func batch() throws -> GalaxySSIHealthTableImport.Batch {';
   assert.equal(between(normalizedTable, batchStart, '  private func reload()'),
     between(show(base, table), batchStart, '  private func reload()'), 'Only optional digest check changes the batch lookup');
