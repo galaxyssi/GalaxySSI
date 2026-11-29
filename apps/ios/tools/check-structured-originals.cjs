@@ -2,7 +2,11 @@
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
 const prior = '33af3d3ff', approved = '3e6a73be5de64bb5e41ebac74db617e869ba3fb3', base = 'c6bad3465c673dfb2dcecb23b095185c129c7447';
-const read = f => fs.readFileSync(path.join(root, f), 'utf8').replace(/\r\n/g, '\n'), memo = new Map();
+const read = f => pinnedRevision(f, fs.readFileSync(path.join(root, f), 'utf8').replace(/\r\n/g, '\n')), memo = new Map();
+function pinnedRevision(file, source) {
+  const tool = path.join(__dirname, 'check-trend-pinned-revision.cjs');
+  return fs.existsSync(tool) ? require(tool).retained(file, source) : source;
+}
 function show(ref, f) {
   const key = ref + ':' + f;
   if (!memo.has(key)) memo.set(key, cp.execFileSync('git', ['show', key], {cwd: root, encoding: 'utf8', maxBuffer: 16000000}).replace(/\r\n/g, '\n'));
@@ -152,6 +156,7 @@ pairs.GalaxySSIHealthOriginalsView.push(['', `          if importFinalizationPen
           }
 `]);
 function retained(file, source, required = false) {
+  source = pinnedRevision(file, source);
   const name = path.basename(file, '.swift');
   const measurement = path.join(__dirname, 'check-measurement-save-ownership.cjs');
   if (['GalaxySSIHealthOriginalStore', 'GalaxySSIHealthLinkedExport'].includes(name) && fs.existsSync(measurement)) {
