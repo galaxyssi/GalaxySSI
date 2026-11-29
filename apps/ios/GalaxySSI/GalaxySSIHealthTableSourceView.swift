@@ -131,7 +131,6 @@ struct GalaxySSIHealthTableSourceView: View {
     }
     .navigationTitle(t("title", "Table Original"))
     .galaxySSIHealthTheme()
-    .onChange(of: expectedDigest) { _ in reload() }
     .onAppear(perform: reload)
     .onChange(of: scene) { phase in
       if phase == .active { reload() }
@@ -157,6 +156,7 @@ struct GalaxySSIHealthTableSourceView: View {
     .onReceive(NotificationCenter.default.publisher(for: GalaxySSIHealthRecords.trendInputsChanged)) {
       if $0.object as? String == records.owner { confirmingLinked = false; reload() }
     }
+    .onChange(of: expectedDigest) { _ in reload() }
     .fileExporter(isPresented: $exporting, document: document,
                   contentType: document?.type ?? .data, defaultFilename: document?.name) { result in
       document = nil
