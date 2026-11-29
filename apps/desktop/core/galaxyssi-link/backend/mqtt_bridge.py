@@ -2020,9 +2020,9 @@ def _dispatch_codex_event(task_id: str, event: dict) -> None:
             codex_task_callbacks.pop(task_id, None)
 
 
-def _codex_collaboration_recall(task_id, arguments, active):
+def _codex_collaboration_recall(task_id, arguments, active, *, member_binding=None):
     from collaboration_recall_bridge import broker
-    return _codex_collaboration_exchange(broker, task_id, arguments, active)
+    return _codex_collaboration_exchange(broker, task_id, arguments, active, member_binding=member_binding)
 
 
 def _codex_collaboration_publish(task_id, arguments, active):
@@ -2058,20 +2058,39 @@ def _codex_collaboration_file(task_id, working_directory, arguments, active):
         recall=lambda values: _codex_collaboration_recall(task_id, values, still_active))
 
 
-def _codex_collaboration_exchange(broker, task_id, arguments, active):
+def _codex_member_binding(task_id, conversation):
+    from phone_member_recall import current_binding
+    return current_binding(agent_task_manager.get(task_id), conversation, get_client)
+
+
+def _codex_authorize_member(task_id, binding, *, active, recovery):
+    from collaboration_recall_bridge import broker
+    return _codex_collaboration_exchange(broker, task_id, {}, active, authorize=True, member_binding=binding,
+                                         recovery=recovery)
+
+
+def _codex_collaboration_exchange(broker, task_id, arguments, active, *, authorize=False, member_binding=None, recovery=False):
     from collaboration_transport_feedback import PublishObservation
 
     def snapshot():
         task = agent_task_manager.get(task_id)
+        if member_binding is not None:
+            from phone_member_recall import scope_snapshot
+            return scope_snapshot(task)
         return task.public() if task is not None else None
 
     def publish(request):
         route = request["client_route_id"]
         observed = []
         accepted = _publish_phone_payload(client, {"scheme": "signal", "_client_route_id": route},
-                                          request, durable=False, observe=observed.append)
+                                          request, durable=False, observe=observed.append,
+                                          **({"recall_recipient": member_binding.transport} if member_binding is not None else {}))
         return observed[-1] if observed else PublishObservation(accepted)
 
+    if authorize:
+        return broker.authorize(snapshot, publish, active=active, recovery=recovery)
+    if member_binding is not None:
+        return broker.member_query(snapshot, arguments, publish, active=active)
     return broker.query(snapshot, arguments, publish, active=active)
 
 
@@ -2084,6 +2103,7 @@ def _codex_server(executable: str, env: dict, experiment=None) -> CodexAppServer
         if codex_app_server is None or codex_app_server.executable != executable:
             previous = codex_app_server
             codex_app_server = CodexAppServer(executable, env, _dispatch_codex_event,
+                member_binding=_codex_member_binding, member_authorize=_codex_authorize_member,
                 collaboration_recall=_codex_collaboration_recall, collaboration_publish=_codex_collaboration_publish,
                 collaboration_file=_codex_collaboration_file, collaboration_test=_codex_collaboration_test)
         server = codex_app_server
@@ -3171,6 +3191,7 @@ def _publish_phone_payload(
     durable: bool | None = None,
     observe=None,
     expected_receipt_binding: str = "",
+    recall_recipient: str = "",
 ) -> bool:
     def observed(accepted, reason="unknown"):
         if observe is not None:
@@ -3214,6 +3235,13 @@ def _publish_phone_payload(
     from mqtt_query_delivery import needs_durable_outbox
     reliable = needs_durable_outbox(reply_payload.get("type")) if durable is None else bool(durable)
     with phone_publish_lock:
+        if recall_recipient:
+            from collaboration_recall_bridge import REQUEST
+            if reply_payload.get("type") != REQUEST or reliable:
+                raise ValueError("Member binding is only valid for a transient recall request")
+            # Pin the peer object actually used for encryption, not only its route.
+            if paired_client.get("revoked") or _receipt_binding_for_client(paired_client) != recall_recipient:
+                return observed(False, "recall_pair_changed")
         if expected_receipt_binding:
             if reply_payload.get("type") != "delivery_ack":
                 raise ValueError("Receipt binding is only valid for stored acknowledgements")
@@ -4597,14 +4625,8 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
     contact_id = str(payload.get("contact_id") or "hermes")
     agent_id = _agent_id_from_contact(contact_id, payload.get("agent_id"))
     from agent_gateway import _command_for, all_agent_specs
-    from agent_invocation_profiles import effective_agent_invocation, requested_agent_invocation
-
-    invocation_spec = all_agent_specs().get(agent_id)
-    agent_invocation = requested_agent_invocation(
-        agent_id,
-        payload.get("agent_invocation"),
-        _command_for(invocation_spec) if invocation_spec is not None else None,
-    )
+    from agent_invocation_profiles import AgentInvocationSelection, effective_agent_invocation, requested_agent_invocation
+    from agent_execution_harness import requested_team_codex_model
     source_message_id = str(payload.get("client_message_id") or payload.get("message_id") or "")
     client_route_id = str(wire_payload.get("_client_route_id") or "")
     task_identity = _remote_task_identity(payload, client_route_id)
@@ -4666,6 +4688,28 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
             return
     elif payload.get("_recovered_task") is True:
         raise RuntimeError("Recovered Agent task is no longer available")
+    contact_agent = _agent_id_from_contact(contact_id) if payload.get("contact_id") else agent_id
+    specs = all_agent_specs()
+    pinned_model = requested_team_codex_model("codex" if contact_agent == "codex" else agent_id, payload)
+    admission_error = ""
+    if pinned_model and (agent_id != "codex" or (contact_agent in specs and contact_agent != agent_id)):
+        admission_error = f"Pinned Codex model {pinned_model}: conflicting contact and agent route"
+    if existing_task is not None:
+        saved_pin = (getattr(existing_task, "execution_policy", {}) or {}).get("pinned_codex_model")
+        if saved_pin and saved_pin != pinned_model:
+            admission_error = f"Pinned Codex model {saved_pin}: recovery request does not match the admitted route"
+    invocation_spec = specs.get(agent_id)
+    try:
+        agent_invocation = requested_agent_invocation(agent_id, payload.get("agent_invocation"),
+            _command_for(invocation_spec) if invocation_spec is not None else None)
+    except ValueError as exc:
+        if not pinned_model and not admission_error:
+            raise
+        admission_error = admission_error or f"Pinned Codex model {pinned_model}: {exc}"
+        agent_invocation = AgentInvocationSelection(model_id=pinned_model)
+    from phone_member_recall import MARKER as recall_marker, candidate as recall_candidate
+    member_request = (getattr(existing_task, "request_snapshot", {}).get(recall_marker)
+                      if existing_task else recall_candidate(payload, agent_id=agent_id, wire=wire_payload))
     from agent_request_snapshot import build_request_snapshot, never_dispatched
     restart_queued_request = (
         payload.get("_recovered_task") is True and never_dispatched(existing_task)
@@ -4726,13 +4770,16 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
     structured_connector_response = is_structured_connector_task_mode(connector_task_mode)
     active_conversation_task = None
     read_only_screen_analysis = payload.get("request_kind") == "screen_analysis"
-    if payload.get("_recovered_task") is not True and not read_only_screen_analysis:
+    if not pinned_model and not member_request and payload.get("_recovered_task") is not True and not read_only_screen_analysis:
         active_conversation_task = agent_task_manager.active_for_conversation(
             backend_conversation_id,
             agent_id=agent_id,
             client_route_id=client_route_id,
             exclude_task_id=requested_task_id,
         )
+        # Isolated assignments are not targets for another message's steer/interrupt policy.
+        if getattr(active_conversation_task, "request_snapshot", {}).get(recall_marker):
+            active_conversation_task = None
     active_turn_decision = classify_active_turn(
         current_user_request,
         active_conversation_task.prompt if active_conversation_task is not None else "",
@@ -4800,13 +4847,21 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
             reasoning_effort=AgentReasoningEffort(turn_agent_invocation.reasoning_effort),
         )
     selected_agent_model = turn_agent_invocation.model_id
+    if pinned_model:
+        if selected_agent_model != pinned_model or invocation_spec is None:
+            admission_error = admission_error or f"Pinned Codex model {pinned_model} unavailable; substitution is disabled"
+        execution_policy = replace(execution_policy, pinned_codex_model=pinned_model)
     recovery_snapshot = build_request_snapshot(
         {**payload, "attachments": []} if private_report else payload,
-        model_id=selected_agent_model or ("gpt-5.6-sol" if agent_id == "codex" else ""),
+        model_id=pinned_model or selected_agent_model or ("gpt-5.6-sol" if agent_id == "codex" else ""),
         reasoning_effort=turn_agent_invocation.reasoning_effort,
         policy=execution_policy.public(),
     )
     plan_only = execution_policy.execution_mode == AgentExecutionMode.PLAN_ONLY
+    if member_request and not private_report and not structured_connector_response and not plan_only:
+        recovery_snapshot[recall_marker] = member_request
+    else:
+        member_request = None
     from codex_experiment_boundary import ExperimentBoundaryError, reject as reject_experiment
     try:
         codex_experiment = codex_experiments.admit(
@@ -4823,6 +4878,8 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                 reject_experiment("structured_text_mode_required")
             recovery_snapshot[codex_experiments.MARKER] = codex_experiment.marker
     except ExperimentBoundaryError as error:
+        admission_error = str(error)
+    if admission_error:
         # Persist and deliver rejection; an admission failure must not leave the phone waiting.
         def rejected_event(value):
             _enqueue_task_event(mqttc, wire_payload, value, trace)
@@ -4836,11 +4893,11 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                 execution_policy=execution_policy.public(),
             )
         agent_task_manager.update(requested_task_id, "failed", on_event=rejected_event,
-            current_step="", result="", error=str(error))
+            current_step="", result="", error=admission_error)
         return
     from video_generation_policy import video_creation_requested
     programmatic_video_requested = (
-        not plan_only and not structured_connector_response and not read_only_screen_analysis
+        not pinned_model and not plan_only and not structured_connector_response and not read_only_screen_analysis
         and video_creation_requested(current_user_request)
     )
     fast_chat_delivery = (
@@ -5742,8 +5799,8 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
     )
     if (
         not structured_connector_response
-        and
-        clarification.mode == AgentClarificationMode.ASK_LOCALLY
+        and not pinned_model
+        and clarification.mode == AgentClarificationMode.ASK_LOCALLY
         and payload.get("_recovered_task") is not True
     ):
         clarification_reply = clarification_question(
@@ -5792,7 +5849,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
         add_task_trace("desktop_task_created", created.task_id)
         return
 
-    if (agent_id == "codex" and full_desktop_executor and active_conversation_task is None
+    if (agent_id == "codex" and not pinned_model and full_desktop_executor and active_conversation_task is None
             and not programmatic_video_requested and not image_artifact_required
             and not structured_connector_response and payload.get("_recovered_task") is not True):
         from agent_worker_app_admission import dispatch_app_request
@@ -5820,7 +5877,8 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
             else planner_session if planner_session
             else "" if plan_only or read_only_screen_analysis else codex_conversation_id
         )
-        parallel_codex_task = codex_experiment is None and (plan_only or read_only_screen_analysis)
+        parallel_codex_task = codex_experiment is None and (plan_only or read_only_screen_analysis or bool(member_request))
+        member_thread_options = {"isolate_member": True} if member_request else {}
         if payload.get("_recovered_task") is True:
             active_conversation_task = None
             task = agent_task_manager.resume_external(str(payload.get("task_id") or ""), publish_event)
@@ -5932,6 +5990,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                         str(workspace),
                         model=selected_agent_model or "gpt-5.6-sol",
                         conversation_id=codex_run_conversation_id,
+                        **member_thread_options,
                         approval_policy=codex_approval_policy,
                         sandbox=codex_sandbox,
                         execution_policy=execution_policy,
@@ -5993,6 +6052,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                         str(workspace),
                         model=selected_agent_model or "gpt-5.6-sol",
                         conversation_id=codex_run_conversation_id,
+                        **member_thread_options,
                         image_paths=[str(path.resolve()) for path in image_paths],
                         approval_policy=codex_approval_policy,
                         sandbox=codex_sandbox,
@@ -6058,6 +6118,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                         str(workspace),
                         model=selected_agent_model or "gpt-5.6-sol",
                         conversation_id=codex_run_conversation_id,
+                        **member_thread_options,
                         image_paths=[str(path.resolve()) for path in image_paths],
                         approval_policy=codex_approval_policy,
                         sandbox=codex_sandbox,
@@ -6186,7 +6247,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                 event.get("result"),
                 event.get("error"),
             )
-            if event_status == "completed" and not parallel_codex_task and codex_experiment is None:
+            if event_status == "completed" and not pinned_model and not parallel_codex_task and codex_experiment is None:
                 from agent_conversation_sessions import agent_conversation_sessions
 
                 sessions = agent_conversation_sessions()
@@ -6200,6 +6261,10 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                 )
                 event_result = parsed_recovery.visible_reply
                 decision = parsed_recovery.decision
+                if pinned_model and decision and decision.action == ModelRecoveryAction.SWITCH_AGENT:
+                    event_status = "failed"
+                    event_result = event["error"] = f"Pinned Codex model {pinned_model}: recovery agent handoff refused"
+                    decision = None
                 if (
                     decision is not None
                     and decision.action in {
@@ -6302,6 +6367,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                                 str(workspace),
                                 model=selected_agent_model or "gpt-5.6-sol",
                                 conversation_id=codex_run_conversation_id,
+                                **member_thread_options,
                                 image_paths=image_paths,
                                 approval_policy=codex_approval_policy,
                                 sandbox=codex_sandbox,
@@ -6481,7 +6547,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                         "This run did not produce a valid answer to your latest request."
                     )
                     event["error"] = response_review.diagnostic
-            if event_status == "completed" and not parallel_codex_task and codex_experiment is None:
+            if event_status == "completed" and not pinned_model and not parallel_codex_task and codex_experiment is None:
                 completed_task = agent_task_manager.get(task_id)
                 mark_conversation_synced("codex", completed_task)
             if event_status == "running" and visible_progress is not None:
@@ -6605,6 +6671,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                         original_prompt=content,
                         conversation_id=codex_run_conversation_id,
                         elapsed_seconds=elapsed_seconds,
+                        **member_thread_options,
                         approval_policy=codex_approval_policy,
                         sandbox=codex_sandbox,
                         execution_policy=execution_policy,
@@ -6624,7 +6691,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                 sessions = agent_conversation_sessions()
                 session_binding = (
                     None
-                    if plan_only or read_only_screen_analysis or codex_experiment is not None
+                    if pinned_model or member_request or plan_only or read_only_screen_analysis or codex_experiment is not None
                     else sessions.get("codex", codex_conversation_id)
                 )
                 restored_context_paths: list[Path] = []
@@ -6642,7 +6709,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                         and str(candidate.get("agent_id") or "") == "codex"
                         and str(candidate.get("conversation_id") or "") == codex_conversation_id
                     ]
-                    if not private_report and codex_experiment is None and (not fast_chat_delivery or mobile_context.attachments)
+                    if not member_request and not private_report and codex_experiment is None and (not fast_chat_delivery or mobile_context.attachments)
                     else []
                 )
                 prior_sources: list[Path] = []
@@ -6808,7 +6875,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                         current_step="Preparing task",
                     )
                 fast_result = None
-                if not plan_only and not read_only_screen_analysis and input_paths:
+                if not pinned_model and not plan_only and not read_only_screen_analysis and input_paths:
                     add_task_trace("desktop_file_tool_checked", f"inputs={len(input_paths)}")
                     try:
                         fast_result = try_execute_explicit_file_task(
@@ -6849,14 +6916,16 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                         image_paths=current_image_paths,
                         fresh_thread_image_paths=fresh_thread_image_paths,
                         fresh_thread_prompt=fresh_task_prompt,
+                        **member_thread_options,
+                        **({"member_recovery": True} if member_request and restart_queued_request else {}),
                         approval_policy=codex_approval_policy,
                         sandbox=codex_sandbox,
                         execution_policy=execution_policy,
                     )
-                    if not parallel_codex_task and codex_experiment is None:
+                    if not pinned_model and not parallel_codex_task and codex_experiment is None:
                         sessions.put("codex", codex_conversation_id, started_run.thread_id)
                 except CodexConversationBusyError as busy:
-                    if codex_experiment is not None or planner_session:
+                    if pinned_model or member_request or codex_experiment is not None or planner_session:
                         raise  # Never fork or steer a different goal when its scoped thread is busy.
                     busy_task = agent_task_manager.get(busy.active_task_id)
                     busy_decision = (
@@ -6913,6 +6982,8 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                 add_task_trace("codex_turn_submitted", task.task_id)
             except Exception as exc:
                 error = str(exc)[:500]
+                if pinned_model:
+                    error = f"Pinned Codex model {pinned_model} unavailable: {error}"[:500]
                 add_task_trace("codex_runtime_failed", error, meaningful_progress=True)
                 codex_mutations.update(
                     task.task_id, "failed", on_event=publish_event,
@@ -7975,6 +8046,9 @@ def _dispatch_application_payload(mqttc, paired_client, wire_payload, applicatio
         return
 
     if contact_id not in {"system", "me"} and content.strip():
+        # Recovery-only routing fields are reconstructed locally, never accepted on the wire.
+        payload.pop("_recovered_task", None)
+        payload.pop("_backend_conversation_id", None)
         log.info(f"MQTT accepted Agent task contact_id={contact_id} agent_id={agent_id}")
         _start_remote_agent_task(mqttc, wire_payload, payload, trace, content, msg_type)
 
@@ -8370,8 +8444,11 @@ def mobile_connector_agents(
         if isinstance(agent.get("invocation_profile"), dict):
             entry["invocation_profile"] = dict(agent["invocation_profile"])
         if agent_id == "codex":
+            from agent_execution_harness import PINNED_TEAM_CODEX_CAPABILITY
             from codex_phone_policy import HEALTH_REPORT_FEATURE
             entry[HEALTH_REPORT_FEATURE] = True
+            capabilities = [*capabilities, PINNED_TEAM_CODEX_CAPABILITY]
+            entry["capabilities"] = [PINNED_TEAM_CODEX_CAPABILITY]
         if detailed:
             entry.update({
                 "adapter": agent.get("adapter") or {},

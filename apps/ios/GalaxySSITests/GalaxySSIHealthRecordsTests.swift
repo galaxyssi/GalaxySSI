@@ -2768,6 +2768,82 @@ final class GalaxySSIHealthRecordsTests: XCTestCase {
     archive.revisions.append(removed)
     XCTAssertTrue(GalaxySSIHealthRecordCenterSnapshot(archive: archive, originals: [original]).confirmed.isEmpty)
   }
+  func testRecordCenterMergesTableAndReportReviewsByJobCreationBeforePagination() {
+    let firstID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+    let secondID = UUID(uuidString: "00000000-0000-0000-0000-000000000002")!
+    let hash = String(repeating: "a", count: 64)
+    let newer = GalaxySSIHealthOriginalStore.Original(id: firstID, name: "new.pdf", kind: .pdf,
+      fileExtension: "pdf", importedAt: Date(timeIntervalSince1970: 1), bytes: 10, sha256: hash)
+    let older = GalaxySSIHealthOriginalStore.Original(id: secondID, name: "old.pdf", kind: .pdf,
+      fileExtension: "pdf", importedAt: Date(timeIntervalSince1970: 100), bytes: 10, sha256: hash)
+    func item(_ original: GalaxySSIHealthOriginalStore.Original, staged: TimeInterval) -> GalaxySSIHealthReportReview.Item {
+      .init(version: UUID(), source: .init(original: original.id, sha256: hash, page: 1, region: 1, fromOCR: true),
+        excerpt: "Synthetic report", reading: .init(metric: .weight, measuredAt: Date(timeIntervalSince1970: 500 - staged), value: 60),
+        stagedAt: Date(timeIntervalSince1970: staged))
+    }
+    let table = GalaxySSIHealthReviewReminders.TableDraft(id: UUID(), name: "table.csv",
+      at: Date(timeIntervalSince1970: 20), data: Data("value,time\n".utf8), mapping: .init(), worksheet: nil, retainOriginal: true)
+    var archive = GalaxySSIHealthRecords.Archive()
+    archive.reportReview = [item(older, staged: 100), item(newer, staged: 1)]
+    archive.recognitionJobs = [.init(original: older, addedAt: Date(timeIntervalSince1970: 5), pageCount: 1),
+      .init(original: newer, addedAt: Date(timeIntervalSince1970: 30), pageCount: 1)]
+    archive.tableReviews = [table]
+    let snapshot = GalaxySSIHealthRecordCenterSnapshot(archive: archive, originals: [older, newer])
+    XCTAssertEqual(snapshot.pending.map(\.sourceID), [newer.id, older.id])
+    XCTAssertEqual(snapshot.reviews.map(\.at), [30, 20, 5].map { Date(timeIntervalSince1970: TimeInterval($0)) })
+    XCTAssertEqual(Array(snapshot.reviews.prefix(2)).map(\.id), ["report:" + snapshot.pending[0].id,
+      "table:" + table.id.uuidString + ":" + table.version.uuidString])
+    XCTAssertTrue(snapshot.confirmed.isEmpty)
+  }
+
+  func testRecordCenterLegacyReviewDatesDoNotUseMeasurementTimeOrForeignDigestJobs() {
+    let id = UUID(), other = UUID(), missing = UUID(), hash = String(repeating: "a", count: 64)
+    let original = GalaxySSIHealthOriginalStore.Original(id: id, name: "original.pdf", kind: .pdf,
+      fileExtension: "pdf", importedAt: Date(timeIntervalSince1970: 20), bytes: 10, sha256: hash)
+    let foreign = GalaxySSIHealthOriginalStore.Original(id: missing, name: "foreign.pdf", kind: .pdf,
+      fileExtension: "pdf", importedAt: Date(timeIntervalSince1970: 1000), bytes: 10, sha256: String(repeating: "b", count: 64))
+    func item(_ id: UUID, staged: Date?) -> GalaxySSIHealthReportReview.Item {
+      .init(version: UUID(), source: .init(original: id, sha256: hash, page: 1, region: 1, fromOCR: true),
+        excerpt: "Synthetic legacy report", reading: .init(metric: .weight, measuredAt: Date(timeIntervalSince1970: 9999), value: 60),
+        stagedAt: staged)
+    }
+    var archive = GalaxySSIHealthRecords.Archive()
+    archive.reportReview = [item(id, staged: Date(timeIntervalSince1970: 100)),
+      item(other, staged: Date(timeIntervalSince1970: 30)), item(missing, staged: nil)]
+    archive.recognitionJobs = [.init(original: foreign, addedAt: Date(timeIntervalSince1970: 1000), pageCount: 1),
+      .init(original: original, addedAt: Date(timeIntervalSinceReferenceDate: .infinity), pageCount: 1)]
+    let snapshot = GalaxySSIHealthRecordCenterSnapshot(archive: archive, originals: [foreign, original])
+    XCTAssertEqual(snapshot.pending.map(\.sourceID), [other, id, missing])
+    XCTAssertEqual(snapshot.pending.map(\.addedAt), [Date(timeIntervalSince1970: 30), Date(timeIntervalSince1970: 20), .distantPast])
+    XCTAssertNil(snapshot.pending.last?.original)
+  }
+
+  func testRecordCenterTableOnlyAndEqualDateReviewsKeepExactIdentityAndStableOrder() {
+    let id = UUID(), date = Date(timeIntervalSince1970: 20)
+    let table = GalaxySSIHealthReviewReminders.TableDraft(id: id, name: "table.csv", at: date,
+      data: Data("value,time\n".utf8), mapping: .init(), worksheet: nil, retainOriginal: true)
+    var archive = GalaxySSIHealthRecords.Archive()
+    archive.tableReviews = [table]
+    let tableOnly = GalaxySSIHealthRecordCenterSnapshot(archive: archive, originals: [])
+    XCTAssertTrue(tableOnly.pending.isEmpty)
+    XCTAssertEqual(tableOnly.reviews.count, 1)
+    guard case .table(let resumable) = tableOnly.reviews[0] else { return XCTFail("Expected exact table route") }
+    XCTAssertEqual(resumable.id, table.id)
+    XCTAssertEqual(resumable.version, table.version)
+    for hash in [String(repeating: "a", count: 64), String(repeating: "b", count: 64)] {
+      archive.reportReview = (archive.reportReview ?? []) + [.init(version: UUID(),
+        source: .init(original: id, sha256: hash, page: 1, region: 1, fromOCR: true),
+        excerpt: "Synthetic report", reading: .init(metric: .weight, value: 60), stagedAt: date)]
+    }
+    let snapshot = GalaxySSIHealthRecordCenterSnapshot(archive: archive, originals: [])
+    XCTAssertEqual(snapshot.pending.map(\.sha256), [String(repeating: "b", count: 64), String(repeating: "a", count: 64)])
+    XCTAssertEqual(snapshot.reviews.map(\.id), snapshot.reviews.map(\.id).sorted(by: >))
+    XCTAssertEqual(Set(snapshot.reviews.map(\.id)).count, 3)
+    XCTAssertTrue(snapshot.pending.allSatisfy { $0.original == nil })
+    archive.reportReview?.reverse()
+    XCTAssertEqual(GalaxySSIHealthRecordCenterSnapshot(archive: archive, originals: []).reviews.map(\.id), snapshot.reviews.map(\.id))
+  }
+
   func testIndividualTargetRequiresCurrentRecordAndRevokesWithoutErasingHistory() throws {
     let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: file) }
@@ -3432,6 +3508,173 @@ final class GalaxySSIHealthRecordsTests: XCTestCase {
     XCTAssertTrue(GalaxySSIHealthReviewReminders.visible(next, state: state, now: now).contains {
       $0.target == original && $0.versions.count == 2
     })
+  }
+
+  @MainActor
+  func testPhotoRetentionFreezesDefaultAcrossRetakeAndRejectsChangedChoice() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("records"), secrets = HealthFixtureSecrets()
+    let records = GalaxySSIHealthRecords(owner: "fixture", secrets: secrets, isolatedFile: file)
+    let store = GalaxySSIHealthOriginalStore(owner: "fixture", secrets: secrets, fixtureDirectory: root, restoreRecordsFile: file)
+    func photo(_ color: UIColor) -> Data {
+      UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).pngData { $0.cgContext.setFillColor(color.cgColor); $0.cgContext.fill(CGRect(x: 0, y: 0, width: 8, height: 8)) }
+    }
+    let firstBytes = photo(.black), replacementBytes = photo(.white)
+    try records.setPrivacy(.importOriginals, enabled: false)
+    try store.storePhotoCapturePage(firstBytes, name: "first.png", acquisition: .camera, mode: .report,
+      expected: nil, replacing: nil, hints: [])
+    let initial = try XCTUnwrap(records.load().photoCaptureDraft), first = try XCTUnwrap(initial.pages.first)
+    XCTAssertFalse(initial.keepsOriginals)
+    XCTAssertTrue(try records.load().reviewOnlyReportOriginals?.contains(first.original.id) == true)
+    XCTAssertEqual(try records.load().photoReviewOriginals?[first.original.id], first.original)
+    try records.setPrivacy(.importOriginals, enabled: true)
+    XCTAssertThrowsError(try store.storePhotoCapturePage(replacementBytes, name: "changed.png", acquisition: .camera,
+      mode: .report, expected: initial.version, replacing: first.id, hints: [], retainOriginal: true))
+    XCTAssertEqual(try records.load().photoCaptureDraft?.version, initial.version)
+    try store.storePhotoCapturePage(replacementBytes, name: "replacement.png", acquisition: .camera, mode: .report,
+      expected: initial.version, replacing: first.id, hints: [])
+    let replaced = try XCTUnwrap(records.load().photoCaptureDraft), page = try XCTUnwrap(replaced.pages.first)
+    XCTAssertFalse(replaced.keepsOriginals)
+    XCTAssertEqual(page.id, first.id)
+    store.releaseUnusedPhotoOriginals()
+    XCTAssertThrowsError(try store.read(first.original))
+    XCTAssertEqual(try store.read(page.original), replacementBytes)
+    XCTAssertTrue(try records.load().reviewOnlyReportOriginals?.contains(page.original.id) == true)
+  }
+
+  @MainActor
+  func testPhotoRetentionCannotDemoteExistingSavedOriginalOrDeleteItOnDiscard() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("records"), secrets = HealthFixtureSecrets()
+    let records = GalaxySSIHealthRecords(owner: "fixture", secrets: secrets, isolatedFile: file)
+    let store = GalaxySSIHealthOriginalStore(owner: "fixture", secrets: secrets, fixtureDirectory: root, restoreRecordsFile: file)
+    let bytes = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).pngData { _ in }
+    try store.store(bytes, name: "kept.png")
+    let saved = try XCTUnwrap(store.list().originals.first)
+    try records.setPrivacy(.importOriginals, enabled: false)
+    try store.storePhotoCapturePage(bytes, name: "duplicate.png", acquisition: .uploaded, mode: .device,
+      expected: nil, replacing: nil, hints: [])
+    let draft = try XCTUnwrap(records.load().photoCaptureDraft)
+    XCTAssertFalse(draft.keepsOriginals)
+    XCTAssertEqual(draft.pages.first?.original.id, saved.id)
+    XCTAssertFalse(try records.load().reviewOnlyReportOriginals?.contains(saved.id) == true)
+    XCTAssertNil(try records.load().photoReviewOriginals?[saved.id])
+    try records.editPhotoCaptureDraft(expected: draft.version, page: nil)
+    store.releaseUnusedPhotoOriginals()
+    XCTAssertEqual(try store.read(saved), bytes)
+  }
+
+  @MainActor
+  func testPhotoRetentionOrphanCleanupSurvivesReopeningAndLeavesActiveDraftUntouched() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("records"), secrets = HealthFixtureSecrets()
+    let records = GalaxySSIHealthRecords(owner: "fixture", secrets: secrets, isolatedFile: file)
+    func open() -> GalaxySSIHealthOriginalStore { .init(owner: "fixture", secrets: secrets, fixtureDirectory: root, restoreRecordsFile: file) }
+    let bytes = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).pngData { _ in }
+    try records.write(.init(metric: .weight, value: 60))
+    try open().storePhotoCapturePage(bytes, name: "temporary.png", acquisition: .camera, mode: .report,
+      expected: nil, replacing: nil, hints: [], retainOriginal: false)
+    let draft = try XCTUnwrap(records.load().photoCaptureDraft), original = try XCTUnwrap(draft.pages.first?.original)
+    open().releaseUnusedPhotoOriginals()
+    XCTAssertEqual(try open().read(original), bytes)
+    try records.editPhotoCaptureDraft(expected: draft.version, page: nil)
+    let reopened = GalaxySSIHealthRecords(owner: "fixture", secrets: secrets, isolatedFile: file)
+    XCTAssertEqual(try reopened.load().photoReviewOriginals?[original.id], original)
+    open().releaseUnusedPhotoOriginals()
+    open().releaseUnusedPhotoOriginals()
+    XCTAssertThrowsError(try open().read(original))
+    XCTAssertFalse(try reopened.load().reviewOnlyReportOriginals?.contains(original.id) == true)
+    XCTAssertNil(try reopened.load().photoReviewOriginals?[original.id])
+    XCTAssertEqual(try reopened.load().current.first?.value, 60)
+  }
+
+  @MainActor
+  func testPhotoRetentionMalformedCleanupInventoryCannotDeleteAnotherSource() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("records"), secrets = HealthFixtureSecrets()
+    let records = GalaxySSIHealthRecords(owner: "fixture", secrets: secrets, isolatedFile: file)
+    let store = GalaxySSIHealthOriginalStore(owner: "fixture", secrets: secrets, fixtureDirectory: root, restoreRecordsFile: file)
+    let bytes = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).pngData { _ in }
+    try store.storePhotoCapturePage(bytes, name: "temporary.png", acquisition: .camera, mode: .report,
+      expected: nil, replacing: nil, hints: [], retainOriginal: false)
+    let draft = try XCTUnwrap(records.load().photoCaptureDraft), original = try XCTUnwrap(draft.pages.first?.original)
+    try records.editPhotoCaptureDraft(expected: draft.version, page: nil)
+    var malformed = try records.load()
+    let foreignID = UUID()
+    malformed.photoReviewOriginals = [foreignID: original]
+    malformed.reviewOnlyReportOriginals?.insert(foreignID)
+    try records.persistPhotoCaptureDraft(malformed, expected: nil)
+    store.releaseUnusedPhotoOriginals()
+    XCTAssertEqual(try store.read(original), bytes)
+    XCTAssertEqual(try records.load().photoReviewOriginals?[foreignID], original)
+  }
+
+  @MainActor
+  func testPhotoRetentionSharedSourcesWaitForEveryReviewAndJob() throws {
+    let records = GalaxySSIHealthRecords(owner: "fixture", secrets: HealthFixtureSecrets())
+    let original = GalaxySSIHealthOriginalStore.Original(id: UUID(), name: "synthetic.png", kind: .image,
+      fileExtension: "png", importedAt: Date(), bytes: 10, sha256: String(repeating: "a", count: 64))
+    var archive = GalaxySSIHealthRecords.Archive()
+    XCTAssertTrue(try records.canReleaseReviewOriginal(original.id, in: archive))
+    var batch = GalaxySSIHealthPhotoDraft.Batch(mode: .report, retainOriginal: false)
+    try batch.install(original, hints: [], replacing: nil)
+    archive.photoCaptureDraft = batch
+    XCTAssertFalse(try records.canReleaseReviewOriginal(original.id, in: archive))
+    archive.photoCaptureDraft = nil
+    archive.reportReview = [.init(version: UUID(), source: .init(original: original.id, sha256: original.sha256,
+      page: 1, region: 1, fromOCR: true), excerpt: "Synthetic", reading: .init(metric: .weight, value: 60))]
+    XCTAssertFalse(try records.canReleaseReviewOriginal(original.id, in: archive))
+    archive.reportReview = nil
+    var cancelled = GalaxySSIHealthRecognitionJobs.Job(original: original, addedAt: Date(), pageCount: 1)
+    cancelled.phase = .cancelled
+    archive.recognitionJobs = [cancelled]
+    XCTAssertTrue(try records.canReleaseReviewOriginal(original.id, in: archive))
+    var other = GalaxySSIHealthRecognitionJobs.Job(original: original, addedAt: Date(), pageCount: 1)
+    for phase in [GalaxySSIHealthRecognitionJobs.Phase.running, .interrupted, .failed, .completed] {
+      other.phase = phase
+      archive.recognitionJobs = [cancelled, other]
+      XCTAssertFalse(try records.canReleaseReviewOriginal(original.id, in: archive))
+    }
+  }
+
+  func testPhotoRetentionLegacyBatchDecodingKeepsSavedOriginals() throws {
+    let batch = GalaxySSIHealthPhotoDraft.Batch(mode: .report)
+    var object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(batch)) as? [String: Any])
+    object.removeValue(forKey: "retainOriginal")
+    let decoded = try JSONDecoder().decode(GalaxySSIHealthPhotoDraft.Batch.self, from: JSONSerialization.data(withJSONObject: object))
+    XCTAssertTrue(decoded.keepsOriginals)
+    XCTAssertNil(decoded.retainOriginal)
+  }
+
+  @MainActor
+  func testPhotoRetentionExplicitKeepPromotesTemporarySourceWithoutReplayingItsJob() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("records"), secrets = HealthFixtureSecrets()
+    let records = GalaxySSIHealthRecords(owner: "fixture", secrets: secrets, isolatedFile: file)
+    let store = GalaxySSIHealthOriginalStore(owner: "fixture", secrets: secrets, fixtureDirectory: root, restoreRecordsFile: file)
+    let bytes = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).pngData { _ in }
+    let job = try store.storeReportImage(bytes, name: "temporary.png", retainOriginal: false)
+    try store.storePhotoCapturePage(bytes, name: "keep.png", acquisition: .uploaded, mode: .report,
+      expected: nil, replacing: nil, hints: [], retainOriginal: true)
+    let draft = try XCTUnwrap(records.load().photoCaptureDraft)
+    XCTAssertTrue(draft.keepsOriginals)
+    XCTAssertFalse(try records.load().reviewOnlyReportOriginals?.contains(job.original.id) == true)
+    XCTAssertNil(try records.load().photoReviewOriginals?[job.original.id])
+    try records.editPhotoCaptureDraft(expected: draft.version, page: nil)
+    store.releaseUnusedPhotoOriginals()
+    XCTAssertEqual(try store.read(job.original), bytes)
+    XCTAssertEqual(try records.load().recognitionJobs?.map(\.id), [job.id])
+    XCTAssertEqual(try records.load().recognitionJobs?.first?.phase, .queued)
   }
 
   @MainActor
@@ -4413,6 +4656,124 @@ final class GalaxySSIHealthRecordsTests: XCTestCase {
     }
     XCTAssertEqual(try files.list().originals, [manifest])
     XCTAssertEqual(try files.read(manifest), pdf)
+  }
+
+  @MainActor
+  func testRestoreFinalizationVerifiesOriginalsWithoutReplayingCommittedRecords() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("records"), secrets = HealthFixtureSecrets()
+    let records = GalaxySSIHealthRecords(owner: "fixture", secrets: secrets, isolatedFile: file)
+    let store = GalaxySSIHealthOriginalStore(owner: "fixture", secrets: secrets, fixtureDirectory: root, restoreRecordsFile: file)
+    _ = try store.list()
+    try records.write(.init(metric: .weight, value: 60))
+    let before = try records.load().revisions
+    let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 100, height: 100)).pdfData { $0.beginPage() }
+    let original = GalaxySSIHealthOriginalStore.Original(id: UUID(), name: "synthetic.pdf", kind: .pdf,
+      fileExtension: "pdf", importedAt: Date(), bytes: pdf.count, sha256: GalaxySSIHealthLinkedExport.digest(pdf))
+    let receipt = UUID()
+    try store.withRestoreLease { lease in
+      try store.stageRestore([(original, pdf)], receipt: receipt, lease: lease)
+      try records.commitRestore(records.load(), receipt: receipt, originals: [original], notify: false)
+    }
+    let pending = GalaxySSIHealthPortableBackup.RestoreResult(owner: "fixture", receipt: receipt, originals: [original])
+    XCTAssertFalse(pending.originalsReady)
+    let staged = root.appendingPathComponent("restore-staging").appendingPathComponent(receipt.uuidString)
+      .appendingPathComponent(original.id.uuidString)
+    let valid = try Data(contentsOf: staged)
+    var corrupt = valid
+    corrupt[corrupt.count - 1] ^= 1
+    try corrupt.write(to: staged)
+    XCTAssertThrowsError(try GalaxySSIHealthPortableBackup.resumeRestore(pending, records: records, originals: store))
+    XCTAssertEqual(try records.load().revisions, before)
+    XCTAssertTrue(FileManager.default.fileExists(atPath: staged.path))
+    try valid.write(to: staged)
+    try GalaxySSIHealthPortableBackup.resumeRestore(pending, records: records, originals: store)
+    try GalaxySSIHealthPortableBackup.resumeRestore(pending, records: records, originals: store)
+    XCTAssertEqual(try store.read(original), pdf)
+    XCTAssertEqual(try records.load().revisions, before)
+    XCTAssertEqual(try records.load().restoreReceipts?.count, 1)
+  }
+
+  @MainActor
+  func testRestoreFinalizationRejectsUncommittedForeignAndChangedSourceTokens() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("records"), secrets = HealthFixtureSecrets()
+    let records = GalaxySSIHealthRecords(owner: "fixture", secrets: secrets, isolatedFile: file)
+    let store = GalaxySSIHealthOriginalStore(owner: "fixture", secrets: secrets, fixtureDirectory: root, restoreRecordsFile: file)
+    _ = try store.list()
+    let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 100, height: 100)).pdfData { $0.beginPage() }
+    let original = GalaxySSIHealthOriginalStore.Original(id: UUID(), name: "synthetic.pdf", kind: .pdf,
+      fileExtension: "pdf", importedAt: Date(), bytes: pdf.count, sha256: GalaxySSIHealthLinkedExport.digest(pdf))
+    let receipt = UUID()
+    try store.withRestoreLease { lease in try store.stageRestore([(original, pdf)], receipt: receipt, lease: lease) }
+    let pending = GalaxySSIHealthPortableBackup.RestoreResult(owner: "fixture", receipt: receipt, originals: [original])
+    XCTAssertThrowsError(try GalaxySSIHealthPortableBackup.resumeRestore(pending, records: records, originals: store))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent(original.id.uuidString).path))
+    try records.commitRestore(records.load(), receipt: receipt, originals: [original], notify: false)
+    let foreign = GalaxySSIHealthPortableBackup.RestoreResult(owner: "other", receipt: receipt, originals: [original])
+    XCTAssertThrowsError(try GalaxySSIHealthPortableBackup.resumeRestore(foreign, records: records, originals: store))
+    let changed = GalaxySSIHealthOriginalStore.Original(id: original.id, name: "changed.pdf", kind: .pdf,
+      fileExtension: "pdf", importedAt: original.importedAt, bytes: original.bytes, sha256: original.sha256)
+    let mismatched = GalaxySSIHealthPortableBackup.RestoreResult(owner: "fixture", receipt: receipt, originals: [changed])
+    XCTAssertThrowsError(try GalaxySSIHealthPortableBackup.resumeRestore(mismatched, records: records, originals: store))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent(original.id.uuidString).path))
+    try GalaxySSIHealthPortableBackup.resumeRestore(pending, records: records, originals: store)
+    XCTAssertEqual(try store.read(original), pdf)
+  }
+
+  @MainActor
+  func testRestoreFinalizationCannotResurrectAnExplicitlyRemovedOriginal() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("records"), secrets = HealthFixtureSecrets()
+    let records = GalaxySSIHealthRecords(owner: "fixture", secrets: secrets, isolatedFile: file)
+    let store = GalaxySSIHealthOriginalStore(owner: "fixture", secrets: secrets, fixtureDirectory: root, restoreRecordsFile: file)
+    let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 100, height: 100)).pdfData { $0.beginPage() }
+    try store.store(pdf, name: "synthetic.pdf")
+    let original = try XCTUnwrap(store.list().originals.first), receipt = UUID()
+    try records.commitRestore(records.load(), receipt: receipt, notify: false)
+    let pending = GalaxySSIHealthPortableBackup.RestoreResult(owner: "fixture", receipt: receipt, originals: [original])
+    try store.remove(store.previewRemoval(original))
+    try store.withRestoreLease { lease in try store.stageRestore([(original, pdf)], receipt: receipt, lease: lease) }
+    XCTAssertThrowsError(try GalaxySSIHealthPortableBackup.resumeRestore(pending, records: records, originals: store))
+    XCTAssertThrowsError(try store.read(original))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent(original.id.uuidString).path))
+    XCTAssertTrue(try store.list().originals.isEmpty)
+  }
+
+  @MainActor
+  func testRestoreReturnsVerifiedFileCompletionAndKeepsResumeIdempotent() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let sourceRoot = root.appendingPathComponent("source"), targetRoot = root.appendingPathComponent("target")
+    try FileManager.default.createDirectory(at: sourceRoot, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: targetRoot, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let secrets = HealthFixtureSecrets(), sourceFile = sourceRoot.appendingPathComponent("records"), targetFile = targetRoot.appendingPathComponent("records")
+    let source = GalaxySSIHealthRecords(owner: "fixture", secrets: secrets, isolatedFile: sourceFile)
+    let target = GalaxySSIHealthRecords(owner: "fixture", secrets: secrets, isolatedFile: targetFile)
+    let sourceStore = GalaxySSIHealthOriginalStore(owner: "fixture", secrets: secrets, fixtureDirectory: sourceRoot, restoreRecordsFile: sourceFile)
+    let targetStore = GalaxySSIHealthOriginalStore(owner: "fixture", secrets: secrets, fixtureDirectory: targetRoot, restoreRecordsFile: targetFile)
+    let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 100, height: 100)).pdfData { $0.beginPage() }
+    try sourceStore.store(pdf, name: "synthetic.pdf")
+    try source.write(.init(metric: .weight, value: 60))
+    let plan = try GalaxySSIHealthPortableBackup.plan(records: source, originals: sourceStore)
+    let (payload, _) = try GalaxySSIHealthPortableBackup.prepare(plan, records: source, originals: sourceStore)
+    let encrypted = try GalaxySSIHealthPortableBackup.seal(payload, password: "fixture-password")
+    let input = try GalaxySSIHealthPortableBackup.unlock(encrypted, password: "fixture-password")
+    let preview = try GalaxySSIHealthPortableBackup.previewRestore(input, records: target, originals: targetStore)
+    let result = try GalaxySSIHealthPortableBackup.restore(input, expected: preview, records: target, originals: targetStore)
+    XCTAssertTrue(result.originalsReady)
+    XCTAssertEqual(result.owner, "fixture")
+    XCTAssertEqual(result.originals.count, 1)
+    let revisions = try target.load().revisions, receipts = try target.load().restoreReceipts
+    try GalaxySSIHealthPortableBackup.resumeRestore(result, records: target, originals: targetStore)
+    XCTAssertEqual(try target.load().revisions, revisions)
+    XCTAssertEqual(try target.load().restoreReceipts, receipts)
   }
 
   @MainActor

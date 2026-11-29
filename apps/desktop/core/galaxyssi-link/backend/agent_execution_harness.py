@@ -477,6 +477,16 @@ class AgentTaskBudgetExceeded(RuntimeError):
 
 
 COLLABORATION_WORKSPACE_RESULT = "galaxyssi.collaboration-workspace.v1"
+PINNED_TEAM_CODEX_CAPABILITY = "pinned_team_codex_v1"
+
+
+def requested_team_codex_model(agent_id: str, payload: dict) -> str:
+    invocation = payload.get("agent_invocation")
+    if (agent_id != "codex" or payload.get("result_contract") != COLLABORATION_WORKSPACE_RESULT
+            or not isinstance(invocation, dict)):
+        return ""
+    fields = (payload.get("team_id"), payload.get("agent_instance_id"), invocation.get("model_id"))
+    return fields[-1].strip() if all(isinstance(v, str) and v.strip() for v in fields) else ""
 
 
 @dataclass(frozen=True)
@@ -495,6 +505,7 @@ class AgentExecutionPolicy:
     execution_mode: AgentExecutionMode = AgentExecutionMode.AUTO_COMPLETE
     task_budget: AgentTaskBudget = field(default_factory=AgentTaskBudget)
     result_contract: str = ""
+    pinned_codex_model: str = ""
 
     def public(self) -> dict:
         return {
@@ -509,6 +520,7 @@ class AgentExecutionPolicy:
             "max_same_failure_attempts": self.max_same_failure_attempts,
             "requires_artifact": self.requires_artifact,
             "result_contract": self.result_contract,
+            **({"pinned_codex_model": self.pinned_codex_model} if self.pinned_codex_model else {}),
             "target_platform": self.target_platform,
             "verify_installation": self.verify_installation,
             "absolute_timeout_seconds": None,
@@ -574,6 +586,7 @@ class AgentExecutionPolicy:
             task_budget=AgentTaskBudget.from_public(value.get("task_budget")),
             result_contract=(COLLABORATION_WORKSPACE_RESULT
                              if value.get("result_contract") == COLLABORATION_WORKSPACE_RESULT else ""),
+            pinned_codex_model=str(value.get("pinned_codex_model") or ""),
         )
 
 
@@ -847,9 +860,9 @@ _BUILD_TERMS = (
 _ARTIFACT_TERMS = (
     "return the file", "send the file", "export", "generate image", "create file",
     "downloadable", "zip project", "apk",
-    "\u53d1\u56de\u6587\u4ef6", "\u8fd4\u56de\u6587\u4ef6", "\u5bfc\u51fa",
+    "\u53d1\u56de\u6587\u4ef6", "\u8fd4\u56de\u6587\u4ef6",
     "\u751f\u6210\u56fe\u7247", "\u6253\u5305", "\u538b\u7f29\u5305",
-    "\u767c\u56de\u6a94\u6848", "\u8fd4\u56de\u6a94\u6848", "\u532f\u51fa",
+    "\u767c\u56de\u6a94\u6848", "\u8fd4\u56de\u6a94\u6848",
     "\u751f\u6210\u5716\u7247", "\u6253\u5305", "\u58d3\u7e2e\u5305",
     "\u53d1\u5230\u624b\u673a", "\u767c\u5230\u624b\u6a5f",
 )
@@ -926,7 +939,7 @@ def execution_policy_for(
     request_kind: str = "",
     requested_result_contract: str = "",
 ) -> AgentExecutionPolicy:
-    from artifact_request_policy import office_artifact_requested, pdf_artifact_requested, positive_term
+    from artifact_request_policy import CHINESE_EXPORT, office_artifact_requested, pdf_artifact_requested, positive_term
     from installation_request_policy import installation_request
 
     normalized = " ".join(str(prompt or "").lower().split())
@@ -941,6 +954,7 @@ def execution_policy_for(
     has_office_request = office_artifact_requested(str(prompt or ""))
     has_artifact_request = (
         _contains_any(normalized, _ARTIFACT_TERMS)
+        or CHINESE_EXPORT.search(normalized) is not None
         or has_office_request
         or pdf_artifact_requested(str(prompt or ""))
         or video_creation_requested(normalized)

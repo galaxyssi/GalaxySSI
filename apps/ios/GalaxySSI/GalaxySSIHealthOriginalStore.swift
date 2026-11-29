@@ -78,6 +78,8 @@ struct GalaxySSIHealthOriginalStore {
     let bytes: Int
     let sha256: String
     var outcome: Outcome
+    var latestSave: GalaxySSIHealthOriginalExportSave.Receipt?
+    var lastVerifiedAt: Date?
   }
 
   struct ScopedExport: Sendable {
@@ -246,15 +248,30 @@ struct GalaxySSIHealthOriginalStore {
 
   func storePhotoCapturePage(_ data: Data, name: String, acquisition: Acquisition,
                              mode: GalaxySSIHealthPhotoDraft.Mode, expected: UUID?, replacing page: UUID?,
-                             hints: [GalaxySSIHealthPhotoDraft.Hint]) throws {
+                             paper: GalaxySSIHealthPhotoDraft.PaperHint? = nil,
+                             hints: [GalaxySSIHealthPhotoDraft.Hint], retainOriginal: Bool? = nil) throws {
     try withRestoreLease { lease in
       try reconcileRestores(lease: lease)
       try store(data, name: name, acquisition: acquisition, lease: lease, draftVersion: expected,
+        preserveReviewOnly: true,
         updateDraft: { archive, original in
           guard archive.photoCaptureDraft?.version == expected else { throw GalaxySSIHealthRecords.Failure.stale }
-          var batch = archive.photoCaptureDraft ?? .init(mode: mode)
-          guard batch.mode == mode else { throw GalaxySSIHealthRecords.Failure.stale }
-          try batch.install(original, hints: hints, replacing: page)
+          var batch = archive.photoCaptureDraft ?? .init(mode: mode,
+            retainOriginal: retainOriginal ?? archive.keepsNewImportOriginals)
+          guard batch.mode == mode, retainOriginal.map({ $0 == batch.keepsOriginals }) != false
+          else { throw GalaxySSIHealthRecords.Failure.stale }
+          try batch.install(original, hints: hints, replacing: page, paper: paper)
+          var temporary = archive.reviewOnlyReportOriginals ?? []
+          if batch.keepsOriginals {
+            temporary.remove(original.id)
+            archive.photoReviewOriginals?.removeValue(forKey: original.id)
+          } else if temporary.contains(original.id) || archive.originalIndex?.originals[original.id] == nil {
+            temporary.insert(original.id)
+            var photos = archive.photoReviewOriginals ?? [:]
+            photos[original.id] = original
+            archive.photoReviewOriginals = photos
+          }
+          archive.reviewOnlyReportOriginals = temporary
           archive.photoCaptureDraft = batch
         })
     }
@@ -262,9 +279,50 @@ struct GalaxySSIHealthOriginalStore {
     NotificationCenter.default.post(name: GalaxySSIHealthRecords.recordsChanged, object: owner)
   }
 
+  func releaseUnusedPhotoOriginals() {
+    let records = indexRecords
+    let candidates = (try? records.load())?.photoReviewOriginals ?? [:]
+    var changed = false
+    for (id, original) in candidates {
+      do {
+        try withRestoreLease { lease in
+          try reconcileRestores(lease: lease)
+          var archive = try records.load()
+          guard id == original.id, original.kind == .image,
+                archive.photoReviewOriginals?[id] == original else { return }
+          if archive.reviewOnlyReportOriginals?.contains(id) != true {
+            archive.photoReviewOriginals?.removeValue(forKey: id)
+            try records.persistPhotoCaptureDraft(archive, expected: archive.photoCaptureDraft?.version)
+            changed = true
+            return
+          }
+          let ledger = try reconcileRemovals()
+          if ledger.metadata.contains(original), !ledger.pending.contains(id) {
+            try records.forgetReleasedQuickReportOriginal(id)
+            changed = true
+            return
+          }
+          guard try records.canReleaseReviewOriginal(id, in: archive) else { return }
+          let preview = try previewRemoval(original, lease: lease)
+          _ = try remove(preview, lease: lease)
+          changed = true
+          let final = try loadRemovals()
+          if !final.pending.contains(id) {
+            try records.forgetReleasedQuickReportOriginal(id)
+          }
+        }
+      } catch { /* Keep exact temporary sources for a later cleanup attempt. */ }
+    }
+    if changed {
+      NotificationCenter.default.post(name: Self.indexChanged, object: owner)
+      NotificationCenter.default.post(name: GalaxySSIHealthRecords.reviewInputsChanged, object: owner)
+    }
+  }
+
   private func store(_ data: Data, name: String, acquisition: Acquisition, lease: RestoreLease,
                      draftVersion: UUID? = nil,
                      reportUpdate: Bool = false,
+                     preserveReviewOnly: Bool = false,
                      updateDraft: ((inout GalaxySSIHealthRecords.Archive, Original) throws -> Void)? = nil) throws {
     guard !data.isEmpty, data.count <= Self.maximumFileBytes else { throw Failure.limit }
     let (kind, fileExtension) = try Self.format(of: data)
@@ -277,7 +335,7 @@ struct GalaxySSIHealthOriginalStore {
         if updateDraft != nil || !reportUpdate {
           let records = indexRecords
           var archive = try records.load()
-          let promoted = !reportUpdate && archive.reviewOnlyReportOriginals?.remove(existing.id) != nil
+          let promoted = !reportUpdate && !preserveReviewOnly && archive.reviewOnlyReportOriginals?.remove(existing.id) != nil
           try updateDraft?(&archive, existing)
           if reportUpdate || (updateDraft == nil && promoted) { try records.persistQuickReport(archive) }
           else if updateDraft != nil { try records.persistPhotoCaptureDraft(archive, expected: draftVersion) }
@@ -294,7 +352,7 @@ struct GalaxySSIHealthOriginalStore {
     }
     let records = indexRecords
     var archive = try records.load()
-    if !reportUpdate { archive.reviewOnlyReportOriginals?.remove(item.id) }
+    if !reportUpdate && !preserveReviewOnly { archive.reviewOnlyReportOriginals?.remove(item.id) }
     try updateDraft?(&archive, item)
     let receipt = UUID()
     do {
@@ -740,6 +798,7 @@ struct GalaxySSIHealthOriginalStore {
       throw error
     }
     pruneArtifacts(history)
+    NotificationCenter.default.post(name: Self.indexChanged, object: owner)
     return (zip, attempt)
   }
 
@@ -832,8 +891,74 @@ struct GalaxySSIHealthOriginalStore {
   func finishExport(id: UUID, verified: Bool) throws {
     var history = try exportHistory()
     guard let index = history.firstIndex(where: { $0.id == id }), history[index].outcome == .prepared else { return }
+    guard history[index].latestSave == nil else { throw Failure.stale }
     history[index].outcome = verified ? .verified : .unverified
     try persistExportHistory(history)
+    NotificationCenter.default.post(name: Self.indexChanged, object: owner)
+  }
+
+  private var exportSaveScope: GalaxySSIHealthOriginalExportSave.Scope {
+    .init(owner: owner, directory: fixtureDirectory, recordsFile: restoreRecordsFile)
+  }
+
+  func beginExportSave(_ attempt: ExportAttempt) throws -> (Data, GalaxySSIHealthOriginalExportSave.Request) {
+    let data = try readShareArtifact(attempt)
+    var history = try exportHistory()
+    guard let index = history.firstIndex(where: { GalaxySSIHealthOriginalExportSave.sameExport($0, attempt) }) else { throw Failure.stale }
+    if let pending = history[index].latestSave, pending.outcome == .pending,
+       GalaxySSIHealthOriginalExportSave.isActive(pending.id, scope: exportSaveScope) { throw Failure.stale }
+    let receipt = GalaxySSIHealthOriginalExportSave.Receipt(id: UUID(), at: Date(), outcome: .pending)
+    history[index].latestSave = receipt
+    try persistExportHistory(history)
+    let request = GalaxySSIHealthOriginalExportSave.Request(scope: exportSaveScope, export: history[index], token: receipt.id)
+    GalaxySSIHealthOriginalExportSave.register(request)
+    NotificationCenter.default.post(name: Self.indexChanged, object: owner)
+    return (data, request)
+  }
+
+  func finishExportSave(_ request: GalaxySSIHealthOriginalExportSave.Request, verified: Bool) throws {
+    try completeExportSave(request, outcome: verified ? .verified : .unverified)
+  }
+
+  func interruptExportSave(_ request: GalaxySSIHealthOriginalExportSave.Request) throws {
+    try completeExportSave(request, outcome: .interrupted)
+  }
+
+  private func completeExportSave(_ request: GalaxySSIHealthOriginalExportSave.Request,
+                                  outcome: GalaxySSIHealthOriginalExportSave.Receipt.Outcome) throws {
+    guard request.scope == exportSaveScope, outcome != .pending else { throw Failure.stale }
+    defer { GalaxySSIHealthOriginalExportSave.release(request) }
+    var history = try exportHistory()
+    guard let index = history.firstIndex(where: { GalaxySSIHealthOriginalExportSave.sameExport($0, request.export) }),
+          var receipt = history[index].latestSave, receipt.id == request.token, receipt.outcome == .pending
+    else { throw Failure.stale }
+    receipt.outcome = outcome
+    history[index].latestSave = receipt
+    if outcome == .verified {
+      history[index].outcome = .verified
+      history[index].lastVerifiedAt = Date()
+    } else if outcome == .unverified && history[index].outcome != .verified {
+      history[index].outcome = .unverified
+    }
+    try persistExportHistory(history)
+    NotificationCenter.default.post(name: Self.indexChanged, object: owner)
+  }
+
+  func recoverExportSaves() throws {
+    var history = try exportHistory()
+    var changed = false
+    for index in history.indices {
+      if var receipt = history[index].latestSave, receipt.outcome == .pending,
+         !GalaxySSIHealthOriginalExportSave.isActive(receipt.id, scope: exportSaveScope) {
+        receipt.outcome = .interrupted
+        history[index].latestSave = receipt
+        changed = true
+      }
+    }
+    if changed {
+      try persistExportHistory(history)
+      NotificationCenter.default.post(name: Self.indexChanged, object: owner)
+    }
   }
 
   nonisolated static func verifyDestination(_ url: URL, for attempt: ExportAttempt) throws -> Bool {
