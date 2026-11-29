@@ -66,6 +66,8 @@ and passes that exact request through the callback. Both before starting and
 after awaiting work, require current identity/scope and a non-background scene.
 Reset, owner/dataset changes, plaintext clear and departure invalidate the
 request; an old completion cannot clear or populate newer work.
+The presentation binding itself checks that same request identity, so a late
+system dismissal cannot set a newer request's choosing state to false.
 
 A detached utility task now performs security-scoped, coordinated file reads in
 64-KiB chunks, with the unchanged 96-MiB package limit plus one rejection byte.

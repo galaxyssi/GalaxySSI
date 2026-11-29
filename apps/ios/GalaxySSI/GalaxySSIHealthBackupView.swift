@@ -136,7 +136,9 @@ struct GalaxySSIHealthBackupView: View {
     .onDisappear { reset() }
     .background {
       if let request = inputRequest {
-        BackupImportPresenter(request: request, choosing: $choosing, completed: importSelected)
+        BackupImportPresenter(request: request, choosing: Binding(
+          get: { inputRequest === request && choosing },
+          set: { if inputRequest === request { choosing = $0 } }), completed: importSelected)
           .id(request.token)
       }
     }
