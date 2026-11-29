@@ -58,6 +58,34 @@ normalizer. Eight synthetic XCTest methods are authored, not executed: failed sa
 live/duplicate/lost/foreign claims, reopened encrypted records, paused recovery, stopped
 and stale tickets, legacy task decoding and unverified close outputs.
 
+## Privacy Lifetime Follow-up
+
+The existing browser authorized its handoff and live view lease but not current
+transcript readability, protected-data availability, foreground application state
+or the plaintext generation captured when the sheet appeared. Both supervised and
+managed views now require those gates before claiming a lease and at every existing
+authorization boundary, including post-await cookie/navigation/observation checks.
+
+Background, protected-data loss and runtime-plaintext clearing close and remove the
+WebKit view, clear the displayed address and cookie callback, release live authority
+and dismiss the sheet. Privacy retirement does not attempt an encrypted write while
+data may be unavailable. The existing durable lease marker is retained so recovery
+must record an unverified lost-view interruption; unlock cannot silently reload
+the old human-controlled page. It never becomes a successful return or business
+completion. Ordinary explicit Close keeps its existing save-before-dismiss behavior.
+
+Two additional synthetic fixture methods cover owner/generation/live gates and
+released-lease recovery, ten methods total, all unexecuted. The dedicated privacy
+source guard retains the prior whole view outside its declared lifecycle changes,
+the original lease kernel, return-control/navigation/cookie/observation code and
+coordinator/store dependencies. The existing ownership guard keeps all assertions
+and updates only the new pre-load gate spelling and fixture count.
+
+No WebKit kill, lock/unlock, permission alert, scene transition, app-switcher
+snapshot, actual memory erasure or cookie deletion acceptance is claimed. Closing
+the view is not a guarantee of immediate cancellation of an in-flight external
+operation. This does not change Android's execution pause/recovery semantics.
+
 Only JS/source/project and whitespace checks are run. No Swift/native compilation,
 XCTest, WebKit/UI/device/process-kill/fault acceptance, full check, CI monitoring or IPA.
 These checks do not establish cross-process CAS, fsync/power-loss durability, exact

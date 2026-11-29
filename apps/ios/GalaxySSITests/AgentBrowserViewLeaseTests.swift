@@ -135,6 +135,37 @@ final class AgentBrowserViewLeaseTests: XCTestCase {
     let legacy = try JSONDecoder().decode(AgentTaskRecord.self, from: JSONSerialization.data(withJSONObject: fields))
     XCTAssertEqual(legacy, original)
   }
+  func testPrivacyAccessRequiresOriginalOwnerEpochAndAllLiveGates() {
+    let access = AgentBrowserViewAccess(owner: "owner", generation: 7)
+    for readable in [false, true] {
+      for unlocked in [false, true] {
+        for foreground in [false, true] {
+          XCTAssertEqual(access.permits(owner: "owner", generation: 7, transcriptReadable: readable,
+            protectedDataAvailable: unlocked, foreground: foreground), readable && unlocked && foreground)
+        }
+      }
+    }
+    XCTAssertFalse(access.permits(owner: "other-owner", generation: 7, transcriptReadable: true,
+      protectedDataAvailable: true, foreground: true))
+    XCTAssertFalse(access.permits(owner: "owner", generation: 8, transcriptReadable: true,
+      protectedDataAvailable: true, foreground: true))
+    XCTAssertFalse(AgentBrowserViewAccess(owner: "", generation: 7).permits(owner: "", generation: 7,
+      transcriptReadable: true, protectedDataAvailable: true, foreground: true))
+  }
+
+  func testPrivacyRetirementCannotReviveReleasedLeaseAfterUnlock() async throws {
+    try await withFixture { fixture in
+      let lease = try fixture.store.claimView(fixture.ticket, binding: fixture.binding, id: UUID())
+      AgentBrowserViewLease.release(lease)
+      XCTAssertThrowsError(try fixture.reopen().claimView(fixture.ticket, binding: fixture.binding, id: UUID()))
+      try fixture.reopen().reconcileHostProcess(fixture.binding)
+      let event = try fixture.reopen().handoff(fixture.ticket, binding: fixture.binding)
+      XCTAssertEqual(event.interruption, .browserViewClosed)
+      XCTAssertNil(event.observation)
+      XCTAssertEqual(event.interruption?.output["business_success_verified"], .bool(false))
+    }
+  }
+
   func testUnopenedRequestIsNotInventedAsViewLossAndCloseNeverMeansSuccess() async throws {
     try await withFixture { fixture in
       try fixture.store.reconcileHostProcess(fixture.binding)

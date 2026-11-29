@@ -35,3 +35,14 @@ struct AgentBrowserViewLease: Codable, Equatable, Sendable {
     if active[lease.id] == lease { active.removeValue(forKey: lease.id) }
   }
 }
+
+struct AgentBrowserViewAccess: Equatable {
+  let owner: String
+  let generation: UInt64
+
+  func permits(owner: String, generation: UInt64, transcriptReadable: Bool,
+               protectedDataAvailable: Bool, foreground: Bool) -> Bool {
+    !self.owner.isBlank && self.owner == owner && self.generation == generation &&
+      transcriptReadable && protectedDataAvailable && foreground
+  }
+}

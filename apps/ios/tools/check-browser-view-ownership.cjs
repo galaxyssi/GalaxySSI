@@ -69,7 +69,7 @@ if (require.main === module) {
     'try resolveSupervisedBrowser(wait, resolution: .interrupted(.browserViewClosed))']) assert(services.includes(token), token);
   const view = read(app + 'GalaxySSIManagedBrowserHandoffView.swift');
   for (const token of ['[weak coordinator, weak browser]', 'let lease = browser.lease', 'AgentBrowserViewLease.isLive(lease',
-    'guard !browser.closed, isCurrent(coordinator)', 'beginManagedBrowserView(managed, id: browser.id)',
+    'guard !browser.closed, Self.canUseBrowser(access, coordinator: coordinator), isCurrent(coordinator)', 'beginManagedBrowserView(managed, id: browser.id)',
     'beginSupervisedBrowserView(plan, id: browser.id)', '.interactiveDismissDisabled()',
     'if browser.authorize() { try recordViewClosure() }', 'if browser.authorize() { try? recordViewClosure() }',
     'guard browser.authorize() else', 'AgentBrowserViewLease.release(lease)', 'deinit {', 'closed = true']) assert(view.includes(token), token);
@@ -91,7 +91,7 @@ if (require.main === module) {
     assert.equal(source, old(app + name + '.swift'), name + ' retained outside exact approved pairing and fallback owner hooks');
   }
   const tests = read('apps/ios/GalaxySSITests/AgentBrowserViewLeaseTests.swift');
-  assert.equal((tests.match(/func test/g) || []).length, 8);
+  assert.equal((tests.match(/func test/g) || []).length, 10);
   for (const token of ['testFailedPersistenceLeavesNoActiveAuthorityForTheCandidate', 'testManagedStoreReopensOnlyTheSameLiveViewThenRecordsDurableLoss',
     'testPausedLostViewRemainsUnverifiedAndCannotRunUntilExplicitResume', 'testStoppedOrStaleGenerationCannotClaimOrReturnAView',
     'testSupervisedTaskLeaseIsOptionalForLegacyDataAndDoesNotRewriteItsPlan', '"requires_external_observation"']) assert(tests.includes(token), token);
@@ -101,5 +101,5 @@ if (require.main === module) {
   const reference = cp.execFileSync('git', ['show', '822f73b8d01da5ef6ff950a360f6a1a03923d034:docs/architecture/managed-browser-control-events.md'], {cwd: root, encoding: 'utf8'});
   assert(reference.includes('It does not resume an active human-controlled handoff'));
   assert(reference.includes('Generation checks prevent an old cleanup from removing a replacement request'));
-  console.log('Browser view ownership, pre-load persistence, lost-view interruption and retained recovery source contracts passed; eight XCTest methods authored, not executed.');
+  console.log('Browser view ownership, pre-load persistence, lost-view interruption and retained recovery source contracts passed; ten XCTest methods authored, not executed.');
 }
