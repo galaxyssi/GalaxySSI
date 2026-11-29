@@ -11,7 +11,10 @@ const marker = '@MainActor\nstruct GalaxySSIHealthOCRSourceContextRows: View {';
 const first = '  func testMissingReportLabelsRemainExplicitlyAbsent() throws {';
 const last = '  func testOnlyExplicitNamesAndCollectionTimesAreUsed() throws {';
 const clean = s => s.replace(/\r\n/g, '\n'), memo = new Map();
-const read = f => clean(fs.readFileSync(path.join(root, f), 'utf8'));
+const read = f => {
+  const source = clean(fs.readFileSync(path.join(root, f), 'utf8')), batch = path.join(__dirname, 'check-ocr-batch-review.cjs');
+  return fs.existsSync(batch) ? require(batch).retained(f, source) : source;
+};
 function show(ref, f) {
   const key = ref + ':' + f;
   if (!memo.has(key)) memo.set(key, clean(cp.execFileSync('git', ['show', key],
