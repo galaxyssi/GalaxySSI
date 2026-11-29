@@ -78,7 +78,11 @@ struct GalaxySSIHealthOriginalsView: View {
   @State private var exporting = false
   @State private var exportDocument: OriginalExportDocument?
   @State private var exportType: UTType = .zip
-  @State private var singleAttempt: GalaxySSIHealthOriginalStore.Original?
+  @State private var singleAttempt: GalaxySSIHealthSingleOriginalSave.Request?
+  @State private var singlePreparation: GalaxySSIHealthSingleOriginalSave.Request?
+  @State private var singleProof: GalaxySSIHealthOriginalStore.SingleSaveProof?
+  @State private var singleVerification: GalaxySSIHealthSingleOriginalSave.Verification?
+  @State private var singleSaveVisible = false
   @State private var pendingSingle: GalaxySSIHealthOriginalStore.Original?
   @State private var reviewAfterPreview = false
   @State private var singleVerified = false
@@ -210,7 +214,7 @@ struct GalaxySSIHealthOriginalsView: View {
         reviewAfterPreview = false
         confirming = false
         singleVerified = false
-        if !exporting { exportDocument = nil }
+        if !exporting && singleAttempt == nil { exportDocument = nil }
       }
     }
     )
@@ -257,11 +261,21 @@ struct GalaxySSIHealthOriginalsView: View {
             Button { reviewZIP(saveToFiles: false) } label: {
               Label(t("prepare_zip", "Prepare selected ZIP"), systemImage: "archivebox")
             }
-            .disabled(verifying)
+            .disabled(verifying || singleAttempt != nil)
             Button { reviewZIP(saveToFiles: true) } label: {
               Label(t("export", "Export selected ZIP"), systemImage: "square.and.arrow.up")
             }
-            .disabled(verifying)
+            .disabled(verifying || singleAttempt != nil)
+          }
+          if singlePreparation != nil {
+            HStack {
+              ProgressView(t("preparing_single", "Preparing original"))
+              Spacer()
+              Button(action: cancelSingleSave) { Image(systemName: "xmark").frame(width: 44, height: 44) }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(t("cancel_single_preparation", "Cancel preparation"))
+                .help(t("cancel_single_preparation", "Cancel preparation"))
+            }
           }
           if verifying { ProgressView(t("verifying_destination", "Verifying saved file")) }
           if singleVerified { Text(t("verified", "Save verified")).foregroundColor(.secondary) }
@@ -372,21 +386,19 @@ struct GalaxySSIHealthOriginalsView: View {
       }
     } message: {
       if let item = pendingSingle {
-        Text(item.name + "\n" + ByteCountFormatter.string(fromByteCount: Int64(item.bytes), countStyle: .file))
+        Text(item.name + "\n" + (UTType(filenameExtension: item.fileExtension)?.preferredMIMEType ?? "application/octet-stream") +
+          "\n" + ByteCountFormatter.string(fromByteCount: Int64(item.bytes), countStyle: .file))
       }
     }
     .alert(item: $removal) { review in
       Alert(title: Text(t("remove_confirm", "Remove this original?")), message: Text(removalMessage(review)),
             primaryButton: .destructive(Text(t("remove", "Remove"))) { remove(review) }, secondaryButton: .cancel())
     }
-    .fileExporter(isPresented: $exporting, document: exportDocument, contentType: exportType,
+    .fileExporter(isPresented: Binding(get: { exporting && singleAttempt == nil },
+                  set: { if singleAttempt == nil { exporting = $0 } }), document: exportDocument, contentType: exportType,
                   defaultFilename: exportType == .zip ? "GalaxySSI-Health-Originals" : "GalaxySSI-Health-Original") { result in
+      guard singleAttempt == nil else { return }
       exportDocument = nil
-      if let item = singleAttempt {
-        singleAttempt = nil
-        verifySingle(result, item: item)
-        return
-      }
       guard let attempt = exportAttempt else { return }
       exportAttempt = nil
       switch result {
@@ -396,7 +408,30 @@ struct GalaxySSIHealthOriginalsView: View {
         receiptFailed = true
       }
     }
-    .onChange(of: exporting) { if !$0 { exportDocument = nil } }
+    .background {
+      if let request = singleAttempt, let document = exportDocument {
+        SingleOriginalSavePresenter(request: request, document: document, type: exportType,
+          exporting: Binding(get: { exporting && request.matches(singleAttempt, scope: singleSaveScope) },
+            set: { if request.matches(singleAttempt, scope: singleSaveScope) { exporting = $0 } }),
+          completed: finishSingle)
+          .id(request.token)
+      }
+    }
+    .task(id: activeSingleVerification) { [input = activeSingleVerification] in
+      if let input { await verifySingle(input) }
+    }
+    .task(id: activeSinglePreparation) { [request = activeSinglePreparation] in
+      if let request { await prepareSingle(request) }
+    }
+    .onAppear { singleSaveVisible = true }
+    .onDisappear { singleSaveVisible = false; if !exporting { cancelSingleSave() } }
+    .onChange(of: store.owner) { _ in cancelSingleSave() }
+    .onChange(of: store.restoreRecordsFile) { _ in cancelSingleSave() }
+    .onChange(of: store.fixtureDirectory) { _ in cancelSingleSave() }
+    .onChange(of: scene) { if $0 == .background { cancelSingleSave() } }
+    .onReceive(NotificationCenter.default.publisher(for: .galaxySSIRuntimePlaintextWillClear)) { _ in cancelSingleSave() }
+    .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in cancelSingleSave() }
+    .onChange(of: exporting) { if !$0 && singleAttempt == nil { exportDocument = nil } }
     .sheet(item: $preview, onDismiss: {
       if scene == .active, let item = evidenceAfterPreview { reportEvidenceOriginal = item }
       evidenceAfterPreview = nil
@@ -695,11 +730,11 @@ struct GalaxySSIHealthOriginalsView: View {
     Button { reviewSingle(item) } label: {
       Label(t("save_original", "Save original"), systemImage: "square.and.arrow.down")
     }
-    .disabled(verifying)
+    .disabled(verifying || singleAttempt != nil)
   }
 
   private func reviewSingle(_ item: GalaxySSIHealthOriginalStore.Original, fromPreview: Bool = false) {
-    guard scene == .active, !exporting, !verifying else { return }
+    guard scene == .active, !exporting, !verifying, singleAttempt == nil else { return }
     pending = []
     pendingSingle = item
     singleVerified = false
@@ -714,44 +749,138 @@ struct GalaxySSIHealthOriginalsView: View {
 
   private func exportSingle(_ item: GalaxySSIHealthOriginalStore.Original) {
     pendingSingle = nil
-    guard scene == .active, !verifying else { return }
+    guard singleSaveVisible, scene == .active, UIApplication.shared.isProtectedDataAvailable,
+          !exporting, !verifying, singleAttempt == nil, singleVerification == nil else { return }
     do {
-      let data = try store.read(item)
       guard let type = UTType(filenameExtension: item.fileExtension),
             (item.kind == .structured ? GalaxySSIHealthStructuredOriginal.extensions.contains(item.fileExtension) :
               (item.kind == .pdf ? type.conforms(to: .pdf) : type.conforms(to: .image)))
       else { throw GalaxySSIHealthOriginalStore.Failure.invalid }
       exportAttempt = nil
-      singleAttempt = item
+      let request = GalaxySSIHealthSingleOriginalSave.Request(scope: singleSaveScope, original: item)
+      singleAttempt = request
+      singlePreparation = request
+      singleProof = nil
+      singleVerified = false
+      receiptFailed = false
       exportType = type
-      exportDocument = OriginalExportDocument(data: data)
-      exporting = true
     } catch { receiptFailed = true }
   }
 
-  private func verifySingle(_ result: Result<URL, Error>, item: GalaxySSIHealthOriginalStore.Original) {
-    if case .failure(let error) = result, (error as? CocoaError)?.code == .userCancelled { return }
-    verifying = true
-    Task {
-      let matched: Bool
-      if case .success(let url) = result {
-        matched = await Task.detached(priority: .utility) {
-          (try? GalaxySSIHealthOriginalStore.verifyDestination(url, bytes: item.bytes, sha256: item.sha256)) == true
-        }.value
-      } else {
-        matched = false
-      }
-      let verified = (try? store.finishSingleSave(item, destinationVerified: matched)) == true
-      if scene == .active {
-        singleVerified = verified
-        receiptFailed = !verified
-      }
-      verifying = false
+  private var singleSaveScope: GalaxySSIHealthSingleOriginalSave.Scope {
+    .init(owner: store.owner, dataset: store.restoreRecordsFile, directory: store.fixtureDirectory)
+  }
+
+  private var activeSinglePreparation: GalaxySSIHealthSingleOriginalSave.Request? {
+    guard let request = singlePreparation, ownsSinglePreparation(request) else { return nil }
+    return request
+  }
+
+  private func ownsSinglePreparation(_ request: GalaxySSIHealthSingleOriginalSave.Request) -> Bool {
+    singlePreparation == request && request.mayPublish(singleAttempt, scope: singleSaveScope,
+      active: singleSaveVisible && scene == .active, unlocked: UIApplication.shared.isProtectedDataAvailable)
+  }
+
+  private func prepareSingle(_ request: GalaxySSIHealthSingleOriginalSave.Request) async {
+    guard ownsSinglePreparation(request), !Task.isCancelled else { return }
+    do {
+      let reader = try store.singleSaveReader(request.original)
+      let cancellation = Progress.discreteProgress(totalUnitCount: 1)
+      let worker = Task.detached(priority: .utility) { try reader.read(cancellation: cancellation) }
+      let prepared = try await withTaskCancellationHandler(operation: { try await worker.value },
+        onCancel: { cancellation.cancel(); worker.cancel() })
+      try Task.checkCancellation()
+      guard ownsSinglePreparation(request), prepared.proof.original == request.original else { return }
+      try store.validateOriginalSelection([request.original])
+      singleProof = prepared.proof
+      exportDocument = OriginalExportDocument(data: prepared.data)
+      singlePreparation = nil
+      exporting = true
+    } catch {
+      guard ownsSinglePreparation(request), !Task.isCancelled else { return }
+      cancelSingleSave()
+      receiptFailed = true
     }
   }
 
+  private var activeSingleVerification: GalaxySSIHealthSingleOriginalSave.Verification? {
+    guard let input = singleVerification, ownsSingleVerification(input) else { return nil }
+    return input
+  }
+
+  private func finishSingle(_ request: GalaxySSIHealthSingleOriginalSave.Request, result: Result<URL, Error>) {
+    guard request.matches(singleAttempt, scope: singleSaveScope), scene != .background,
+          UIApplication.shared.isProtectedDataAvailable, singleVerification == nil,
+          singlePreparation == nil, singleProof?.original == request.original else { return }
+    exportDocument = nil
+    exporting = false
+    singleVerified = false
+    if case .success(let url) = result {
+      singleVerification = .init(request: request, destination: url)
+      verifying = true
+    } else {
+      let cancelled: Bool
+      if case .failure(let error) = result { cancelled = (error as? CocoaError)?.code == .userCancelled }
+      else { cancelled = false }
+      if !cancelled, request.mayPublish(singleAttempt, scope: singleSaveScope,
+        active: singleSaveVisible && scene == .active, unlocked: UIApplication.shared.isProtectedDataAvailable) {
+        _ = try? GalaxySSIHealthSingleOriginalSave.finish(request, store: store, verified: false)
+      }
+      singleAttempt = nil
+      singleProof = nil
+      receiptFailed = !cancelled
+    }
+  }
+
+  private func verifySingle(_ input: GalaxySSIHealthSingleOriginalSave.Verification) async {
+    guard ownsSingleVerification(input), !Task.isCancelled else { return }
+    do {
+      let cancellation = Progress.discreteProgress(totalUnitCount: 1)
+      let worker = Task.detached(priority: .utility) { try GalaxySSIHealthSingleOriginalSave.verify(input, cancellation: cancellation) }
+      let matched = try await withTaskCancellationHandler(operation: { try await worker.value },
+        onCancel: { cancellation.cancel(); worker.cancel() })
+      try Task.checkCancellation()
+      guard ownsSingleVerification(input) else { return }
+      let recorded = try GalaxySSIHealthSingleOriginalSave.finish(input.request, store: store, verified: matched, proof: singleProof)
+      singleVerification = nil
+      singleAttempt = nil
+      singleProof = nil
+      verifying = false
+      singleVerified = matched && recorded
+      receiptFailed = !singleVerified
+    } catch {
+      guard ownsSingleVerification(input), !Task.isCancelled else { return }
+      _ = try? GalaxySSIHealthSingleOriginalSave.finish(input.request, store: store, verified: false)
+      singleVerification = nil
+      singleAttempt = nil
+      singleProof = nil
+      verifying = false
+      singleVerified = false
+      receiptFailed = true
+    }
+  }
+
+  private func ownsSingleVerification(_ input: GalaxySSIHealthSingleOriginalSave.Verification) -> Bool {
+    singlePreparation == nil && singleProof?.original == input.request.original &&
+      singleVerification == input && input.request.mayPublish(singleAttempt, scope: singleSaveScope,
+      active: singleSaveVisible && scene == .active, unlocked: UIApplication.shared.isProtectedDataAvailable)
+  }
+
+  private func cancelSingleSave() {
+    guard singleAttempt != nil || singleVerification != nil else { return }
+    singleAttempt = nil
+    singlePreparation = nil
+    singleProof = nil
+    singleVerification = nil
+    exportDocument = nil
+    exporting = false
+    verifying = false
+    singleVerified = false
+    receiptFailed = false
+  }
+
   private func export(_ selected: [GalaxySSIHealthOriginalStore.Original]) {
-    guard scene == .active, !verifying else { return }
+    guard scene == .active, !exporting, !verifying, singleAttempt == nil, singleVerification == nil else { return }
     receiptFailed = false
     do {
       let (_, prepared) = try store.prepareExport(selected)
@@ -766,14 +895,14 @@ struct GalaxySSIHealthOriginalsView: View {
   }
 
   private func reviewZIP(saveToFiles: Bool) {
-    guard scene == .active, !verifying, let listing else { return }
+    guard scene == .active, !verifying, singleAttempt == nil, let listing else { return }
     let originals = listing.originals.filter { selection.contains($0.id) }
     guard !originals.isEmpty else { return }
     zipReview = .init(originals: originals, saveToFiles: saveToFiles)
   }
 
   private func confirmZIP(_ review: ZIPReview) {
-    guard scene == .active, !verifying, zipReview?.id == review.id else { return }
+    guard scene == .active, !verifying, singleAttempt == nil, zipReview?.id == review.id else { return }
     confirmedZIP = review
     zipReview = nil
   }
@@ -781,7 +910,7 @@ struct GalaxySSIHealthOriginalsView: View {
   private func generateConfirmedZIP() {
     guard let review = confirmedZIP else { return }
     confirmedZIP = nil
-    guard scene == .active, !verifying else { return }
+    guard scene == .active, !verifying, singleAttempt == nil else { return }
     do { try store.validateOriginalSelection(review.originals) }
     catch { reload(); self.error = true; return }
     if review.saveToFiles {
@@ -1023,6 +1152,20 @@ private struct OriginalZIPShareSheet: UIViewControllerRepresentable {
   }
 
   func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+private struct SingleOriginalSavePresenter: View {
+  let request: GalaxySSIHealthSingleOriginalSave.Request
+  let document: OriginalExportDocument
+  let type: UTType
+  @Binding var exporting: Bool
+  let completed: (GalaxySSIHealthSingleOriginalSave.Request, Result<URL, Error>) -> Void
+
+  var body: some View {
+    Color.clear.frame(width: 0, height: 0)
+      .fileExporter(isPresented: $exporting, document: document, contentType: type,
+        defaultFilename: request.original.name) { completed(request, $0) }
+  }
 }
 
 private struct OriginalExportDocument: FileDocument {

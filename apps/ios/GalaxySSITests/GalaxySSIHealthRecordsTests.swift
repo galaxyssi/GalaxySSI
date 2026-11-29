@@ -5516,6 +5516,155 @@ final class GalaxySSIHealthRecordsTests: XCTestCase {
     XCTAssertThrowsError(try store.singleSaveHistory())
   }
 
+  func testSingleOriginalSaveRequestRequiresExactTokenSourceAndStorageScope() {
+    typealias Save = GalaxySSIHealthSingleOriginalSave
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let scope = Save.Scope(owner: "fixture", dataset: directory.appendingPathComponent("records"), directory: directory)
+    let source = GalaxySSIHealthOriginalStore.Original(id: UUID(), name: "fixture.pdf", kind: .pdf,
+      fileExtension: "pdf", importedAt: Date(), bytes: 3, sha256: String(repeating: "a", count: 64))
+    let request = Save.Request(scope: scope, original: source)
+    XCTAssertTrue(request.matches(request, scope: scope))
+    XCTAssertFalse(request.matches(.init(scope: scope, original: source), scope: scope))
+    XCTAssertFalse(request.matches(nil, scope: scope))
+    for changed in [Save.Scope(owner: "other", dataset: scope.dataset, directory: scope.directory),
+                    Save.Scope(owner: scope.owner, dataset: directory.appendingPathComponent("other"), directory: scope.directory),
+                    Save.Scope(owner: scope.owner, dataset: scope.dataset, directory: directory.appendingPathComponent("other"))] {
+      XCTAssertFalse(request.matches(request, scope: changed))
+    }
+    XCTAssertTrue(request.mayPublish(request, scope: scope, active: true, unlocked: true))
+    XCTAssertFalse(request.mayPublish(request, scope: scope, active: false, unlocked: true))
+    XCTAssertFalse(request.mayPublish(request, scope: scope, active: true, unlocked: false))
+  }
+
+  func testSingleOriginalSaveVerificationRejectsChangedBytesRemoteURLsAndCancellation() throws {
+    typealias Save = GalaxySSIHealthSingleOriginalSave
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let data = Data("original".utf8)
+    let destination = root.appendingPathComponent("output.pdf")
+    try data.write(to: destination)
+    let source = GalaxySSIHealthOriginalStore.Original(id: UUID(), name: "fixture.pdf", kind: .pdf,
+      fileExtension: "pdf", importedAt: Date(), bytes: data.count,
+      sha256: SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined())
+    let request = Save.Request(scope: .init(owner: "fixture", dataset: nil, directory: root), original: source)
+    let input = Save.Verification(request: request, destination: destination)
+    XCTAssertTrue(try Save.verify(input, cancellation: Progress.discreteProgress(totalUnitCount: 1)))
+    try Data("tampered".utf8).write(to: destination)
+    XCTAssertFalse(try Save.verify(input, cancellation: Progress.discreteProgress(totalUnitCount: 1)))
+    try (data + Data([0])).write(to: destination)
+    XCTAssertFalse(try Save.verify(input, cancellation: Progress.discreteProgress(totalUnitCount: 1)))
+    XCTAssertFalse(try Save.verify(.init(request: request, destination: URL(string: "https://example.invalid/never-read")!),
+      cancellation: Progress.discreteProgress(totalUnitCount: 1)))
+    let cancelled = Progress.discreteProgress(totalUnitCount: 1)
+    cancelled.cancel()
+    XCTAssertThrowsError(try Save.verify(input, cancellation: cancelled)) {
+      XCTAssertTrue($0 is CancellationError)
+    }
+  }
+
+  @MainActor
+  func testSingleOriginalSaveFinishRejectsChangedScopeAndReimportedSource() throws {
+    typealias Save = GalaxySSIHealthSingleOriginalSave
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = GalaxySSIHealthOriginalStore(owner: "fixture", secrets: HealthFixtureSecrets(), fixtureDirectory: root,
+      restoreRecordsFile: root.appendingPathComponent("records"))
+    let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 100, height: 100)).pdfData { $0.beginPage() }
+    try store.store(pdf, name: "fixture.pdf")
+    let source = try XCTUnwrap(store.list().originals.first)
+    let scope = Save.Scope(owner: store.owner, dataset: store.restoreRecordsFile, directory: store.fixtureDirectory)
+    for changed in [Save.Scope(owner: "other", dataset: scope.dataset, directory: scope.directory),
+                    Save.Scope(owner: scope.owner, dataset: root.appendingPathComponent("other"), directory: scope.directory),
+                    Save.Scope(owner: scope.owner, dataset: scope.dataset, directory: root.appendingPathComponent("other"))] {
+      XCTAssertThrowsError(try Save.finish(.init(scope: changed, original: source), store: store, verified: true))
+      XCTAssertTrue(try store.singleSaveHistory().isEmpty)
+    }
+    let request = Save.Request(scope: scope, original: source)
+    XCTAssertTrue(try Save.finish(request, store: store, verified: true))
+    try store.remove(store.previewRemoval(source))
+    try store.store(pdf, name: source.name)
+    XCTAssertFalse(try Save.finish(request, store: store, verified: true))
+    XCTAssertEqual(try store.singleSaveHistory().map(\.verified), [false, true])
+  }
+
+  @MainActor
+  func testSingleOriginalSaveReaderProducesAuthenticatedBytesAndScopedProof() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let secrets = HealthFixtureSecrets()
+    let store = GalaxySSIHealthOriginalStore(owner: "fixture", secrets: secrets, fixtureDirectory: root,
+      restoreRecordsFile: root.appendingPathComponent("records"))
+    let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 100, height: 100)).pdfData { $0.beginPage() }
+    try store.store(pdf, name: "fixture.pdf")
+    let source = try XCTUnwrap(store.list().originals.first)
+    let reader = try store.singleSaveReader(source)
+    let prepared = try await Task.detached {
+      try reader.read(cancellation: Progress.discreteProgress(totalUnitCount: 1))
+    }.value
+    XCTAssertEqual(prepared.data, pdf)
+    XCTAssertEqual(prepared.proof.original, source)
+    typealias Save = GalaxySSIHealthSingleOriginalSave
+    let request = Save.Request(scope: .init(owner: store.owner, dataset: store.restoreRecordsFile,
+      directory: store.fixtureDirectory), original: source)
+    XCTAssertTrue(try Save.finish(request, store: store, verified: true, proof: prepared.proof))
+    let bytes = try Data(contentsOf: root.appendingPathComponent("single-save-v1"))
+    let other = GalaxySSIHealthOriginalStore(owner: "other", secrets: secrets, fixtureDirectory: root,
+      restoreRecordsFile: store.restoreRecordsFile)
+    XCTAssertThrowsError(try other.finishSingleSave(prepared.proof, destinationVerified: true))
+    XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("single-save-v1")), bytes)
+  }
+
+  @MainActor
+  func testSingleOriginalSaveReaderRejectsCancellationAndCiphertextTampering() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = GalaxySSIHealthOriginalStore(owner: "fixture", secrets: HealthFixtureSecrets(), fixtureDirectory: root,
+      restoreRecordsFile: root.appendingPathComponent("records"))
+    let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 100, height: 100)).pdfData { $0.beginPage() }
+    try store.store(pdf, name: "fixture.pdf")
+    let source = try XCTUnwrap(store.list().originals.first)
+    let reader = try store.singleSaveReader(source)
+    let cancelled = Progress.discreteProgress(totalUnitCount: 1)
+    cancelled.cancel()
+    XCTAssertThrowsError(try reader.read(cancellation: cancelled)) { XCTAssertTrue($0 is CancellationError) }
+    let file = root.appendingPathComponent(source.id.uuidString)
+    var ciphertext = try Data(contentsOf: file)
+    ciphertext[ciphertext.count - 1] ^= 1
+    try ciphertext.write(to: file)
+    XCTAssertThrowsError(try reader.read(cancellation: Progress.discreteProgress(totalUnitCount: 1)))
+    XCTAssertTrue(try store.singleSaveHistory().isEmpty)
+  }
+
+  @MainActor
+  func testSingleOriginalSaveProofCannotVerifyAReimportedSourceOrChangedDataset() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let secrets = HealthFixtureSecrets()
+    let store = GalaxySSIHealthOriginalStore(owner: "fixture", secrets: secrets, fixtureDirectory: root,
+      restoreRecordsFile: root.appendingPathComponent("records"))
+    let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 100, height: 100)).pdfData { $0.beginPage() }
+    try store.store(pdf, name: "fixture.pdf")
+    let source = try XCTUnwrap(store.list().originals.first)
+    let reader = try store.singleSaveReader(source)
+    let prepared = try await Task.detached {
+      try reader.read(cancellation: Progress.discreteProgress(totalUnitCount: 1))
+    }.value
+    let changed = GalaxySSIHealthOriginalStore(owner: store.owner, secrets: secrets, fixtureDirectory: root,
+      restoreRecordsFile: root.appendingPathComponent("other-records"))
+    XCTAssertThrowsError(try changed.finishSingleSave(prepared.proof, destinationVerified: true))
+    XCTAssertTrue(try store.singleSaveHistory().isEmpty)
+    try store.remove(store.previewRemoval(source))
+    try store.store(pdf, name: source.name)
+    XCTAssertThrowsError(try store.validateOriginalSelection([source]))
+    XCTAssertFalse(try store.finishSingleSave(prepared.proof, destinationVerified: true))
+    XCTAssertEqual(try store.singleSaveHistory().map(\.verified), [false])
+  }
+
   @MainActor
   func testOriginalRemovalRequiresFreshLinkedRevisionsAndRetainsMetadataAndCopies() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
