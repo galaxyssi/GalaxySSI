@@ -216,16 +216,22 @@ enum AgentPhoneNativeToolCatalog {
       hardwareExecutableDefinitions() +
       homeAssistantExecutableDefinitions(provider: homeAssistantProvider, nowMillis: nowMillis) +
       notificationExecutableDefinitions(provider: resolvedNotificationProvider, nowMillis: nowMillis) +
-      visibleCaptureExecutableDefinitions(provider: visibleCaptureProvider) +
+      visibleCaptureExecutableDefinitions(provider: visibleCaptureProvider,
+        initialAvailability: AgentIOSVisibleCaptureNativeToolCatalog.uncheckedAvailability) +
       webMediaExecutableDefinitions(provider: webMediaProvider) +
       webIntelligenceExecutableDefinitions(provider: resolvedWebIntelligenceProvider) +
-      mediaExecutableDefinitions(provider: resolvedMediaProvider, nowMillis: nowMillis) +
-      selfEvolutionExecutableDefinitions(provider: resolvedSelfEvolutionProvider, nowMillis: nowMillis) +
+      mediaExecutableDefinitions(provider: resolvedMediaProvider, nowMillis: nowMillis,
+        initialAvailability: AgentIOSMediaNativeToolCatalog.uncheckedAvailability) +
+      selfEvolutionExecutableDefinitions(provider: resolvedSelfEvolutionProvider, nowMillis: nowMillis,
+        initialAvailability: AgentIOSOnDeviceRuntimeNativeToolCatalog.uncheckedAvailability) +
       desktopRemoteExecutableDefinitions(provider: desktopRemoteProvider) +
-      mcpExecutableDefinitions(provider: resolvedMcpProvider) +
-      onDeviceRuntimeExecutableDefinitions(provider: resolvedOnDeviceRuntimeProvider) +
-      projectRepositoryReadExecutableDefinitions(runtimeProvider: resolvedOnDeviceRuntimeProvider) +
-      projectRepositoryMutationExecutableDefinitions(runtimeProvider: resolvedOnDeviceRuntimeProvider) +
+      mcpExecutableDefinitions(provider: resolvedMcpProvider, initialAvailability: AgentMcpNativeTools.uncheckedAvailability) +
+      onDeviceRuntimeExecutableDefinitions(provider: resolvedOnDeviceRuntimeProvider,
+        initialAvailability: AgentIOSOnDeviceRuntimeNativeToolCatalog.uncheckedAvailability) +
+      projectRepositoryReadExecutableDefinitions(runtimeProvider: resolvedOnDeviceRuntimeProvider,
+        initialAvailability: AgentIOSOnDeviceRuntimeNativeToolCatalog.uncheckedAvailability) +
+      projectRepositoryMutationExecutableDefinitions(runtimeProvider: resolvedOnDeviceRuntimeProvider,
+        initialAvailability: AgentIOSOnDeviceRuntimeNativeToolCatalog.uncheckedAvailability) +
       AgentSystemEvidenceNativeToolCatalog.executableDefinitions(nowMillis: nowMillis) +
       AgentToolInspectionCatalog.executableDefinitions() +
       (voiceReminderTool.map { [$0] } ?? [])
@@ -271,10 +277,12 @@ enum AgentPhoneNativeToolCatalog {
   }
 
   static func visibleCaptureExecutableDefinitions(
-    provider: AgentIOSVisibleCaptureToolProviding
+    provider: AgentIOSVisibleCaptureToolProviding,
+    initialAvailability: AgentNativeToolAvailability? = nil
   ) -> [AgentNativeToolExecutableDefinition] {
     let executor = AgentIOSVisibleCaptureNativeToolExecutor(provider: provider)
-    return AgentIOSVisibleCaptureNativeToolCatalog.definitions(provider: provider).map(executor.executableDefinition)
+    return AgentIOSVisibleCaptureNativeToolCatalog.definitions(provider: provider,
+      initialAvailability: initialAvailability).map(executor.executableDefinition)
   }
 
   static func webIntelligenceExecutableDefinitions(
@@ -304,10 +312,12 @@ enum AgentPhoneNativeToolCatalog {
 
   static func mediaExecutableDefinitions(
     provider: AgentIOSMediaNativeToolProviding,
-    nowMillis: @escaping () -> Int64 = { Int64((Date().timeIntervalSince1970 * 1_000).rounded()) }
+    nowMillis: @escaping () -> Int64 = { Int64((Date().timeIntervalSince1970 * 1_000).rounded()) },
+    initialAvailability: AgentNativeToolAvailability? = nil
   ) -> [AgentNativeToolExecutableDefinition] {
     let executor = AgentIOSMediaNativeToolExecutor(provider: provider, nowMillis: nowMillis)
-    return AgentIOSMediaNativeToolCatalog.definitions(provider: provider).map(executor.executableDefinition)
+    return AgentIOSMediaNativeToolCatalog.definitions(provider: provider,
+      initialAvailability: initialAvailability).map(executor.executableDefinition)
   }
 
   private static func defaultMediaProvider(
@@ -425,10 +435,12 @@ enum AgentPhoneNativeToolCatalog {
 
   static func selfEvolutionExecutableDefinitions(
     provider: AgentIOSSelfEvolutionToolProviding,
-    nowMillis: @escaping () -> Int64 = { Int64((Date().timeIntervalSince1970 * 1_000).rounded()) }
+    nowMillis: @escaping () -> Int64 = { Int64((Date().timeIntervalSince1970 * 1_000).rounded()) },
+    initialAvailability: AgentNativeToolAvailability? = nil
   ) -> [AgentNativeToolExecutableDefinition] {
     let executor = AgentIOSSelfEvolutionNativeToolExecutor(provider: provider, nowMillis: nowMillis)
-    return AgentIOSSelfEvolutionNativeToolCatalog.definitions(provider: provider).map(executor.executableDefinition)
+    return AgentIOSSelfEvolutionNativeToolCatalog.definitions(provider: provider,
+      initialAvailability: initialAvailability).map(executor.executableDefinition)
   }
 
   static func desktopRemoteExecutableDefinitions(
@@ -439,37 +451,42 @@ enum AgentPhoneNativeToolCatalog {
   }
 
   static func mcpExecutableDefinitions(
-    provider: AgentIOSMcpNativeToolProviding
+    provider: AgentIOSMcpNativeToolProviding,
+    initialAvailability: AgentNativeToolAvailability? = nil
   ) -> [AgentNativeToolExecutableDefinition] {
     let executor = AgentIOSMcpNativeToolExecutor(provider: provider)
-    return AgentMcpNativeTools.definitions(provider: provider).map(executor.executableDefinition)
+    return AgentMcpNativeTools.definitions(provider: provider, initialAvailability: initialAvailability).map(executor.executableDefinition)
   }
 
   static func onDeviceRuntimeExecutableDefinitions(
-    provider: AgentIOSOnDeviceRuntimeToolProviding
+    provider: AgentIOSOnDeviceRuntimeToolProviding,
+    initialAvailability: AgentNativeToolAvailability? = nil
   ) -> [AgentNativeToolExecutableDefinition] {
     let executor = AgentIOSOnDeviceRuntimeNativeToolExecutor(
       provider: provider,
       workspaceManager: provider.runtimeWorkspaceManager
     )
-    return AgentIOSOnDeviceRuntimeNativeToolCatalog.definitions(provider: provider).map(executor.executableDefinition)
+    return AgentIOSOnDeviceRuntimeNativeToolCatalog.definitions(provider: provider,
+      initialAvailability: initialAvailability).map(executor.executableDefinition)
   }
 
   static func projectRepositoryReadExecutableDefinitions(
-    runtimeProvider: AgentIOSOnDeviceRuntimeToolProviding
+    runtimeProvider: AgentIOSOnDeviceRuntimeToolProviding,
+    initialAvailability: AgentNativeToolAvailability? = nil
   ) -> [AgentNativeToolExecutableDefinition] {
     let executor = AgentIOSProjectRepositoryReadToolExecutor(runtimeProvider: runtimeProvider)
     return AgentIOSProjectRepositoryReadToolCatalog
-      .definitions(runtimeProvider: runtimeProvider)
+      .definitions(runtimeProvider: runtimeProvider, initialAvailability: initialAvailability)
       .map(executor.executableDefinition)
   }
 
   static func projectRepositoryMutationExecutableDefinitions(
-    runtimeProvider: AgentIOSOnDeviceRuntimeToolProviding
+    runtimeProvider: AgentIOSOnDeviceRuntimeToolProviding,
+    initialAvailability: AgentNativeToolAvailability? = nil
   ) -> [AgentNativeToolExecutableDefinition] {
     let executor = AgentIOSProjectRepositoryMutationToolExecutor(runtimeProvider: runtimeProvider)
     return AgentIOSProjectRepositoryMutationToolCatalog
-      .definitions(runtimeProvider: runtimeProvider)
+      .definitions(runtimeProvider: runtimeProvider, initialAvailability: initialAvailability)
       .map(executor.executableDefinition)
   }
 
