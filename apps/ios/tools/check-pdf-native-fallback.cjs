@@ -27,6 +27,8 @@ function retained(file, source) {
 }
 function validate(file, source) {
   assert([pdf, probe, fixture].includes(file));
+  const batch = path.join(__dirname, 'check-ocr-batch-review.cjs');
+  if (file === pdf && fs.existsSync(batch)) source = require(batch).retained(file, source);
   assert.equal(source, show(approved, file), 'Exact visible/native admission and source fixtures: ' + file);
   if (file === pdf) assert.equal(retained(file, source), show(base, pdf), 'Password, copy permission, render/OCR and source UI unchanged');
 }

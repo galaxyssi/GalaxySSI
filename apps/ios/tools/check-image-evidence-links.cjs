@@ -9,7 +9,11 @@ const fixture = 'apps/ios/GalaxySSITests/GalaxySSIHealthImageEvidenceTests.swift
 const project = 'apps/ios/GalaxySSI.xcodeproj/project.pbxproj';
 const resource = app + 'zh-Hans.lproj/Localizable.strings';
 const clean = s => s.replace(/\r\n/g, '\n'), memo = new Map();
-const read = f => clean(fs.readFileSync(path.join(root, f), 'utf8'));
+const read = f => batch(f, clean(fs.readFileSync(path.join(root, f), 'utf8')));
+function batch(file, source) {
+  const tool = path.join(__dirname, 'check-ocr-batch-review.cjs');
+  return fs.existsSync(tool) ? require(tool).retained(file, source) : source;
+}
 function show(ref, f) {
   const key = ref + ':' + f;
   if (!memo.has(key)) memo.set(key, clean(cp.execFileSync('git', ['show', key],
@@ -28,6 +32,7 @@ const imagePage = '            original.kind != .image || item.source.page == 0,
 const typeGuard = '    guard store.owner == owner, store.restoreRecordsFile == isolatedFile,\n' +
   '          original.kind == .pdf || original.kind == .image else { throw Failure.invalid }';
 function retained(file, source) {
+  source = batch(file, source);
   if (file === records && source.includes(typeGuard)) {
     const block = between(source, linkStart, linkEnd);
     assert.equal(block, between(show(approved, file), linkStart, linkEnd), 'Exact image link extension with retained atomic kernel');
@@ -50,7 +55,7 @@ function retained(file, source) {
   return source;
 }
 function validate(input) {
-  const storage = input[records], ui = input[review];
+  const storage = batch(records, input[records]), ui = batch(review, input[review]);
   assert(storage.includes(typeGuard)); assert(storage.includes(imagePage));
   retained(records, storage);
   assert.equal(retained(review, ui), show(base, review), 'Only reviewed export/source label changes in report review');
