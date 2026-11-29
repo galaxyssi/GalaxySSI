@@ -39,6 +39,9 @@ function retained(file, source, required = false) {
       source = source.replace(to, from);
     } else assert(source.includes(from), 'Known historical assignment: ' + from);
   }
+  const revision = path.join(__dirname, 'check-trend-pinned-revision.cjs');
+  if (file.endsWith('/GalaxySSIHealthTrendView.swift') && fs.existsSync(revision))
+    source = require(revision).retained(file, source);
   return source;
 }
 function previous(file) {
