@@ -27,6 +27,7 @@ const hooks = new Map([
   ['check-encoded-web-request-scope.cjs', ["  let source = clean(fs.readFileSync(path.join(root, file), 'utf8'));", "  let source = clean(fs.readFileSync(path.join(root, file), 'utf8'));\n  source = require('./check-web-network-assurance-scope.cjs').retained(file, source);"]]
 ]);
 function retained(file, source) {
+  source = require('./check-image-completion-identity.cjs').retained(file, source);
   if (file.endsWith('AgentIOSWebMediaNativeTools.swift')) return source.split(unknown).join(pinned);
   if (file.endsWith('AgentIOSWebMediaNativeToolTests.swift')) return source
     .replace('      var declaredNetworkPolicy: String?\n', '')

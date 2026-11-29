@@ -141,6 +141,58 @@ extension GalaxySSIStoreTests {
     XCTAssertFalse(searchCanFinish(candidates, query: "picture", limit: 2, imageOnly: true))
   }
 
+  func testImageCompletionUsesFusionIdentityWithoutRewritingOriginalURLs() {
+    let image = "https://images.test/picture.jpg"
+    var candidates = [image, image + "?utm_source=other#preview"].map {
+      AgentIOSWebSearchCompletionPolicy.Candidate(provider: "sogou_image", title: "Picture",
+        url: "https://source.test/article", excerpt: "", imageURL: $0)
+    }
+    XCTAssertFalse(searchCanFinish(candidates, query: "picture", limit: 2, imageOnly: true))
+    let duplicates = candidates.map {
+      AgentIOSPublicSearchParser.Hit(title: $0.title, url: $0.url, excerpt: $0.excerpt,
+        image: ["url": .string($0.imageURL)])
+    }
+    XCTAssertEqual(AgentIOSWebSearchFusion.fuse(query: "picture",
+      groups: [.init(sourceID: "sogou_image", results: duplicates, vertical: .image)],
+      limit: 2, nowMillis: 0, includeImages: true).count, 1)
+    candidates[1].imageURL = "https://www.images.test:443/picture.jpg/"
+    XCTAssertFalse(searchCanFinish(candidates, query: "picture", limit: 2, imageOnly: true))
+    candidates[1].imageURL = image + "?size=large"
+    XCTAssertTrue(searchCanFinish(candidates, query: "picture", limit: 2, imageOnly: true))
+    XCTAssertEqual(candidates[0].imageURL, image)
+    XCTAssertEqual(candidates[1].imageURL, image + "?size=large")
+    let hits = candidates.map {
+      AgentIOSPublicSearchParser.Hit(title: $0.title, url: $0.url, excerpt: $0.excerpt,
+        image: ["url": .string($0.imageURL)])
+    }
+    XCTAssertEqual(AgentIOSWebSearchFusion.fuse(query: "picture",
+      groups: [.init(sourceID: "sogou_image", results: hits, vertical: .image)],
+      limit: 2, nowMillis: 0, includeImages: true).count, 2)
+  }
+
+  func testImageCompletionRejectsCandidatesFusionCannotDisplay() {
+    let valid = AgentIOSWebSearchCompletionPolicy.Candidate(provider: "sogou_image", title: "Picture",
+      url: "https://source.test/article", excerpt: "", imageURL: "https://images.test/one.jpg")
+    var other = valid
+    other.imageURL = "https://images.test/two.jpg"
+    for title in ["", " \n\t"] {
+      other.title = title
+      XCTAssertFalse(searchCanFinish([valid, other], query: "picture", limit: 2, imageOnly: true))
+    }
+    other.title = "Picture"
+    for unsafe in ["file:///private/image.jpg", "https://user:secret@images.test/two.jpg", ""] {
+      other.imageURL = unsafe
+      XCTAssertFalse(searchCanFinish([valid, other], query: "picture", limit: 2, imageOnly: true))
+    }
+    other.imageURL = "https://images.test/two.jpg"
+    other.url = "file:///private/article"
+    XCTAssertFalse(searchCanFinish([valid, other], query: "picture", limit: 2, imageOnly: true))
+    other.url = valid.url
+    XCTAssertTrue(searchCanFinish([valid, other], query: "picture", limit: 2, imageOnly: true))
+    XCTAssertFalse(searchCanFinish([valid, other], query: "picture", limit: 2, imageOnly: true, explicit: true))
+    XCTAssertFalse(searchCanFinish([valid, other], query: "picture", profile: "deep", limit: 2, imageOnly: true))
+  }
+
   func testSearchCompletionUsesCompatibilityNormalizedAndCJKQueryTokens() {
     for (query, title) in [("\u{ff27}\u{ff30}\u{ff34}\u{ff0d}\u{ff14}", "GPT-4"),
       ("\u{4e2d}\u{56fd}\u{822a}\u{5929}", "\u{4e2d}\u{56fd}\u{822a}\u{5929}"), ("\u{732b}", "\u{732b}")] {
