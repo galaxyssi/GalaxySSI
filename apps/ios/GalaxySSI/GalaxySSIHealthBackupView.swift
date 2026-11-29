@@ -260,7 +260,7 @@ struct GalaxySSIHealthBackupView: View {
         }
         task = nil; token = nil; savePreparing = false
       }
-    } catch { error = true }
+    } catch { self.error = true }
   }
 
   private func finishSave(_ attempt: GalaxySSIHealthBackupOperation.Request, result: Result<URL, Error>) {
@@ -306,7 +306,7 @@ struct GalaxySSIHealthBackupView: View {
         try history.finishSave(attempt, verified: false)
         entries = try history.entries()
         saveUnverified = true
-      } catch { error = true }
+      } catch { self.error = true }
     }
     clearSavePresentation()
   }
@@ -323,7 +323,7 @@ struct GalaxySSIHealthBackupView: View {
       if recover { try history.recover() }
       entries = try history.entries()
       historyLoaded = true
-    } catch { error = true }
+    } catch { self.error = true }
   }
 
   private var passwordForm: some View {
@@ -433,7 +433,7 @@ struct GalaxySSIHealthBackupView: View {
     guard scene == .active else { return }
     reset()
     do { plan = try GalaxySSIHealthPortableBackup.plan(records: records, originals: originals) }
-    catch { error = true }
+    catch { self.error = true }
   }
 
   private func generate() {
@@ -448,7 +448,7 @@ struct GalaxySSIHealthBackupView: View {
     } catch {
       if let generationRequest { GalaxySSIHealthBackupOperation.release(generationRequest) }
       generationRequest = nil
-      password = ""; repeated = ""; error = true
+      password = ""; repeated = ""; self.error = true
     }
   }
 
@@ -470,7 +470,7 @@ struct GalaxySSIHealthBackupView: View {
     } catch {
       reset()
       restoring = true
-      error = true
+      self.error = true
     }
   }
 
@@ -507,7 +507,7 @@ struct GalaxySSIHealthBackupView: View {
           try? history.recover()
           if let refreshed = try? history.entries() { entries = refreshed }
         }
-        error = true
+        self.error = true
       }
       task = nil
     }

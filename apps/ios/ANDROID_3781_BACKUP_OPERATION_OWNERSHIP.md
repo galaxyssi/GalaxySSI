@@ -117,6 +117,10 @@ boundary, and destination cancellation without a verified receipt. The archive
 codec, generation publish sequence, history cipher/key/AAD, copy pruning and
 receipt finalization kernel remain unchanged. The external verifier adds only
 optional cancellation hooks around its existing byte/hash/coordination kernel.
+The touched backup view also explicitly qualifies its failure state as self.error
+inside catch blocks, avoiding collision with Swift's implicit caught error value.
+This source correction is not a compiler result; companion-only recovery methods
+and the rest of the app still require their own audit.
 
 The full encrypted archive still resides in memory. Small history I/O/adoption,
 legacy synchronous calls, generation source preparation, preview and restore work
