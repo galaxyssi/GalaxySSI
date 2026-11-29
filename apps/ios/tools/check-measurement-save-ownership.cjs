@@ -1,7 +1,7 @@
 // Source contracts, not Swift execution or native picker/storage acceptance.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
-const base = 'c6bad3465c673dfb2dcecb23b095185c129c7447', approved = 'fa97e63e3';
+const base = 'c6bad3465c673dfb2dcecb23b095185c129c7447', approved = 'd964b54c3';
 const view = app + 'GalaxySSIHealthMeasurementExport.swift', model = app + 'GalaxySSIHealthMeasurementSave.swift';
 const fixture = 'apps/ios/GalaxySSITests/GalaxySSIHealthMeasurementSaveTests.swift';
 const store = app + 'GalaxySSIHealthOriginalStore.swift';
@@ -106,12 +106,12 @@ if (require.main === module) {
   }
   const mutations = [
     [store, 'guard prepared.owner == owner, prepared.dataset == restoreRecordsFile, prepared.directory == (try directory())', 'guard true'],
-    [store, 'HMAC<SHA256>.isValidAuthenticationCode(prepared.keyProof, authenticating: prepared.binding, using: key)', 'true'],
+    [store, 'prepared.key == key', 'true'],
     [store, 'try GalaxySSIHealthScopedExportPreparation.stamp(prepared.reservation.file) == prepared.stamp', 'true'],
     [store, 'prepared.stamp.bytes == UInt64(prepared.bytes + 28)', 'true'],
     [store, 'guard occupied + pending + bytes + 28 <= 160 * 1024 * 1024', 'guard true'],
     [store, 'guard occupied + pending <= 160 * 1024 * 1024', 'guard true'],
-    [store, 'let key = try key(create: false)\n      guard HMAC', 'let key = try key(create: true)\n      guard HMAC'],
+    [store, 'let key = try key(create: false)\n      guard prepared.key', 'let key = try key(create: true)\n      guard prepared.key'],
     [store, 'guard Darwin.rename(from, to) == 0', 'guard true'],
     [store, 'guard data.count == bytes', 'guard true'],
     [artifactModule, 'LOCK_EX | LOCK_NB', 'LOCK_EX'],
