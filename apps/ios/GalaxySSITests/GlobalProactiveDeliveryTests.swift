@@ -1,4 +1,5 @@
 import XCTest
+import SQLite3
 @testable import GalaxySSI
 
 final class GlobalProactiveDeliveryTests: XCTestCase {
@@ -423,4 +424,171 @@ final class GlobalProactiveDeliveryTests: XCTestCase {
   }
 
   private let topic = "GalaxySSI global autonomy"
+}
+
+@MainActor
+final class GlobalProactiveTranscriptCommitTests: XCTestCase {
+  func testFailedSingleCommitReleasesWithoutCountingAndRetryDeliversOnce() throws {
+    try withFixture { store, conversation, database in
+      let now = GalaxySSIStore.nowMillis()
+      store.globalProactiveMessages = [pending("single", conversation: conversation.id, now: now)]
+      try failWrites(database)
+      XCTAssertTrue(store.deliverPendingGlobalProactiveMessages(nowMillis: now).isEmpty)
+      let failed = try XCTUnwrap(store.globalProactiveMessages.first)
+      XCTAssertEqual(failed.status, .pending)
+      XCTAssertEqual(failed.lastDeliveryError, "Transcript persistence failed")
+      XCTAssertEqual(failed.deliveryLeaseExpiresAtMillis, 0)
+      XCTAssertFalse(failed.deliveryBudgetCounted)
+      XCTAssertEqual(failed.deliveredAtMillis, 0)
+      XCTAssertTrue(store.agentSessionMessages(conversation.id).isEmpty)
+      XCTAssertFalse(store.messagesByContact["hermes", default: []].contains { $0.remoteMessageId == "global-agent:single" })
+      try execute(database, "DROP TRIGGER fail_proactive_commit")
+      XCTAssertEqual(store.deliverPendingGlobalProactiveMessages(nowMillis: now + 1).map(\.id), ["single"])
+      XCTAssertEqual(store.agentSessionMessages(conversation.id).filter { $0.remoteMessageId == "global-agent:single" }.count, 1)
+      XCTAssertTrue(store.globalProactiveMessages[0].deliveryBudgetCounted)
+      XCTAssertTrue(store.deliverPendingGlobalProactiveMessages(nowMillis: now + 2).isEmpty)
+    }
+  }
+
+  func testFailedDigestRetriesItsOriginalMembershipBeforeNewArrivals() throws {
+    try withFixture { store, conversation, database in
+      let now = GalaxySSIStore.nowMillis()
+      store.globalProactiveMessages = (0..<3).map { pending("digest-\($0)", conversation: conversation.id, now: now, digest: true) }
+      try failWrites(database)
+      XCTAssertTrue(store.deliverPendingGlobalProactiveMessages(nowMillis: now).isEmpty)
+      XCTAssertTrue(store.globalProactiveMessages.allSatisfy { $0.status == .pending && !$0.deliveryBudgetCounted })
+      let group = try XCTUnwrap(store.globalProactiveMessages.first?.deliveryGroupId)
+      XCTAssertFalse(group.isEmpty)
+      store.globalProactiveMessages.append(pending("new", conversation: conversation.id, now: now + 1, digest: true))
+      let newerTarget = store.createAgentConversation(title: "New digest",
+        globalTopicKey: GlobalProactiveConversationRouter.topicKey("global-digest"))
+      try execute(database, "DROP TRIGGER fail_proactive_commit")
+      XCTAssertEqual(Set(store.deliverPendingGlobalProactiveMessages(nowMillis: now + 2).map(\.id)), Set((0..<3).map { "digest-\($0)" }))
+      XCTAssertEqual(store.globalProactiveMessages.first { $0.id == "new" }?.status, .pending)
+      let rows = store.agentSessionMessages(conversation.id).filter { $0.remoteMessageId == "global-agent-digest:\(group)" }
+      XCTAssertEqual(rows.count, 1)
+      XCTAssertFalse(rows.first?.content.contains("content-new") == true)
+      XCTAssertTrue(store.agentSessionMessages(newerTarget.id).isEmpty)
+    }
+  }
+
+  func testExactReplayAndIdentityCollisionsNeverRewriteTheCommittedRow() throws {
+    try withFixture { store, conversation, _ in
+      func write(_ content: String = "original", turn: String = "global-agent:exact", remote: String = "global-agent:exact") -> Bool {
+        store.persistGlobalProactiveTranscript(content, conversationId: conversation.id, turnId: turn,
+          remoteMessageId: remote, traceStage: "global_agent_proactive_delivery")
+      }
+      XCTAssertTrue(write())
+      let original = try XCTUnwrap(store.agentSessionMessages(conversation.id).first)
+      XCTAssertTrue(write())
+      XCTAssertFalse(write("changed"))
+      XCTAssertFalse(write(turn: "different-turn"))
+      XCTAssertFalse(write(remote: "different-remote"))
+      XCTAssertEqual(store.agentSessionMessages(conversation.id), [original])
+      let other = store.createAgentConversation(title: "Other")
+      XCTAssertFalse(store.persistGlobalProactiveTranscript("original", conversationId: other.id,
+        turnId: original.turnId, remoteMessageId: original.remoteMessageId, traceStage: "global_agent_proactive_delivery"))
+      XCTAssertTrue(store.agentSessionMessages(other.id).isEmpty)
+    }
+  }
+
+  func testPersistedTranscriptBeforeCompletionIsRecoveredWithoutDuplicate() throws {
+    try withFixture { store, conversation, _ in
+      let now = GalaxySSIStore.nowMillis()
+      var message = pending("recover", conversation: conversation.id, now: now)
+      message.status = .delivering
+      message.deliveryConversationId = conversation.id
+      message.deliveryGroupId = message.id
+      message.deliveryLeaseExpiresAtMillis = now - 1
+      store.globalProactiveMessages = [message]
+      XCTAssertTrue(store.persistGlobalProactiveTranscript(message.title + "\n\n" + message.content,
+        conversationId: conversation.id, turnId: "global-agent:recover", remoteMessageId: "global-agent:recover",
+        traceStage: "global_agent_proactive_delivery"))
+      let original = try XCTUnwrap(store.agentSessionMessages(conversation.id).first)
+      XCTAssertEqual(store.deliverPendingGlobalProactiveMessages(nowMillis: now).map(\.id), [message.id])
+      XCTAssertEqual(store.agentSessionMessages(conversation.id), [original])
+    }
+  }
+
+  func testExistingTranscriptDoesNotBypassACommitFailure() throws {
+    try withFixture { store, conversation, database in
+      let now = GalaxySSIStore.nowMillis()
+      let message = pending("stored", conversation: conversation.id, now: now)
+      XCTAssertTrue(store.persistGlobalProactiveTranscript(message.title + "\n\n" + message.content,
+        conversationId: conversation.id, turnId: "global-agent:stored", remoteMessageId: "global-agent:stored",
+        traceStage: "global_agent_proactive_delivery"))
+      store.globalProactiveMessages = [message]
+      try failWrites(database)
+      XCTAssertTrue(store.deliverPendingGlobalProactiveMessages(nowMillis: now).isEmpty)
+      XCTAssertEqual(store.globalProactiveMessages[0].status, .pending)
+      XCTAssertFalse(store.globalProactiveMessages[0].deliveryBudgetCounted)
+      XCTAssertEqual(store.agentSessionMessages(conversation.id).count, 1)
+    }
+  }
+
+  func testMissingAndBlankTargetsCannotCommitOrPublishCacheRows() throws {
+    try withFixture { store, _, _ in
+      for target in ["", "missing"] {
+        XCTAssertFalse(store.persistGlobalProactiveTranscript("content", conversationId: target,
+          turnId: "global-agent:missing", remoteMessageId: "global-agent:missing", traceStage: "global_agent_proactive_delivery"))
+      }
+      XCTAssertFalse(store.messagesByContact["hermes", default: []].contains { $0.remoteMessageId == "global-agent:missing" })
+    }
+  }
+
+  func testPrivatePausedAndArchivedTargetsCannotReceiveNewTranscripts() throws {
+    try withFixture { store, conversation, _ in
+      func write() -> Bool {
+        store.persistGlobalProactiveTranscript("content", conversationId: conversation.id,
+          turnId: "global-agent:scope", remoteMessageId: "global-agent:scope", traceStage: "global_agent_proactive_delivery")
+      }
+      XCTAssertTrue(store.setAgentSessionTrackingPaused(id: conversation.id, paused: true))
+      XCTAssertFalse(write())
+      XCTAssertTrue(store.setAgentSessionTrackingPaused(id: conversation.id, paused: false))
+      XCTAssertTrue(store.setAgentSessionPrivateMode(id: conversation.id, privateMode: true))
+      XCTAssertFalse(write())
+      XCTAssertTrue(store.setAgentSessionPrivateMode(id: conversation.id, privateMode: false))
+      XCTAssertTrue(store.archiveAgentSession(id: conversation.id))
+      XCTAssertFalse(write())
+      XCTAssertTrue(store.agentSessionMessages(conversation.id).isEmpty)
+    }
+  }
+
+  private func pending(_ id: String, conversation: String, now: Int64, digest: Bool = false) -> GlobalProactiveMessage {
+    GlobalProactiveMessage(id: id, sourceEventId: "event-" + id, sourceConversationId: conversation,
+      target: digest ? .globalDigest : .currentConversation, title: "Insight", content: "content-" + id,
+      topic: "topic-" + id, urgent: true, createdAtMillis: now)
+  }
+
+  private func failWrites(_ database: OpaquePointer) throws {
+    try execute(database, "CREATE TRIGGER fail_proactive_commit BEFORE INSERT ON chat_messages BEGIN SELECT RAISE(ABORT,'forced'); END")
+  }
+
+  private func execute(_ database: OpaquePointer, _ sql: String) throws {
+    guard sqlite3_exec(database, sql, nil, nil, nil) == SQLITE_OK else {
+      throw NSError(domain: "GlobalProactiveTranscriptCommitTests", code: Int(sqlite3_errcode(database)))
+    }
+  }
+
+  private func withFixture(_ action: (GalaxySSIStore, AgentConversation, OpaquePointer) throws -> Void) throws {
+    let suite = "GlobalProactiveTranscriptCommitTests-" + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let store = GalaxySSIStore(defaults: defaults, secrets: InMemorySecretStore())
+    store.globalAgentSettings.enabled = true
+    store.globalAgentSettings.proactiveInsightsEnabled = true
+    store.globalAgentSettings.autoCreateConversationsEnabled = false
+    store.globalAgentSettings.dailyMessageBudget = 12
+    let conversation = store.createAgentConversation(title: "Proactive commit",
+      globalTopicKey: GlobalProactiveConversationRouter.topicKey("global-digest"))
+    let identifier = try XCTUnwrap(defaults.string(forKey: "galaxyssi_agent_conversation_database_id_v1"))
+    let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+      ?? FileManager.default.temporaryDirectory
+    let file = root.appendingPathComponent("GalaxySSI/History/chat-history-\(identifier).sqlite")
+    var database: OpaquePointer?
+    XCTAssertEqual(sqlite3_open(file.path, &database), SQLITE_OK)
+    let opened = try XCTUnwrap(database)
+    defer { sqlite3_close(opened) }
+    try action(store, conversation, opened)
+  }
 }

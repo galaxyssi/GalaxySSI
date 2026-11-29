@@ -102,18 +102,12 @@ extension GalaxySSIStore {
       ) else { continue }
 
       let dedupeKey = "global-agent:\(message.id)"
-      let alreadyPersisted = agentSessionMessages(route.conversationId).contains {
-        $0.remoteMessageId == dedupeKey || $0.turnId == dedupeKey
-      }
-      if !alreadyPersisted {
-        _ = appendIncoming(
-          globalProactiveTranscriptText(message),
-          from: "hermes",
-          remoteMessageId: dedupeKey,
-          traceStage: "global_agent_proactive_delivery",
-          conversationId: route.conversationId,
-          turnId: dedupeKey
-        )
+      guard persistGlobalProactiveTranscript(globalProactiveTranscriptText(message),
+        conversationId: route.conversationId, turnId: dedupeKey, remoteMessageId: dedupeKey,
+        traceStage: "global_agent_proactive_delivery") else {
+        releaseGlobalProactiveDelivery(messageIds: [message.id], conversationId: route.conversationId,
+          deliveryGroupId: groupId)
+        continue
       }
 
       guard completeGlobalProactiveMessage(
@@ -134,11 +128,29 @@ extension GalaxySSIStore {
       }
     }
 
-    let digestMessages = GlobalProactiveDeliveryPolicy.digestBatch(
-      messages: eligible,
+    let digestHistory = globalProactiveInterventionHistory()
+    let retryGroups = Dictionary(grouping: eligible.filter {
+      $0.target == .globalDigest && !$0.deliveryGroupId.isBlank
+    }, by: \.deliveryGroupId).values.filter { group in
+      guard let first = group.first, !first.deliveryConversationId.isBlank,
+            group.count <= GlobalProactiveDigestDelivery.maximumItems,
+            globalProactiveMessages.filter({ $0.deliveryGroupId == first.deliveryGroupId }).count == group.count,
+            GlobalProactiveDeliveryPolicy.dailyBudgetAvailable(settings: settings, profile: profile,
+              history: digestHistory, nowMillis: nowMillis) else { return false }
+      return group.allSatisfy {
+        $0.deliveryConversationId == first.deliveryConversationId &&
+          GlobalProactiveDeliveryPolicy.isRecoverable($0, nowMillis: nowMillis) &&
+          GlobalProactiveDeliveryPolicy.canDeliver(message: $0, settings: settings, profile: profile,
+            history: digestHistory, nowMillis: nowMillis)
+      }
+    }.sorted { ($0.map(\.createdAtMillis).min() ?? 0, $0.first?.deliveryGroupId ?? "") <
+      ($1.map(\.createdAtMillis).min() ?? 0, $1.first?.deliveryGroupId ?? "") }
+    let digestMessages = retryGroups.first?.sorted { ($0.createdAtMillis, $0.id) < ($1.createdAtMillis, $1.id) } ??
+      GlobalProactiveDeliveryPolicy.digestBatch(
+      messages: eligible.filter { $0.deliveryGroupId.isBlank },
       settings: settings,
       profile: profile,
-      history: globalProactiveInterventionHistory(),
+      history: digestHistory,
       nowMillis: nowMillis,
       minimumItems: GlobalProactiveDigestDelivery.minimumItems,
       maximumItems: GlobalProactiveDigestDelivery.maximumItems,
@@ -171,7 +183,12 @@ extension GalaxySSIStore {
       .max { $0.updatedAt < $1.updatedAt }
 
     let target: AgentConversation?
-    if let existing {
+    if let claimedConversation = messages.first?.deliveryConversationId, !claimedConversation.isBlank {
+      guard messages.allSatisfy({ $0.deliveryConversationId == claimedConversation }),
+            let claimed = conversations.first(where: { $0.id == claimedConversation }),
+            GlobalProactiveConversationRouter.isEligible(claimed) else { return [] }
+      target = claimed
+    } else if let existing {
       target = existing
     } else if settings.autoCreateConversationsEnabled {
       target = createAgentConversation(title: title, globalTopicKey: topicKey)
@@ -202,18 +219,13 @@ extension GalaxySSIStore {
       return "\(index + 1). \(topicPrefix)\(message.content.trimmingCharacters(in: .whitespacesAndNewlines))"
     }.joined(separator: "\n\n")
     let dedupeKey = "global-agent-digest:\(groupId)"
-    let alreadyPersisted = agentSessionMessages(target.id).contains {
-      $0.remoteMessageId == dedupeKey || $0.turnId == "digest:\(groupId)"
-    }
-    if !alreadyPersisted {
-      _ = appendIncoming(
-        "\(title)\n\n\(String(content.prefix(GlobalProactiveDigestDelivery.maximumCharacters)))",
-        from: "hermes",
-        remoteMessageId: dedupeKey,
-        traceStage: "global_agent_digest_delivery",
-        conversationId: target.id,
-        turnId: "digest:\(groupId)"
-      )
+    guard persistGlobalProactiveTranscript(
+      "\(title)\n\n\(String(content.prefix(GlobalProactiveDigestDelivery.maximumCharacters)))",
+      conversationId: target.id, turnId: "digest:\(groupId)", remoteMessageId: dedupeKey,
+      traceStage: "global_agent_digest_delivery") else {
+      releaseGlobalProactiveDelivery(messageIds: messageIds, conversationId: target.id,
+        deliveryGroupId: groupId)
+      return []
     }
 
     return completeGlobalProactiveMessages(
@@ -223,6 +235,50 @@ extension GalaxySSIStore {
       countBudget: claimed.allSatisfy { !$0.deliveryBudgetCounted },
       nowMillis: nowMillis
     )
+  }
+
+  func persistGlobalProactiveTranscript(_ content: String, conversationId: String, turnId: String,
+    remoteMessageId: String, traceStage: String) -> Bool {
+    guard canReadAgentTranscript, !conversationId.isBlank, !turnId.isBlank, !remoteMessageId.isBlank,
+          let conversation = agentSession(id: conversationId),
+          GlobalProactiveConversationRouter.isEligible(conversation) else { return false }
+    let existing = agentSessionMessages(conversationId).filter {
+      $0.remoteMessageId == remoteMessageId || $0.turnId == turnId
+    }
+    guard existing.count <= 1, existing.allSatisfy({
+      !$0.isMine && !$0.isSystem && $0.contactId == "hermes" && $0.conversationId == conversationId &&
+        $0.turnId == turnId && $0.remoteMessageId == remoteMessageId && $0.content == content && $0.richOutputJson.isEmpty
+    }) else { return false }
+    let proposed = ChatMessage(contactId: "hermes", content: content, isMine: false,
+      deliveryStatus: .delivered, deliveryTrace: [DeliveryTraceEvent(stage: traceStage)],
+      conversationId: conversationId, turnId: turnId, remoteMessageId: remoteMessageId)
+    do {
+      let saved = try chatHistoryDatabase.persistTransportIncoming(proposed)
+      guard saved.richOutputJson.isEmpty else { return false }
+      if !messagesByContact["hermes", default: []].contains(where: { $0.id == saved.id }) {
+        messagesByContact["hermes", default: []].append(saved)
+        recordAgentConversationActivity(conversationId: conversationId, contactId: "hermes",
+          content: content, at: saved.createdAt)
+        save()
+      }
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  private func releaseGlobalProactiveDelivery(messageIds: Set<String>, conversationId: String,
+    deliveryGroupId: String) {
+    var updated = globalProactiveMessages
+    for index in updated.indices where messageIds.contains(updated[index].id) {
+      guard updated[index].status == .delivering,
+            updated[index].deliveryConversationId == conversationId,
+            updated[index].deliveryGroupId == deliveryGroupId else { continue }
+      updated[index].status = .pending
+      updated[index].deliveryLeaseExpiresAtMillis = 0
+      updated[index].lastDeliveryError = "Transcript persistence failed"
+    }
+    if updated != globalProactiveMessages { globalProactiveMessages = updated }
   }
 
   @discardableResult
@@ -286,7 +342,8 @@ extension GalaxySSIStore {
     guard let index = globalProactiveMessages.firstIndex(where: { $0.id == messageId }) else { return false }
     var message = globalProactiveMessages[index]
     guard message.status == .delivering,
-          message.deliveryConversationId == conversationId else { return false }
+          message.deliveryConversationId == conversationId,
+          message.deliveryGroupId == deliveryGroupId else { return false }
     message.status = .delivered
     message.deliveryLeaseExpiresAtMillis = 0
     message.deliveredAtMillis = max(nowMillis, 0)
@@ -310,7 +367,8 @@ extension GalaxySSIStore {
     guard indexes.count == messageIds.count,
           indexes.allSatisfy({
             let message = globalProactiveMessages[$0]
-            return message.status == .delivering && message.deliveryConversationId == conversationId
+            return message.status == .delivering && message.deliveryConversationId == conversationId &&
+              message.deliveryGroupId == deliveryGroupId
           }) else {
       return []
     }

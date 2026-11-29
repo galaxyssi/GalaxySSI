@@ -3,7 +3,7 @@ const assert = require('node:assert/strict'), fs = require('node:fs'), path = re
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
 const base = 'ec8f06067464ff05fbcee608139c1cda4d5ca3de';
 const clean = s => s.replace(/\r\n/g, '\n');
-const read = f => clean(fs.readFileSync(path.join(root, f), 'utf8'));
+const read = f => require('./check-proactive-transcript-commit.cjs').retained(f, clean(fs.readFileSync(path.join(root, f), 'utf8')));
 const old = f => clean(cp.execFileSync('git', ['show', base + ':' + f], {cwd: root, encoding: 'utf8', maxBuffer: 16_000_000}));
 function once(s, from, to) {
   assert.equal(s.split(from).length, 2, 'One dashboard hook: ' + from);
