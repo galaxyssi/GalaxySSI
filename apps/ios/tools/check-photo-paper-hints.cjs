@@ -19,6 +19,8 @@ function between(s, start, end) {
 }
 function retained(file, source) {
   assert([draft, capture, store, crop].includes(file));
+  const catchScope = path.join(__dirname, 'check-health-assistant-catch-state.cjs');
+  if (file === crop && fs.existsSync(catchScope)) source = require(catchScope).retained(file, source);
   const installed = file === draft ? source.includes('  struct PaperHint:') : file === capture ? source.includes('.inspectCapture(') :
     file === store ? source.includes('paper: GalaxySSIHealthPhotoDraft.PaperHint?') : source.includes('  var initialPaper:');
   if (!installed) { assert(!source.includes('validatedPaper') && !source.includes('initialPaper:') && !source.includes('paper: paper')); return source; }
