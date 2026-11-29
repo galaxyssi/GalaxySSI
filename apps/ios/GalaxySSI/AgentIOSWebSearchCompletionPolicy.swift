@@ -23,8 +23,9 @@ enum AgentIOSWebSearchCompletionPolicy {
     guard !explicitSources, normalizedProfile != "deep", limit > 0 else { return false }
     if imageOnly {
       let images = Set((candidates ?? []).compactMap { candidate -> String? in
-        guard AgentIOSWebEvidencePack.mediaURL(candidate.url) != nil else { return nil }
-        return AgentIOSWebEvidencePack.mediaURL(candidate.imageURL)
+        guard !candidate.title.isBlank, AgentIOSWebEvidencePack.mediaURL(candidate.url) != nil,
+          let image = AgentIOSWebEvidencePack.mediaURL(candidate.imageURL) else { return nil }
+        return AgentIOSWebEvidencePack.canonicalURL(image)
       })
       return images.count >= limit
     }
