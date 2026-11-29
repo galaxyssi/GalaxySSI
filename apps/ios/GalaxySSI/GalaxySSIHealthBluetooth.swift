@@ -2,6 +2,7 @@
 import CryptoKit
 import Foundation
 import SwiftUI
+import UIKit
 
 struct GalaxySSIHealthBluetoothPacket: Codable, Equatable {
   let systolic: Decimal
@@ -57,11 +58,28 @@ struct GalaxySSIHealthBluetoothReceipt: Codable, Equatable {
   let receivedAt: Date
   let packet: GalaxySSIHealthBluetoothPacket
   var deviceName: String? = nil
+  var capture: UUID? = nil
+  var clockZone: String? = nil
+
+  var usableDeviceTime: Date? {
+    guard let clock = packet.deviceClock, clock.utf8.count == 19,
+          let clockZone, let zone = TimeZone(identifier: clockZone),
+          case .resolved(let time, _) = GalaxySSIHealthXLSX.isoTimestamp(
+            clock.replacingOccurrences(of: " ", with: "T"), zone: zone, chosenMinute: nil),
+          time.timeIntervalSince1970 > 0, time <= receivedAt else { return nil }
+    return time
+  }
+
+  var measuredAt: Date { usableDeviceTime ?? receivedAt }
 
   func isReplay(of previous: Self) -> Bool {
     guard device == previous.device else { return false }
-    if let clock = packet.deviceClock, let previousClock = previous.packet.deviceClock {
+    if let clock = packet.deviceClock, let previousClock = previous.packet.deviceClock,
+       clockZone == nil || previous.clockZone == nil || (usableDeviceTime != nil && previous.usableDeviceTime != nil) {
       return clock == previousClock && packet.slot == previous.packet.slot
+    }
+    if let capture, let previousCapture = previous.capture {
+      return capture == previousCapture && packet.fingerprint == previous.packet.fingerprint
     }
     return packet.fingerprint == previous.packet.fingerprint &&
       abs(receivedAt.timeIntervalSince(previous.receivedAt)) < 60
@@ -69,15 +87,31 @@ struct GalaxySSIHealthBluetoothReceipt: Codable, Equatable {
 
   func reading(conditions: String) -> GalaxySSIHealthReading {
     let factor = packet.kilopascals ? (Decimal(string: "7.500616827", locale: Locale(identifier: "en_US_POSIX")) ?? 1) : 1
-    return GalaxySSIHealthReading(metric: .bloodPressure, measuredAt: receivedAt, value: packet.systolic * factor,
+    return GalaxySSIHealthReading(metric: .bloodPressure, measuredAt: measuredAt, value: packet.systolic * factor,
                                    diastolic: packet.diastolic * factor, pulse: packet.pulse,
                                    conditions: conditions, bluetoothReceipt: self)
   }
 }
 
+struct GalaxySSIHealthBluetoothCapture {
+  enum Phase: Equatable { case waiting, received, paused }
+  private(set) var id = UUID()
+  private(set) var phase = Phase.waiting
+
+  mutating func next() { id = UUID(); phase = .waiting }
+  mutating func pause() { phase = .paused }
+  mutating func accept(_ data: Data, device: UUID, name: String?, receivedAt: Date,
+                       zone: TimeZone) -> GalaxySSIHealthBluetoothReceipt? {
+    guard phase == .waiting, let packet = GalaxySSIHealthBluetoothPacket.decode(data) else { return nil }
+    phase = .received
+    return .init(device: device, receivedAt: receivedAt, packet: packet, deviceName: name,
+      capture: id, clockZone: zone.identifier)
+  }
+}
+
 @MainActor
 final class GalaxySSIHealthBluetoothSession: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
-  enum State { case idle, starting, scanning, choosing, connecting, listening, failed }
+  enum State { case idle, starting, scanning, choosing, connecting, listening, pairRequired, failed }
   struct Device: Identifiable {
     let id: UUID
     let name: String
@@ -86,12 +120,16 @@ final class GalaxySSIHealthBluetoothSession: NSObject, ObservableObject, CBCentr
   @Published private(set) var state = State.idle
   @Published private(set) var devices: [Device] = []
   @Published private(set) var reading: GalaxySSIHealthBluetoothReceipt?
+  @Published private var capture = GalaxySSIHealthBluetoothCapture()
+  @Published private(set) var invalidPacket = false
+  var waiting: Bool { capture.phase == .waiting }
   private static let serviceID = CBUUID(string: "1810")
   private static let measurementID = CBUUID(string: "2A35")
   private var central: CBCentralManager?
   private var candidates: [UUID: CBPeripheral] = [:]
   private var selected: CBPeripheral?
   private var characteristic: CBCharacteristic?
+  private var early: (data: Data, receivedAt: Date, zone: TimeZone)?
   private var timeout: Task<Void, Never>?
 
   func start() {
@@ -120,15 +158,34 @@ final class GalaxySSIHealthBluetoothSession: NSObject, ObservableObject, CBCentr
     central = nil
     selected = nil
     characteristic = nil
+    early = nil
     candidates = [:]
     devices = []
     reading = nil
+    capture = .init(); invalidPacket = false
     state = .idle
   }
 
   func clearReading() { reading = nil }
 
-  private func fail() { stop(); state = .failed }
+  func pause() {
+    guard state == .listening, reading == nil else { return }
+    timeout?.cancel(); timeout = nil
+    capture.pause()
+  }
+
+  func next() {
+    guard state == .listening, reading == nil else { return }
+    capture.next(); invalidPacket = false
+    expire(after: 120)
+  }
+
+  private func fail(_ error: Error? = nil) {
+    let error = error as NSError?
+    let security = error?.domain == CBATTErrorDomain && [CBATTError.Code.insufficientAuthentication.rawValue,
+      CBATTError.Code.insufficientEncryption.rawValue, CBATTError.Code.insufficientEncryptionKeySize.rawValue].contains(error?.code ?? -1)
+    stop(); state = security ? .pairRequired : .failed
+  }
 
   private func expire(after seconds: UInt64) {
     timeout?.cancel()
@@ -197,17 +254,36 @@ final class GalaxySSIHealthBluetoothSession: NSObject, ObservableObject, CBCentr
 
   func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
     guard peripheral === selected, characteristic === self.characteristic else { return }
-    guard error == nil, characteristic.isNotifying else { fail(); return }
-    timeout?.cancel()
+    guard error == nil, characteristic.isNotifying else { fail(error); return }
+    guard state == .connecting else { return }
     state = .listening
+    capture = .init()
+    expire(after: 120)
+    if let early {
+      self.early = nil
+      ingest(early.data, receivedAt: early.receivedAt, zone: early.zone, peripheral: peripheral)
+    }
   }
 
   func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
-    guard peripheral === selected, characteristic === self.characteristic, characteristic.isNotifying, state == .listening,
-          error == nil, reading == nil, let data = characteristic.value,
-          let packet = GalaxySSIHealthBluetoothPacket.decode(data) else { return }
-    reading = .init(device: peripheral.identifier, receivedAt: Date(), packet: packet,
-                    deviceName: peripheral.name.map { String($0.prefix(100)) })
+    guard peripheral === selected, characteristic === self.characteristic else { return }
+    let receivedAt = Date(), zone = TimeZone.current
+    guard error == nil else { fail(error); return }
+    guard let data = characteristic.value else { return }
+    if state == .connecting {
+      if early == nil, (7...19).contains(data.count) { early = (data, receivedAt, zone) }
+      return
+    }
+    ingest(data, receivedAt: receivedAt, zone: zone, peripheral: peripheral)
+  }
+
+  private func ingest(_ data: Data, receivedAt: Date, zone: TimeZone, peripheral: CBPeripheral) {
+    guard peripheral === selected, characteristic?.isNotifying == true, state == .listening, waiting, reading == nil else { return }
+    guard let value = capture.accept(data, device: peripheral.identifier,
+            name: peripheral.name.map { String($0.prefix(100)) }, receivedAt: receivedAt, zone: zone)
+    else { invalidPacket = true; return }
+    timeout?.cancel(); timeout = nil; invalidPacket = false
+    reading = value
   }
 }
 
@@ -219,6 +295,8 @@ struct GalaxySSIHealthBluetoothView: View {
   @State private var conditions = ""
   @State private var mine = false
   @State private var outcome: Outcome?
+  @State private var captureOwner: String?
+  @State private var captureDataset: URL?
   let records: GalaxySSIHealthRecords
 
   private enum Outcome { case saved, duplicate, failed }
@@ -228,10 +306,20 @@ struct GalaxySSIHealthBluetoothView: View {
       if scene == .active {
         Section(t("device", "Blood pressure monitor")) {
           Text(status)
-          if session.state == .idle || session.state == .failed {
-            Button(t("scan", "Scan for monitors")) { clear(); session.start() }
+          if session.state == .idle || session.state == .failed || session.state == .pairRequired {
+            Button(t("scan", "Scan for monitors"), action: startCapture)
           } else {
-            Button(t("disconnect", "Stop and disconnect"), role: .destructive) { session.stop(); clear() }
+            Button(t("disconnect", "Stop and disconnect"), role: .destructive, action: endCapture)
+          }
+          if session.state == .listening && session.reading == nil {
+            if session.waiting {
+              Button { session.pause() } label: { Label(t("pause", "Pause collection"), systemImage: "pause") }
+            } else {
+              Button { clear(); session.next() } label: { Label(t("next", "Receive next measurement"), systemImage: "play") }
+            }
+          }
+          if session.invalidPacket {
+            Text(t("invalid_packet", "Unsupported or incomplete measurement. Retry on the monitor.")).foregroundColor(.secondary)
           }
           if session.state == .scanning || session.state == .choosing {
             ForEach(session.devices) { device in
@@ -255,6 +343,10 @@ struct GalaxySSIHealthBluetoothView: View {
                 .foregroundColor(.secondary)
             }
             Text(t("receipt", "Received at") + ": " + receipt.receivedAt.formatted()).foregroundColor(.secondary)
+            Text(t("measurement_time", "Measurement time") + ": " + receipt.measuredAt.formatted())
+            Text(receipt.usableDeviceTime == nil ? t("receipt_time_used", "Using receipt time; device time is missing, ambiguous or in the future.") :
+              t("device_time_used", "Using the device time in the phone's captured time zone.")).font(.footnote).foregroundColor(.secondary)
+            if let zone = receipt.clockZone { Text(t("clock_zone", "Captured time zone") + ": " + zone).font(.footnote) }
             TextField(t("conditions", "Conditions"), text: $conditions)
             Toggle(t("mine", "This is my measurement"), isOn: $mine)
             Button(t("save", "Save measurement")) { save(receipt) }.disabled(!mine)
@@ -272,8 +364,13 @@ struct GalaxySSIHealthBluetoothView: View {
     }
     .navigationTitle(t("title", "Bluetooth Blood Pressure"))
     .galaxySSIHealthTheme()
-    .onDisappear { session.stop(); clear() }
-    .onChange(of: scene) { if $0 != .active { session.stop(); clear() } }
+    .privacySensitive()
+    .onDisappear(perform: endCapture)
+    .onChange(of: scene) { if $0 != .active { endCapture() } }
+    .onChange(of: records.owner) { _ in endCapture() }
+    .onChange(of: records.isolatedFile) { _ in endCapture() }
+    .onReceive(NotificationCenter.default.publisher(for: .galaxySSIRuntimePlaintextWillClear)) { _ in endCapture() }
+    .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in endCapture() }
   }
 
   private var status: String {
@@ -282,13 +379,15 @@ struct GalaxySSIHealthBluetoothView: View {
     case .starting, .scanning: return t("scanning", "Looking for blood pressure monitors")
     case .choosing: return t("choose", "Select a monitor")
     case .connecting: return t("connecting", "Checking the monitor")
-    case .listening: return t("listening", "Ready to receive a measurement")
+    case .listening: return session.waiting ? t("listening", "Ready to receive a measurement") : t("paused", "Collection stopped; monitor remains connected")
+    case .pairRequired: return t("pair_required", "The monitor requires pairing or secure access. Authorize it and reconnect.")
     case .failed: return t("failed", "Monitor unavailable. Check Bluetooth access and try again.")
     }
   }
 
   private func save(_ receipt: GalaxySSIHealthBluetoothReceipt) {
-    guard mine, scene == .active, session.reading == receipt else { return }
+    guard mine, scene == .active, session.reading == receipt, captureOwner == records.owner,
+          captureDataset == records.isolatedFile, UIApplication.shared.isProtectedDataAvailable else { return }
     do {
       try records.write(receipt.reading(conditions: conditions))
       session.clearReading()
@@ -299,6 +398,16 @@ struct GalaxySSIHealthBluetoothView: View {
       clear()
       outcome = .duplicate
     } catch { outcome = .failed }
+  }
+
+  private func startCapture() {
+    guard scene == .active, UIApplication.shared.isProtectedDataAvailable else { return }
+    captureOwner = records.owner; captureDataset = records.isolatedFile
+    clear(); session.start()
+  }
+
+  private func endCapture() {
+    session.stop(); captureOwner = nil; captureDataset = nil; clear()
   }
 
   private func clear() { conditions = ""; mine = false; outcome = nil }
