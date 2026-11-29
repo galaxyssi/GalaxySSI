@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 @MainActor
 struct GalaxySSIHealthKitImportView: View {
@@ -14,7 +15,11 @@ struct GalaxySSIHealthKitImportView: View {
   @State private var days = 14
   @State private var preview: Preview?
   @State private var task: Task<Void, Never>?
-  @State private var token = UUID()
+  @State private var request: GalaxySSIHealthKitImportRequest?
+  @State private var pageOwner: String?
+  @State private var pageDataset: URL?
+  @State private var visible = false
+  @State private var pagePhase = ScenePhase.inactive
   @State private var imported: Int?
   @State private var problem: String?
   @State private var sourceLedger: GalaxySSIHealthSourceAttention?
@@ -22,6 +27,7 @@ struct GalaxySSIHealthKitImportView: View {
   @State private var importHistory: [GalaxySSIHealthKitImport.Scope: Date]?
 
   private struct Preview {
+    let request: GalaxySSIHealthKitImportRequest
     let scopes: Set<GalaxySSIHealthKitImport.Scope>
     let interval: DateInterval
     let calendar: Calendar
@@ -36,7 +42,7 @@ struct GalaxySSIHealthKitImportView: View {
 
   var body: some View {
     Form {
-      if scene == .active {
+      if scene == .active && pageOwner == records.owner && pageDataset == records.isolatedFile {
         NavigationLink {
           GalaxySSIHealthMetricDeletionView(records: records, filter: .appleHealth)
         } label: {
@@ -110,7 +116,10 @@ struct GalaxySSIHealthKitImportView: View {
         } else {
           Text(t("unavailable", "HealthKit is unavailable on this device or in this build."))
         }
-        if task != nil { ProgressView() }
+        if task != nil {
+          ProgressView()
+          Button(GalaxySSILocalization.string("galaxyssi.common.cancel", fallback: "Cancel", language: language), action: clear)
+        }
         if let imported { Text(String(format: t("saved", "%lld new measurements imported"), Int64(imported))) }
         if let problem { Text(problem).foregroundColor(.secondary) }
         if sourceStateUnavailable {
@@ -124,6 +133,7 @@ struct GalaxySSIHealthKitImportView: View {
     }
     .navigationTitle("Apple Health")
     .galaxySSIHealthTheme()
+    .privacySensitive()
     .toolbar {
       if recoveryScope != nil {
         ToolbarItem(placement: .cancellationAction) {
@@ -131,7 +141,16 @@ struct GalaxySSIHealthKitImportView: View {
         }
       }
     }
-    .onAppear { loadSourceState(); loadImportHistory() }
+    .onAppear { visible = true; pagePhase = scene; bindPage() }
+    .onChange(of: records.owner) { _ in bindPage() }
+    .onChange(of: records.isolatedFile) { _ in bindPage() }
+    .onChange(of: recoveryScope) { _ in bindPage() }
+    .onChange(of: focusedScope) { _ in bindPage() }
+    .onReceive(NotificationCenter.default.publisher(for: .galaxySSIRuntimePlaintextWillClear)) { _ in revokePage() }
+    .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in revokePage() }
+    .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+      if visible && scene == .active { bindPage() }
+    }
     .onReceive(NotificationCenter.default.publisher(for: GalaxySSIHealthRecords.sourceAttentionChanged)) { note in
       if note.object as? String == records.owner { loadSourceState() }
     }
@@ -139,11 +158,12 @@ struct GalaxySSIHealthKitImportView: View {
       if note.object as? String == records.owner { loadImportHistory() }
     }
     .onChange(of: scene) { phase in
-      if phase == .active { loadSourceState(); loadImportHistory() }
+      pagePhase = phase
+      if phase == .active { if pageOwner == nil { bindPage() } else { loadSourceState(); loadImportHistory() } }
       else { importHistory = nil }
-      if phase == .background { clear(); scopes = []; sourceLedger = nil; sourceStateUnavailable = false }
+      if phase == .background { revokePage() }
     }
-    .onDisappear { clear(); scopes = []; sourceLedger = nil; importHistory = nil }
+    .onDisappear { visible = false; revokePage() }
   }
 
   private func prepare() {
@@ -154,23 +174,29 @@ struct GalaxySSIHealthKitImportView: View {
     let interval = DateInterval(start: start, end: now)
     let selection = scopes
     preview = nil
-    run {
+    run { owned in
       let provider = GalaxySSIHealthKitImport()
       try await provider.authorize(selection)
-      try Task.checkCancellation()
-      let rows = try await provider.read(selection, interval: interval, calendar: local, onSourceRead: recordRead)
-      try Task.checkCancellation()
+      try await waitForForeground(owned)
+      try requireCurrent(owned)
+      let rows = try await provider.read(selection, interval: interval, calendar: local,
+        onSourceRead: { recordRead($0, $1, request: owned) })
+      try await waitForForeground(owned)
+      try requireCurrent(owned)
       guard scene == .active, selection == scopes else { throw GalaxySSIHealthKitImport.Failure.changed }
-      preview = Preview(scopes: selection, interval: interval, calendar: local, rows: rows)
+      preview = Preview(request: owned, scopes: selection, interval: interval, calendar: local, rows: rows)
     }
   }
 
   private func save(_ expected: Preview) {
-    run {
+    guard expected.request.owner == records.owner, expected.request.dataset == records.isolatedFile else { clear(); return }
+    run { owned in
       let fresh = try await GalaxySSIHealthKitImport().read(
-        expected.scopes, interval: expected.interval, calendar: expected.calendar, onSourceRead: recordRead
+        expected.scopes, interval: expected.interval, calendar: expected.calendar,
+        onSourceRead: { recordRead($0, $1, request: owned) }
       )
-      try Task.checkCancellation()
+      try await waitForForeground(owned)
+      try requireCurrent(owned)
       guard scene == .active, expected.scopes == scopes,
             GalaxySSIHealthKitImport.stamp(fresh) == GalaxySSIHealthKitImport.stamp(expected.rows)
       else { preview = nil; throw GalaxySSIHealthKitImport.Failure.changed }
@@ -179,13 +205,15 @@ struct GalaxySSIHealthKitImportView: View {
     }
   }
 
-  private func recordRead(_ scope: GalaxySSIHealthKitImport.Scope, _ result: GalaxySSIHealthSourceAttention.ReadResult) {
-    guard scene == .active, !Task.isCancelled else { return }
+  private func recordRead(_ scope: GalaxySSIHealthKitImport.Scope, _ result: GalaxySSIHealthSourceAttention.ReadResult,
+                          request: GalaxySSIHealthKitImportRequest) {
+    guard current(request), !Task.isCancelled else { return }
     saveSourceState { $0.readFinished(scope, result: result, now: Date()) }
   }
 
   private func loadSourceState() {
-    guard scene == .active else { return }
+    guard visible, pagePhase == .active, scene == .active, pageOwner == records.owner, pageDataset == records.isolatedFile,
+          UIApplication.shared.isProtectedDataAvailable else { return }
     do {
       let loaded = try records.loadSourceAttention()
       sourceLedger = loaded
@@ -199,12 +227,14 @@ struct GalaxySSIHealthKitImportView: View {
   }
 
   private func loadImportHistory() {
-    guard scene == .active, focusedScope != nil else { return }
+    guard visible, pagePhase == .active, scene == .active, focusedScope != nil, pageOwner == records.owner,
+          pageDataset == records.isolatedFile, UIApplication.shared.isProtectedDataAvailable else { return }
     importHistory = (try? records.load()).map { $0.healthKitImportedAt ?? [:] }
   }
 
   private func saveSourceState(_ update: (inout GalaxySSIHealthSourceAttention) -> Void) {
-    guard scene == .active else { return }
+    guard visible, pagePhase == .active, scene == .active, pageOwner == records.owner, pageDataset == records.isolatedFile,
+          UIApplication.shared.isProtectedDataAvailable else { return }
     do {
       try records.updateSourceAttention(update)
       loadSourceState()
@@ -214,29 +244,62 @@ struct GalaxySSIHealthKitImportView: View {
     }
   }
 
-  private func run(_ action: @escaping @MainActor () async throws -> Void) {
-    guard scene == .active, task == nil else { return }
-    let request = UUID()
-    token = request
+  private func run(_ action: @escaping @MainActor (GalaxySSIHealthKitImportRequest) async throws -> Void) {
+    guard visible, pagePhase == .active, scene == .active, task == nil, pageOwner == records.owner, pageDataset == records.isolatedFile,
+          UIApplication.shared.isProtectedDataAvailable else { return }
+    let owned = GalaxySSIHealthKitImportRequest(owner: records.owner, dataset: records.isolatedFile)
+    request = owned
     problem = nil
     imported = nil
     task = Task {
-      do { try await action() }
+      do { try requireCurrent(owned); try await action(owned) }
       catch {
-        if token == request, !Task.isCancelled {
+        if current(owned), !Task.isCancelled {
           if case GalaxySSIHealthKitImport.Failure.excessive = error {
             problem = t("excessive", "Too many records. Select fewer scopes or a shorter period.")
           } else { problem = t("failed", "The read failed or data changed. Prepare a fresh preview.") }
         }
       }
-      if token == request { task = nil }
+      if request == owned { task = nil; request = nil }
     }
   }
 
   private func clear() {
-    token = UUID()
+    request = nil
     task?.cancel()
     task = nil; preview = nil; imported = nil; problem = nil
+  }
+
+  private func current(_ owned: GalaxySSIHealthKitImportRequest, allowInactive: Bool = false) -> Bool {
+    visible && (pagePhase == .active || (allowInactive && pagePhase == .inactive)) && UIApplication.shared.isProtectedDataAvailable &&
+      owned.matches(request, owner: pageOwner ?? "", dataset: pageDataset) &&
+      owned.owner == records.owner && owned.dataset == records.isolatedFile
+  }
+
+  private func requireCurrent(_ owned: GalaxySSIHealthKitImportRequest, allowInactive: Bool = false) throws {
+    try Task.checkCancellation()
+    guard current(owned, allowInactive: allowInactive) else { throw GalaxySSIHealthKitImport.Failure.changed }
+  }
+
+  private func waitForForeground(_ owned: GalaxySSIHealthKitImportRequest) async throws {
+    for _ in 0..<80 {
+      try requireCurrent(owned, allowInactive: true)
+      if pagePhase == .active { return }
+      try await Task.sleep(nanoseconds: 25_000_000)
+    }
+    throw GalaxySSIHealthKitImport.Failure.changed
+  }
+
+  private func revokePage() {
+    clear(); pageOwner = nil; pageDataset = nil
+    scopes = []; sourceLedger = nil; importHistory = nil; sourceStateUnavailable = false
+  }
+
+  private func bindPage() {
+    revokePage()
+    guard visible, scene == .active, UIApplication.shared.isProtectedDataAvailable else { return }
+    pageOwner = records.owner; pageDataset = records.isolatedFile
+    loadSourceState(); loadImportHistory()
   }
 
   private func t(_ key: String, _ fallback: String) -> String {

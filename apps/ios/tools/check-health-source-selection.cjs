@@ -3,7 +3,11 @@ const assert = require('node:assert/strict'), fs = require('node:fs'), path = re
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
 const base = 'c6bad3465c673dfb2dcecb23b095185c129c7447', approved = '5d091c0a33897229551fedfa897d538143a0ff4e';
 const android = 'b7e20fb12e39c4d0566e7e2a16bebbb6bd810b25', file = app + 'GalaxySSIHealthKitImportView.swift';
-const clean = s => s.replace(/\r\n/g, '\n'), read = f => clean(fs.readFileSync(path.join(root, f), 'utf8')), memo = new Map();
+const clean = s => s.replace(/\r\n/g, '\n'), read = f => {
+  const text = clean(fs.readFileSync(path.join(root, f), 'utf8'));
+  const tool = path.join(__dirname, 'check-healthkit-import-ownership.cjs');
+  return fs.existsSync(tool) ? require(tool).retained(f, text) : text;
+}, memo = new Map();
 function show(ref, name) {
   const key = ref + ':' + name;
   if (!memo.has(key)) memo.set(key, clean(cp.execFileSync('git', ['show', key],
@@ -13,6 +17,8 @@ function show(ref, name) {
 function once(s, from, to) { assert.equal(s.split(from).length, 2, from); return s.replace(from, to); }
 function validate(source) { assert.equal(source, show(approved, file), 'Exact saved-source selection and metadata retry'); }
 function retainedView(source) {
+  const tool = path.join(__dirname, 'check-healthkit-import-ownership.cjs');
+  if (fs.existsSync(tool)) source = require(tool).retained(file, source);
   if (source === show(base, file)) return source;
   validate(source); return show(base, file);
 }

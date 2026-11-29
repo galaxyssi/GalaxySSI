@@ -51,7 +51,13 @@ struct GalaxySSIHealthKitImport {
     #endif
   }
 
-  private let store = HKHealthStore()
+  private let store: HKHealthStore
+  private let queries: GalaxySSIHealthKitQueryRunner
+  init() {
+    let store = HKHealthStore()
+    self.store = store
+    queries = .init(execute: { store.execute($0) })
+  }
   static let limit = 5_000
 
   func authorize(_ scopes: Set<Scope>) async throws {
@@ -113,40 +119,42 @@ struct GalaxySSIHealthKitImport {
 
   private func readSamples(_ type: HKSampleType, interval: DateInterval) async throws -> [HKSample] {
     let predicate = HKQuery.predicateForSamples(withStart: interval.start, end: interval.end, options: .strictStartDate)
-    return try await withCheckedThrowingContinuation { continuation in
-      let query = HKSampleQuery(sampleType: type, predicate: predicate, limit: Self.limit + 1, sortDescriptors: nil) {
+    let result = try await queries.run { complete in
+      HKSampleQuery(sampleType: type, predicate: predicate, limit: Self.limit + 1, sortDescriptors: nil) {
         _, samples, error in
         if let error {
           let failure = error as NSError
           if failure.domain == HKErrorDomain && failure.code == HKError.Code.errorNoData.rawValue {
-            continuation.resume(returning: [])
-          } else { continuation.resume(throwing: error) }
+            complete(.success(.samples([])))
+          } else { complete(.failure(error)) }
           return
         }
         let samples = samples ?? []
-        if samples.count > Self.limit { continuation.resume(throwing: Failure.excessive) }
-        else { continuation.resume(returning: samples) }
+        if samples.count > Self.limit { complete(.failure(Failure.excessive)) }
+        else { complete(.success(.samples(samples))) }
       }
-      store.execute(query)
     }
+    guard case .samples(let samples) = result else { throw Failure.changed }
+    return samples
   }
 
   private func steps(_ type: HKQuantityType, start: Date, end: Date) async throws -> Double? {
     let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: [])
-    return try await withCheckedThrowingContinuation { continuation in
-      let query = HKStatisticsQuery(quantityType: type, quantitySamplePredicate: predicate, options: .cumulativeSum) {
+    let result = try await queries.run { complete in
+      HKStatisticsQuery(quantityType: type, quantitySamplePredicate: predicate, options: .cumulativeSum) {
         _, result, error in
         if let error {
           let failure = error as NSError
           if failure.domain == HKErrorDomain && failure.code == HKError.Code.errorNoData.rawValue {
-            continuation.resume(returning: nil)
-          } else { continuation.resume(throwing: error) }
+            complete(.success(.total(nil)))
+          } else { complete(.failure(error)) }
           return
         }
-        continuation.resume(returning: result?.sumQuantity()?.doubleValue(for: .count()))
+        complete(.success(.total(result?.sumQuantity()?.doubleValue(for: .count()))))
       }
-      store.execute(query)
     }
+    guard case .total(let total) = result else { throw Failure.changed }
+    return total
   }
 
   static func convert(_ sample: HKSample, scope: Scope, interval: DateInterval) -> GalaxySSIHealthReading? {
