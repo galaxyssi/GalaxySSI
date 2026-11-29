@@ -1,4 +1,3 @@
-import CoreBluetooth
 import SwiftUI
 import UIKit
 
@@ -19,9 +18,6 @@ struct GalaxySSIHealthCenterView: View {
   @State private var overviewPermissionFailed = false
   @State private var privacySaveFailed = false
   @State private var privacyLimit = 20
-  @State private var sourceAttention: [GalaxySSIHealthSourceAttention.Incident] = []
-  @State private var sourceCoverage: GalaxySSIHealthSourceAttention?
-  @State private var sourceAttentionUnavailable = false
   @State private var initialRecordMetric: GalaxySSIHealthMetric?
   @State private var initialRecordID: UUID?
   @State private var overviewDestination: OverviewDestination?
@@ -44,7 +40,6 @@ struct GalaxySSIHealthCenterView: View {
     _initialRecordID = State(initialValue: initialRecordID)
     _overviewDestination = State(initialValue: initialPrivacy ? .privacy : nil)
   }
-  @State private var sourceRecovery: GalaxySSIHealthSourceAttention.Incident?
 
   private enum Notice: String, Identifiable {
     case unavailable, invalid, stale, duplicate, delete, discardDraft, undoConflict
@@ -91,9 +86,6 @@ struct GalaxySSIHealthCenterView: View {
     .onReceive(NotificationCenter.default.publisher(for: GalaxySSIHealthRecords.recordsChanged)) { notification in
       if notification.object as? String == records.owner, editor == nil, scenePhase == .active { reload() }
     }
-    .onReceive(NotificationCenter.default.publisher(for: GalaxySSIHealthRecords.sourceAttentionChanged)) { notification in
-      if notification.object as? String == records.owner, scenePhase == .active { reloadSourceAttention() }
-    }
     .onReceive(NotificationCenter.default.publisher(for: GalaxySSIHealthRecords.profileInputsChanged)) { notification in
       if notification.object as? String == records.owner, scenePhase == .active { reload() }
     }
@@ -117,10 +109,6 @@ struct GalaxySSIHealthCenterView: View {
         editor = nil
         alert = nil
         archive = nil
-        sourceAttention = []
-        sourceCoverage = nil
-        sourceAttentionUnavailable = false
-        if phase == .background { sourceRecovery = nil }
         overviewPermissionFailed = false
         privacySaveFailed = false
         privacyLimit = 20
@@ -132,13 +120,6 @@ struct GalaxySSIHealthCenterView: View {
         .galaxySSIHealthTheme()
         .interactiveDismissDisabled()
         .alert(item: $alert, content: editorAlert)
-    }
-    .sheet(item: $sourceRecovery) { incident in
-      NavigationView {
-        GalaxySSIHealthKitImportView(records: records, recoveryScope: incident.scope)
-      }
-      .navigationViewStyle(.stack)
-      .galaxySSIHealthTheme()
     }
     .galaxySSIHealthTheme()
     .environment(\.galaxySSIHealthFunctions, { functionsView })
@@ -309,100 +290,9 @@ struct GalaxySSIHealthCenterView: View {
   }
 
   private var sourceOverview: some View {
-    List {
-      if scenePhase == .active {
-        if !sourceAttention.isEmpty || sourceAttentionUnavailable {
-          Section(t("source_attention", "Data source attention")) {
-            ForEach(sourceAttention) { incident in
-              Button { sourceRecovery = incident } label: {
-                VStack(alignment: .leading, spacing: 4) {
-                  Label(incident.scope.metric.title(language: language), systemImage: "exclamationmark.arrow.circlepath")
-                  Text(t("healthkit.recovery_failed", "The last Apple Health query failed.")).foregroundColor(.secondary)
-                  Text(incident.failedAt, style: .relative).font(.caption).foregroundColor(.secondary)
-                }
-              }
-            }
-            if sourceAttentionUnavailable {
-              Text(t("healthkit.recovery_unavailable", "Source recovery information is unavailable.")).foregroundColor(.secondary)
-              Button(t("sources_retry", "Retry sources"), action: reloadSourceAttention)
-                .buttonStyle(GalaxySSIHealthCommandStyle()).accessibilityIdentifier("health-sources-retry")
-            }
-          }
-        }
-        Section(t("device_sources", "Device sources")) {
-          NavigationLink { GalaxySSIHealthMotionView(records: records) } label: {
-            Label(t("motion.title", "Movement"), systemImage: "figure.walk")
-          }
-          NavigationLink {
-            GalaxySSIHealthKitSyncView(records: records)
-          } label: {
-            Label(t("healthkit_sync.title", "Sync and Data Coverage"), systemImage: "arrow.triangle.2.circlepath")
-          }
-          NavigationLink {
-            GalaxySSIHealthKitImportView(records: records)
-          } label: {
-            VStack(alignment: .leading) {
-              Text("Apple Health")
-              Text(GalaxySSIHealthKitImport.available ? t("platform_available", "Available on this device") :
-                t("healthkit.unavailable", "HealthKit is unavailable on this device or in this build."))
-                .foregroundColor(.secondary)
-            }
-          }
-          NavigationLink {
-            GalaxySSIHealthMetricDeletionView(records: records, filter: .appleHealth)
-          } label: {
-            Label(t("metric_deletion.apple_health_title", "Local Apple Health Copies"), systemImage: "tray.full")
-          }
-          bluetoothSourceStatus
-          NavigationLink {
-            GalaxySSIHealthBluetoothView(records: records)
-          } label: {
-            Label(t("bluetooth.title", "Bluetooth Blood Pressure"), systemImage: "waveform.path.ecg")
-          }
-          GalaxySSIHealthBluetoothHistorySection(records: records)
-        }
-        Section(t("healthkit.coverage_title", "Apple Health Coverage")) {
-          ForEach(GalaxySSIHealthKitImport.Scope.allCases) { scope in
-            NavigationLink {
-              GalaxySSIHealthKitImportView(records: records, focusedScope: scope)
-            } label: {
-              GalaxySSIHealthKitCoverageRow(scope: scope, ledger: sourceCoverage,
-                importHistory: archive.map { $0.healthKitImportedAt ?? [:] })
-            }
-          }
-        }
-        Section(t("local_sources", "On this device")) {
-          if let archive {
-            let current = archive.current
-            HStack {
-              Text(t("confirmed_count", "Confirmed measurements"))
-              Spacer()
-              Text(current.count.formatted(.number.locale(locale))).foregroundColor(.secondary)
-            }
-            if let latest = current.first(where: {
-              $0.bluetoothReceipt == nil && $0.tableSource == nil && $0.healthKitSource == nil && $0.reportSource == nil
-            }) {
-              VStack(alignment: .leading, spacing: 4) {
-                Text(t("latest_manual", "Latest manual measurement"))
-                Text(title(latest.metric)).foregroundColor(.secondary)
-                Text(latest.measuredAt.formatted(date: .abbreviated, time: .shortened))
-                  .foregroundColor(.secondary)
-              }
-            }
-            Button(archive.draft == nil ? t("manual", "Record measurement") : t("resume_draft", "Resume draft")) {
-              editor = archive.draft ?? GalaxySSIHealthDraft()
-            }
-          } else {
-            Text(t("unavailable", "Health records could not be accessed."))
-            Button(t("retry", "Reload records"), action: reload)
-          }
-        }
-      }
-    }
-    .navigationTitle(t("sources", "Devices & Data Sources"))
-    .navigationBarTitleDisplayMode(.inline)
-    .toolbar { ToolbarItem(placement: .navigationBarTrailing) { functionsLink } }
-    .onAppear(perform: reload)
+    GalaxySSIHealthSourcesView(records: records, files: {
+      AnyView(GalaxySSIHealthDataFilesView(records: records, metrics: { metricCatalog }, review: { recordCenter }))
+    }, manual: { startManual() })
   }
 
   private func overview(_ snapshot: GalaxySSIHealthRecords.Archive, now: Date) -> some View {
@@ -449,27 +339,6 @@ struct GalaxySSIHealthCenterView: View {
     })
   }
 
-  private var bluetoothSourceStatus: some View {
-    VStack(alignment: .leading, spacing: 4) {
-      Text(t("bluetooth_devices", "Bluetooth devices"))
-      Text(bluetoothAuthorization).foregroundColor(.secondary)
-      Text(t("coverage_no_live_bluetooth", "No live Bluetooth session on this screen")).foregroundColor(.secondary)
-      if let archive, archive.derivesOverview == true,
-         let latest = archive.current.compactMap(\.bluetoothReceipt?.receivedAt).max() {
-        Text(t("coverage_last_bluetooth", "Latest saved Bluetooth receipt") + ": " +
-          latest.formatted(date: .abbreviated, time: .shortened)).foregroundColor(.secondary)
-      }
-    }
-  }
-
-  private var bluetoothAuthorization: String {
-    switch CBManager.authorization {
-    case .allowedAlways: return t("bluetooth_allowed", "System Bluetooth permission granted")
-    case .denied, .restricted: return t("bluetooth_denied", "System Bluetooth permission unavailable")
-    case .notDetermined: return t("bluetooth_not_requested", "System Bluetooth permission not requested")
-    @unknown default: return t("bluetooth_unknown", "System Bluetooth permission unknown")
-    }
-  }
 
   private func setOverviewPermission(_ enabled: Bool) {
     guard scenePhase == .active else { return }
@@ -709,21 +578,8 @@ struct GalaxySSIHealthCenterView: View {
       if let reading = archive.current.first(where: { $0.id == id }) { edit(reading) }
       else { alert = .unavailable }
     }
-    reloadSourceAttention()
   }
 
-  private func reloadSourceAttention() {
-    do {
-      let state = try records.loadSourceAttention()
-      sourceAttention = state.active
-      sourceCoverage = state
-      sourceAttentionUnavailable = false
-    } catch {
-      sourceAttention = []
-      sourceCoverage = nil
-      sourceAttentionUnavailable = true
-    }
-  }
 
   @ViewBuilder private func destinationView(_ destination: OverviewDestination) -> some View {
     Group {

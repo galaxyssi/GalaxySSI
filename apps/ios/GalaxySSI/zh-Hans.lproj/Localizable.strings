@@ -7734,6 +7734,14 @@
 "galaxyssi.health.more_menu" = "更多";
 "galaxyssi.health.functions" = "健康功能";
 "galaxyssi.health.sources_retry" = "重试数据来源";
+"galaxyssi.health.sources_summary" = "设备可用或已获权限，不代表已经连接或同步。";
+"galaxyssi.health.sources_settings" = "打开应用设置";
+"galaxyssi.health.sources_external_failed" = "无法打开系统设置。";
+"galaxyssi.health.sources_files" = "报告与表格";
+"galaxyssi.health.sources_file_counts" = "%1$lld 个原件条目 · %2$lld 条关联测量";
+"galaxyssi.health.sources_unreadable" = "部分原件元数据无法读取。";
+"galaxyssi.health.sources_manual_empty" = "暂无手动测量。";
+"galaxyssi.health.sources_checking" = "正在读取本机来源…";
 "galaxyssi.health.attention.title" = "待关注";
 "galaxyssi.health.attention.empty" = "暂无待关注事项。";
 "galaxyssi.health.attention.disabled" = "本地测量摘要已关闭。";
