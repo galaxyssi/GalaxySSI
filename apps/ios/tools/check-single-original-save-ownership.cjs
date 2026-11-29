@@ -46,6 +46,15 @@ function reviewedBlock(source, first, last) {
   assert.equal(block, between(show(approved, view), first, last), 'Exact single-save owned block: ' + first);
   return block;
 }
+function retainedStore(source) {
+  if (!source.includes(proofStart)) return source;
+  for (const [first, last] of [[proofStart, historyStart], [receiptStart, receiptEnd]]) {
+    const current = between(source, first, last);
+    assert.equal(current, between(show(approved, store), first, last), 'Exact authenticated reader/proof/receipt block');
+    source = once(source, current, first === proofStart ? '' : between(show(base, store), first, last));
+  }
+  return source;
+}
 function retained(file, source) {
   if (file === view && source.includes('GalaxySSIHealthSingleOriginalSave.Request?')) {
     const states = '  @State private var singleAttempt: GalaxySSIHealthSingleOriginalSave.Request?\n' +
@@ -100,11 +109,7 @@ function retained(file, source) {
     return once(source, block);
   }
   if (file === store && source.includes(proofStart)) {
-    for (const [first, last] of [[proofStart, historyStart], [receiptStart, receiptEnd]]) {
-      const current = between(source, first, last);
-      assert.equal(current, between(show(approved, store), first, last), 'Exact authenticated reader/proof/receipt block');
-      source = once(source, current, first === proofStart ? '' : between(show(base, store), first, last));
-    }
+    source = retainedStore(source);
     const payload = between(source, payloadStart, payloadEnd), old = between(show(base, store), payloadStart, payloadEnd);
     if (payload !== old) {
       assert.equal(payload, between(show(approved, store), payloadStart, payloadEnd), 'Exact shared authenticated payload reader');
@@ -171,7 +176,7 @@ function validate(source, policy, tests, storage = read(store)) {
     'XCTAssertTrue(try store.singleSaveHistory().isEmpty)',
     'XCTAssertEqual(try store.singleSaveHistory().map(\\.verified), [false, true])']) assert(tests.includes(token), token);
 }
-module.exports = {retained, validate};
+module.exports = {retained, retainedStore, validate};
 if (require.main === module) {
   const source = read(view), policy = read(model), tests = read(fixture), storage = read(store);
   validate(source, policy, tests, storage);
