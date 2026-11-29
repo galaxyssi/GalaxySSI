@@ -2940,6 +2940,7 @@ struct GalaxySSIHealthRecords {
     archive.reportEvidence?.removeAll { ids.contains($0.target.record) }
     if filter == nil {
       archive.reportReview?.removeAll { $0.reading.metric == metric }
+      archive.ocrPartialDrafts?.removeAll { $0.fields.metric == metric }
       pruneReviewActions(&archive)
     }
     if let draft = archive.draft, GalaxySSIHealthMetricDeletion.includes(draft, metric: metric, filter: filter, ids: ids) {
@@ -3767,6 +3768,16 @@ struct GalaxySSIHealthRecords {
 
   private func persist(_ archive: Archive, notify: Bool = true) throws {
     var archive = archive
+    if archive.ocrPartialDrafts != nil {
+      let jobs = archive.recognitionJobs ?? []
+      let removals = archive.originalIndex?.removals
+      let removed = (removals?.pending ?? []).union((removals?.metadata ?? []).map(\.id))
+      archive.ocrPartialDrafts = archive.ocrPartialDrafts?.filter { draft in
+        !removed.contains(draft.source.original) && jobs.contains {
+          $0.id == draft.job && $0.version == draft.jobVersion
+        }
+      }
+    }
     if let reminders = archive.localCareFollowUps, !reminders.isEmpty {
       let now = Date()
       let enabled = Self.careFollowUpPreferences(archive) != nil

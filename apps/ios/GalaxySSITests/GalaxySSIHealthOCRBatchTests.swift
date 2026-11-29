@@ -143,6 +143,11 @@ final class GalaxySSIHealthOCRBatchTests: XCTestCase {
     let first = try XCTUnwrap(items.first { $0.reading.value == 60 })
     try records.confirmOCRBatch(job: job, versions: [first.version], originals: originals)
     XCTAssertEqual(try records.load().current.count, 2)
+    let remaining = try XCTUnwrap(items.first { $0.reading.value == 61 })
+    _ = try records.saveOCRPartialDraft(job: job, source: remaining.source, fields: fields,
+      replacing: nil, reviewed: remaining.version)
+    try records.removeRecognitionJob(id: job.id, expected: job.version)
+    XCTAssertEqual(try records.load().ocrPartialDrafts?.count, 0)
   }
 
   private func reviewed(_ candidate: Batch.Candidate) -> Review.Item {
