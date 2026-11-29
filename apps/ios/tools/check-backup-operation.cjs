@@ -1,7 +1,7 @@
 // Source contracts only; no Swift, document picker, native storage, races or restart execution.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
-const base = 'c6bad3465c673dfb2dcecb23b095185c129c7447', approved = '85ee31c9c';
+const base = 'c6bad3465c673dfb2dcecb23b095185c129c7447', approved = 'fdeafaaa08b6f824cb3616440c14dd16ba3d98f9';
 const history = app + 'GalaxySSIHealthBackupHistory.swift', view = app + 'GalaxySSIHealthBackupView.swift';
 const model = app + 'GalaxySSIHealthBackupOperation.swift', fixture = 'apps/ios/GalaxySSITests/GalaxySSIHealthBackupOperationTests.swift';
 const clean = s => s.replace(/\r\n/g, '\n'), memo = new Map();
@@ -19,6 +19,24 @@ function between(s, start, end) {
 function retainedView(source) {
   if (!source.includes('@State private var generationRequest:')) { assert(!source.includes('GalaxySSIHealthBackupOperation')); return source; }
   const expected = show(approved, view), previous = show(base, view);
+  const inputMethods = between(expected, '  private func chooseBackup(', '  private func save(_ entry:');
+  assert.equal(between(source, '  private func chooseBackup(', '  private func save(_ entry:'), inputMethods);
+  source = once(source, inputMethods, '');
+  const inputPresenter = between(expected, '@MainActor\nprivate struct BackupImportPresenter:', '@MainActor\nprivate struct BackupSavePresenter:');
+  assert.equal(between(source, '@MainActor\nprivate struct BackupImportPresenter:', '@MainActor\nprivate struct BackupSavePresenter:'), inputPresenter);
+  source = once(source, inputPresenter, '');
+  const inputPicker = between(expected, '    .background {\n      if let request = inputRequest {', '    .background {\n      if let attempt = saveAttempt,');
+  assert.equal(between(source, '    .background {\n      if let request = inputRequest {', '    .background {\n      if let attempt = saveAttempt,'), inputPicker);
+  source = once(source, inputPicker, between(previous, '    .fileImporter(isPresented: $choosing,', '    .fileExporter(isPresented: $exporting,'));
+  for (const start of ['              Button(t("choose",', '              Button(t("choose_restore",']) {
+    const block = between(expected, start, '              .disabled(task != nil)');
+    assert.equal(between(source, start, '              .disabled(task != nil)'), block);
+    source = once(source, block, between(previous, start, '              .disabled(task != nil)'));
+  }
+  const progress = between(expected, '        if task != nil {\n', '        if error {');
+  assert.equal(between(source, '        if task != nil {\n', '        if error {'), progress);
+  source = once(source, progress, '        if task != nil { ProgressView(t("working", "Processing backup")) }\n');
+  source = once(source, '  @State private var inputRequest: GalaxySSIHealthBackupOperation.InputRequest?\n', '');
   for (const [start, end] of [
     ['    .onAppear {\n', '    .onDisappear { reset() }'],
     ['  private func save(_ entry:', '  private var passwordForm:'],
@@ -72,6 +90,21 @@ if (require.main === module) {
   publish = once(publish, '    notify()\n', '');
   assert.equal(publish, between(previous, '  func publish(', '  func recover() throws {'), 'Generation publish write sequence retained outside exact producer guard/notification');
   const ui = read(view);
+  const operation = read(model), tests = read(fixture);
+  const newModel = between(operation, '  final class InputRequest:', '  enum Kind:');
+  assert.equal(operation.replace(newModel, ''), show('85ee31c9c', model), 'Existing generation/save request authority retained');
+  const newTests = between(tests, '  func testBackupInputRequestRejectsStalePickerAndForeignScope()', '  @MainActor\n  func testLegacyEntryHasNoInventedOperationTokens()');
+  assert.equal(tests.replace(newTests, ''), show('85ee31c9c', fixture), 'All seven previous fixture methods retained');
+  assert.equal((tests.match(/  func test/g) || []).length, 11);
+  for (const token of ['current === self && self.owner == owner && self.dataset == dataset',
+    'NSFileCoordinator().coordinate(readingItemAt: url', 'defer { if scoped { url.stopAccessingSecurityScopedResource() } }',
+    'defer { try? input.close() }', 'min(64 * 1024, maximumBytes + 1 - data.count)',
+    'guard !data.isEmpty, data.count <= maximumBytes']) assert(operation.includes(token), token);
+  for (const token of ['Task.detached(priority: .utility) { try GalaxySSIHealthBackupOperation.readInput(url) }',
+    'onCancel: { worker.cancel() }', 'guard token == job, inputRequest === request',
+    'completed(request, result)', '.id(request.token)', 'inputRequest = nil; choosing = false',
+    'failure.domain == NSCocoaErrorDomain && failure.code == NSUserCancelledError']) assert(ui.includes(token), token);
+  assert(!ui.includes('FileHandle(forReadingFrom:'), 'Input read does not run in view callback');
   assert(!ui.includes('history.beginSave(') && !ui.includes('history.finishSave(attempt.id') && !ui.includes('history.publish(data, id:'));
   const project = 'apps/ios/GalaxySSI.xcodeproj/project.pbxproj';
   const lines = show(approved, project).split('\n').filter(line => [model, fixture].some(file => line.includes(path.basename(file))));
@@ -81,6 +114,9 @@ if (require.main === module) {
   assert.equal(owned(read(resource)).length, 1); assert.deepEqual(owned(read(resource)), owned(show(approved, resource)));
   const android = show('d1f717577', 'apps/android/app/src/main/java/com/galaxyssi/chat/HealthBackupRepository.kt');
   for (const token of ['private fun <T> exclusive(', 'if (!active.add(observed.id)) return observed', 'save = HealthBackupSave.INTERRUPTED']) assert(android.includes(token), token);
+  const activity = show('d1f717577', 'apps/android/app/src/main/java/com/galaxyssi/chat/HealthBackupActivity.kt');
+  for (const token of ['withContext(Dispatchers.IO) { operation(signal) }', 'contentResolver.openInputStream(uri)',
+    'busy?.cancel()', 'signal.throwIfCanceled()']) assert(activity.includes(token), token);
   const mutations = [
     [model, 'weak var value: Request?', 'var value: Request?'],
     [model, 'guard owns(request) else { return }', ''],
@@ -100,14 +136,24 @@ if (require.main === module) {
     [view, '.id(attempt.token)', '.id(UUID())'],
     [view, 'completed: finishSave', 'completed: { _, result in if let latest = saveAttempt { finishSave(latest, result: result) } }'],
     [view, 'try targetHistory.finishSave(attempt, verified: verified)', 'try history.finishSave(attempt, verified: verified)'],
-    [view, 'private func reset() {\n    if let generationRequest { GalaxySSIHealthBackupOperation.release(generationRequest) }', 'private func reset() {'],
+    [view, 'private func reset() {\n    inputRequest = nil; choosing = false\n    if let generationRequest { GalaxySSIHealthBackupOperation.release(generationRequest) }', 'private func reset() {'],
     [view, 'guard scene == .active, task == nil, let plan', 'guard scene == .active, let plan'],
     [view, 'clearSavePresentation(); reset(); entries = []; historyLoaded = false', 'reset(); entries = []; historyLoaded = false'],
     [view, 'guard scene != .background else { reset(); return }', 'guard scene != .background else { return }'],
-    [fixture, 'XCTAssertEqual(recovered.latestSave, .interrupted)', 'XCTAssertEqual(recovered.latestSave, .verified)']
+    [fixture, 'XCTAssertEqual(recovered.latestSave, .interrupted)', 'XCTAssertEqual(recovered.latestSave, .verified)'],
+    [view, '.id(request.token)', '.id(UUID())'],
+    [view, 'completed(request, result)', 'completed(request, .failure(CancellationError()))'],
+    [view, 'guard token == job, inputRequest === request', 'guard token == job'],
+    [view, 'onCancel: { worker.cancel() }', 'onCancel: {}'],
+    [view, '.onChange(of: records.isolatedFile) { _ in reset() }', ''],
+    [view, 'failure.domain == NSCocoaErrorDomain && failure.code == NSUserCancelledError', 'failure.code == NSUserCancelledError'],
+    [model, 'current === self && self.owner == owner && self.dataset == dataset', 'self.owner == owner'],
+    [model, 'maximumBytes + 1 - data.count', 'maximumBytes - data.count'],
+    [model, '    try checkCancellation()\n', ''],
+    [fixture, 'XCTAssertFalse(request.matches(next, owner: "owner", dataset: root))', 'XCTAssertTrue(request.matches(next, owner: "owner", dataset: root))']
   ];
   for (const [file, from, to] of mutations) {
     assert(read(file).includes(from), from); assert.throws(() => validate(file, read(file).replace(from, to)), undefined, from);
   }
-  console.log(`Backup generation/save ownership and fixed picker callback source, seven authored Swift fixtures, registrations, localization and ${mutations.length} negative mutations passed; native NOT executed.`);
+  console.log(`Backup generation/save and background input ownership source, eleven authored Swift fixtures, registrations, localization and ${mutations.length} negative mutations passed; native NOT executed.`);
 }
