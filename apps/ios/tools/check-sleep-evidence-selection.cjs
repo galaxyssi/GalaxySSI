@@ -28,8 +28,12 @@ if (require.main === module) {
     'apps/android/app/src/main/java/com/galaxyssi/chat/HealthReminderActivity.kt');
   assert(android.includes('private var showSleepTrigger = false'));
   assert(android.includes('val evidence = if (showSleepTrigger) alert.trigger else alert.evidence'));
-  for (const name of ['GalaxySSIHealthSleepReminder', 'GalaxySSIWeeklyHealthReport'])
-    assert.equal(read(app + name + '.swift'), show(base, app + name + '.swift'), name + ': unchanged saved-evidence validation');
+  for (const name of ['GalaxySSIHealthSleepReminder', 'GalaxySSIWeeklyHealthReport']) {
+    const file = app + name + '.swift', catchScope = path.join(__dirname, 'check-health-assistant-catch-state.cjs');
+    const current = read(file);
+    const normalized = fs.existsSync(catchScope) ? require(catchScope).retained(file, current) : current;
+    assert.equal(normalized, show(base, file), name + ': unchanged saved-evidence validation outside exact catch qualifiers');
+  }
   const mutations = [
     ['hasLatest && initialEvidenceEpisode != id.uuidString', 'hasLatest && initialEvidenceEpisode == id.uuidString'],
     ['initialEvidenceEpisode = $0 ? "" : id.uuidString', 'initialEvidenceEpisode = $0 ? id.uuidString : ""'],
