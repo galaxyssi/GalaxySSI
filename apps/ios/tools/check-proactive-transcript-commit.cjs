@@ -10,7 +10,7 @@ const old = f => norm(cp.execFileSync('git', ['show', base + ':' + f], {cwd: roo
 function once(s, a, b) { assert.equal(s.split(a).length, 2, a); return s.replace(a, b); }
 function section(s, a, b) { const start = s.indexOf(a), end = s.indexOf(b, start + a.length); assert(start >= 0 && end > start, a); return s.slice(start, end); }
 function validateSource(s) {
-  assert.equal(crypto.createHash('sha256').update(s).digest('hex'), 'b7962fc99bafe58836b0e2b73978e4f9b8bfd1aa04fd34ad10fdec5d26e7aec9', 'Only the reviewed delivery delta; not a runtime assertion');
+  assert.equal(crypto.createHash('sha256').update(s).digest('hex'), '31be46fac41226558becedd0033631379430278aadde4f8426bc1d5858618e1a', 'Only the reviewed delivery delta; not a runtime assertion');
   const helper = section(s, '  func persistGlobalProactiveTranscript(', '  private func releaseGlobalProactiveDelivery(');
   assert(helper.indexOf('try chatHistoryDatabase.persistTransportIncoming(proposed)') < helper.indexOf('messagesByContact["hermes", default: []].append(saved)'));
   for (const t of ['guard canReadAgentTranscript', 'GlobalProactiveConversationRouter.isEligible(conversation)',
@@ -43,11 +43,12 @@ function validate() {
   const s = read(file); assert.equal(retained(file, s), old(file));
   const tests = read(fixture), start = tests.indexOf('\n@MainActor\nfinal class GlobalProactiveTranscriptCommitTests:');
   assert(start > 0); assert.equal(tests.slice(0, start).replace('import SQLite3\n', ''), old(fixture));
-  assert.equal((tests.slice(start).match(/  func test/g) || []).length, 7);
+  assert.equal((tests.slice(start).match(/  func test/g) || []).length, 8);
   for (const t of ['CREATE TRIGGER fail_proactive_commit', 'DROP TRIGGER fail_proactive_commit',
     'testFailedDigestRetriesItsOriginalMembershipBeforeNewArrivals', 'testPersistedTranscriptBeforeCompletionIsRecoveredWithoutDuplicate',
     'testExactReplayAndIdentityCollisionsNeverRewriteTheCommittedRow', 'testExistingTranscriptDoesNotBypassACommitFailure',
-    'testPrivatePausedAndArchivedTargetsCannotReceiveNewTranscripts', 'store.agentSessionMessages(newerTarget.id).isEmpty']) assert(tests.includes(t), t);
+    'testPrivatePausedAndArchivedTargetsCannotReceiveNewTranscripts', 'testInvalidRetryDestinationDoesNotStarveANewIndependentDigest',
+    'store.agentSessionMessages(newerTarget.id).isEmpty']) assert(tests.includes(t), t);
   const hook = "require('./check-proactive-transcript-commit.cjs').retained(f, clean(fs.readFileSync(path.join(root, f), 'utf8')))";
   assert.equal(once(read(guard), hook, "clean(fs.readFileSync(path.join(root, f), 'utf8'))"), old(guard));
   for (const name of ['GlobalProactiveDelivery', 'GlobalProactiveDeliveryPolicy', 'GlobalAgentEvidenceLifecycle']) assert.equal(read(app + name + '.swift'), old(app + name + '.swift'), name);
@@ -69,10 +70,11 @@ function validate() {
     ['updated[index].status = .pending', 'updated[index].status = .delivered'],
     ['messages: eligible.filter { $0.deliveryGroupId.isBlank }', 'messages: eligible'],
     ['messages.allSatisfy({ $0.deliveryConversationId == claimedConversation })', 'true'],
-    ['group.count <= GlobalProactiveDigestDelivery.maximumItems', 'true']
+    ['group.count <= GlobalProactiveDigestDelivery.maximumItems', 'true'],
+    ['GlobalProactiveConversationRouter.isEligible(destination)', 'true']
   ];
   for (const [a, b] of variants) assert.throws(() => validateSource(once(s, a, b)));
-  console.log('Proactive transcript commit source contracts, retained inbox kernels and 12 negative mutations passed; seven Swift fixture methods authored only, no native acceptance.');
+  console.log('Proactive transcript commit source contracts, retained inbox kernels and 13 negative mutations passed; eight Swift fixture methods authored only, no native acceptance.');
 }
 module.exports = {retained, validate};
 if (require.main === module) validate();

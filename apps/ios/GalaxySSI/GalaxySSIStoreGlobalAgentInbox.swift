@@ -133,6 +133,8 @@ extension GalaxySSIStore {
       $0.target == .globalDigest && !$0.deliveryGroupId.isBlank
     }, by: \.deliveryGroupId).values.filter { group in
       guard let first = group.first, !first.deliveryConversationId.isBlank,
+            let destination = agentSession(id: first.deliveryConversationId),
+            GlobalProactiveConversationRouter.isEligible(destination),
             group.count <= GlobalProactiveDigestDelivery.maximumItems,
             globalProactiveMessages.filter({ $0.deliveryGroupId == first.deliveryGroupId }).count == group.count,
             GlobalProactiveDeliveryPolicy.dailyBudgetAvailable(settings: settings, profile: profile,

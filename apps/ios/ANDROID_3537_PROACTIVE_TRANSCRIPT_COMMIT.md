@@ -21,7 +21,8 @@ Failure releases only the matching delivering message/group back to pending,
 clears its lease and records a bounded static error. It does not count delivery,
 feedback or intervention budget. Ordinary retry and expired-lease recovery use
 the same committed transcript identity. Digest retry retains the original group
-and destination rather than mixing new arrivals into the same dedupe key. New
+and destination rather than mixing new arrivals into the same dedupe key. Invalid
+retry destinations are skipped without starving independent fresh digests. New
 groups retain existing count/age/budget gates; retry groups still require current
 budget, complete retained membership and recoverability. Invalid legacy groups
 are not silently reassigned or treated as delivered.
@@ -30,15 +31,16 @@ The topic-created ancillary notice path is unchanged. Settings, routing outside
 claimed digest recovery, source privacy policy, notification selection, message
 schemas, crypto/SQL implementations, Android/Desktop and iOS version are unchanged.
 
-Seven Swift fixture methods are authored source only, NOT compiled or executed:
+Eight Swift fixture methods are authored source only, NOT compiled or executed:
 single and digest forced SQLite abort/retry, original digest membership/target,
 exact replay and collisions, transcript-before-completion recovery, replay write
-failure, missing targets, and private/paused/archived targets. The Node guard
+failure, missing targets, private/paused/archived targets and non-starvation by an
+invalid retry destination. The Node guard
 pins the reviewed production source, reconstructs the entire main inbox outside
-the declared hooks and rejects twelve negative source mutations. It retains all
+the declared hooks and rejects thirteen negative source mutations. It retains all
 previous fixture source and the old dashboard guard's assertions.
 
-Focused source contracts (including twelve negative source mutations), checker
+Focused source contracts (including thirteen negative source mutations), checker
 JavaScript syntax, npm run check:ios and whitespace checks pass. The older full
 dashboard guard still fails on its unrelated ControlCenterView snapshot. A
 read-only in-memory unchanged-main comparison reproduces the same assertion

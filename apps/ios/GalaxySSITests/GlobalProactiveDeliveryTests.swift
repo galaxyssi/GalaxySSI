@@ -554,6 +554,29 @@ final class GlobalProactiveTranscriptCommitTests: XCTestCase {
     }
   }
 
+  func testInvalidRetryDestinationDoesNotStarveANewIndependentDigest() throws {
+    try withFixture { store, conversation, database in
+      let now = GalaxySSIStore.nowMillis()
+      store.globalProactiveMessages = (0..<3).map { pending("old-\($0)", conversation: conversation.id, now: now, digest: true) }
+      try failWrites(database)
+      XCTAssertTrue(store.deliverPendingGlobalProactiveMessages(nowMillis: now).isEmpty)
+      try execute(database, "DROP TRIGGER fail_proactive_commit")
+      XCTAssertTrue(store.archiveAgentSession(id: conversation.id))
+      let destination = store.createAgentConversation(title: "Independent digest",
+        globalTopicKey: GlobalProactiveConversationRouter.topicKey("global-digest"))
+      store.globalProactiveMessages.append(contentsOf: (0..<3).map {
+        pending("fresh-\($0)", conversation: destination.id, now: now + 1, digest: true)
+      })
+      XCTAssertEqual(Set(store.deliverPendingGlobalProactiveMessages(nowMillis: now + 2).map(\.id)),
+        Set((0..<3).map { "fresh-\($0)" }))
+      XCTAssertTrue(store.globalProactiveMessages.filter { $0.id.hasPrefix("old-") }.allSatisfy {
+        $0.status == .pending && !$0.deliveryBudgetCounted
+      })
+      XCTAssertEqual(store.agentSessionMessages(destination.id).count, 1)
+      XCTAssertTrue(store.agentSessionMessages(conversation.id).isEmpty)
+    }
+  }
+
   private func pending(_ id: String, conversation: String, now: Int64, digest: Bool = false) -> GlobalProactiveMessage {
     GlobalProactiveMessage(id: id, sourceEventId: "event-" + id, sourceConversationId: conversation,
       target: digest ? .globalDigest : .currentConversation, title: "Insight", content: "content-" + id,
