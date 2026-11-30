@@ -21,4 +21,6 @@
     <string name="desktop_team_unavailable">当前会话无法按原计划启动团队。请检查是否已有小组或未完成的目标，然后重新确认。尚未发送任何内容。</string>
     <string name="desktop_team_confirm_here">将当前空白会话转为研究小组，由 %1$s 上的两位 Codex 成员协作？\n模型：%2$s\n推理强度：%3$s\n\n成员只接收下方目标，不接收聊天记录或附件。协作结果将显示在此会话中。可以使用常规协作工具，也可暂停或停止。\n\n请确认目标不含临床或个人健康数据，且可以发送至此桌面端：\n\n%4$s</string>
     <string name="desktop_team_confirm">在 %1$s 上为两位 Codex 成员创建独立研究小组？\n模型：%2$s\n推理强度：%3$s\n\n智能体自行决定如何分工。新小组只接收下方目标，不接收本会话记录或附件。可以使用常规协作工具，也可暂停或停止。\n\n请确认目标不含临床或个人健康数据，且可以发送至此桌面端：\n\n%4$s</string>
+    <string name="desktop_followup_offline">Desktop 上的 Codex 暂时不可用。团队进度已保留，恢复连接后在这里点“继续”即可。</string>
+    <string name="desktop_followup_unmatched">未能核对原团队、Desktop 和模型。请检查原配对和模型设置；本次没有发送。</string>
 </resources>

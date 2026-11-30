@@ -48,15 +48,18 @@ internal object ConversationGoalRunner {
             if (g.review) " This is a separate FINAL REVIEW. Inspect the last checkpoint against the full objective and user clarification. " +
                 "If the deliverable is complete, return exactly {\"state\":\"verified\",\"result\":\"\",\"next\":\"\"}. " +
                 "Promises and unsupported external claims do not pass. Otherwise return continue with concrete corrections, or blocked. Do not return done." else ""
+        return text(context, g.route, g.chat, g.id, g.rounds, system, checkpointPrompt(g).toString(), token, resolveCloud = resolveCloud)
+    }
+
+    internal fun checkpointPrompt(g: ConversationGoal): JSONObject {
         val previous = g.checkpoints
         val history = previous.mapIndexed { i, s -> when {
             g.review && i == previous.lastIndex -> s
             i >= previous.size - 2 -> s.take(8000)
             else -> s.take(480)
         } }
-        val prompt = JSONObject().put("objective", g.objective).put("checkpoints", org.json.JSONArray(history))
-            .put("pending", g.next).put("clarification", g.note).put("remaining_rounds", g.allowance - g.rounds).toString()
-        return text(context, g.route, g.chat, g.id, g.rounds, system, prompt, token, resolveCloud = resolveCloud)
+        return JSONObject().put("objective", g.objective).put("checkpoints", org.json.JSONArray(history))
+            .put("pending", g.next).put("clarification", g.note).putOpt("remaining_rounds", g.remainingRounds)
     }
 
     internal suspend fun text(context: Context, route: GoalRoute, chat: String, run: String, round: Int,
@@ -122,7 +125,7 @@ class ConversationGoalWorker(context: Context, params: WorkerParameters) : Worke
                 g.checkpoints.lastOrNull()?.let { append("\n\n").append(it) }
                 if (g.next.isNotEmpty()) append("\n\n").append(g.next)
                 if (g.issue.isNotEmpty()) append("\n\n").append(g.issue)
-                if (g.phase == GoalPhase.PAUSED && g.rounds >= g.allowance)
+                if (g.phase == GoalPhase.PAUSED && g.remainingRounds == 0)
                     append("\n\n").append(ctx.getString(R.string.goal_budget))
             }
             transcript.append(AgentTranscriptRole.ASSISTANT, text, "goal:${g.id}:${g.revision}",
@@ -151,6 +154,11 @@ class ConversationGoalWorker(context: Context, params: WorkerParameters) : Worke
                 }
                 publish(g)
                 if (g.phase != GoalPhase.RUNNING) return Result.success()
+                if (g.remainingRounds == 0) {
+                    val paused = g.copy(phase = GoalPhase.PAUSED, revision = g.revision + 1)
+                    store.put(paused); publish(paused)
+                    return Result.success()
+                }
                 if (SystemClock.elapsedRealtime() - start > 180_000L) return Result.retry()
                 g.copy(rounds = g.rounds + 1, inFlight = true).also(store::put)
             }

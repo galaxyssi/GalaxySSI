@@ -3047,6 +3047,9 @@ object GalaxySSIMqttClient {
             }
     }
 
+    internal fun refreshPinnedTeamPresence(ctx: Context, desktopId: String) =
+        retryHandler.post { requestConnectorStatuses(ctx, targetDesktopId = desktopId) }
+
     fun requestCapabilityManifestRefresh(force: Boolean = false): Boolean {
         val context = appContext ?: return false
         val mqtt = client ?: return false

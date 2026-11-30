@@ -319,7 +319,12 @@ class AppStoreAgentConnectorRegistry(
                 "offline", "disconnected" -> AgentEndpointStatus.OFFLINE
                 else -> projectedStatus
             }
-            val status = if (projectedStatus == AgentEndpointStatus.ONLINE) reportedStatus else projectedStatus
+            val status = when {
+                projectedStatus == AgentEndpointStatus.ONLINE -> reportedStatus
+                projectedStatus == AgentEndpointStatus.OFFLINE && registration.agentId == contact.optString("id") &&
+                    canProbePinnedCodex(contact) -> AgentEndpointStatus.DEGRADED
+                else -> projectedStatus
+            }
             val desktopId = contact.optString("desktop_id")
             val adapterDescriptor = contact.optJSONObject("adapter") ?: JSONObject()
             val projected = registration.copy(
@@ -690,6 +695,14 @@ class AppStoreAgentConnectorRegistry(
         }
     }
 
+    internal fun canProbePinnedCodex(contact: JSONObject): Boolean {
+        if (!AgentConnectorAvailability.retryablePinnedCodex(contact)) return false
+        val id = contact.optString("id")
+        return AppStore.usesPcConnectorTunnel(appContext, id) && AppStore.canCommunicateWith(appContext, id) &&
+            AppStore.outgoingTopicForContact(appContext, id) != null &&
+            GalaxySSICrypto.hasDesktopSession(appContext, contact.getString("desktop_id"))
+    }
+
     internal fun matchingContactIds(targetId: String): List<String> =
         contactSnapshot().matchingContactIds(targetId)
 
@@ -717,6 +730,18 @@ object AgentConnectorAvailability {
     internal val routableDesktopStates = setOf("ready", "busy")
     internal const val DESKTOP_STATUS_TTL_MILLIS = 4L * 60L * 60L * 1_000L + 15L * 60L * 1_000L
     internal const val MAX_CLOCK_SKEW_MILLIS = 60_000L
+
+    // A recent degraded heartbeat can come from the last failed run, even though Codex is still installed.
+    // Do not add degraded agents to the ordinary ready/new-team candidate list.
+    internal fun retryablePinnedCodex(contact: JSONObject, nowMillis: Long = System.currentTimeMillis()): Boolean {
+        val desktop = contact.optString("desktop_id")
+        val updated = contact.optLong("setup_updated_at", 0L)
+        return contact.optString("setup_status") == "degraded" && desktop.isNotBlank() &&
+            contact.optString("id") == "$desktop:codex" && contact.optString("agent_id") == "codex" &&
+            contact.optString("desktop_fingerprint").isNotBlank() && contact.opt(PinnedDesktopTeam.CAPABILITY) == true &&
+            !contact.optBoolean("deleted") && contact.optString("trust_state") == "verified" &&
+            updated > 0 && nowMillis - updated in -MAX_CLOCK_SKEW_MILLIS..AgentRemoteCapacitySnapshotPolicy.MAX_AGE_MILLIS
+    }
 
     fun desktopAgentReady(
         contact: JSONObject,

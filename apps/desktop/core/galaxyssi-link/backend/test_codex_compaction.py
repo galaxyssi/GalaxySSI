@@ -175,6 +175,103 @@ class CompactionTests(unittest.TestCase):
             "threadId": "thread", "turnId": "turn", "itemId": "reply", "delta": "A supported answer"}})
         self.assertIsNone(self.run.provider_recovery.started)
 
+    def tool_event(self, method, *, rpc=None, thread="thread", turn="turn", **params):
+        self.server._handle_event({"method": method, **({"id": rpc} if rpc is not None else {}),
+            "params": {"threadId": thread, "turnId": turn, **params}})
+
+    def test_new_owned_tool_request_during_deadline_probe_keeps_long_running_turn(self):
+        self.run.started_monotonic = 100
+        now = 100 + 24 * 3600
+        self.run.provider_recovery.observe({"willRetry": True, "error": {}}, now - 120)
+        self.run.last_meaningful_progress_monotonic = now - 121
+        self.server._handle_dynamic_tool_call = Mock()
+        def probe(method, params, timeout):
+            self.assertEqual("thread/read", method)
+            self.tool_event("item/tool/call", rpc=1, callId="new-call", tool="fixture", arguments={})
+            return {"thread": {"id": "thread", "turns": [{"id": "turn", "status": "inProgress", "items": []}]}}
+        self.server._request.side_effect = probe
+        def next_tick(_):
+            if self.server._request.called:
+                self.server._runs.pop("task")
+        with patch.object(module.time, "sleep", side_effect=next_tick), patch.object(module.time, "monotonic", return_value=now):
+            self.server._watch_run("task")
+        self.assertIsNone(self.run.provider_recovery.started)
+        self.assertFalse(self.run.finished)
+        self.assertEqual(now, self.run.last_meaningful_progress_monotonic)
+        self.server._request.assert_called_once()
+        self.server._handle_dynamic_tool_call.assert_called_once()
+
+    def test_existing_tool_activity_replays_and_heartbeats_still_time_out(self):
+        clock = self.enterContext(patch.object(module.time, "monotonic", return_value=90))
+        self.server._handle_dynamic_tool_call = Mock()
+        old = {"type": "commandExecution", "id": "old", "source": "agent"}
+        self.tool_event("item/started", item=old)
+        self.tool_event("item/tool/call", rpc=1, callId="call", tool="fixture")
+        self.run.provider_recovery.observe({"willRetry": True, "error": {}}, 100)
+        clock.return_value = 215
+        snapshot = {"thread": {"id": "thread", "turns": [{"id": "turn", "status": "inProgress",
+            "items": [old, {"id": "snapshot-only", "type": "mcpToolCall"}]}]}}
+        self.server._request.return_value = snapshot
+        for _ in range(2):
+            self.server._probe_compaction(self.run)
+        self.tool_event("item/started", item=snapshot["thread"]["turns"][0]["items"][1])
+        self.tool_event("item/commandExecution/outputDelta", itemId="old", delta="still printing")
+        self.tool_event("item/completed", item=dict(old, status="completed", exitCode=0))
+        self.tool_event("item/started", item=old)
+        self.tool_event("item/tool/call", rpc=99, callId="call", tool="fixture")
+        self.tool_event("item/started", item={"type": "dynamicToolCall", "id": "call"})
+        self.tool_event("thread/status/changed", status="active")
+        self.assertEqual(100, self.run.provider_recovery.started)
+        clock.return_value = 220
+        with patch.object(module.time, "sleep"):
+            self.server._watch_run("task")
+        self.assertEqual("codex_provider_unavailable", self.events[-1][1]["failure_code"])
+        self.assertEqual("timed_out", self.events[-1][1]["status"])
+
+    def test_only_owned_model_starts_count_and_each_identity_counts_once(self):
+        error = {"willRetry": True, "error": {}}
+        self.run.provider_recovery.observe(error, 100)
+        for thread, turn in (("other", "turn"), ("thread", "old"), ("", "turn"), ("thread", "")):
+            self.tool_event("item/started", thread=thread, turn=turn, item={"id": "foreign", "type": "mcpToolCall"})
+        for source in ("userShell", None):
+            self.tool_event("item/started", item={"id": str(source), "type": "commandExecution", "source": source})
+        self.tool_event("item/started", item={"id": "done", "type": "commandExecution", "source": "agent", "status": "completed"})
+        self.tool_event("item/started", item={"id": "output", "type": "commandExecution", "source": "agent", "aggregatedOutput": "old"})
+        self.tool_event("item/started", item={"type": "mcpToolCall"})
+        self.tool_event("item/started", item={"id": "foreign", "type": "mcpToolCall"})
+        self.tool_event("item/commandExecution/outputDelta", itemId="out-of-order", delta="old output")
+        self.tool_event("item/started", item={"id": "out-of-order", "type": "commandExecution", "source": "agent"})
+        self.assertEqual(100, self.run.provider_recovery.started)
+        for kind in ("commandExecution", "mcpToolCall", "webSearch", "fileChange", "dynamicToolCall"):
+            with self.subTest(kind=kind):
+                item = {"id": kind, "type": kind, "source": "agent"}
+                self.tool_event("item/started", item=item)
+                self.assertIsNone(self.run.provider_recovery.started)
+                self.run.provider_recovery.observe(error, 200)
+                self.tool_event("item/started", item=item)
+                self.assertEqual(200, self.run.provider_recovery.started)
+        self.run.provider_recovery.observe({"willRetry": False, "error": {}}, 201)
+        self.tool_event("item/started", item={"id": "later", "type": "mcpToolCall"})
+        self.assertTrue(self.run.provider_recovery.expired(202))
+
+    def test_resume_seeds_owned_history_before_accepting_new_tool_work(self):
+        old = {"id": "historical", "type": "mcpToolCall"}
+        def resume(method, params, timeout):
+            self.assertEqual("thread/resume", method)
+            recovery = self.server._runs["task"].provider_recovery
+            recovery.observe({"willRetry": True, "error": {}}, 100)
+            self.tool_event("item/started", item={"id": "early-replay", "type": "mcpToolCall"})
+            self.assertEqual(100, recovery.started)
+            return {"thread": {"id": "thread", "turns": [{"id": "turn", "status": "inProgress", "items": [old]}]}}
+        self.server._request.side_effect = resume
+        with patch.object(self.server, "_ensure_started"), patch.object(module.threading, "Thread"):
+            run = self.server.recover_task(task_id="task", thread_id="thread", turn_id="turn",
+                                           original_prompt="fixture", conversation_id=self.run.conversation_id)
+        self.tool_event("item/started", item=old)
+        self.assertEqual(100, run.provider_recovery.started)
+        self.tool_event("item/started", item={"id": "new", "type": "mcpToolCall"})
+        self.assertIsNone(run.provider_recovery.started)
+
     def test_lost_completion_is_reconciled_before_ordinary_stall(self):
         self.server._request.return_value = {"thread": {"id": "thread", "turns": [
             {"id": "turn", "status": "completed", "items": [

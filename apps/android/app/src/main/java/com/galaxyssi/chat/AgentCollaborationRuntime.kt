@@ -1677,6 +1677,34 @@ class AgentProductionTeamController(
 
     fun snapshots(): List<AgentTeamExecutionSnapshot> = store.snapshots().map(::controlled)
 
+    @Synchronized
+    internal fun pinnedFollowupState(run: String): Pair<AgentTeamExecutionSnapshot, Boolean>? =
+        if (closed.get()) null else snapshot(run)?.let { it to (activeHandles[run]?.isActive == true) }
+
+    @Synchronized
+    internal fun resumePinnedFollowup(owner: AgentTeamExecutionCheckpoint): Boolean {
+        val request = owner.request
+        val run = request.runId
+        val team = PinnedDesktopTeam.teamId(request.conversationId)
+        val digest = request.context[PinnedDesktopTeam.PIN] as? String ?: return false
+        if (closed.get() || owner.definition.teamId != team || run != AgentTeamDispatchIds.supervisorRunId(team) ||
+            digest.isBlank() ||
+            durableControl.get(run) == AgentTeamUserControl.STOP) return false
+        val current = store.deliveryCheckpoint(run) ?: return false
+        if (current.definition.teamId != team || current.request.conversationId != request.conversationId ||
+            current.request.taskId != request.taskId || current.request.messageId != request.messageId ||
+            current.request.context[PinnedDesktopTeam.PIN] != digest) return false
+        val snapshot = snapshot(run) ?: return false
+        if (snapshot.recoveryScopeMissing || snapshot.state.isTerminal && snapshot.state != AgentTeamExecutionState.INTERRUPTED)
+            return false
+        if (!snapshot.state.isTerminal && activeHandles[run]?.isActive != true) {
+            // Reconcile the original checkpoint only. Never replay a remote member whose dispatch is outstanding.
+            if (!executingRuns.add(run)) return false
+            try { store.markInterrupted(run) ?: return false } finally { executingRuns.remove(run) }
+        }
+        return requestResume(run, onlyThisRun = true)
+    }
+
     fun cancel(supervisorRunId: String): Boolean {
         val snapshot = store.snapshot(supervisorRunId) ?: return false
         durableControl.set(supervisorRunId, AgentTeamUserControl.STOP)
@@ -1695,7 +1723,9 @@ class AgentProductionTeamController(
         return true
     }
 
-    fun resume(supervisorRunId: String): Boolean {
+    fun resume(supervisorRunId: String): Boolean = requestResume(supervisorRunId, onlyThisRun = false)
+
+    private fun requestResume(supervisorRunId: String, onlyThisRun: Boolean): Boolean {
         if (closed.get()) return false
         if (store.snapshot(supervisorRunId) == null || durableControl.get(supervisorRunId) == AgentTeamUserControl.STOP) return false
         durableControl.set(supervisorRunId, AgentTeamUserControl.RUN)
@@ -1707,20 +1737,22 @@ class AgentProductionTeamController(
                     store.advanceGoal(supervisorRunId, snapshot.primaryMemberId, System.currentTimeMillis(), true)
                 }
             }
-            resumeReadyTeams(TeamRecoveryTraceSource.USER_RESUME); publishTerminalSnapshots()
+            resumeReadyTeams(TeamRecoveryTraceSource.USER_RESUME, supervisorRunId.takeIf { onlyThisRun })
+            if (onlyThisRun) store.snapshot(supervisorRunId)?.let(::publishAndRecord) else publishTerminalSnapshots()
         }
         return true
     }
 
     @Synchronized
-    private fun resumeReadyTeams(source: TeamRecoveryTraceSource) {
+    private fun resumeReadyTeams(source: TeamRecoveryTraceSource, onlyRun: String? = null) {
         if (closed.get()) return
-        store.snapshots().filter { it.goalDisposition == "continue" }.forEach { snapshot ->
+        fun candidates() = if (onlyRun == null) store.snapshots() else listOfNotNull(store.snapshot(onlyRun))
+        candidates().filter { it.goalDisposition == "continue" }.forEach { snapshot ->
             recoverTeam(snapshot, source) {
                 store.advanceGoal(snapshot.supervisorRunId, snapshot.primaryMemberId, System.currentTimeMillis())
             }
         }
-        store.snapshots().filter { it.state == AgentTeamExecutionState.INTERRUPTED }.forEach { snapshot ->
+        candidates().filter { it.state == AgentTeamExecutionState.INTERRUPTED }.forEach { snapshot ->
             if (snapshot.goalDisposition in setOf("continue", "blocked") || snapshot.nextGoalAttemptAtMillis > System.currentTimeMillis()) return@forEach
             recoverTeam(snapshot, source) {
                 AgentTeamRecoveryDiagnostics.record(snapshot.supervisorRunId, TeamRecoveryTraceStage.RESUME_ATTEMPT, source)

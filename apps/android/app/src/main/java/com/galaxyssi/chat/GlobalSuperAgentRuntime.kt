@@ -3179,6 +3179,10 @@ class GlobalSuperAgentRuntime private constructor(context: Context) {
 
     fun resumeAgentTeam(supervisorRunId: String): Boolean = agentTeamController.resume(supervisorRunId)
 
+    internal fun pinnedFollowupState(run: String) = agentTeamController.pinnedFollowupState(run)
+
+    internal fun resumePinnedFollowup(owner: AgentTeamExecutionCheckpoint) = agentTeamController.resumePinnedFollowup(owner)
+
     fun agentTeamSnapshot(supervisorRunId: String): AgentTeamExecutionSnapshot? =
         agentTeamController.snapshot(supervisorRunId)
 

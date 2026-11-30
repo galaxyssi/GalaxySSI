@@ -43,12 +43,21 @@ internal data class GoalRoute(val target: String, val model: String, val endpoin
 internal data class ConversationGoal(
     val chat: String, val objective: String, val route: GoalRoute,
     val id: String = UUID.randomUUID().toString(), val generation: Int = 1,
-    val phase: GoalPhase = GoalPhase.RUNNING, val rounds: Int = 0, val allowance: Int = BUDGET,
+    val phase: GoalPhase = GoalPhase.RUNNING, val rounds: Int = 0, val allowance: Int? = null,
     val inFlight: Boolean = false, val checkpoints: List<String> = emptyList(),
     val next: String = "", val note: String = "", val revision: Int = 0, val review: Boolean = false,
     val issue: String = ""
 ) {
     val terminal get() = phase == GoalPhase.DONE || phase == GoalPhase.STOPPED
+    val remainingRounds get() = allowance?.let { (it - rounds).coerceAtLeast(0) }
+    // Resuming a partially spent finite grant does not replenish it.
+    val boundedGrant get() = remainingRounds?.takeIf { it > 0 } ?: BUDGET
+    fun resume(clarification: String, bounded: Boolean): ConversationGoal {
+        check(phase == GoalPhase.PAUSED || phase == GoalPhase.BLOCKED)
+        return copy(phase = GoalPhase.RUNNING, generation = generation + 1,
+            allowance = if (bounded) Math.addExact(rounds, boundedGrant) else null,
+            inFlight = false, issue = "", note = clarification.ifEmpty { note })
+    }
     fun halt(why: String) = copy(phase = GoalPhase.BLOCKED, inFlight = false, issue = why, revision = revision + 1)
     fun accept(raw: String): ConversationGoal {
         check(phase == GoalPhase.RUNNING && inFlight)
@@ -70,13 +79,13 @@ internal data class ConversationGoal(
             next = pending, issue = "", review = state == "done", revision = revision + 1)
         return when {
             state == "blocked" -> result.copy(phase = GoalPhase.BLOCKED)
-            rounds >= allowance -> result.copy(phase = GoalPhase.PAUSED)
+            remainingRounds == 0 -> result.copy(phase = GoalPhase.PAUSED)
             else -> result
         }
     }
 
     fun json() = JSONObject().put("id", id).put("chat", chat).put("objective", objective).put("route", route.json())
-        .put("generation", generation).put("phase", phase.name).put("rounds", rounds).put("allowance", allowance)
+        .put("generation", generation).put("phase", phase.name).put("rounds", rounds).put("allowance", allowance ?: JSONObject.NULL)
         .put("flight", inFlight).put("checkpoints", JSONArray(checkpoints)).put("next", next)
         .put("note", note).put("revision", revision).put("review", review).put("issue", issue)
 
@@ -86,10 +95,16 @@ internal data class ConversationGoal(
             val j = JSONObject(raw)
             val r = j.getJSONObject("route")
             val steps = j.getJSONArray("checkpoints")
+            // Only an explicit JSON null represents unbounded consent. Legacy grants are integers.
+            val limit = when (val stored = j.get("allowance")) {
+                JSONObject.NULL -> null
+                is Int -> stored.also { require(it >= 0) { "Invalid goal round allowance" } }
+                else -> error("Invalid goal round allowance")
+            }
             return ConversationGoal(j.getString("chat"), j.getString("objective"),
                 GoalRoute(r.getString("target"), r.getString("model"), r.getString("endpoint"), r.optString("host")), j.getString("id"),
                 j.getInt("generation"), GoalPhase.valueOf(j.getString("phase")), j.getInt("rounds"),
-                j.getInt("allowance"), j.getBoolean("flight"), List(steps.length()) { steps.getString(it) },
+                limit, j.getBoolean("flight"), List(steps.length()) { steps.getString(it) },
                 j.getString("next"), j.getString("note"), j.getInt("revision"), j.optBoolean("review"), j.optString("issue"))
         }
     }

@@ -691,6 +691,7 @@ class CodexAppServer:
             prefers_chinese=self._contains_chinese(original_prompt),
             execution_policy=execution_policy or execution_policy_for(original_prompt),
             verifying_recovered_pin=bool(pinned),
+            provider_recovery=ProviderRecovery(history_ready=False),
             working_directory=str(Path(cwd).expanduser().resolve()) if cwd else "",
             sandbox=sandbox,
             model=model,
@@ -857,6 +858,8 @@ class CodexAppServer:
                 )
 
             items = turn.get("items") or []
+            if thread.get("id") == clean_thread_id:
+                run.provider_recovery.remember_history(clean_turn_id, turn.get("items"))
             if items and items[-1].get("type") == "contextCompaction" and items[-1].get("status") != "completed":
                 self._observe_compaction(run, "item/started", {"item": items[-1]}, time.monotonic())
             elif run.compaction.started is not None:
@@ -1127,6 +1130,7 @@ class CodexAppServer:
                 self._handle_event({"method": "turn/completed", "params": {**common, "turn": turn}})
                 return
             items = turn.get("items", [])
+            run.provider_recovery.remember_history(turn["id"], turn.get("items"))
             if run.compaction.started is None and items and items[-1].get("type") == "contextCompaction" \
                     and items[-1].get("status") != "completed" \
                     and str(items[-1].get("id") or "context-compaction") not in run.compaction.closed:
@@ -2227,6 +2231,10 @@ class CodexAppServer:
         run.last_event_monotonic = now
         self._observe_compaction(run, method, params, now)
         meaningful_event = self._is_meaningful_event(method, message, params)
+        if run.turn_id:
+            run.provider_recovery.observe_item(run.turn_id, method, params,
+                owned=bool(run.thread_id and params.get("threadId") == run.thread_id and params.get("turnId") == run.turn_id),
+                request=message.get("id") is not None)
         if method == "error":
             run.provider_recovery.observe(params, now)
         elif meaningful_event and (method in {"item/agentMessage/delta", "item/reasoning/summaryTextDelta", "item/reasoning/textDelta"}
