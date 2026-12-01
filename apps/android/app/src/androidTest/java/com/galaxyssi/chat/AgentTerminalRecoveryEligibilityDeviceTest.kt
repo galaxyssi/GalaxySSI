@@ -76,6 +76,7 @@ class AgentTerminalRecoveryEligibilityDeviceTest {
             val owner = stableAgentTeamMemberRunId(id, child.memberId)
             val store = EncryptedAgentTeamExecutionStore(context)
             try {
+                assertTrue(AgentConnectorResponseStore.append(context, response))
                 store.create(AgentTeamDefinition(id, "lead", listOf(child, AgentTeamMember("lead", AgentDeliveryMode.RESPOND))), request)
                 store.append(AgentSubagentEvent(1, id, child.memberId, AgentSubagentEventKinds.CHILD_RUNNING, childStatus = AgentSubagentStatus.RUNNING))
                 store.markInterrupted(id)
@@ -85,7 +86,7 @@ class AgentTerminalRecoveryEligibilityDeviceTest {
                 val ledger = EncryptedAgentManagedResponseLedger(context)
                 ledger.register(AgentManagedResponseRecord(owner, id, child.agentId, child.deliveryMode,
                     source, owned.contactId, owned.conversationId, owned.turnId, owned.taskId))
-                assertTrue(AgentConnectorResponseStore.append(context, response))
+                assertTrue(AgentConnectorResponseStore.containsTurn(context, owned.conversationId, owned.turnId))
                 assertTrue(AndroidAgentResultRecovery.eligible(context, "isolated-desktop", query))
                 assertTrue(AgentConnectorResponseStore.append(context, owned))
                 assertTrue(AndroidAgentResultRecovery.eligible(context, "isolated-desktop", query))
