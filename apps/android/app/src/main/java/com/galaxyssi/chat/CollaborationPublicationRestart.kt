@@ -22,7 +22,9 @@ internal object CollaborationPublicationRestart {
                 AgentSubagentContextHandoff("", emptyList(), 0, 0, false), 1,
                 AgentSubagentProvenance(source = "agent-team", sourceId = checkpoint.definition.teamId, traceId = run,
                     metadata = mapOf("instance_id" to member.memberId, "agent_id" to member.agentId,
-                        "recovery" to "saved-publication")))
+                        "recovery" to "saved-publication"))).let {
+                try { CollaborationReviewOriginals.bindForExecution(checkpoint, it) } catch (_: IllegalStateException) { return@forEach }
+            }
             val access = CollaborationWorkspaceAccess.from(execution)
             if (workspace.publicationContract(access) == null) return@forEach
             val saved = workspace.publicationCheckpoint(access) ?: return@forEach

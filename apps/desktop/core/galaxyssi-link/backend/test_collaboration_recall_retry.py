@@ -57,7 +57,7 @@ class CollaborationRecallRetryTest(unittest.TestCase):
                     return True
                 def probe():
                     return broker.authorize(lambda: {**task(), "execution_generation": gen}, publish,
-                                            active=lambda: True, recovery=recovery)
+                                            active=lambda: True, recovery=recovery, timeout=2.0)
                 with patch("collaboration_recall_bridge.time.sleep", side_effect=lambda delay: setattr(clock, "now", clock.now + delay)):
                     if response is None:
                         with self.assertRaises(TimeoutError):
@@ -81,9 +81,27 @@ class CollaborationRecallRetryTest(unittest.TestCase):
                 return True
             with patch("collaboration_recall_bridge.time.sleep") as sleep:
                 self.assertFalse(broker.authorize(lambda: {**task(), "execution_generation": 2}, publish,
-                                                  active=lambda: True, recovery=True))
+                                                  active=lambda: True, recovery=True, timeout=2.0))
             sleep.assert_not_called()
             self.assertEqual(1, len(calls))
+
+    def test_lost_or_rejected_authorize_retries_one_challenge_then_expires(self):
+        for first_accepted in (False, True):
+            with self.subTest(first_accepted=first_accepted), simulated_time() as clock:
+                broker, calls = RecallBroker(), []
+                def publish(request):
+                    calls.append((clock.now, request))
+                    return first_accepted or len(calls) > 1
+                with self.assertRaises(TimeoutError):
+                    broker.authorize(task, publish, active=lambda: True)
+                self.assertEqual([0, 2, 6], [at for at, _ in calls])
+                original = calls[0][1]
+                self.assertTrue(all(request == original for _, request in calls))
+                self.assertEqual(1012000, original["expires_at"])
+                self.assertEqual(12, clock.now)
+                self.assertFalse(broker.receive({**original, "type": RESPONSE,
+                    "result": {"success": True, "status": "authorized"}}, "phone"))
+                self.assertFalse(broker._pending)
 
     def test_rejected_or_lost_publish_recovers_without_changing_request(self):
         for first_accepted in (False, True):

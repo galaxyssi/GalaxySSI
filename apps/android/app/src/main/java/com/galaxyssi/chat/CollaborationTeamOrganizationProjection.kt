@@ -123,7 +123,23 @@ internal object CollaborationTeamOrganizationProjection {
             (event.childStatus == null || event.childStatus == it.status) }
 
     fun hasHostProvenance(scope: Scope, member: AgentTeamMember, result: AgentSubagentChildResult): Boolean {
-        val provenance = result.provenance
+        return hasHostProvenance(scope, member, result.provenance)
+    }
+
+    fun scopedHandoff(graph: AgentTeamExecutionCheckpoint, member: AgentTeamMember,
+        handoff: AgentSubagentContextHandoff): AgentSubagentContextHandoff {
+        if (handoff.dependencies.isEmpty()) return handoff
+        val scope = Scope(graph.request.runId, graph.definition.teamId, member.context["collaboration_group_id"].orEmpty(),
+            graph.request.conversationId, graph.request.messageId)
+        val assigned = graph.definition.members.filter { it.memberId in member.dependsOnAgentIds &&
+            it.context["collaboration_group_id"] == scope.groupId }.associateBy { it.memberId }
+        return handoff.copy(dependencies = handoff.dependencies.filter { dep ->
+            assigned[dep.childId]?.let { hasHostProvenance(scope, it, dep.provenance) } == true &&
+                (dep.provenance.source != "agent-team" || dep.provenance.metadata["task_id"] == graph.request.taskId.take(160))
+        })
+    }
+
+    private fun hasHostProvenance(scope: Scope, member: AgentTeamMember, provenance: AgentSubagentProvenance): Boolean {
         if (provenance.traceId != scope.runId) return false
         return when (provenance.source) {
             "agent-team" -> provenance.sourceId == scope.teamId && provenance.metadata["instance_id"] == member.memberId &&

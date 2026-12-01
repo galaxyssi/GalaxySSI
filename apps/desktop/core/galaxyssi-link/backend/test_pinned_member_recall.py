@@ -14,6 +14,7 @@ from codex_phone_policy import PHONE_RESEARCH_TOOLS
 from phone_member_recall import MARKER, OPTION
 from test_mqtt_codex_steering import _SteeringTaskManager
 from test_pinned_team_codex import MEMBER, MODEL
+from test_collaboration_recall_retry import simulated_time
 
 
 class MemberManager(_SteeringTaskManager):
@@ -161,6 +162,39 @@ class PinnedMemberRecallTest(unittest.TestCase):
         self.assertEqual([MODEL], [p["model"] for p in self.turns])
         self.assertFalse(self.read(self.server._runs[task.task_id]))
         self.assertEqual(["authorize"], [r["phase"] for r in self.exchanges])
+
+    def test_lost_authorization_uses_new_link_envelopes_not_new_grants(self):
+        peer = {**bridge.get_client("client-1"), "signal_name": "fixture-phone"}
+        envelopes = []
+        def encrypt(envelope, **_):
+            envelopes.append(envelope)
+            return {"fixture": True}
+        self.enterContext(patch.object(bridge, "desktop_id", return_value="fixture-host"))
+        self.enterContext(patch.object(bridge, "_topics_for_client", return_value=Mock(send="fixture-topic")))
+        self.enterContext(patch.object(bridge, "encrypt_signal_payload", side_effect=encrypt))
+        self.enterContext(patch.object(bridge, "_publish_mqtt_wire_payload", return_value=Mock(rc=0)))
+        self.enterContext(patch("agent_reply_timing.record_task"))
+        durable_queue = self.enterContext(patch.object(bridge, "queue_outbound"))
+        def send(client, wire, request, *, durable, observe, recall_recipient):
+            self.assertFalse(durable)
+            self.assertTrue(recall_recipient)
+            return bridge._publish_to_registered_client(client, peer, request, durable=False).rc == 0
+        self.enterContext(patch.object(bridge, "_publish_phone_payload", side_effect=send))
+        with simulated_time() as clock:
+            def delayed_reply():
+                if clock.now == 4:
+                    self.assertFalse(self.threads)
+                    self.assertTrue(self.broker.receive({**envelopes[0]["payload"], "type": recall.RESPONSE,
+                        "result": {"success": True, "status": "authorized"}}, "client-1"))
+            clock.on_wait = delayed_reply
+            self.dispatch()
+        self.check_inventory(True)
+        self.assertEqual(2, len(envelopes))
+        first, second = envelopes
+        self.assertNotEqual(first["message_id"], second["message_id"])
+        self.assertEqual(first["payload"], second["payload"])
+        self.assertEqual(("authorize", {}), (first["payload"]["phase"], first["payload"]["arguments"]))
+        durable_queue.assert_not_called()
 
     def test_grant_cannot_override_missing_or_substituted_provider_model(self):
         for acknowledgement in (None, "different-model"):

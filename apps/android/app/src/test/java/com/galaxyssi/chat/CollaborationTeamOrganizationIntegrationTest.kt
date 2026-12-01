@@ -304,15 +304,32 @@ class CollaborationTeamOrganizationIntegrationTest {
             }
         })
         val directory = AgentAdapterDirectory().apply { register(provider) }
+        val rows = CollaborationReviewOriginalsTest.Rows()
+        val space = CollaborationResearchWorkspace(rows)
+        val stores = CollaborationResearchPrompt.ReviewStores(CollaborationGoalContractStore(rows, { true }), space)
         val worker = ActionExecutorAgentTeamMemberWorker(provider, directory,
-            screenProvider = { ScreenContext(foregroundApp = "Fixture", pageTitle = "Organization") })
+            screenProvider = { ScreenContext(foregroundApp = "Fixture", pageTitle = "Organization") }, reviewStores = stores)
+        val graph = AgentTeamExecutionCheckpoint(next.definition, next.request, emptyMap(), 0)
+        fun execution(member: AgentTeamMember) = CollaborationReviewOriginals.bindForExecution(graph,
+            AgentTeamMemberExecutionContext(member,
+                next.request.copy(runId = stableAgentTeamMemberRunId("run", member.memberId), parentRunId = "run",
+                    requiredCapabilities = member.requiredCapabilities, idempotencyKey = "run:${member.memberId}"),
+                AgentSubagentContextHandoff("", emptyList(), 0, 8000, false), 1, AgentSubagentProvenance()))
+        val draft = "Fixture parser source under review."
         try {
-            listOf(next.definition.members.first { it.memberId == next.definition.primaryMemberId }, workers(next).single()).forEach { member ->
-                worker.execute(AgentTeamMemberExecutionContext(member,
-                    next.request.copy(runId = stableAgentTeamMemberRunId("run", member.memberId), parentRunId = "run",
-                        requiredCapabilities = member.requiredCapabilities, idempotencyKey = "run:${member.memberId}"),
-                    AgentSubagentContextHandoff("", emptyList(), 0, 8000, false), 1, AgentSubagentProvenance()))
-            }
+            worker.execute(execution(next.definition.members.first { it.memberId == next.definition.primaryMemberId }))
+            val reviewer = execution(workers(next).single())
+            val failure = runCatching { worker.execute(reviewer) }.exceptionOrNull()
+            assertTrue(failure?.message.orEmpty(), failure?.message?.startsWith("Review blocked before dispatch [build]") == true)
+            assertEquals(1, actions.size)
+            val producer = workers(first).single()
+            val access = CollaborationMilestoneDispatch.access(first, producer)
+            val item = JSONObject().put("id", "parser").put("kind", "artifact").put("title", "Parser source")
+                .put("body", JSONObject().put("content", draft))
+            val receipt = space.publish(access, JSONObject().put("format", CollaborationResearchArtifact.FORMAT)
+                .put("summary", "Published parser").put("workspace", JSONArray().put(item)).toString())
+            assertEquals(receipt.toString(), "recorded", receipt.optString("status"))
+            worker.execute(reviewer)
         } finally {
             provider.disconnect()
         }
@@ -323,6 +340,7 @@ class CollaborationTeamOrganizationIntegrationTest {
         assertTrue(actions[0].parameters.getValue("prompt").contains("succeeded_dispatches"))
         assertFalse(actions[1].parameters.getValue("prompt").contains("succeeded_dispatches"))
         assertTrue(actions[1].parameters.getValue("prompt").contains("Host assignment organization"))
+        assertTrue(actions[1].parameters.getValue("prompt").contains(draft))
         actions.forEach {
             assertEquals("true", it.parameters["manual_target_locked"])
             assertEquals("authorized-model", it.parameters["manual_model_id"])

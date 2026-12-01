@@ -145,7 +145,8 @@ data class AgentTeamMemberExecutionContext(
     val depth: Int,
     val provenance: AgentSubagentProvenance,
     val suspendExecutionPermit: suspend (suspend () -> Unit) -> Unit = { wait -> wait() },
-    internal val resourceObservation: AgentTeamResourceObservation? = null
+    internal val resourceObservation: AgentTeamResourceObservation? = null,
+    internal val reviewProducers: Map<String, Pair<String, String>> = emptyMap()
 )
 
 fun interface AgentTeamMemberWorker {
@@ -855,15 +856,17 @@ class AgentTeamExecutionRuntime(
                 ) + if (research) CollaborationTeamOrganizationContext.dispatchContext(activeRequest, member) else emptyMap(),
                 idempotencyKey = "${request.idempotencyKey}:${member.memberId}"
             )
+            val scopedInputs = research && (member.deliveryMode == AgentDeliveryMode.OBSERVE || CollaborationReviewOriginals.required(member))
             worker.execute(
                 AgentTeamMemberExecutionContext(
                     member = member,
                     request = childRequest,
-                    handoff = childContext.handoff,
+                    handoff = if (scopedInputs) CollaborationTeamOrganizationProjection.scopedHandoff(graph, member,
+                        childContext.handoff) else childContext.handoff,
                     depth = childContext.depth,
                     provenance = childContext.provenance,
                     suspendExecutionPermit = childContext.suspendExecutionPermit
-                )
+                ).let { CollaborationReviewOriginals.bindForExecution(graph, it) }
             ).also {
                 pendingMessages.forEach { message -> mailbox?.markDelivered(message.messageId) }
                 if (research && !it.collaborationDiscussionRouted) CollaborationDirectedDiscussion.messages(activeDefinition, activeRequest, member, it.content)
@@ -1132,7 +1135,8 @@ class ActionExecutorAgentTeamMemberWorker internal constructor(
     private val directory: AgentAdapterDirectory,
     private val screenProvider: () -> ScreenContext,
     livenessProbeMillis: Long = DEFAULT_LIVENESS_PROBE_MILLIS,
-    private val progressContext: Context? = null
+    private val progressContext: Context? = null,
+    private val reviewStores: CollaborationResearchPrompt.ReviewStores? = null
 ) : AgentTeamMemberWorker {
     private val adapterWorker = AgentAdapterTeamMemberWorker(directory, livenessProbeMillis,
         onWaiting = { execution, prolonged ->
@@ -1302,6 +1306,9 @@ class ActionExecutorAgentTeamMemberWorker internal constructor(
             CollaborationResearchWorkflow.stage(context.member) != null) {
             return CollaborationResearchPrompt.prepare(progressContext, context)
         }
+        if (CollaborationReviewOriginals.required(context.member)) return checkNotNull(reviewStores) {
+            "Review blocked before dispatch: bind the original draft through the authorized research workspace."
+        }.prepare(context)
         return legacyTeamPrompt(context)
     }
 

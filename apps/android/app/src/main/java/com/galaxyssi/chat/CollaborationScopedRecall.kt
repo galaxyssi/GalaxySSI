@@ -5,11 +5,22 @@ import org.json.JSONObject
 
 /** The host supplies access; model arguments can select records, never a group or member identity. */
 internal object CollaborationScopedRecall {
+    internal fun assignedOriginalRequest(input: Map<String, Any?>): Boolean = when (input["mode"]) {
+        "goal_contract" -> input.keys.all { it in setOf("mode", "section", "cursor") } &&
+            input["section"] in setOf("goal", "criteria", "source", "context:Dependency evidence")
+        "workspace" -> input.keys.all { it in setOf("mode", "object_id", "revision", "offset") } &&
+            !(input["object_id"] as? String).isNullOrBlank() && ((input["revision"] as? Number)?.toInt() ?: 0) > 0
+        else -> false
+    }
+
     fun read(context: Context, input: Map<String, Any?>, access: CollaborationWorkspaceAccess,
              recordCoverage: Boolean = true): AgentNativeToolExecutionResult {
         val group = CollaborationGroupStore(context).load(access.groupId)
         if (group == null || access.personId.isNotBlank() && group.members.none { it.id == access.personId })
             return AgentNativeToolExecutionResult.failure("group_unavailable", "Group access was removed.")
+        if (access.assignedOriginalsOnly && !assignedOriginalRequest(input))
+            return AgentNativeToolExecutionResult.failure("assignment_read_only",
+                "Read mode=goal_contract section=context:Dependency evidence, or an exact assigned workspace object_id and revision.")
         if (input.containsKey("topic") && input["mode"] != "evolution_rules")
             return AgentNativeToolExecutionResult.failure("invalid_arguments", "Topic is only supported for evolution rules.")
         if (input.containsKey("case_filter") && input["mode"] != CollaborationNumericFeedback.MODE)
@@ -197,7 +208,7 @@ internal object CollaborationScopedRecall {
                 }
             }
             "workspace" -> {
-                val access = CollaborationPeerUpdates.combinedReadAccess(context, access)
+                val access = if (access.assignedOriginalsOnly) access else CollaborationPeerUpdates.combinedReadAccess(context, access)
                 val workspace = CollaborationResearchWorkspace(context)
                 val id = input["object_id"] as? String ?: ""
                 if (id.isNotBlank()) {

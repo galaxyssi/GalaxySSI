@@ -22,6 +22,8 @@ CONTRACT = "galaxyssi.collaboration-recall/2"
 ACTIVE = frozenset({"starting", "running", "recovering"})
 RETRY_INITIAL_SECONDS = 2.0
 RETRY_MAX_SECONDS = 8.0
+AUTHORIZE_TIMEOUT_SECONDS = 12.0
+AUTHORIZE_MAX_PUBLISHES = 3
 GENERATION_NOT_READY = "generation_not_ready"
 RECOVERY_PROBE_DELAYS = (0.0, 0.3, 0.7)
 log = logging.getLogger(__name__)
@@ -231,7 +233,7 @@ class RecallBroker:
         self._request_type, self._response_type, self._contract = request_type, response_type, contract
         self._retry_timing = ResponseRetryTiming(RETRY_INITIAL_SECONDS, RETRY_MAX_SECONDS)
 
-    def authorize(self, snapshot, publish, *, active, recovery=False, timeout=2.0):
+    def authorize(self, snapshot, publish, *, active, recovery=False, timeout=AUTHORIZE_TIMEOUT_SECONDS):
         """Host-only probe. A peer which cannot attest membership grants nothing."""
         if self._contract != CONTRACT or self._request_type != REQUEST:
             return False
@@ -310,7 +312,9 @@ class RecallBroker:
             with self._lock:
                 rejected = dict(pending.response_rejections)
             return observations.details(phase, attempts, accepted, response_rejections=rejected)
-        next_publish, retry_delay = started, self._retry_timing.delay(scope["client_route_id"], started)
+        next_publish = started
+        retry_delay = (RETRY_INITIAL_SECONDS if phase == "authorize"
+                       else self._retry_timing.delay(scope["client_route_id"], started))
         outcome = "aborted"
         try:
             while True:
@@ -335,8 +339,9 @@ class RecallBroker:
                     if attempts == 1 and not published:
                         # No copy was admitted: do not wait for a learned slow reply.
                         retry_delay = RETRY_INITIAL_SECONDS
-                    # Only an authenticated not-ready reply can trigger a fresh authorization challenge.
-                    next_publish = deadline if phase == "authorize" else time.monotonic() + retry_delay
+                    # Silence retries the same challenge; only a recovery not-ready reply allows a fresh nonce.
+                    next_publish = (deadline if phase == "authorize" and attempts >= AUTHORIZE_MAX_PUBLISHES
+                                    else time.monotonic() + retry_delay)
                     retry_delay = min(RETRY_MAX_SECONDS, retry_delay * 2)
                     continue
                 pending.event.wait(min(.25, deadline - now, next_publish - now))
