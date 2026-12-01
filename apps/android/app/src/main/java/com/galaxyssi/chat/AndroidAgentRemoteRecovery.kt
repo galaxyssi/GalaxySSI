@@ -63,7 +63,8 @@ internal object AndroidAgentRemoteRecovery {
             val queries = pending.mapNotNull { delivery ->
                 resolveQuery(context, delivery.contactId, delivery.sourceMessageId,
                     delivery.conversationId, delivery.turnId)?.takeIf {
-                    AndroidAgentResultRecovery.eligible(context, it.desktopId, it.payload)
+                    (delivery.taskId == it.payload.optString("task_id") || delivery.taskId == delivery.turnId) &&
+                        AndroidAgentResultRecovery.eligible(context, it.desktopId, it.payload)
                 }
             }
             observe(context, queries, automaticDiscovery = true, retry = retry)

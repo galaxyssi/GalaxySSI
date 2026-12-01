@@ -1738,7 +1738,17 @@ class AgentProductionTeamController(
                 }
             }
             resumeReadyTeams(TeamRecoveryTraceSource.USER_RESUME, supervisorRunId.takeIf { onlyThisRun })
-            if (onlyThisRun) store.snapshot(supervisorRunId)?.let(::publishAndRecord) else publishTerminalSnapshots()
+            if (onlyThisRun) store.snapshot(supervisorRunId)?.let { team ->
+                publishAndRecord(team)
+                if (team.state == AgentTeamExecutionState.INTERRUPTED) {
+                    try {
+                        val saved = store.deliveryCheckpoint(supervisorRunId) ?: return@let
+                        val pending = AgentTeamReplyRecovery.pendingOriginals(team, saved, managedResponses, durableControl.get(supervisorRunId))
+                        if (pending.isNotEmpty()) AndroidAgentRemoteRecovery.recoverPendingReplies(evidenceContext, pending)
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (error: Exception) { android.util.Log.w("GalaxySSICollaboration", "Original result lookup deferred: ${error.javaClass.simpleName}") }
+                }
+            } else publishTerminalSnapshots()
         }
         return true
     }

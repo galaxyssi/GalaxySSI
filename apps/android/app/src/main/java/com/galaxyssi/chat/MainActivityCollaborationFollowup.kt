@@ -32,7 +32,7 @@ internal fun MainActivity.routePinnedDesktopFollowup(submitted: CollaborationGro
             PinnedDesktopFollowup.Action.RUNNING -> agentTeamStateText(snapshot.state)
             PinnedDesktopFollowup.Action.RESUME -> {
                 check(globalSuperAgentRuntime.resumePinnedFollowup(checkpoint))
-                getString(R.string.collaboration_team_resumed)
+                getString(R.string.collaboration_resume_requested)
             }
             PinnedDesktopFollowup.Action.PAUSE -> {
                 check(globalSuperAgentRuntime.pauseAgentTeam(run))
@@ -97,8 +97,8 @@ internal fun MainActivity.routeCollaborationFollowup(
                     return@runCatching getString(R.string.collaboration_cancelled)
                 }
                 AgentTeamUserControl.RUN -> if (active.paused || active.goalDisposition == "blocked") {
-                    globalSuperAgentRuntime.resumeAgentTeam(active.supervisorRunId)
-                    return@runCatching getString(R.string.collaboration_team_resumed)
+                    check(globalSuperAgentRuntime.resumeAgentTeam(active.supervisorRunId))
+                    return@runCatching getString(R.string.collaboration_resume_requested)
                 }
                 null -> Unit
             }

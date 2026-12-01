@@ -284,7 +284,7 @@ private fun AgentManagedResponseRecord.correlates(response: AgentConnectorRespon
             actualTaskId = response.taskId
         )
 
-private fun AgentManagedResponseRecord.pendingRecoveryDelivery(): AgentPendingDelivery? =
+internal fun AgentManagedResponseRecord.pendingRecoveryDelivery(): AgentPendingDelivery? =
     if (state == AgentManagedResponseState.PENDING && sourceMessageId > 0 &&
         listOf(contactId, conversationId, turnId, taskId).all { it.isNotBlank() }) {
         AgentPendingDelivery(sourceMessageId, conversationId, turnId, taskId, contactId)

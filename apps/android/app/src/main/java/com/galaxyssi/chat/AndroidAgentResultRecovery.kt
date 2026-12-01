@@ -151,16 +151,13 @@ internal object AndroidAgentResultRecovery {
             (pending.taskId != fields.optString("task_id") && pending.taskId != pending.turnId) ||
             pending.recoverySuccessorSourceMessageId > 0) return false
         val currentGeneration = !fields.has("execution_generation")
-        if (AgentConnectorResponseStore.receivedExecution(context, observation, currentGeneration) &&
-            (ordinary != null || !AgentTeamReplyRecovery.awaitsResult(context, pending))) {
-            // Do not rewrite task state here: another execution generation can
-            // start concurrently. An exact interrupted child may need its original body
-            // even when a transport receipt was committed without a supervisor event.
-            return false
-        }
-        return !AgentPendingDeliveryStore.isSuperseded(context, source, pending.conversationId, pending.turnId) &&
-            // Other children can share a parent turn; their replies do not satisfy this child's request.
-            (ordinary == null || !AgentConnectorResponseStore.containsTurn(context, pending.conversationId, pending.turnId))
+        if (AgentPendingDeliveryStore.isSuperseded(context, source, pending.conversationId, pending.turnId)) return false
+        if (!AgentConnectorResponseStore.receivedExecution(context, observation, currentGeneration) &&
+            (ordinary == null || !AgentConnectorResponseStore.containsTurn(context, pending.conversationId, pending.turnId))) return true
+        // A transport receipt or sibling reply isn't the missing child's supervisor result,
+        // even if its source is registered in both the ordinary and managed journals.
+        val wire = AgentPendingDelivery(source, pending.conversationId, pending.turnId, fields.getString("task_id"), pending.contactId)
+        return AgentTeamReplyRecovery.awaitsResult(context, wire)
     }
 
     private fun paired(context: Context, desktop: String, payload: JSONObject): Boolean {
