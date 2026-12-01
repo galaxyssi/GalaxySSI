@@ -77,6 +77,25 @@ class AgentTeamReplyRecoveryTest {
         assertFalse(AgentTeamReplyRecovery.awaitsResult(team.copy(state = AgentTeamExecutionState.SUCCEEDED), checkpoint, record, AgentTeamUserControl.RUN))
     }
 
+    @Test fun resumeLooksUpOnlyTheOriginalRunningChildAndHonorsUserControl() = runBlocking {
+        val store = seed()
+        val checkpoint = requireNotNull(store.deliveryCheckpoint(request.runId))
+        val team = requireNotNull(store.snapshot(request.runId))
+        val ledger = InMemoryAgentManagedResponseLedger()
+        val record = AgentManagedResponseRecord(owner, request.runId, member.agentId, member.deliveryMode,
+            source, delivery.contactId, request.conversationId, request.messageId, delivery.taskId)
+        ledger.register(record)
+        ledger.register(record.copy(ownerRunId = "other-child", sourceMessageId = source + 1))
+        ledger.register(record.copy(ownerRunId = "other-owner", supervisorRunId = "other-team"))
+        fun pending(control: AgentTeamUserControl) = AgentTeamReplyRecovery.pendingOriginals(team, checkpoint, ledger, control)
+        assertEquals(listOf(delivery), pending(AgentTeamUserControl.RUN))
+        assertTrue(pending(AgentTeamUserControl.PAUSE).isEmpty())
+        assertTrue(pending(AgentTeamUserControl.STOP).isEmpty())
+        assertNotNull(ledger.acknowledge(AgentConnectorResponse(source, delivery.contactId, "saved result",
+            conversationId = delivery.conversationId, turnId = delivery.turnId, taskId = delivery.taskId)))
+        assertTrue(pending(AgentTeamUserControl.RUN).isEmpty())
+    }
+
     @Test fun lateDispatchReceiptNeverErasesCompletedOrAppliedBody() {
         val ledger = InMemoryAgentManagedResponseLedger()
         val record = AgentManagedResponseRecord(owner, request.runId, member.agentId, member.deliveryMode, source,

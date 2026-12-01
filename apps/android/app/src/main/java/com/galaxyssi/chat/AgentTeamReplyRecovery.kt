@@ -2,6 +2,11 @@ package com.galaxyssi.chat
 
 /** Rebuild missing receive intents from dispatched journal nodes, never from provider/name guesses. */
 internal object AgentTeamReplyRecovery {
+    fun pendingOriginals(team: AgentTeamExecutionSnapshot, checkpoint: AgentTeamExecutionCheckpoint,
+        ledger: AgentManagedResponseLedger, control: AgentTeamUserControl): List<AgentPendingDelivery> =
+        ledger.pendingForSupervisor(team.supervisorRunId).filter { awaitsResult(team, checkpoint, it, control) }
+            .mapNotNull { it.pendingRecoveryDelivery() }.distinct()
+
     fun awaitsResult(team: AgentTeamExecutionSnapshot, checkpoint: AgentTeamExecutionCheckpoint,
         record: AgentManagedResponseRecord, control: AgentTeamUserControl): Boolean {
         if (control != AgentTeamUserControl.RUN || team.paused || team.state != AgentTeamExecutionState.INTERRUPTED ||

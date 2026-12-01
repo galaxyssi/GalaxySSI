@@ -65,6 +65,37 @@ class AgentTerminalRecoveryEligibilityDeviceTest {
         assertFalse(AndroidAgentResultRecovery.eligible(context, "isolated-desktop", fields))
     }
 
+    @Test fun overlappingJournalsDoNotMistakeASiblingsReplyForTheOriginalChild() = fixture { context, fields, response ->
+        runBlocking {
+            val id = UUID.randomUUID().toString()
+            val request = AgentRunRequest(response.conversationId, response.turnId, response.turnId, id, goal = "fixture", idempotencyKey = id)
+            val child = AgentTeamMember("codex", AgentDeliveryMode.OBSERVE, instanceId = "observer")
+            val source = AgentTeamDispatchIds.sourceMessageId("member:$id:observer")
+            val owned = response.copy(sourceMessageId = source, taskId = "original-$id")
+            val query = JSONObject(fields.toString()).put("task_id", owned.taskId).put("source_message_id", source.toString())
+            val owner = stableAgentTeamMemberRunId(id, child.memberId)
+            val store = EncryptedAgentTeamExecutionStore(context)
+            try {
+                assertTrue(AgentConnectorResponseStore.append(context, response))
+                store.create(AgentTeamDefinition(id, "lead", listOf(child, AgentTeamMember("lead", AgentDeliveryMode.RESPOND))), request)
+                store.append(AgentSubagentEvent(1, id, child.memberId, AgentSubagentEventKinds.CHILD_RUNNING, childStatus = AgentSubagentStatus.RUNNING))
+                store.markInterrupted(id)
+                AgentTaskIdentityStore.register(context, owned.contactId, source,
+                    AgentTaskIdentity(query.getString("client_route_id"), owned.conversationId, owned.taskId, owned.turnId))
+                AgentPendingDeliveryStore.put(context, AgentPendingDelivery(source, owned.conversationId, owned.turnId, owned.taskId, owned.contactId))
+                val ledger = EncryptedAgentManagedResponseLedger(context)
+                ledger.register(AgentManagedResponseRecord(owner, id, child.agentId, child.deliveryMode,
+                    source, owned.contactId, owned.conversationId, owned.turnId, owned.taskId))
+                assertTrue(AgentConnectorResponseStore.containsTurn(context, owned.conversationId, owned.turnId))
+                assertTrue(AndroidAgentResultRecovery.eligible(context, "isolated-desktop", query))
+                assertTrue(AgentConnectorResponseStore.append(context, owned))
+                assertTrue(AndroidAgentResultRecovery.eligible(context, "isolated-desktop", query))
+                assertNotNull(ledger.acknowledge(owned))
+                assertFalse(AndroidAgentResultRecovery.eligible(context, "isolated-desktop", query))
+            } finally { store.remove(id) }
+        }
+    }
+
     @Test fun completedAndCancelledManagedChildrenAreNotFetchedAgain() = fixture(managed = true) { context, fields, response ->
         val ledger = EncryptedAgentManagedResponseLedger(context)
         assertNotNull(ledger.complete(response))

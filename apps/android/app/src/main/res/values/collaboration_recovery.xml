@@ -10,5 +10,5 @@
     <string name="collaboration_pause_team">Pause after current steps</string>
     <string name="collaboration_resume_team">Continue from checkpoint</string>
     <string name="collaboration_team_paused">Paused; current remote steps may finish, but no new steps will be dispatched</string>
-    <string name="collaboration_team_resumed">Resumed from saved progress</string>
+    <string name="collaboration_resume_requested">Resume requested. Checking the original team’s saved progress.</string>
 </resources>

@@ -10,5 +10,5 @@
     <string name="collaboration_pause_team">当前步骤后暂停</string>
     <string name="collaboration_resume_team">从检查点继续</string>
     <string name="collaboration_team_paused">已暂停，远程当前步骤可能继续完成，不再派发新步骤</string>
-    <string name="collaboration_team_resumed">已从保存的进度继续</string>
+    <string name="collaboration_resume_requested">已收到继续请求，正在核对原团队的进度。</string>
 </resources>
