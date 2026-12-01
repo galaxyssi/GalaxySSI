@@ -13,8 +13,9 @@
     <string name="goal_provider_error">Could not finish this round with %1$s. Check the model connection and permission, then resume.</string>
     <string name="goal_save_error">Goal state or conversation changed, or the operation failed. Check /goal status.</string>
     <string name="goal_command_receipt">Goal: %1$s · %2$s</string>
-    <string name="goal_confirm">%1$s\n\nModel: %2$s\nUp to %3$d rounds this time. Only the objective, saved work and clarifications go to this model. Cloud calls may incur charges. No tools or other chat history are available.</string>
-    <string name="goal_run">Run</string>
+    <string name="goal_confirm">%1$s\n\nModel: %2$s\nWithout a round limit, background calls continue until completion, a blocker, or your pause or stop. Cloud charges can accumulate. Only the objective, saved work and clarifications go to this model. No tools or other chat history are available.</string>
+    <string name="goal_run">No round limit</string>
+    <string name="goal_bounded">Up to %1$d rounds</string>
     <string name="goal_existing">Pause, resume or stop the existing goal before starting another one.</string>
     <string name="goal_no_provider">No eligible on-device or direct cloud text model. Configure one in model settings. Paired Desktop agents are not used for unattended goals.</string>
     <string name="goal_choose">Choose a model for this goal</string>

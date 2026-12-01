@@ -8,6 +8,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AgentTeamPlanBridgeTest {
+    @Test fun anUnavailablePinnedContactIsNeverReplacedByTheCodexAliasOrAnotherDesktop() {
+        val route = PinnedDesktopTeam.Route("desktop_one:codex", "fixture-model", AgentModelReasoningEffort.HIGH,
+            "Trip planner", "fixture-pin")
+        val group = PinnedDesktopTeam.newGroup("trip-chat", "original-turn", route, listOf("Alex", "Sam"))
+        val respondents = CollaborationFollowupPolicy.respondents(group, "Which bus leaves first?", group.requested(emptyList()))
+        assertEquals(route.target, respondents.single().agentId)
+        val seed = requireNotNull(CollaborationRoutingPolicy.seed("followup-turn", respondents))
+        val peers = listOf(target("codex", AgentConnectorKind.AGENT), target("desktop_two:codex", AgentConnectorKind.AGENT))
+        val offline = target(route.target, AgentConnectorKind.AGENT).copy(status = AgentConnectorStatus.DISCONNECTED)
+        for (inventory in listOf(peers, peers + offline)) {
+            val error = org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+                AgentTeamPlanCompiler.compile(plan(seed).copy(goal = "Which bus leaves first?"), inventory, enabled = false,
+                    registrations = targetRegistrations(inventory), requestedMembers = respondents)
+            }
+            assertTrue(error.message.orEmpty().contains(route.target))
+        }
+    }
+
     @Test fun confirmedDesktopGroupCompilesToTwoDistinctPeopleWithOnePinnedRoute() {
         val id = "desktop_fixture:codex"
         val route = PinnedDesktopTeam.Route(id, "fixture-model", AgentModelReasoningEffort.HIGH, "Fixture", "pin")

@@ -13,7 +13,9 @@ internal object PinnedDesktopTeam {
     const val PERSON = "_galaxyssi_pinned_desktop_person"
     data class Route(val target: String, val model: String, val effort: AgentModelReasoningEffort,
         val desktop: String, val digest: String)
-    data class Admission(val route: Route? = null, val notice: Int = R.string.auto_goal_team_route_changed)
+    data class PresenceProbe(val desktop: String, val digest: String)
+    data class Admission(val route: Route? = null, val notice: Int = R.string.auto_goal_team_route_changed,
+        val presenceProbe: PresenceProbe? = null)
 
     class Review(private val source: String, private val revision: Long, private val text: String,
         private val route: Route) {
@@ -79,7 +81,7 @@ internal object PinnedDesktopTeam {
             !RetiredAgentModelPolicy.isRetired(s.modelId) &&
             (s.reasoningEffort == AgentModelReasoningEffort.AUTO || s.reasoningEffort in profile.reasoningEfforts)
 
-    fun inspect(ctx: Context, chat: String): Admission {
+    fun inspect(ctx: Context, chat: String, retryConfirmed: Boolean = false): Admission {
         val s = AgentModelSelectionSettings.selection(ctx, chat)
         if (!manualCodex(s)) return Admission()
         val id = if (s.targetId != "codex") s.targetId else {
@@ -95,13 +97,44 @@ internal object PinnedDesktopTeam {
         val fingerprint = raw.optString("desktop_fingerprint")
         if (fingerprint.isBlank() || !fingerprint.equals(link.desktopFingerprint, true) ||
             link.routes.clientRouteId.isBlank()) return Admission()
-        val target = AppStoreAgentConnectorRegistry(ctx).availableTargets().singleOrNull {
-            it.id == id && it.kind == AgentConnectorKind.AGENT && it.status == AgentConnectorStatus.AVAILABLE
-        } ?: return Admission()
+        val registry = AppStoreAgentConnectorRegistry(ctx)
+        val target = registry.availableTargets().singleOrNull { it.id == id && it.kind == AgentConnectorKind.AGENT }
+            ?: return Admission()
         if (id in EncryptedAgentDataDisclosureStore(ctx).blockedDestinationIds() ||
             AgentTaskBudgetStore(ctx).load().profile == AgentTaskBudgetProfile.PRIVATE) return Admission()
-        return bind(s.copy(targetId = id), target.invocationProfile, raw.opt(CAPABILITY) == true,
+        val binding = bind(s.copy(targetId = id), target.invocationProfile, raw.opt(CAPABILITY) == true,
             desktop, fingerprint, link.routes.clientRouteId, link.desktopName.ifBlank { desktop })
+        if (binding.route == null) return binding
+        if (target.status != AgentConnectorStatus.AVAILABLE &&
+            !(retryConfirmed && target.status == AgentConnectorStatus.DISCONNECTED && registry.canProbePinnedCodex(raw))) {
+            return if (retryConfirmed && target.status == AgentConnectorStatus.DISCONNECTED)
+                Admission(notice = R.string.desktop_followup_offline, presenceProbe = PresenceProbe(desktop, binding.route.digest))
+            else Admission()
+        }
+        return binding
+    }
+
+    /** Submission worker only. A status query carries no task text and is never authority to dispatch. */
+    fun inspectFollowup(ctx: Context, chat: String, ownerPin: String?, requestPresence: Boolean,
+        cancelled: () -> Boolean): Admission {
+        var revision = AppStore.encodedContactsSnapshot(ctx).revision
+        val initial = inspect(ctx, chat, retryConfirmed = true)
+        val probe = initial.presenceProbe ?: return initial
+        if (!requestPresence || cancelled() || ownerPin != probe.digest) return initial
+        val app = ctx.applicationContext
+        if (!GalaxySSIMqttClient.isConnected()) GalaxySSIMqttClient.connect(app)
+        GalaxySSIMqttClient.refreshPinnedTeamPresence(app, probe.desktop)
+        val deadline = android.os.SystemClock.elapsedRealtime() + 5_000L
+        while (!cancelled() && android.os.SystemClock.elapsedRealtime() < deadline) {
+            val current = AppStore.encodedContactsSnapshot(ctx).revision
+            if (current != revision) {
+                val latest = inspect(ctx, chat, retryConfirmed = true)
+                if (latest.presenceProbe != probe) return latest
+                revision = current
+            }
+            Thread.sleep(100)
+        }
+        return inspect(ctx, chat, retryConfirmed = true)
     }
 
     fun bind(s: AgentModelSelection, profile: AgentInvocationProfile, advertised: Boolean, desktop: String,
@@ -140,9 +173,15 @@ internal object PinnedDesktopTeam {
             }
     }
 
-    fun current(ctx: Context, chat: String, digest: String): Route? =
-        if (!ordinary(AgentTranscriptStore(ctx).conversation(chat))) null
-        else inspect(ctx, chat).route?.takeIf { it.digest == digest }
+    fun current(ctx: Context, chat: String, digest: String): Route? {
+        if (digest.isBlank() || !ordinary(AgentTranscriptStore(ctx).conversation(chat))) return null
+        val control = AgentTeamDurableControl(ctx)
+        val run = AgentTeamDispatchIds.supervisorRunId(teamId(chat))
+        if (control.get(run) != AgentTeamUserControl.RUN) return null
+        return inspectFollowup(ctx, chat, digest, requestPresence = true) {
+            control.get(run) != AgentTeamUserControl.RUN
+        }.route?.takeIf { it.digest == digest }
+    }
 
     fun matches(action: AgentAction, route: Route, contact: String): Boolean = action.parameters.let { p ->
         contact == route.target && p[PIN] == route.digest && p["connector_id"] == route.target &&

@@ -34,6 +34,24 @@ class AgentConnectorAvailabilityTest {
     }
 
     @Test
+    fun degradedProbeRequiresFreshVerifiedMatchingDesktopCodexAndIsNotReadyForNewTeams() {
+        val now = 1_000_000L
+        val contact = JSONObject().put("id", "fixture:codex").put("desktop_id", "fixture").put("agent_id", "codex")
+            .put("trust_state", "verified").put("desktop_fingerprint", "synthetic")
+            .put(PinnedDesktopTeam.CAPABILITY, true).put("setup_updated_at", now).put("setup_status", "degraded")
+        fun retry(c: JSONObject) = AgentConnectorAvailability.retryablePinnedCodex(c, now)
+        assertTrue(retry(contact))
+        assertFalse(AgentConnectorAvailability.desktopAgentReady(contact, now))
+        for ((key, value) in listOf("id" to "other:codex", "agent_id" to "other", "desktop_id" to "",
+            "trust_state" to "pending", "desktop_fingerprint" to "", "deleted" to true,
+            PinnedDesktopTeam.CAPABILITY to false, "setup_status" to "unavailable", "setup_status" to "needs_setup",
+            "setup_updated_at" to now - AgentRemoteCapacitySnapshotPolicy.MAX_AGE_MILLIS - 1L,
+            "setup_updated_at" to now + AgentConnectorAvailability.MAX_CLOCK_SKEW_MILLIS + 1L)) {
+            assertFalse(key, retry(JSONObject(contact.toString()).put(key, value)))
+        }
+    }
+
+    @Test
     fun cloudModelsRequireTheCompleteEnabledConfiguration() {
         val complete = JSONObject()
             .put("setup_status", "ready")

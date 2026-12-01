@@ -523,6 +523,11 @@ class AndroidAgentActionExecutor(private val context: Context) : AgentActionExec
     }
 
     internal fun dispatchConnectorTask(action: AgentAction): AgentActionResult {
+        // A restored ordinary plan is not authority to dispatch a different team or connector in a confirmed chat.
+        val chat = action.parameters[INTERNAL_CONVERSATION_ID].orEmpty()
+        if (chat.isNotBlank() && PinnedDesktopTeam.PIN !in action.parameters &&
+            !CollaborationGroupStore(context).load(chat)?.confirmedDesktopTurn.isNullOrBlank())
+            return rejectedDesktopTeam(action)
         val encodedTeam = action.parameters[AGENT_TEAM_SPEC_PARAMETER].orEmpty()
         if (encodedTeam.isNotBlank()) {
             val spec = AgentTeamDispatchSpecCodec.decode(encodedTeam)

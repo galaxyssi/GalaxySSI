@@ -51,11 +51,12 @@ internal fun MainActivity.handleConversationGoal(chat: AgentConversation, text: 
                 }
             }
         }
-        fun confirm(route: GoalRoute, objective: String, action: () -> Unit) {
+        fun confirm(route: GoalRoute, objective: String, boundedGrant: Int, action: (Boolean) -> Unit) {
             if (here()) AlertDialog.Builder(this).setTitle(R.string.goal_title)
-                .setMessage(getString(R.string.goal_confirm, objective, route.label, ConversationGoal.BUDGET))
+                .setMessage(getString(R.string.goal_confirm, objective, route.label))
                 .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(R.string.goal_run) { _, _ -> if (here()) action() }.show()
+                .setNeutralButton(getString(R.string.goal_bounded, boundedGrant)) { _, _ -> if (here()) action(true) }
+                .setPositiveButton(R.string.goal_run) { _, _ -> if (here()) action(false) }.show()
         }
         when (command) {
             is GoalCommand.Start -> {
@@ -65,10 +66,10 @@ internal fun MainActivity.handleConversationGoal(chat: AgentConversation, text: 
                 val routes = ConversationGoalRunner.routes(ctx, chat.id)
                 runOnUiThread {
                     if (!here()) return@runOnUiThread
-                    fun pick(r: GoalRoute) = confirm(r, command.text) {
+                    fun pick(r: GoalRoute) = confirm(r, command.text, ConversationGoal.BUDGET) { bounded ->
                         change { current ->
                             check(current == null || current.terminal)
-                            ConversationGoal(chat.id, command.text, r)
+                            ConversationGoal(chat.id, command.text, r, allowance = ConversationGoal.BUDGET.takeIf { bounded })
                         }
                     }
                     when (routes.size) {
@@ -81,11 +82,10 @@ internal fun MainActivity.handleConversationGoal(chat: AgentConversation, text: 
                 }
             }
             is GoalCommand.Resume -> if (old != null && old.phase in setOf(GoalPhase.PAUSED, GoalPhase.BLOCKED)) {
-                runOnUiThread { confirm(old.route, old.objective) {
+                runOnUiThread { confirm(old.route, old.objective, old.boundedGrant) { bounded ->
                     change { g ->
-                        checkNotNull(g); check(g.phase == GoalPhase.PAUSED || g.phase == GoalPhase.BLOCKED)
-                        g.copy(phase = GoalPhase.RUNNING, generation = g.generation + 1, allowance = g.rounds + ConversationGoal.BUDGET,
-                            inFlight = false, issue = "", note = command.note.ifEmpty { g.note })
+                        checkNotNull(g); check(g == old)
+                        g.resume(command.note, bounded)
                     }
                 } }
             } else runOnUiThread { notice(getString(R.string.goal_not_resumable)) }

@@ -1372,8 +1372,6 @@ internal fun MainActivity.submitAgentGoal(
     if (fileReadSource != null && (conversation.id != fileReadSource.chat || conversation.globalTopicKey.isNotBlank() ||
             attachments.singleOrNull()?.id != fileReadSource.item)) return
     conversationWindow.teamReview.invalidate()
-    if (goalOverride == null && handleAutoGoalTeam(conversation, goal,
-            attachments.isNotEmpty() || explicitMembers.isNotEmpty())) return
     if (goalOverride == null && handleConversationGoal(conversation, goal,
             attachments.isNotEmpty() || explicitMembers.isNotEmpty())) return
     if (healthCareSubmission == null && conversation.globalTopicKey.startsWith(HealthCareDiscussionPolicy.TOPIC_PREFIX)) {
@@ -1392,8 +1390,26 @@ internal fun MainActivity.submitAgentGoal(
                 attachmentsOverride, displayGoalOverride, onTurnCreated, isSubmissionCancelled, healthCareSubmission, fileReadSource)
         }
     }) return
+    val pinnedGroup = CollaborationGroupStore.cached(conversation.id)?.takeIf { it.confirmedDesktopTurn.isNotBlank() }
+    if (pinnedGroup == null && goalOverride == null && handleAutoGoalTeam(conversation, goal,
+            attachments.isNotEmpty() || explicitMembers.isNotEmpty())) return
+    if (pinnedGroup != null) {
+        val refusal = when {
+            !PinnedDesktopTeam.ordinary(conversation) || goalOverride != null || healthCareSubmission != null ||
+                fileReadSource != null || voiceTraceId.isNotBlank() || pendingVoiceDedupeKey.isNotBlank() ||
+                this is ScreenAssistantChatActivity || runtimePlaintextCleared ||
+                getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked != false -> R.string.desktop_team_unavailable
+            attachments.isNotEmpty() || explicitMembers.isNotEmpty() -> R.string.auto_goal_team_extras
+            PinnedDesktopFollowup.intent(goal) == null && !PinnedDesktopTeam.eligibleObjective(goal) -> R.string.auto_goal_team_health
+            else -> null
+        }
+        if (refusal != null) {
+            Toast.makeText(this, refusal, Toast.LENGTH_LONG).show()
+            return
+        }
+    }
     val requestedMembers = collaborationRequestedMembers(conversation.id, explicitMembers, goalOverride == null)
-    if (healthCareSubmission == null && goalOverride == null && attachments.isEmpty() && conversation.globalTopicKey.isBlank()) {
+    if (pinnedGroup == null && healthCareSubmission == null && goalOverride == null && attachments.isEmpty() && conversation.globalTopicKey.isBlank()) {
         if (CollaborationGroupStore.cached(conversation.id) != null || requestedMembers.isNotEmpty()) {
             if (offerPrivateLabQuery(conversation.id, goal)) return
         } else if (submitLocalHealthQuery(conversation.id, goal)) return
@@ -1424,13 +1440,13 @@ internal fun MainActivity.submitAgentGoal(
     agentVoiceConversation?.onTurnSubmitted(voiceTraceId, turnId, displayGoal)
     AppVoiceControlBridge.bindTurn(voiceTraceId, conversation.id, turnId)
     AgentTurnMentionRegistry.put(turnId, requestedMembers)
-    val preparedContext = if (initialAgentHydrationPending || fileReadSource != null) {
+    val preparedContext = if (initialAgentHydrationPending || fileReadSource != null || pinnedGroup != null) {
         null
     } else {
         agentTranscriptStore.preparedContext(conversation.id)
     }
     preparedContext?.let { prepared -> agentContextBeforeTurn[turnId] = prepared }
-    val cachedPriorVisualReference = if (attachments.isEmpty()) {
+    val cachedPriorVisualReference = if (pinnedGroup == null && attachments.isEmpty()) {
         AgentConversationVisualContext.latest(preparedContext)
             ?: agentTranscriptWindow.takeIf { it.conversationId == conversation.id }?.let { window ->
                 AgentConversationVisualContext.latest(window.entries)
@@ -1525,6 +1541,10 @@ internal fun MainActivity.submitAgentGoal(
             "agent_submit stage=user_persisted turn=${turnId.take(8)} " +
                 "elapsed_ms=${SystemClock.elapsedRealtime() - submissionStartedAt}"
         )
+        if (pinnedGroup != null) {
+            routePinnedDesktopFollowup(pinnedGroup, turnId, goal, isSubmissionCancelled)
+            return@execute
+        }
         val priorVisualReference = if (attachments.isEmpty()) {
             cachedPriorVisualReference ?: AgentConversationVisualContext.latest(
                 agentTranscriptStore.context(

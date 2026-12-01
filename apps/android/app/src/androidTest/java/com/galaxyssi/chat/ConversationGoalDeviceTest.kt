@@ -63,6 +63,35 @@ class ConversationGoalDeviceTest {
         assertEquals(GoalPhase.DONE, ConversationGoalStore(ctx).get(g.chat)!!.phase)
     }
 
+    @Test fun unboundedGrantSurvivesWorkerHandoffAtFormerLimit() = fixture { store, g ->
+        val granted = ConversationGoal.BUDGET
+        val yieldAtCheckpoint = { store.get(g.chat)!!.let { !it.inFlight && it.rounds >= granted } }
+        ConversationGoalWorker.execute(ctx, g.chat, g.id, g.generation, store, yieldAtCheckpoint, { true }, { claim ->
+            JSONObject().put("state", "continue").put("result", "stage-${claim.rounds}")
+                .put("next", "stage-${claim.rounds + 1}").toString()
+        }) {}
+
+        val reopened = ConversationGoalStore(ctx)
+        val checkpoint = reopened.get(g.chat)!!
+        assertEquals(granted, checkpoint.rounds)
+        assertEquals(GoalPhase.RUNNING, checkpoint.phase)
+        assertFalse(checkpoint.inFlight)
+        assertNull(checkpoint.allowance)
+        var calls = 0
+        ConversationGoalWorker.execute(ctx, g.chat, g.id, g.generation, reopened, { false }, { true }, { claim ->
+            calls++
+            if (claim.review) verified else {
+                assertEquals("stage-$granted", claim.checkpoints.last())
+                assertEquals("stage-${granted + 1}", claim.next)
+                last
+            }
+        }) {}
+        val finished = reopened.get(g.chat)!!
+        assertEquals(2, calls)
+        assertEquals(granted + 2, finished.rounds)
+        assertEquals(GoalPhase.DONE, finished.phase)
+    }
+
     @Test fun pauseFencesLateAnswerAndResumeUsesExistingCheckpoint() = fixture { store, g ->
         ConversationGoalWorker.execute(ctx, g.chat, g.id, 1, store, { false }, { true }, { claim ->
             if (claim.rounds == 1) first else {
