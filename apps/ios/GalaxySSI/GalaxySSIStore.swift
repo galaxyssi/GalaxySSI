@@ -404,10 +404,11 @@ final class GalaxySSIStore: ObservableObject {
   private let phoneContactCardsKey = "galaxyssi.phone_contact_cards"
   private let homeAssistantAccessTokenAccount = "home_assistant.access_token"
   private var runtimePlaintextCleared = false
+  private(set) var savedStateUnavailable = false
   private(set) var runtimePlaintextGeneration: UInt64 = 0
-  var canRestoreMessageViewport: Bool { !runtimePlaintextCleared }
-  var canReadVoiceReminderSnapshot: Bool { !runtimePlaintextCleared }
-  var canReadAgentTranscript: Bool { !runtimePlaintextCleared }
+  var canRestoreMessageViewport: Bool { !runtimePlaintextCleared && !savedStateUnavailable }
+  var canReadVoiceReminderSnapshot: Bool { !runtimePlaintextCleared && !savedStateUnavailable }
+  var canReadAgentTranscript: Bool { !runtimePlaintextCleared && !savedStateUnavailable }
   static func canRestoreConversationGoalState(defaults: UserDefaults = .standard,
     secrets: GalaxySSISecretStore = KeychainSecretStore.shared) -> Bool {
     guard var data = GalaxySSIEncryptedStateStore.load(defaults: defaults, secrets: secrets) else { return false }
@@ -419,8 +420,19 @@ final class GalaxySSIStore: ObservableObject {
 
   init(defaults: UserDefaults = .standard, secrets: GalaxySSISecretStore = KeychainSecretStore.shared,
        workspaceStore: AgentWorkspaceStore = IndexedAgentWorkspaceStore()) {
-    defaults.removeObject(forKey: "galaxyssi.phone_contact_cards")
-    defaults.removeObject(forKey: "galaxyssi.phone_contact_inbox_route")
+    let encryptedPresent = defaults.object(forKey: GalaxySSIEncryptedStateStore.stateKey) != nil
+    let legacyPresent = defaults.object(forKey: GalaxySSIEncryptedStateStore.legacyStateKey) != nil
+    var stateData = encryptedPresent
+      ? GalaxySSIEncryptedStateStore.load(defaults: defaults, secrets: secrets)
+      : defaults.data(forKey: GalaxySSIEncryptedStateStore.legacyStateKey)
+    defer { stateData?.wipeSensitive() }
+    let restoredState = stateData.flatMap { try? JSONDecoder.galaxySSI.decode(PersistedState.self, from: $0) }
+    let unavailable = (encryptedPresent || legacyPresent) && restoredState == nil
+    savedStateUnavailable = unavailable
+    if !unavailable {
+      defaults.removeObject(forKey: "galaxyssi.phone_contact_cards")
+      defaults.removeObject(forKey: "galaxyssi.phone_contact_inbox_route")
+    }
     self.defaults = defaults
     self.secrets = secrets
     self.agentConversationDatabase = AgentConversationDatabase(
@@ -449,12 +461,8 @@ final class GalaxySSIStore: ObservableObject {
     self.workflowExecutionHistoryStore = AgentWorkflowExecutionHistoryStore(defaults: defaults)
     let taskHistoryPersistence = AgentTaskHistoryPersistence(defaults: defaults, secrets: secrets)
     self.agentTaskHistoryPersistence = taskHistoryPersistence
-    let encryptedState = GalaxySSIEncryptedStateStore.load(defaults: defaults, secrets: secrets)
-    let legacyState = defaults.data(forKey: GalaxySSIEncryptedStateStore.legacyStateKey)
-    let stateData = encryptedState ?? legacyState
-    let shouldMigrateLegacyState = encryptedState == nil && legacyState != nil
-    if let data = stateData,
-      let state = try? JSONDecoder.galaxySSI.decode(PersistedState.self, from: data) {
+    let shouldMigrateLegacyState = !encryptedPresent && legacyPresent
+    if let state = restoredState {
       let historyMigration = AgentPeerChatTransport.migrateStoredHistory(state.messagesByContact)
       var restoredProfile = state.profile
       let shouldMigrateProfileName = GalaxySSIDeviceIdentityName.isLegacyDefault(restoredProfile.name)
@@ -544,13 +552,14 @@ final class GalaxySSIStore: ObservableObject {
         save()
       }
     } else {
-      let generatedProfile = GalaxySSIStore.makeProfile(secrets: secrets, account: identityPrivateKeyAccount)
+      let generatedProfile = unavailable
+        ? GalaxySSIProfile(galaxySSIId: "", name: "GalaxySSI", identityFingerprint: "", identityPublicKey: "")
+        : GalaxySSIStore.makeProfile(secrets: secrets, account: identityPrivateKeyAccount)
       profile = generatedProfile
-      contacts = [GalaxySSIContact.hermes(), GalaxySSIContact.system()]
+      contacts = unavailable ? [] : [GalaxySSIContact.hermes(), GalaxySSIContact.system()]
       friendRequests = []
       let defaultMessages = GalaxySSIStore.defaultMessages()
       messagesByContact = defaultMessages
-      _ = chatHistoryDatabase.replaceAll(defaultMessages)
       readAtByContact = [:]
       pinnedContactIds = []
       serverLinks = []
@@ -567,20 +576,20 @@ final class GalaxySSIStore: ObservableObject {
       agentTaskRecords = []
       agentConversations = []
       activeAgentConversationId = ""
-      agentMemoryItems = memoryStore.exportItems()
+      agentMemoryItems = unavailable ? [] : memoryStore.exportItems()
       agentKnowledgeItems = []
       agentKnowledgeAccessAudit = []
       customDeviceConnectors = []
       homeAssistantSettings = .default
       modelPlannerSettings = .default
       globalAgentSettings = .default
-      save()
+      if !unavailable, !save() { savedStateUnavailable = true }
     }
-    agentPreferenceModeStore.save(agentPreferenceMode)
-    if normalizeVerifiedPhoneRelationshipRoutes() {
-      save()
+    if !savedStateUnavailable {
+      agentPreferenceModeStore.save(agentPreferenceMode)
+      if normalizeVerifiedPhoneRelationshipRoutes() { save() }
+      _ = AgentKnowledgeSemanticController.shared(database: agentKnowledgeDatabase)
     }
-    _ = AgentKnowledgeSemanticController.shared(database: agentKnowledgeDatabase)
   }
 
   var visibleContacts: [GalaxySSIContact] {
@@ -832,6 +841,7 @@ final class GalaxySSIStore: ObservableObject {
 
   @discardableResult
   func restoreRuntimePlaintextAfterForeground() -> Bool {
+    guard !savedStateUnavailable else { return false }
     chatHistoryDatabase.setRowCachingEnabled(true)
     guard runtimePlaintextCleared else { return false }
     runtimePlaintextCleared = false
@@ -3347,6 +3357,7 @@ final class GalaxySSIStore: ObservableObject {
   }
 
   private func resetToFreshState() {
+    savedStateUnavailable = false
     AgentCompletedReplyPlayback.shared.stop()
     agentTaskHistoryPersistence.clear()
     UserDefaultsAgentGlobalRunSlotStore.destroy(defaults: defaults, secrets: secrets)
@@ -3542,6 +3553,9 @@ final class GalaxySSIStore: ObservableObject {
 
   @discardableResult
   func save() -> Bool {
+    guard !savedStateUnavailable else { return false }
+    if defaults.object(forKey: GalaxySSIEncryptedStateStore.stateKey) != nil,
+       loadPersistedState() == nil { return false }
     let persisted = runtimePlaintextCleared ? loadPersistedState() : nil
     let persistedReadAt = runtimePlaintextCleared
       ? (persisted?.readAtByContact ?? [:]).merging(readAtByContact) { max($0, $1) }
@@ -3592,8 +3606,9 @@ final class GalaxySSIStore: ObservableObject {
   }
 
   private func loadPersistedState() -> PersistedState? {
-    GalaxySSIEncryptedStateStore.load(defaults: defaults, secrets: secrets)
-      .flatMap { try? JSONDecoder.galaxySSI.decode(PersistedState.self, from: $0) }
+    guard var data = GalaxySSIEncryptedStateStore.load(defaults: defaults, secrets: secrets) else { return nil }
+    defer { data.wipeSensitive() }
+    return try? JSONDecoder.galaxySSI.decode(PersistedState.self, from: data)
   }
 
   private func runtimeMessageSnapshot(for contactId: String) -> [ChatMessage] {

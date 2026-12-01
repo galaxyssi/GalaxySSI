@@ -88,3 +88,185 @@ final class GalaxySSIConversationRenameTests: XCTestCase {
       deleted: false, createdAt: Date(timeIntervalSince1970: 1), updatedAt: Date(timeIntervalSince1970: 2))
   }
 }
+
+@MainActor
+final class GalaxySSIEncryptedRootRecoveryTests: XCTestCase {
+  func testUnreadableKeyNeverRotatesKeyOrWipesHistoryAndFreshOpenRecovers() throws {
+    try withSeed { store, defaults, secrets, message in
+      let root = defaults.data(forKey: GalaxySSIEncryptedStateStore.stateKey)
+      let key = secrets.rootKey, writes = secrets.rootKeyWrites
+      let identity = secrets.string(account: "identity.p256.private")
+      secrets.hideRootKey = true
+      let blocked = GalaxySSIStore(defaults: defaults, secrets: secrets)
+      XCTAssertTrue(blocked.savedStateUnavailable)
+      XCTAssertTrue(blocked.profile.identityFingerprint.isEmpty)
+      XCTAssertTrue(blocked.contacts.isEmpty)
+      XCTAssertFalse(blocked.save())
+      XCTAssertFalse(blocked.canReadAgentTranscript)
+      XCTAssertFalse(blocked.restoreRuntimePlaintextAfterForeground())
+      XCTAssertNil(GalaxySSIStartupRuntime(defaults: defaults, secrets: secrets))
+      XCTAssertFalse(GalaxySSIEncryptedStateStore.write(Data("replacement".utf8), defaults: defaults, secrets: secrets))
+      XCTAssertEqual(defaults.data(forKey: GalaxySSIEncryptedStateStore.stateKey), root)
+      XCTAssertEqual(secrets.rootKey, key)
+      XCTAssertEqual(secrets.rootKeyWrites, writes)
+      XCTAssertEqual(secrets.string(account: "identity.p256.private"), identity)
+      XCTAssertEqual(blocked.chatHistoryDatabase.message(id: message.id), message)
+      secrets.hideRootKey = false
+      XCTAssertFalse(blocked.save(), "A failed instance cannot save default state after the key returns")
+      let restored = GalaxySSIStore(defaults: defaults, secrets: secrets)
+      XCTAssertFalse(restored.savedStateUnavailable)
+      XCTAssertEqual(restored.profile, store.profile)
+      XCTAssertEqual(restored.chatHistoryDatabase.message(id: message.id), message)
+    }
+  }
+
+  func testEncryptedPresencePreventsFallbackToStaleLegacyPlaintext() throws {
+    try withSeed { _, defaults, secrets, message in
+      let legacy = try XCTUnwrap(GalaxySSIEncryptedStateStore.load(defaults: defaults, secrets: secrets))
+      defaults.set(legacy, forKey: GalaxySSIEncryptedStateStore.legacyStateKey)
+      let root = defaults.data(forKey: GalaxySSIEncryptedStateStore.stateKey)
+      secrets.hideRootKey = true
+      let blocked = GalaxySSIStore(defaults: defaults, secrets: secrets)
+      XCTAssertTrue(blocked.savedStateUnavailable)
+      XCTAssertEqual(defaults.data(forKey: GalaxySSIEncryptedStateStore.stateKey), root)
+      XCTAssertEqual(defaults.data(forKey: GalaxySSIEncryptedStateStore.legacyStateKey), legacy)
+      XCTAssertEqual(blocked.chatHistoryDatabase.message(id: message.id), message)
+    }
+  }
+
+  func testCorruptCiphertextCannotBeReplacedEvenWithAReadableKey() throws {
+    try withSeed { store, defaults, secrets, message in
+      var corrupt = try XCTUnwrap(defaults.data(forKey: GalaxySSIEncryptedStateStore.stateKey))
+      corrupt[corrupt.startIndex] ^= 1
+      defaults.set(corrupt, forKey: GalaxySSIEncryptedStateStore.stateKey)
+      XCTAssertFalse(store.save())
+      XCTAssertFalse(GalaxySSIEncryptedStateStore.write(Data("replacement".utf8), defaults: defaults, secrets: secrets))
+      let blocked = GalaxySSIStore(defaults: defaults, secrets: secrets)
+      XCTAssertTrue(blocked.savedStateUnavailable)
+      XCTAssertEqual(defaults.data(forKey: GalaxySSIEncryptedStateStore.stateKey), corrupt)
+      XCTAssertEqual(blocked.chatHistoryDatabase.message(id: message.id), message)
+    }
+  }
+
+  func testAuthenticatedButUndecodableStateIsNotTreatedAsAnEmptyAccount() throws {
+    try withSeed { store, defaults, secrets, message in
+      XCTAssertTrue(GalaxySSIEncryptedStateStore.write(Data("unsupported-root".utf8), defaults: defaults, secrets: secrets))
+      let root = defaults.data(forKey: GalaxySSIEncryptedStateStore.stateKey)
+      XCTAssertFalse(store.save(), "A running instance must not overwrite a newly unreadable schema")
+      let blocked = GalaxySSIStore(defaults: defaults, secrets: secrets)
+      XCTAssertTrue(blocked.savedStateUnavailable)
+      XCTAssertFalse(blocked.save())
+      XCTAssertEqual(defaults.data(forKey: GalaxySSIEncryptedStateStore.stateKey), root)
+      XCTAssertEqual(blocked.chatHistoryDatabase.message(id: message.id), message)
+    }
+  }
+
+  func testWrongRootStorageTypeIsPreservedWithoutKeyReplacement() throws {
+    try withSeed { _, defaults, secrets, message in
+      defaults.set("unsupported-storage-type", forKey: GalaxySSIEncryptedStateStore.stateKey)
+      let writes = secrets.rootKeyWrites
+      XCTAssertFalse(GalaxySSIEncryptedStateStore.write(Data("replacement".utf8), defaults: defaults, secrets: secrets))
+      let blocked = GalaxySSIStore(defaults: defaults, secrets: secrets)
+      XCTAssertTrue(blocked.savedStateUnavailable)
+      XCTAssertEqual(defaults.string(forKey: GalaxySSIEncryptedStateStore.stateKey), "unsupported-storage-type")
+      XCTAssertEqual(secrets.rootKeyWrites, writes)
+      XCTAssertEqual(blocked.chatHistoryDatabase.message(id: message.id), message)
+    }
+  }
+
+  func testMalformedStoredKeyCannotBeSilentlyReplaced() throws {
+    try withSeed { _, defaults, secrets, _ in
+      let root = defaults.data(forKey: GalaxySSIEncryptedStateStore.stateKey)
+      secrets.rootKey = "not-base64"
+      let writes = secrets.rootKeyWrites
+      XCTAssertFalse(GalaxySSIEncryptedStateStore.write(Data("replacement".utf8), defaults: defaults, secrets: secrets))
+      XCTAssertTrue(GalaxySSIStore(defaults: defaults, secrets: secrets).savedStateUnavailable)
+      XCTAssertEqual(secrets.rootKey, "not-base64")
+      XCTAssertEqual(secrets.rootKeyWrites, writes)
+      XCTAssertEqual(defaults.data(forKey: GalaxySSIEncryptedStateStore.stateKey), root)
+    }
+  }
+
+  func testValidLegacyMigrationRequiresEncryptedRootAbsenceAndRetainsHistory() throws {
+    try withSeed { store, defaults, secrets, message in
+      let legacy = try XCTUnwrap(GalaxySSIEncryptedStateStore.load(defaults: defaults, secrets: secrets))
+      defaults.removeObject(forKey: GalaxySSIEncryptedStateStore.stateKey)
+      defaults.set(legacy, forKey: GalaxySSIEncryptedStateStore.legacyStateKey)
+      let restored = GalaxySSIStore(defaults: defaults, secrets: secrets)
+      XCTAssertFalse(restored.savedStateUnavailable)
+      XCTAssertEqual(restored.profile, store.profile)
+      XCTAssertNotNil(defaults.data(forKey: GalaxySSIEncryptedStateStore.stateKey))
+      XCTAssertNil(defaults.object(forKey: GalaxySSIEncryptedStateStore.legacyStateKey))
+      XCTAssertEqual(restored.chatHistoryDatabase.message(id: message.id), message)
+    }
+  }
+
+  func testMalformedLegacyStateRemainsBlockedAndUnchanged() throws {
+    try withSeed { _, defaults, secrets, message in
+      defaults.removeObject(forKey: GalaxySSIEncryptedStateStore.stateKey)
+      let legacy = Data("malformed-legacy".utf8)
+      defaults.set(legacy, forKey: GalaxySSIEncryptedStateStore.legacyStateKey)
+      let blocked = GalaxySSIStore(defaults: defaults, secrets: secrets)
+      XCTAssertTrue(blocked.savedStateUnavailable)
+      XCTAssertNil(defaults.object(forKey: GalaxySSIEncryptedStateStore.stateKey))
+      XCTAssertEqual(defaults.data(forKey: GalaxySSIEncryptedStateStore.legacyStateKey), legacy)
+      XCTAssertEqual(blocked.chatHistoryDatabase.message(id: message.id), message)
+    }
+  }
+
+  func testMissingRootNeverClearsAnExistingSeparateChatDatabase() throws {
+    try withSeed { _, defaults, secrets, message in
+      defaults.removeObject(forKey: GalaxySSIEncryptedStateStore.stateKey)
+      let fresh = GalaxySSIStore(defaults: defaults, secrets: secrets)
+      XCTAssertFalse(fresh.savedStateUnavailable)
+      XCTAssertEqual(fresh.chatHistoryDatabase.message(id: message.id), message)
+    }
+  }
+
+  func testUnwritableFreshRootDoesNotConstructStartupRuntime() throws {
+    let suite = "unwritable-root-" + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let secrets = RootSecrets()
+    secrets.rejectRootWrites = true
+    XCTAssertNil(GalaxySSIStartupRuntime(defaults: defaults, secrets: secrets))
+    XCTAssertNil(defaults.object(forKey: GalaxySSIEncryptedStateStore.stateKey))
+  }
+
+  private final class RootSecrets: GalaxySSISecretStore {
+    var hideRootKey = false
+    var rejectRootWrites = false
+    var rootKeyWrites = 0
+    private var values: [String: String] = [:]
+    var rootKey: String? {
+      get { values["state.encryption.aes256"] }
+      set { values["state.encryption.aes256"] = newValue }
+    }
+    func string(account: String) -> String? {
+      if hideRootKey && account == "state.encryption.aes256" { return nil }
+      return values[account]
+    }
+    func setString(_ value: String, account: String) throws {
+      if account == "state.encryption.aes256" {
+        if rejectRootWrites { throw NSError(domain: "EncryptedRootRecovery", code: 1) }
+        rootKeyWrites += 1
+      }
+      values[account] = value
+    }
+    func delete(account: String) { values.removeValue(forKey: account) }
+  }
+
+  private func withSeed(_ action: (GalaxySSIStore, UserDefaults, RootSecrets, ChatMessage) throws -> Void) throws {
+    let suite = "encrypted-root-recovery-" + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let secrets = RootSecrets()
+    let store = GalaxySSIStore(defaults: defaults, secrets: secrets)
+    XCTAssertFalse(store.savedStateUnavailable)
+    let conversation = store.createAgentConversation(title: "Retained conversation")
+    let message = store.appendIncoming("Retained message", from: "hermes", remoteMessageId: "retained-root-message",
+      conversationId: conversation.id, turnId: "retained-root-turn")
+    XCTAssertNotNil(store.chatHistoryDatabase.message(id: message.id))
+    try action(store, defaults, secrets, message)
+  }
+}

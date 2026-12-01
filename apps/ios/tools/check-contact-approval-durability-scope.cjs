@@ -2,7 +2,7 @@
 const fs=require('node:fs'),path=require('node:path'),cp=require('node:child_process'),assert=require('node:assert/strict'),crypto=require('node:crypto');
 const root=path.resolve(__dirname,'../../..'),sha='07156a44cd4494b6121a7d0ea255aa16210f905f',base='03b6b3aee4ddfe50fd859d4063ec4361f86e29cb';
 const git=args=>cp.execFileSync('git',args,{cwd:root,maxBuffer:16000000});
-const read=file=>fs.readFileSync(path.join(root,file),'utf8').replace(/\r\n/g,'\n'),source=name=>read('apps/ios/GalaxySSI/'+name+'.swift');
+const read=file=>require('./check-encrypted-root-recovery.cjs').retained(file,fs.readFileSync(path.join(root,file),'utf8').replace(/\r\n/g,'\n')),source=name=>read('apps/ios/GalaxySSI/'+name+'.swift');
 const prior=name=>git(['show',base+':apps/ios/GalaxySSI/'+name+'.swift']).toString().replace(/\r\n/g,'\n');
 const check=(text,tokens)=>{for(const token of tokens)assert(text.includes(token),token);};
 const changed=git(['diff','--name-status','--no-renames',sha+'^1',sha]).toString().trim().split(/\r?\n/).map(line=>line.split('\t'));assert.equal(changed.length,4);

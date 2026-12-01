@@ -291,9 +291,14 @@ final class GalaxySSIStartupRuntime {
   let workflowTriggerCoordinator: AgentWorkflowTriggerCoordinator
   let backgroundScheduler: AgentProactiveBackgroundScheduler
 
-  init() {
+  init?(defaults: UserDefaults = .standard, secrets: GalaxySSISecretStore = KeychainSecretStore.shared) {
     galaxySSIStartupLogger.notice("GalaxySSI runtime restoration started")
-    let store = GalaxySSIStore()
+    guard UIApplication.shared.isProtectedDataAvailable else { return nil }
+    let store = GalaxySSIStore(defaults: defaults, secrets: secrets)
+    guard !store.savedStateUnavailable else {
+      galaxySSIStartupLogger.error("Saved state unavailable; runtime restoration withheld")
+      return nil
+    }
     let coordinator = MessageCoordinator(store: store)
     self.store = store
     self.coordinator = coordinator
@@ -310,6 +315,7 @@ final class GalaxySSIStartupRuntime {
 @MainActor
 final class GalaxySSIStartupHandoff: ObservableObject {
   @Published private(set) var runtime: GalaxySSIStartupRuntime?
+  @Published private(set) var restorationUnavailable = false
   private var started = false
   private var scenePhase: ScenePhase = .active
   private var requestedConversationID = ""
@@ -318,10 +324,15 @@ final class GalaxySSIStartupHandoff: ObservableObject {
   func start() {
     guard !started else { return }
     started = true
+    restorationUnavailable = false
     Task { @MainActor [weak self] in
       try? await Task.sleep(nanoseconds: Self.minimumVisibleNanoseconds)
       guard let self, !Task.isCancelled else { return }
-      let runtime = GalaxySSIStartupRuntime()
+      guard let runtime = GalaxySSIStartupRuntime() else {
+        self.restorationUnavailable = true
+        self.started = false
+        return
+      }
       activateRequestedConversation(in: runtime.store)
       applyScenePhase(to: runtime.store)
       self.runtime = runtime
@@ -330,7 +341,10 @@ final class GalaxySSIStartupHandoff: ObservableObject {
 
   func handleScenePhase(_ phase: ScenePhase) {
     scenePhase = phase
-    guard let store = runtime?.store else { return }
+    guard let store = runtime?.store else {
+      if phase == .active && restorationUnavailable { start() }
+      return
+    }
     applyScenePhase(to: store)
   }
 
@@ -386,6 +400,8 @@ private struct GalaxySSIAppScene: View {
     Group {
       if let runtime = startup.runtime {
         GalaxySSIRuntimeRoot(runtime: runtime)
+      } else if startup.restorationUnavailable {
+        GalaxySSISavedStateRecoveryView(retry: startup.start)
       } else {
         GalaxySSIStartupHandoffView()
       }
@@ -396,6 +412,9 @@ private struct GalaxySSIAppScene: View {
       startup.start()
     }
     .onChange(of: scenePhase, perform: startup.handleScenePhase)
+    .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+      if scenePhase == .active { startup.start() }
+    }
     .onContinueUserActivity(GalaxySSIConversationSceneController.activityType) { activity in
       startup.activateConversation(
         GalaxySSIConversationSceneController.conversationID(from: activity)
@@ -461,6 +480,40 @@ private struct GalaxySSIRuntimeRoot: View {
         _ = await NotificationService.requestAuthorization()
       }
     }
+  }
+}
+
+private struct GalaxySSISavedStateRecoveryView: View {
+  let retry: () -> Void
+  private let language = LanguagePolicySettings.resolveInterface(LanguagePolicySettings.auto)
+
+  var body: some View {
+    ScrollView {
+      VStack(spacing: 20) {
+        GalaxySSILogoView(size: 52, cornerRadius: 12)
+        Text(GalaxySSILocalization.string("galaxyssi.startup.storage_unavailable",
+          fallback: "Saved data is unavailable", language: language))
+          .font(.headline)
+        Text(GalaxySSILocalization.string("galaxyssi.startup.storage_recovery",
+          fallback: "GalaxySSI could not open saved data. Unlock your iPhone and retry. If the problem continues, keep the app installed to preserve your data.",
+          language: language))
+          .font(.body)
+          .multilineTextAlignment(.center)
+          .foregroundColor(.secondary)
+        Button(action: retry) {
+          Label(GalaxySSILocalization.string("galaxyssi.startup.storage_retry", fallback: "Retry", language: language),
+            systemImage: "arrow.clockwise")
+            .padding(.vertical, 10)
+            .padding(.horizontal, 16)
+        }
+        .buttonStyle(.bordered)
+      }
+      .padding(28)
+      .frame(maxWidth: 520)
+      .frame(maxWidth: .infinity)
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(Color.galaxySSIPageBackground.ignoresSafeArea())
   }
 }
 
