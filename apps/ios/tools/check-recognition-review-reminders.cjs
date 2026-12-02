@@ -29,6 +29,8 @@ const requirements = [
 ];
 function contracts(source) { for (const token of requirements) assert(source.includes(token), token); }
 function retained(file, source) {
+  const companion = path.join(__dirname, 'check-recognition-review-notifications.cjs');
+  if (fs.existsSync(companion)) source = require(companion).retained(file, source);
   if (file === delivery) {
     if (source === show(base, delivery)) return source;
     assert.equal(source, show(approved, delivery), 'Only the exact staged-review version selector may extend notification admission');
