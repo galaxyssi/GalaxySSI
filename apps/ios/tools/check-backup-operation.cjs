@@ -5,7 +5,11 @@ const base = 'c6bad3465c673dfb2dcecb23b095185c129c7447', approved = 'b00d6cbd376
 const history = app + 'GalaxySSIHealthBackupHistory.swift', view = app + 'GalaxySSIHealthBackupView.swift';
 const model = app + 'GalaxySSIHealthBackupOperation.swift', fixture = 'apps/ios/GalaxySSITests/GalaxySSIHealthBackupOperationTests.swift';
 const clean = s => s.replace(/\r\n/g, '\n'), memo = new Map();
-const read = f => clean(fs.readFileSync(path.join(root, f), 'utf8'));
+const read = f => androidVerification(f, clean(fs.readFileSync(path.join(root, f), 'utf8')));
+function androidVerification(file, source) {
+  const tool = path.join(__dirname, 'check-android-health-backup-stream.cjs');
+  return fs.existsSync(tool) ? require(tool).retained(file, source) : source;
+}
 function show(ref, f) {
   const key = ref + ':' + f;
   if (!memo.has(key)) memo.set(key, clean(cp.execFileSync('git', ['show', key], {cwd: root, encoding: 'utf8', maxBuffer: 16_000_000})));

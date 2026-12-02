@@ -6,7 +6,11 @@ const backup = app + 'GalaxySSIHealthPortableBackup.swift', view = app + 'Galaxy
 const fixture = 'apps/ios/GalaxySSITests/GalaxySSIHealthBackupGenerationTests.swift';
 const project = 'apps/ios/GalaxySSI.xcodeproj/project.pbxproj';
 const clean = s => s.replace(/\r\n/g, '\n'), memo = new Map();
-const read = f => clean(fs.readFileSync(path.join(root, f), 'utf8'));
+const read = f => androidVerification(f, clean(fs.readFileSync(path.join(root, f), 'utf8')));
+function androidVerification(file, source) {
+  const tool = path.join(__dirname, 'check-android-health-backup-stream.cjs');
+  return fs.existsSync(tool) ? require(tool).retained(file, source) : source;
+}
 function show(ref, f) {
   const key = ref + ':' + f;
   if (!memo.has(key)) memo.set(key, clean(cp.execFileSync('git', ['show', key], {cwd: root, encoding: 'utf8', maxBuffer: 16e6})));
@@ -19,6 +23,7 @@ function between(text, from, to) {
   assert(b > a, to); return text.slice(a, b);
 }
 function retained(file, source) {
+  source = androidVerification(file, source);
   if (file === backup && source.includes('  struct Generation: Equatable {')) {
     for (const [from, to] of [['  struct Generation: Equatable {', '  private struct OriginalFile: Codable {'],
       ['  private static func originalStamps(', '  private static func sourceFrames(']]) {
