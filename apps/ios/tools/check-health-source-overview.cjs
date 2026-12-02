@@ -17,6 +17,7 @@ const methods = new Map([
     '      try GalaxySSIHealthSources.project(readAuthenticated(), now: now)\n    }\n\n']
 ]);
 function retained(file, source) {
+  source = require('./check-reminder-page-ownership.cjs').retained(file, source);
   if (file === app + 'GalaxySSIHealthCenterView.swift') {
     if (source === show(base, file)) return source;
     assert.equal(source, show(approved, file), 'Exact source-only page extraction; other overview/editor lines retained');

@@ -103,7 +103,7 @@ struct GalaxySSIHealthCenterView: View {
           openDeletion(removed)
         }
       } else {
-        overviewDestination = nil
+        if phase == .background { overviewDestination = nil }
         comparisonPeriod = nil
         overviewNotice = nil
         editor = nil

@@ -87,16 +87,40 @@ struct GalaxySSIHealthRecordingReminderView: View {
   @State private var incidentToAcknowledge: GalaxySSIHealthKitSync.Incident?
   @State private var syncNotifications = false
   @State private var syncAuthorization: UNAuthorizationStatus?
+  @State private var pageOwner: String?
+  @State private var pageDataset: URL?
+  @State private var pagePhase = ScenePhase.inactive
+  @State private var visible = false
+  @State private var loaded = false
+  @State private var loading = false
+  @State private var committing = false
+  @State private var authorizationTask: Task<Void, Never>?
+  @State private var authorizationRequest: GalaxySSIHealthKitImportRequest?
+  @State private var authorizationPrompt = false
+  @State private var route: Route?
+
+  private struct Route {
+    enum Target { case recording(String), sync(GalaxySSIHealthKitImport.Scope) }
+    let owner: String
+    let dataset: URL?
+    let target: Target
+  }
+
+  private var ready: Bool {
+    visible && pagePhase == .active && scene == .active && pageOwner == records.owner &&
+      pageDataset == records.isolatedFile && UIApplication.shared.isProtectedDataAvailable
+  }
+  private var canAct: Bool { ready && loaded }
 
   private enum Filter: String, CaseIterable { case pending, handled, all }
 
   var body: some View {
     List {
-      if scene == .active {
+      if canAct {
         Section(t("preferences", "Recording preferences")) {
-          Toggle(t("enabled", "Daily recording plan"), isOn: $draft.enabled)
+          Toggle(t("enabled", "Daily recording plan"), isOn: edit(\.enabled))
           if draft.enabled {
-            Picker(t("category", "Measurement"), selection: $draft.category) {
+            Picker(t("category", "Measurement"), selection: edit(\.category)) {
               ForEach(GalaxySSIHealthRecordingReminders.Category.allCases) { item in
                 Text(item.metric.title(language: language)).tag(item)
               }
@@ -105,20 +129,20 @@ struct GalaxySSIHealthRecordingReminderView: View {
           }
         }
         Section(t("delivery", "Health notification delivery")) {
-          Toggle(t("notifications", "System notifications"), isOn: $draft.notifications)
+          Toggle(t("notifications", "System notifications"), isOn: edit(\.notifications))
           Toggle(t("model_reviews", "Agent assessment updates"), isOn: Binding(
-            get: { draft.allowsModelReviews }, set: { draft.modelReviews = $0 }))
+            get: { canAct && draft.allowsModelReviews }, set: { if canAct { draft.modelReviews = $0 } }))
           if draft.notifications, let syncAuthorization, !GalaxySSIHealthReviewDelivery.permitted(syncAuthorization) {
             Button(t("notification_permission", "Allow notifications in Settings")) {
-              if syncAuthorization == .notDetermined { Task { await refreshSyncAuthorization(request: true) } }
+              if syncAuthorization == .notDetermined { refreshSyncAuthorization(request: true) }
               else if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
             }
           }
-          hourPicker(t("quiet_start", "Quiet hours begin"), value: $draft.quietStart)
-          hourPicker(t("quiet_end", "Quiet hours end"), value: $draft.quietEnd)
+          hourPicker(t("quiet_start", "Quiet hours begin"), value: edit(\.quietStart))
+          hourPicker(t("quiet_end", "Quiet hours end"), value: edit(\.quietEnd))
           Toggle(t("pause", "Pause for 24 hours"), isOn: Binding(
-            get: { (draft.pausedUntil ?? .distantPast) > Date() },
-            set: { draft.pausedUntil = $0 ? Date().addingTimeInterval(86_400) : nil }))
+            get: { canAct && (draft.pausedUntil ?? .distantPast) > Date() },
+            set: { if canAct { draft.pausedUntil = $0 ? Date().addingTimeInterval(86_400) : nil } }))
           if let until = draft.pausedUntil, until > Date() {
             incidentDate(t("paused_until", "Paused until"), at: until)
           }
@@ -137,45 +161,60 @@ struct GalaxySSIHealthRecordingReminderView: View {
           }
           if items.isEmpty { Text(t("empty", "No reminders")).foregroundColor(.secondary) }
           ForEach(items.prefix(limit)) { item in
-            NavigationLink {
-              detail(item.day)
-            } label: {
-              VStack(alignment: .leading, spacing: 4) {
-                Text(item.category.metric.title(language: language))
-                Text(item.scheduledAt, style: .date).foregroundColor(.secondary)
-                Text(status(item)).foregroundColor(.secondary)
+            Button { openRecording(item) } label: {
+              HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                  Text(item.category.metric.title(language: language))
+                  Text(item.scheduledAt, style: .date).foregroundColor(.secondary)
+                  Text(status(item)).foregroundColor(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundColor(.secondary).accessibilityHidden(true)
               }
-            }
+            }.buttonStyle(.plain)
           }
           if items.count > limit { Button(t("more", "Show more")) { limit += 30 } }
         }
         connections
         if failed { Text(t("failed", "The reminder changed or could not be saved.")).foregroundColor(.secondary) }
+      } else if ready {
+        Text(t("failed", "The reminder changed or could not be saved.")).foregroundColor(.secondary)
+        Button(GalaxySSILocalization.string("galaxyssi.health.retry", fallback: "Reload records", language: language)) {
+          reload(resetDraft: true); refreshSyncAuthorization()
+        }
       }
     }
     .navigationTitle(t("title", "Health Recording Reminders"))
     .galaxySSIHealthTheme()
+    .privacySensitive()
+    .background(NavigationLink(isActive: Binding(get: { route != nil }, set: { if !$0 { route = nil } })) {
+      destination
+    } label: { EmptyView() }.hidden())
     .toolbar {
-      if scene == .active {
+      if canAct {
         ToolbarItem(placement: .confirmationAction) {
           Button(t("save", "Save preferences"), action: save).disabled(draft == ledger.settings)
         }
       }
     }
-    .onAppear { reload(resetDraft: true); reloadIncidents() }
+    .onAppear { visible = true; pagePhase = scene; resumePage() }
+    .onDisappear { visible = false; suspendPage(clearRoute: false) }
     .onChange(of: scene) {
-      if $0 == .active { reload(resetDraft: true); reloadIncidents() }
-      else {
-        ledger = .init(); draft = .init(); incidents = []
-        confirmingIncident = false; incidentToAcknowledge = nil
-      }
+      pagePhase = $0
+      if $0 == .active { resumePage() }
+      else if authorizationPrompt && $0 == .inactive { clearSnapshots() }
+      else { suspendPage(clearRoute: $0 == .background) }
     }
+    .onChange(of: records.owner) { _ in suspendPage(clearRoute: true); resumePage() }
+    .onChange(of: records.isolatedFile) { _ in suspendPage(clearRoute: true); resumePage() }
     .onChange(of: filter) { _ in limit = 30 }
-    .task(id: scene) { if scene == .active { await refreshSyncAuthorization() } }
+    .onReceive(NotificationCenter.default.publisher(for: .galaxySSIRuntimePlaintextWillClear)) { _ in suspendPage(clearRoute: true) }
+    .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in suspendPage(clearRoute: true) }
+    .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in resumePage() }
     .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in reload() }
-    .onReceive(NotificationCenter.default.publisher(for: GalaxySSIHealthRecords.syncIncidentsChanged)) {
-      if $0.object as? String == records.owner { reloadIncidents() }
-    }
+    .onReceive(NotificationCenter.default.publisher(for: GalaxySSIHealthRecords.recordsChanged), perform: changed)
+    .onReceive(NotificationCenter.default.publisher(for: GalaxySSIHealthRecords.syncIncidentsChanged), perform: changed)
+    .onReceive(NotificationCenter.default.publisher(for: GalaxySSIHealthRecordingReminders.changed), perform: changed)
     .confirmationDialog(t("incident_confirm", "Acknowledge this sync failure?"),
                         isPresented: $confirmingIncident, titleVisibility: .visible, presenting: incidentToAcknowledge) { incident in
       Button(t("incident_acknowledge", "Acknowledge")) { acknowledge(incident) }
@@ -185,37 +224,40 @@ struct GalaxySSIHealthRecordingReminderView: View {
   private var connections: some View {
     Section(t("connections", "Data Connections")) {
       Toggle(t("sync_notifications", "System sync failure notifications"), isOn: Binding(
-        get: { syncNotifications }, set: setSyncNotifications))
+        get: { canAct && syncNotifications }, set: setSyncNotifications))
       if syncNotifications, let syncAuthorization, !GalaxySSIHealthSyncDelivery.permitted(syncAuthorization) {
         Button(t("sync_notification_permission", "Allow system notifications")) {
-          if syncAuthorization == .notDetermined { Task { await refreshSyncAuthorization(request: true) } }
+          if syncAuthorization == .notDetermined { refreshSyncAuthorization(request: true) }
           else if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
         }
       }
       let visible = incidents.filter { filter == .all || (filter == .handled ? $0.handled : !$0.handled) }
       if visible.isEmpty { Text(t("incidents_empty", "No sync incidents")).foregroundColor(.secondary) }
       ForEach(visible) { incident in
-        NavigationLink {
-          GalaxySSIHealthKitSyncView(records: records, focusedScope: incident.scope)
-        } label: {
-          VStack(alignment: .leading, spacing: 4) {
-            Text(incident.scope.metric.title(language: language))
-            Text(incidentReason(incident.status)).foregroundColor(.secondary)
-            if let failedAt = incident.failedAt {
-              incidentDate(t("incident_failed_at", "Last failure"), at: failedAt)
+        Button { openSync(incident) } label: {
+          HStack {
+            VStack(alignment: .leading, spacing: 4) {
+              Text(incident.scope.metric.title(language: language))
+              Text(incidentReason(incident.status)).foregroundColor(.secondary)
+              if let failedAt = incident.failedAt {
+                incidentDate(t("incident_failed_at", "Last failure"), at: failedAt)
+              }
+              if let lastSuccess = incident.lastSuccess {
+                incidentDate(t("incident_last_success", "Last successful sync before failure"), at: lastSuccess)
+              }
+              if let resolvedAt = incident.resolvedAt {
+                incidentDate(t("incident_resolved", "Resolved"), at: resolvedAt)
+              } else if let acknowledgedAt = incident.acknowledgedAt {
+                incidentDate(t("incident_acknowledged", "Acknowledged"), at: acknowledgedAt)
+              }
             }
-            if let lastSuccess = incident.lastSuccess {
-              incidentDate(t("incident_last_success", "Last successful sync before failure"), at: lastSuccess)
-            }
-            if let resolvedAt = incident.resolvedAt {
-              incidentDate(t("incident_resolved", "Resolved"), at: resolvedAt)
-            } else if let acknowledgedAt = incident.acknowledgedAt {
-              incidentDate(t("incident_acknowledged", "Acknowledged"), at: acknowledgedAt)
-            }
+            Spacer()
+            Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundColor(.secondary).accessibilityHidden(true)
           }
-        }
+        }.buttonStyle(.plain)
         if !incident.handled {
           Button {
+            guard canAct else { return }
             incidentToAcknowledge = incident
             confirmingIncident = true
           } label: {
@@ -241,51 +283,128 @@ struct GalaxySSIHealthRecordingReminderView: View {
                                         fallback: fallback, language: language)
   }
 
-  private func reloadIncidents() {
-    guard scene == .active else { return }
-    do {
-      let archive = try records.load()
-      incidents = archive.syncIncidents
-      syncNotifications = archive.healthKitSyncDelivery?.enabled == true
+  @ViewBuilder private var destination: some View {
+    if let route, route.owner == records.owner, route.dataset == records.isolatedFile {
+      switch route.target {
+      case .recording(let day):
+        GalaxySSIHealthRecordingReminderDetailView(records: records, day: day, record: record)
+      case .sync(let scope):
+        GalaxySSIHealthKitSyncView(records: records, focusedScope: scope)
+      }
     }
-    catch { incidents = []; failed = true }
+  }
+
+  private func openRecording(_ item: GalaxySSIHealthRecordingReminders.Occurrence) {
+    guard canAct else { return }
+    do {
+      let fresh = try ownCommit { try records.loadRecordingReminders(at: Date(), calendar: .autoupdatingCurrent) }
+      guard canAct, fresh.history.contains(item) else { throw GalaxySSIHealthRecords.Failure.stale }
+      route = .init(owner: records.owner, dataset: records.isolatedFile, target: .recording(item.day))
+    } catch { reload(); failed = true }
+  }
+
+  private func openSync(_ incident: GalaxySSIHealthKitSync.Incident) {
+    guard canAct else { return }
+    do {
+      let current = try records.load().syncIncident(incident.scope)
+      guard canAct, current == incident else { throw GalaxySSIHealthRecords.Failure.stale }
+      route = .init(owner: records.owner, dataset: records.isolatedFile, target: .sync(incident.scope))
+    } catch { reload(); failed = true }
   }
 
   private func setSyncNotifications(_ enabled: Bool) {
-    guard scene == .active else { return }
+    guard canAct else { return }
     do {
-      try records.setSyncNotificationsEnabled(enabled)
-      syncNotifications = enabled
-      if enabled { Task { await refreshSyncAuthorization(request: true) } }
-    } catch { failed = true }
+      try ownCommit { try records.setSyncNotificationsEnabled(enabled) }
+      reload()
+      if enabled { refreshSyncAuthorization(request: true) }
+    } catch { reload(); failed = true }
   }
 
-  private func refreshSyncAuthorization(request: Bool = false) async {
-    let center = UNUserNotificationCenter.current()
-    let status = await center.notificationSettings().authorizationStatus
-    if request, status == .notDetermined {
-      do { _ = try await center.requestAuthorization(options: [.alert]) }
-      catch { failed = true }
+  private func cancelAuthorization() {
+    authorizationRequest = nil; authorizationPrompt = false
+    authorizationTask?.cancel(); authorizationTask = nil
+  }
+
+  private func refreshSyncAuthorization(request: Bool = false) {
+    guard canAct, !authorizationPrompt else { return }
+    cancelAuthorization()
+    let owned = GalaxySSIHealthKitImportRequest(owner: records.owner, dataset: records.isolatedFile)
+    authorizationRequest = owned
+    authorizationTask = Task {
+      defer {
+        if authorizationRequest == owned { authorizationRequest = nil; authorizationTask = nil; authorizationPrompt = false }
+      }
+      do {
+        let center = UNUserNotificationCenter.current()
+        let status = await center.notificationSettings().authorizationStatus
+        try requireAuthorization(owned)
+        guard canAct else { throw CancellationError() }
+        if request, status == .notDetermined {
+          authorizationPrompt = true
+          do { _ = try await center.requestAuthorization(options: [.alert]) }
+          catch {
+            try await waitForForeground(owned)
+            try requireAuthorization(owned)
+            if canAct { failed = true }
+            return
+          }
+        }
+        try requireAuthorization(owned, allowInactive: true)
+        let fresh = await center.notificationSettings().authorizationStatus
+        try await waitForForeground(owned)
+        try requireAuthorization(owned)
+        guard canAct else { throw CancellationError() }
+        syncAuthorization = fresh
+        if request {
+          NotificationCenter.default.post(name: GalaxySSIHealthRecords.syncIncidentsChanged, object: owned.owner)
+          NotificationCenter.default.post(name: GalaxySSIHealthRecordingReminders.changed, object: owned.owner)
+        }
+      } catch {
+        if ownsAuthorization(owned), !Task.isCancelled, canAct { failed = true }
+      }
     }
-    guard !Task.isCancelled else { return }
-    syncAuthorization = await center.notificationSettings().authorizationStatus
-    if request {
-      NotificationCenter.default.post(name: GalaxySSIHealthRecords.syncIncidentsChanged, object: records.owner)
-      NotificationCenter.default.post(name: GalaxySSIHealthRecordingReminders.changed, object: records.owner)
+  }
+
+  private func ownsAuthorization(_ owned: GalaxySSIHealthKitImportRequest, allowInactive: Bool = false) -> Bool {
+    visible && (pagePhase == .active || (allowInactive && authorizationPrompt && pagePhase == .inactive)) &&
+      UIApplication.shared.isProtectedDataAvailable &&
+      owned.matches(authorizationRequest, owner: pageOwner ?? "", dataset: pageDataset) &&
+      owned.owner == records.owner && owned.dataset == records.isolatedFile
+  }
+
+  private func requireAuthorization(_ owned: GalaxySSIHealthKitImportRequest, allowInactive: Bool = false) throws {
+    try Task.checkCancellation()
+    guard ownsAuthorization(owned, allowInactive: allowInactive) else { throw CancellationError() }
+  }
+
+  private func waitForForeground(_ owned: GalaxySSIHealthKitImportRequest) async throws {
+    for _ in 0..<80 {
+      try requireAuthorization(owned, allowInactive: true)
+      if pagePhase == .active { return }
+      try await Task.sleep(nanoseconds: 25_000_000)
     }
+    throw CancellationError()
   }
 
   private func acknowledge(_ incident: GalaxySSIHealthKitSync.Incident) {
-    guard scene == .active else { return }
-    do { try records.acknowledgeHealthKitIncident(incident); reloadIncidents() }
-    catch { reloadIncidents(); failed = true }
-    incidentToAcknowledge = nil
+    guard canAct else { return }
+    do { try ownCommit { try records.acknowledgeHealthKitIncident(incident) }; reload() }
+    catch { reload(); failed = true }
+    incidentToAcknowledge = nil; confirmingIncident = false
+  }
+
+  private func edit<Value>(_ key: WritableKeyPath<GalaxySSIHealthRecordingReminders.Settings, Value>) -> Binding<Value> {
+    Binding(get: { canAct ? draft[keyPath: key] : GalaxySSIHealthRecordingReminders.Settings()[keyPath: key] },
+      set: { if canAct { draft[keyPath: key] = $0 } })
   }
 
   private var timeBinding: Binding<Date> {
     Binding(get: {
-      Calendar.current.date(bySettingHour: draft.hour, minute: draft.minute, second: 0, of: Date()) ?? Date()
+      guard canAct else { return Date() }
+      return Calendar.current.date(bySettingHour: draft.hour, minute: draft.minute, second: 0, of: Date()) ?? Date()
     }, set: {
+      guard canAct else { return }
       let date = Calendar.current.dateComponents([.hour, .minute], from: $0)
       draft.hour = date.hour ?? 9
       draft.minute = date.minute ?? 0
@@ -296,31 +415,6 @@ struct GalaxySSIHealthRecordingReminderView: View {
     Picker(title, selection: value) {
       ForEach(0..<24) { hour in Text(String(format: "%02d:00", hour)).tag(hour) }
     }
-  }
-
-  private func detail(_ day: String) -> some View {
-    List {
-      if scene == .active, let item = ledger.history.first(where: { $0.day == day }) {
-        Text(item.category.metric.title(language: language))
-        Text(item.scheduledAt, format: .dateTime)
-        Text(item.zone).foregroundColor(.secondary)
-        Text(status(item))
-        if ledger.settings.enabled && item.completedAt == nil && !item.disabled && !expired(item) {
-          Button(t("record", "Record measurement")) { record(item.category.metric) }
-          Button(t("complete", "Mark complete")) { update(item, complete: true) }
-          Button(t("snooze", "Snooze for one hour")) { update(item, complete: false) }
-          Button(t("disable", "Disable daily plan"), role: .destructive) {
-            var disabled = ledger.settings
-            disabled.enabled = false
-            do { try records.saveRecordingReminderSettings(disabled, at: Date()); reload(resetDraft: true) }
-            catch { failed = true }
-          }
-        }
-      }
-    }
-    .navigationTitle(t("detail", "Recording Reminder"))
-    .galaxySSIHealthTheme()
-    .onAppear { reload() }
   }
 
   private func status(_ item: GalaxySSIHealthRecordingReminders.Occurrence) -> String {
@@ -335,26 +429,57 @@ struct GalaxySSIHealthRecordingReminderView: View {
     item.day < GalaxySSIHealthRecordingReminders.Ledger.key(Date(), calendar: .autoupdatingCurrent)
   }
 
+  private func clearSnapshots() {
+    ledger = .init(); draft = .init(); incidents = []; loaded = false; failed = false; limit = 30
+    confirmingIncident = false; incidentToAcknowledge = nil; syncNotifications = false; syncAuthorization = nil
+  }
+
+  private func suspendPage(clearRoute: Bool) {
+    cancelAuthorization(); pageOwner = nil; pageDataset = nil; clearSnapshots()
+    if clearRoute { route = nil }
+  }
+
+  private func resumePage() {
+    guard visible, pagePhase == .active, UIApplication.shared.isProtectedDataAvailable else { return }
+    pageOwner = records.owner; pageDataset = records.isolatedFile
+    reload(resetDraft: true)
+    refreshSyncAuthorization()
+  }
+
+  private func changed(_ note: Notification) {
+    if note.object as? String == records.owner, !committing, !loading { reload() }
+  }
+
+  private func ownCommit<T>(_ action: () throws -> T) rethrows -> T {
+    committing = true
+    defer { committing = false }
+    return try action()
+  }
+
   private func reload(resetDraft: Bool = false) {
-    guard scene == .active else { return }
+    guard ready, !loading else { return }
+    loading = true
+    defer { loading = false }
     do {
-      ledger = try records.loadRecordingReminders(at: Date(), calendar: .autoupdatingCurrent)
-      if resetDraft { draft = ledger.settings }
-      failed = false
-    } catch { failed = true }
+      var fresh = try records.loadRecordingReminders(at: Date(), calendar: .autoupdatingCurrent)
+      let archive = try records.load()
+      guard ready else { clearSnapshots(); return }
+      if archive.recordingReminders == nil, loaded { fresh.settings.version = ledger.settings.version }
+      if resetDraft || !loaded { draft = fresh.settings }
+      ledger = fresh
+      incidents = archive.syncIncidents
+      syncNotifications = archive.healthKitSyncDelivery?.enabled == true
+      loaded = true; failed = false
+    } catch { clearSnapshots(); failed = true }
   }
 
   private func save() {
+    guard canAct, draft != ledger.settings else { return }
     do {
-      try records.saveRecordingReminderSettings(draft, at: Date()); reload(resetDraft: true)
-      if draft.notifications { Task { await refreshSyncAuthorization(request: true) } }
-    }
-    catch { reload(resetDraft: true); failed = true }
-  }
-
-  private func update(_ item: GalaxySSIHealthRecordingReminders.Occurrence, complete: Bool) {
-    do { try records.updateRecordingReminder(item, complete: complete, at: Date()); reload() }
-    catch { reload(); failed = true }
+      try ownCommit { try records.saveRecordingReminderSettings(draft, at: Date()) }
+      reload(resetDraft: true)
+      if draft.notifications { refreshSyncAuthorization(request: true) }
+    } catch { reload(resetDraft: true); failed = true }
   }
 
   private func t(_ key: String, _ fallback: String) -> String { Self.text(key, fallback, language: language) }
