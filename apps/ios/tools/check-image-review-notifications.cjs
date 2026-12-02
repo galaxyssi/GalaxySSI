@@ -9,6 +9,7 @@ const project = 'apps/ios/GalaxySSI.xcodeproj/project.pbxproj', memo = new Map()
 const clean = s => s.replace(/\r\n/g, '\n');
 const read = f => reviewCenter(f, clean(fs.readFileSync(path.join(root, f), 'utf8')));
 function reviewCenter(file, source) {
+  source = require('./check-recognition-review-notifications.cjs').retained(file, source);
   const tool = path.join(__dirname, 'check-review-center-history.cjs');
   return fs.existsSync(tool) ? require(tool).retained(file, source) : source;
 }
