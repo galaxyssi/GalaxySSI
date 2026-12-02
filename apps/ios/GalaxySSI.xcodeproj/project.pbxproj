@@ -1194,6 +1194,7 @@
     A10000000000000000009835 /* GalaxySSIHealthReviewDelivery.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009835 /* GalaxySSIHealthReviewDelivery.swift */; };
     F37560000000000000000001 /* GalaxySSIHealthReviewCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = F37560000000000000000002 /* GalaxySSIHealthReviewCenter.swift */; };
     F37560000000000000000003 /* GalaxySSIHealthReviewCenterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F37560000000000000000004 /* GalaxySSIHealthReviewCenterTests.swift */; };
+    F37560000000000000000005 /* GalaxySSIHealthRecognitionReminderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F37560000000000000000006 /* GalaxySSIHealthRecognitionReminderTests.swift */; };
     A10000000000000000009809 /* GalaxySSIHealthTrendView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009809 /* GalaxySSIHealthTrendView.swift */; };
     7431A9C9D1BFD10EDCF64F71 /* GalaxySSIHealthAtlasAgentContext.swift in Sources */ = {isa = PBXBuildFile; fileRef = 16F04974E932086F4FF70D48 /* GalaxySSIHealthAtlasAgentContext.swift */; };
     ABD01A10F8711424EF6114EC /* GalaxySSIHealthAtlasTrendAction.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F3EE7BE07E2BEF431F5B42A /* GalaxySSIHealthAtlasTrendAction.swift */; };
@@ -3705,6 +3706,7 @@
     A20000000000000000009835 /* GalaxySSIHealthReviewDelivery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthReviewDelivery.swift; sourceTree = "<group>"; };
     F37560000000000000000002 /* GalaxySSIHealthReviewCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthReviewCenter.swift; sourceTree = "<group>"; };
     F37560000000000000000004 /* GalaxySSIHealthReviewCenterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthReviewCenterTests.swift; sourceTree = "<group>"; };
+    F37560000000000000000006 /* GalaxySSIHealthRecognitionReminderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthRecognitionReminderTests.swift; sourceTree = "<group>"; };
     A20000000000000000009809 /* GalaxySSIHealthTrendView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthTrendView.swift; sourceTree = "<group>"; };
     16F04974E932086F4FF70D48 /* GalaxySSIHealthAtlasAgentContext.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthAtlasAgentContext.swift; sourceTree = "<group>"; };
     3F3EE7BE07E2BEF431F5B42A /* GalaxySSIHealthAtlasTrendAction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthAtlasTrendAction.swift; sourceTree = "<group>"; };
@@ -7192,6 +7194,7 @@
         AC3777000000000000000004 /* GalaxySSIHealthTablePreviewGridTests.swift */,
         F37680000000000000000002 /* GalaxySSIHealthImageReviewNotificationTests.swift */,
         F37560000000000000000004 /* GalaxySSIHealthReviewCenterTests.swift */,
+        F37560000000000000000006 /* GalaxySSIHealthRecognitionReminderTests.swift */,
         AC377700000000000000000A /* GalaxySSIHealthStructuredOriginalTests.swift */,
         C44340000000000000000010 /* GalaxySSIHealthAtlasModelComparisonTests.swift */,
         A8967AB28E2E61CC057AEBD3 /* GalaxySSIHealthAtlasTests.swift */,
@@ -9877,6 +9880,7 @@
         AC3777000000000000000003 /* GalaxySSIHealthTablePreviewGridTests.swift in Sources */,
         F37680000000000000000001 /* GalaxySSIHealthImageReviewNotificationTests.swift in Sources */,
         F37560000000000000000003 /* GalaxySSIHealthReviewCenterTests.swift in Sources */,
+        F37560000000000000000005 /* GalaxySSIHealthRecognitionReminderTests.swift in Sources */,
         AC3777000000000000000009 /* GalaxySSIHealthStructuredOriginalTests.swift in Sources */,
         C44340000000000000000009 /* GalaxySSIHealthAtlasModelComparisonTests.swift in Sources */,
         1AA5A2AD38BCAE4FA01FE49A /* GalaxySSIHealthAtlasTests.swift in Sources */,
