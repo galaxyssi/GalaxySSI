@@ -29,11 +29,21 @@ struct GalaxySSIHealthBackupHistory {
         checkCancellation: checkCancellation)
       return PreparedSave(plan: self, data: data)
     }
+
+    func prepareFile(checkCancellation: @escaping () throws -> Void = { try Task.checkCancellation() }) throws -> PreparedFileSave {
+      let snapshot = try GalaxySSIHealthBackupFileSnapshot.prepare(source: file, entry: entry, checkCancellation: checkCancellation)
+      return PreparedFileSave(plan: self, file: snapshot)
+    }
   }
 
   struct PreparedSave: Sendable {
     fileprivate let plan: SavePlan
     fileprivate let data: Data
+  }
+
+  struct PreparedFileSave: Sendable {
+    fileprivate let plan: SavePlan
+    fileprivate let file: GalaxySSIHealthBackupFileSnapshot
   }
 
   let owner: String
@@ -148,7 +158,14 @@ struct GalaxySSIHealthBackupHistory {
   }
 
   func adoptSave(_ prepared: PreparedSave) throws -> (Data, GalaxySSIHealthBackupOperation.Request) {
-    let plan = prepared.plan
+    (prepared.data, try adoptSavePlan(prepared.plan))
+  }
+
+  func adoptFileSave(_ prepared: PreparedFileSave) throws -> (GalaxySSIHealthBackupFileSnapshot, GalaxySSIHealthBackupOperation.Request) {
+    (prepared.file, try adoptSavePlan(prepared.plan))
+  }
+
+  private func adoptSavePlan(_ plan: SavePlan) throws -> GalaxySSIHealthBackupOperation.Request {
     guard plan.scope == scope, plan.file == (try package(plan.entry.id)) else {
       throw GalaxySSIHealthPortableBackup.Failure.stale
     }
@@ -165,7 +182,7 @@ struct GalaxySSIHealthBackupHistory {
     let request = GalaxySSIHealthBackupOperation.Request(scope: scope, kind: .save, entry: entries[index], token: token)
     GalaxySSIHealthBackupOperation.register(request)
     notify()
-    return (prepared.data, request)
+    return request
   }
 
   func finishSave(_ request: GalaxySSIHealthBackupOperation.Request, verified: Bool) throws {
