@@ -5,7 +5,11 @@ const source = app + 'GalaxySSIHealthRecordingReminderView.swift';
 const fixture = 'apps/ios/GalaxySSITests/GalaxySSIHealthRecordingDeliveryTests.swift';
 const base = 'db4c620b8cb39e15d07033c4d212d57e2bbb9d0a', approved = 'f68cc55ed818783bd62f6e3b0671bcdeb929e2d9';
 const boundary = '@MainActor\nstruct GalaxySSIHealthRecordingReminderView: View {';
-const clean = text => text.replace(/\r\n/g, '\n'), read = f => clean(fs.readFileSync(path.join(root, f), 'utf8')), memo = new Map();
+const clean = text => text.replace(/\r\n/g, '\n'), read = f => deferral(f, clean(fs.readFileSync(path.join(root, f), 'utf8'))), memo = new Map();
+function deferral(file, text) {
+  const tool = path.join(__dirname, 'check-recording-reminder-deferral.cjs');
+  return fs.existsSync(tool) ? require(tool).retained(file, text) : text;
+}
 function show(ref, file) {
   const key = ref + ':' + file;
   if (!memo.has(key)) memo.set(key, clean(cp.execFileSync('git', ['show', key], {cwd: root, encoding: 'utf8', maxBuffer: 16e6})));
