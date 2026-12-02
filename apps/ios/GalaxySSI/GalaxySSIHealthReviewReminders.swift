@@ -51,6 +51,7 @@ enum GalaxySSIHealthReviewReminders {
     let kind: Kind
     let versions: [UUID]
     let at: Date
+    var recognition: UUID? = nil
     var key: String { kind.rawValue + ":" + target.uuidString }
     var id: String { key }
   }
@@ -58,14 +59,30 @@ enum GalaxySSIHealthReviewReminders {
   @MainActor
   static func jobs(in archive: GalaxySSIHealthRecords.Archive) -> [Job] {
     let reports = Dictionary(grouping: archive.reportReview ?? []) { $0.source.original }
-    var result = reports.map { id, items in
-      Job(target: id, kind: .report, versions: items.map(\.version).sorted { $0.uuidString < $1.uuidString },
-          at: items.map { $0.stagedAt ?? $0.reading.measuredAt }.max() ?? .distantPast)
+    let recognized = Dictionary(grouping: pendingRecognition(in: archive)) { $0.original.id }
+    var result = Set(reports.keys).union(recognized.keys).map { id in
+      let items = reports[id] ?? [], jobs = recognized[id] ?? []
+      let latest = jobs.max { ($0.addedAt, $0.id.uuidString) < ($1.addedAt, $1.id.uuidString) }
+      return Job(target: id, kind: .report,
+        versions: (jobs.isEmpty ? items.map(\.version) : jobs.map(\.version)).sorted { $0.uuidString < $1.uuidString },
+        at: (jobs.isEmpty ? items.map { $0.stagedAt ?? $0.reading.measuredAt } : jobs.map(\.addedAt)).max() ?? .distantPast,
+        recognition: latest?.id)
     }
     for draft in archive.tableReviews ?? [] {
       result.append(.init(target: draft.id, kind: .table, versions: [draft.version], at: draft.at))
     }
     return result.sorted { ($0.at, $0.key) > ($1.at, $1.key) }
+  }
+
+  @MainActor
+  static func pendingRecognition(in archive: GalaxySSIHealthRecords.Archive) -> [GalaxySSIHealthRecognitionJobs.Job] {
+    let removed = (archive.originalIndex?.removals.pending ?? []).union(archive.originalIndex?.removals.metadata.map(\.id) ?? [])
+    return (archive.recognitionJobs ?? []).filter { job in
+      guard job.phase == .completed, job.original.kind.isReport, !removed.contains(job.original.id),
+            job.reportImportOutcome?.releaseOriginal != true else { return false }
+      // Like Android REVIEW jobs, extracted text remains reviewable until explicitly handled.
+      return job.reviewPages.contains { !$0.lines.isEmpty } || job.reportVision?.rows.isEmpty == false
+    }
   }
 
   static func visible(_ jobs: [Job], state: State, now: Date) -> [Job] {
@@ -103,10 +120,12 @@ struct GalaxySSIHealthReviewReminderView: View {
   @State private var route: Route?
 
   private enum Route: Identifiable {
+    case recognition(UUID)
     case review(GalaxySSIHealthReviewReminders.Job, GalaxySSIHealthOriginalStore.Original?)
     case table(UUID, String)
     var id: String {
       switch self {
+      case .recognition(let id): return "recognition:" + id.uuidString
       case .review(let job, _): return job.id
       case .table(let id, _): return "saved-table:" + id.uuidString
       }
@@ -170,6 +189,9 @@ struct GalaxySSIHealthReviewReminderView: View {
     .onReceive(NotificationCenter.default.publisher(for: GalaxySSIHealthRecords.reviewInputsChanged)) {
       if $0.object as? String == records.owner { reload() }
     }
+    .onReceive(NotificationCenter.default.publisher(for: GalaxySSIHealthRecords.recordsChanged)) {
+      if $0.object as? String == records.owner { reload() }
+    }
     .onReceive(NotificationCenter.default.publisher(for: GalaxySSIHealthRecords.trendInputsChanged)) {
       if $0.object as? String == records.owner { reload() }
     }
@@ -186,6 +208,8 @@ struct GalaxySSIHealthReviewReminderView: View {
       NavigationView {
         Group {
           switch destination {
+          case .recognition(let id):
+            GalaxySSIHealthRecognitionJobsView(records: records, store: originals, initialLocalReview: id)
           case .review(let job, let original):
             if let original {
               GalaxySSIHealthReportBatchView(records: records, store: originals, original: original)
@@ -257,6 +281,13 @@ struct GalaxySSIHealthReviewReminderView: View {
   }
 
   private func openReview(_ job: GalaxySSIHealthReviewReminders.Job, archive: GalaxySSIHealthRecords.Archive) throws {
+    if let id = job.recognition {
+      guard let recognition = GalaxySSIHealthReviewReminders.pendingRecognition(in: archive).first(where: {
+        $0.id == id && $0.original.id == job.target && job.versions.contains($0.version)
+      }), try originals.list().originals.contains(recognition.original) else { throw GalaxySSIHealthRecords.Failure.stale }
+      route = .recognition(id)
+      return
+    }
     let original: GalaxySSIHealthOriginalStore.Original?
     if job.kind == .report {
       guard let item = GalaxySSIHealthReviewDelivery.reportOriginal(for: job, in: try originals.list().originals,
