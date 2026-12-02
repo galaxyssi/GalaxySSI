@@ -33,7 +33,8 @@ if (require.main === module) {
   assert.equal(read(view).split(boundary)[0].replace('import UIKit\n', ''), show(base, view).split(boundary)[0],
     'Existing jobs, visibility, actions, state schema and notification-facing page kernel unchanged');
   const delivery = app + 'GalaxySSIHealthReviewDelivery.swift';
-  assert.equal(read(delivery), show(base, delivery), 'Notification plan, private content and deep-link admission unchanged');
+  assert.equal(require('./check-recognition-review-notifications.cjs').retained(delivery, read(delivery)),
+    show(base, delivery), 'Notification policy retained outside exact recognition admission/lifecycle extension');
   const pbx = read(project);
   const owned = show(approved, project).split('\n').filter(l => /GalaxySSIHealthReviewCenter(?:Tests)?\.swift/.test(l));
   assert.equal(owned.length, 8);

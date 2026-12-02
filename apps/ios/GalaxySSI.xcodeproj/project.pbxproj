@@ -1224,6 +1224,7 @@
     AC3777000000000000000001 /* GalaxySSIHealthTablePreviewGrid.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3777000000000000000002 /* GalaxySSIHealthTablePreviewGrid.swift */; };
     AC3777000000000000000003 /* GalaxySSIHealthTablePreviewGridTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3777000000000000000004 /* GalaxySSIHealthTablePreviewGridTests.swift */; };
     F37680000000000000000001 /* GalaxySSIHealthImageReviewNotificationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F37680000000000000000002 /* GalaxySSIHealthImageReviewNotificationTests.swift */; };
+    F37680000000000000000003 /* GalaxySSIHealthRecognitionNotificationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F37680000000000000000004 /* GalaxySSIHealthRecognitionNotificationTests.swift */; };
     AC3777000000000000000005 /* GalaxySSIHealthStructuredOriginal.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3777000000000000000006 /* GalaxySSIHealthStructuredOriginal.swift */; };
     AC3777000000000000000007 /* GalaxySSIHealthStructuredOriginalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3777000000000000000008 /* GalaxySSIHealthStructuredOriginalView.swift */; };
     AC3777000000000000000009 /* GalaxySSIHealthStructuredOriginalTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC377700000000000000000A /* GalaxySSIHealthStructuredOriginalTests.swift */; };
@@ -3736,6 +3737,7 @@
     AC3777000000000000000002 /* GalaxySSIHealthTablePreviewGrid.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthTablePreviewGrid.swift; sourceTree = "<group>"; };
     AC3777000000000000000004 /* GalaxySSIHealthTablePreviewGridTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthTablePreviewGridTests.swift; sourceTree = "<group>"; };
     F37680000000000000000002 /* GalaxySSIHealthImageReviewNotificationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthImageReviewNotificationTests.swift; sourceTree = "<group>"; };
+    F37680000000000000000004 /* GalaxySSIHealthRecognitionNotificationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthRecognitionNotificationTests.swift; sourceTree = "<group>"; };
     AC3777000000000000000006 /* GalaxySSIHealthStructuredOriginal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthStructuredOriginal.swift; sourceTree = "<group>"; };
     AC3777000000000000000008 /* GalaxySSIHealthStructuredOriginalView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthStructuredOriginalView.swift; sourceTree = "<group>"; };
     AC377700000000000000000A /* GalaxySSIHealthStructuredOriginalTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthStructuredOriginalTests.swift; sourceTree = "<group>"; };
@@ -7193,6 +7195,7 @@
         AC3701000000000000000004 /* GalaxySSIHealthKitQueryRunnerTests.swift */,
         AC3777000000000000000004 /* GalaxySSIHealthTablePreviewGridTests.swift */,
         F37680000000000000000002 /* GalaxySSIHealthImageReviewNotificationTests.swift */,
+        F37680000000000000000004 /* GalaxySSIHealthRecognitionNotificationTests.swift */,
         F37560000000000000000004 /* GalaxySSIHealthReviewCenterTests.swift */,
         F37560000000000000000006 /* GalaxySSIHealthRecognitionReminderTests.swift */,
         AC377700000000000000000A /* GalaxySSIHealthStructuredOriginalTests.swift */,
@@ -9879,6 +9882,7 @@
         AC3701000000000000000003 /* GalaxySSIHealthKitQueryRunnerTests.swift in Sources */,
         AC3777000000000000000003 /* GalaxySSIHealthTablePreviewGridTests.swift in Sources */,
         F37680000000000000000001 /* GalaxySSIHealthImageReviewNotificationTests.swift in Sources */,
+        F37680000000000000000003 /* GalaxySSIHealthRecognitionNotificationTests.swift in Sources */,
         F37560000000000000000003 /* GalaxySSIHealthReviewCenterTests.swift in Sources */,
         F37560000000000000000005 /* GalaxySSIHealthRecognitionReminderTests.swift in Sources */,
         AC3777000000000000000009 /* GalaxySSIHealthStructuredOriginalTests.swift in Sources */,
