@@ -66,7 +66,11 @@ final class GalaxySSIHealthRecognitionReminderTests: XCTestCase {
     archive.reportReview = [.init(version: UUID(), source: source, excerpt: "Synthetic weight",
       reading: .init(metric: .weight, measuredAt: at, value: 60, reportSource: source), stagedAt: at.addingTimeInterval(60))]
     let after = Reminders.jobs(in: archive)
-    XCTAssertEqual(after, [before])
+    XCTAssertEqual(after.count, 1)
+    XCTAssertEqual(after.first?.key, before.key)
+    XCTAssertEqual(after.first?.versions, before.versions)
+    XCTAssertEqual(after.first?.at, before.at)
+    XCTAssertEqual(after.first?.recognition, before.recognition)
     XCTAssertTrue(Reminders.visible(after, state: state, now: at).isEmpty)
     archive.reportReview = []
     XCTAssertEqual(Reminders.jobs(in: archive), [before])
@@ -83,6 +87,28 @@ final class GalaxySSIHealthRecognitionReminderTests: XCTestCase {
     XCTAssertEqual(Reminders.visible([reminder], state: state, now: at.addingTimeInterval(60)), [reminder])
     archive.recognitionJobs?[0].version = UUID()
     XCTAssertEqual(Reminders.visible(Reminders.jobs(in: archive), state: state, now: at).count, 1)
+  }
+
+  func testStagedNotificationProofIsSeparateFromStableRecognitionDisposition() throws {
+    var archive = GalaxySSIHealthRecords.Archive()
+    let recognition = job()
+    archive.recognitionJobs = [recognition]
+    let raw = try XCTUnwrap(Reminders.jobs(in: archive).first)
+    XCTAssertNil(GalaxySSIHealthReviewDelivery.reportOriginal(for: raw, in: [recognition.original], reviews: []))
+    let source = GalaxySSIHealthReportReview.Source(original: recognition.original.id,
+      sha256: recognition.original.sha256, page: 0, region: 0, fromOCR: true)
+    let item = GalaxySSIHealthReportReview.Item(version: UUID(), source: source, excerpt: "Synthetic weight",
+      reading: .init(metric: .weight, measuredAt: at, value: 60, reportSource: source))
+    archive.reportReview = [item]
+    let staged = try XCTUnwrap(Reminders.jobs(in: archive).first)
+    XCTAssertEqual(staged.versions, raw.versions)
+    XCTAssertEqual(staged.reportVersions, [item.version])
+    XCTAssertEqual(GalaxySSIHealthReviewDelivery.reportOriginal(for: staged, in: [recognition.original],
+      reviews: [item]), recognition.original)
+    var changed = item
+    changed.version = UUID()
+    XCTAssertNil(GalaxySSIHealthReviewDelivery.reportOriginal(for: staged, in: [recognition.original], reviews: [changed]))
+    XCTAssertNil(GalaxySSIHealthReviewDelivery.reportOriginal(for: staged, in: [], reviews: [item]))
   }
 
   func testMultipleRecognitionsOfOneOriginalRemainOneStableReview() throws {

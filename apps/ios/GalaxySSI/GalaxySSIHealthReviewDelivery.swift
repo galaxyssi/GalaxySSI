@@ -92,7 +92,7 @@ enum GalaxySSIHealthReviewDelivery {
     guard job.kind == .report,
           let item = originals.first(where: { $0.id == job.target && $0.kind.isReport }),
           reviews.contains(where: {
-            $0.source.original == item.id && $0.source.sha256 == item.sha256 && job.versions.contains($0.version)
+            $0.source.original == item.id && $0.source.sha256 == item.sha256 && (job.reportVersions ?? job.versions).contains($0.version)
           }) else { return nil }
     return item
   }

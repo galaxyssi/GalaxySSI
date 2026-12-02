@@ -52,6 +52,7 @@ enum GalaxySSIHealthReviewReminders {
     let versions: [UUID]
     let at: Date
     var recognition: UUID? = nil
+    var reportVersions: [UUID]? = nil
     var key: String { kind.rawValue + ":" + target.uuidString }
     var id: String { key }
   }
@@ -66,7 +67,7 @@ enum GalaxySSIHealthReviewReminders {
       return Job(target: id, kind: .report,
         versions: (jobs.isEmpty ? items.map(\.version) : jobs.map(\.version)).sorted { $0.uuidString < $1.uuidString },
         at: (jobs.isEmpty ? items.map { $0.stagedAt ?? $0.reading.measuredAt } : jobs.map(\.addedAt)).max() ?? .distantPast,
-        recognition: latest?.id)
+        recognition: latest?.id, reportVersions: jobs.isEmpty ? nil : items.map(\.version))
     }
     for draft in archive.tableReviews ?? [] {
       result.append(.init(target: draft.id, kind: .table, versions: [draft.version], at: draft.at))
