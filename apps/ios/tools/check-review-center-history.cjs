@@ -7,13 +7,14 @@ const model = app + 'GalaxySSIHealthReviewCenter.swift', view = app + 'GalaxySSI
 const fixture = 'apps/ios/GalaxySSITests/GalaxySSIHealthReviewCenterTests.swift';
 const project = 'apps/ios/GalaxySSI.xcodeproj/project.pbxproj', resource = app + 'zh-Hans.lproj/Localizable.strings';
 const clean = s => s.replace(/\r\n/g, '\n'), memo = new Map();
-const read = f => clean(fs.readFileSync(path.join(root, f), 'utf8'));
+const read = f => require('./check-recognition-review-reminders.cjs').retained(f, clean(fs.readFileSync(path.join(root, f), 'utf8')));
 function show(ref, file) {
   const key = ref + ':' + file;
   if (!memo.has(key)) memo.set(key, clean(cp.execFileSync('git', ['show', key], {cwd: root, encoding: 'utf8', maxBuffer: 16000000})));
   return memo.get(key);
 }
 function retained(file, source) {
+  source = require('./check-recognition-review-reminders.cjs').retained(file, source);
   if (file === view && source.includes('private typealias Center = GalaxySSIHealthReviewCenter')) {
     assert.equal(source, show(approvedView, view), 'Exact reviewed center source before compatibility projection');
     return show(base, view);
@@ -21,6 +22,7 @@ function retained(file, source) {
   return source;
 }
 function validate(file, source) {
+  source = require('./check-recognition-review-reminders.cjs').retained(file, source);
   assert([model, view, fixture].includes(file));
   assert.equal(source, show(file === view ? approvedView : approved, file), 'Exact center filtering, snapshot authority, history route and fixture source');
 }
