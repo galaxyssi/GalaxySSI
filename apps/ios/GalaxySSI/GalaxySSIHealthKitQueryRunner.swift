@@ -4,7 +4,7 @@ import Foundation
 @MainActor
 final class GalaxySSIHealthKitQueryRunner {
   // HealthKit samples are immutable snapshots; callbacks transfer them to the main actor.
-  enum Value: @unchecked Sendable { case samples([HKSample]), total(Double?) }
+  enum Value: @unchecked Sendable { case samples([HKSample]), total(Double?), anchored([HKSample], Int, HKQueryAnchor?) }
   enum Failure: Error { case busy }
   typealias Completion = @Sendable (Result<Value, Error>) -> Void
   private let execute: (HKQuery) -> Void

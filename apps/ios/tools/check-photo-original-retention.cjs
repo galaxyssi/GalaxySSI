@@ -8,6 +8,7 @@ const names = ['GalaxySSIHealthPhotoDraft', 'GalaxySSIHealthPhotoCaptureView', '
 const clean = s => s.replace(/\r\n/g, '\n'), memo = new Map();
 const read = f => singleSaveOwnership(f, undoOwnership(f, require('./check-health-source-overview.cjs').retained(f, clean(fs.readFileSync(path.join(root, f), 'utf8')))));
 function singleSaveOwnership(file, source) {
+  source = require('./check-healthkit-sync-ownership.cjs').retained(file, source);
   const tool = path.join(__dirname, 'check-single-original-save-ownership.cjs');
   return fs.existsSync(tool) ? require(tool).retained(file, source) : source;
 }

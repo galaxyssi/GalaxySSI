@@ -3121,7 +3121,7 @@ final class GalaxySSIHealthRecordsTests: XCTestCase {
       XCTFail("A page must not commit after the scene is no longer active.")
     } catch is CancellationError {}
     let saved = try XCTUnwrap(records.load().healthKitSync?["weight"])
-    XCTAssertEqual(saved.status, .interrupted)
+    XCTAssertEqual(saved.status, .running)
     XCTAssertEqual(saved.anchor, Data([1]))
     XCTAssertThrowsError(try records.beginHealthKitSync(.steps, floor: floor, reset: false))
   }

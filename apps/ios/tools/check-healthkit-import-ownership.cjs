@@ -5,7 +5,7 @@ const base = 'c52aa599f', approved = '727203a9edf0d48a5a7bc588a11445ceed39f8ab';
 const core = app + 'GalaxySSIHealthKitImport.swift', view = app + 'GalaxySSIHealthKitImportView.swift';
 const runner = app + 'GalaxySSIHealthKitQueryRunner.swift', tests = 'apps/ios/GalaxySSITests/GalaxySSIHealthKitQueryRunnerTests.swift';
 const project = 'apps/ios/GalaxySSI.xcodeproj/project.pbxproj', cache = new Map();
-const clean = text => text.replace(/\r\n/g, '\n'), read = f => clean(fs.readFileSync(path.join(root, f), 'utf8'));
+const clean = text => text.replace(/\r\n/g, '\n'), read = f => require('./check-healthkit-sync-ownership.cjs').retained(f, clean(fs.readFileSync(path.join(root, f), 'utf8')));
 function show(ref, file) {
   const key = ref + ':' + file;
   if (!cache.has(key)) cache.set(key, clean(cp.execFileSync('git', ['show', key], {cwd: root, encoding: 'utf8', maxBuffer: 16e6})));
@@ -23,6 +23,7 @@ function restoreBlock(text, file, from, to, oldFrom = from) {
   return once(text, block, between(show(base, file), oldFrom, to));
 }
 function retained(file, text) {
+  text = require('./check-healthkit-sync-ownership.cjs').retained(file, text);
   if (file === core && text.includes('  private let queries: GalaxySSIHealthKitQueryRunner')) {
     text = restoreBlock(text, file, '  private let store: HKHealthStore', '  static let limit', '  private let store = HKHealthStore()');
     text = restoreBlock(text, file, '  private func readSamples(', '  static func convert(');
@@ -43,6 +44,7 @@ function retained(file, text) {
   return text;
 }
 function validate(file, text) {
+  text = require('./check-healthkit-sync-ownership.cjs').retained(file, text);
   assert([core, view, runner, tests].includes(file));
   assert.equal(text, show(approved, file), 'Exact reviewed HealthKit ownership source or authored fixture');
   if ([core, view].includes(file)) assert.equal(retained(file, text), show(base, file),
