@@ -8,36 +8,86 @@ struct GalaxySSIHealthRecordingNotificationLifecycle: ViewModifier {
   @Environment(\.galaxySSIInterfaceLanguage) private var language
   @ObservedObject var store: GalaxySSIStore
   @State private var generation = UUID()
+  @State private var visible = false
+  @State private var readable = false
+  @State private var reconciling = false
+  @State private var rerun = false
+  @State private var committing = false
 
   func body(content: Content) -> some View {
     content
-      .onChange(of: scene) { if $0 == .active { generation = UUID() } }
-      .onChange(of: store.profile.identityFingerprint) { _ in generation = UUID() }
-      .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
-        generation = UUID()
+      .onAppear { visible = true; readable = true; refresh() }
+      .onDisappear { visible = false; suspend() }
+      .onChange(of: scene) { if $0 == .active { readable = true; refresh() } else { suspend() } }
+      .onChange(of: store.profile.identityFingerprint) { _ in
+        readable = true; generation = UUID(); refresh()
+      }
+      .onReceive(NotificationCenter.default.publisher(for: .galaxySSIRuntimePlaintextWillClear)) { _ in suspend() }
+      .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in suspend() }
+      .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+        readable = true; refresh()
+      }
+      .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in refresh() }
+      .onReceive(NotificationCenter.default.publisher(for: GalaxySSIHealthRecords.recordsChanged)) {
+        if $0.object as? String == store.profile.identityFingerprint && !committing { refresh() }
       }
       .onReceive(NotificationCenter.default.publisher(for: GalaxySSIHealthRecordingReminders.changed)) {
-        if $0.object as? String == store.profile.identityFingerprint { generation = UUID() }
+        if $0.object as? String == store.profile.identityFingerprint && !committing { refresh() }
       }
       .task(id: generation) { await schedule() }
   }
 
+  private func refresh() {
+    guard visible, readable, scene == .active, UIApplication.shared.isProtectedDataAvailable else { return }
+    if reconciling { rerun = true }
+    generation = UUID()
+  }
+
+  private func suspend() {
+    readable = false; rerun = false; generation = UUID()
+  }
+
+  private func current(_ pass: UUID, owner: String) -> Bool {
+    visible && readable && scene == .active && !Task.isCancelled && generation == pass &&
+      owner == store.profile.identityFingerprint && UIApplication.shared.isProtectedDataAvailable
+  }
+
+  private func ownCommit<T>(_ action: () throws -> T) rethrows -> T {
+    committing = true
+    defer { committing = false }
+    return try action()
+  }
+
   private func schedule() async {
-    guard scene == .active else { return }
+    let pass = generation
     let owner = store.profile.identityFingerprint
+    guard current(pass, owner: owner) else { return }
+    // Retired submissions clean up before another pass can reuse a date-scoped identifier.
+    guard !reconciling else { rerun = true; return }
+    reconciling = true
+    defer {
+      reconciling = false
+      if rerun {
+        rerun = false
+        if visible && readable && scene == .active { generation = UUID() }
+      }
+    }
     let records = GalaxySSIHealthRecords(owner: owner, secrets: store.secrets)
     let center = UNUserNotificationCenter.current()
     let authorization = await center.notificationSettings().authorizationStatus
+    guard current(pass, owner: owner) else { return }
     let pending = await center.pendingNotificationRequests().filter {
       $0.identifier.hasPrefix(GalaxySSIHealthRecordingReminders.prefix)
     }
+    guard current(pass, owner: owner) else { return }
     let delivered = await center.deliveredNotifications().filter {
       $0.request.identifier.hasPrefix(GalaxySSIHealthRecordingReminders.prefix)
     }
-    guard scene == .active, !Task.isCancelled, owner == store.profile.identityFingerprint else { return }
+    guard current(pass, owner: owner) else { return }
     let now = Date()
     let calendar = Calendar.autoupdatingCurrent
-    guard let ledger = try? records.loadRecordingReminders(at: now, calendar: calendar) else { return }
+    guard let ledger = try? ownCommit({ try records.loadRecordingReminders(at: now, calendar: calendar) }),
+          current(pass, owner: owner) else { return }
     let permitted = GalaxySSIHealthSyncDelivery.permitted(authorization)
     let upcoming = permitted
       ? ledger.upcoming(at: now, calendar: calendar) : []
@@ -50,7 +100,7 @@ struct GalaxySSIHealthRecordingNotificationLifecycle: ViewModifier {
       !permitted || !retained.contains($0)
     })
     for (day, due) in upcoming {
-      guard !Task.isCancelled else { return }
+      guard current(pass, owner: owner) else { return }
       let id = GalaxySSIHealthRecordingReminders.notificationID(owner: owner, day: day)
       if let previous = pending.first(where: { $0.identifier == id })?.trigger as? UNCalendarNotificationTrigger,
          let date = previous.nextTriggerDate(), abs(date.timeIntervalSince(due)) < 1 { continue }
@@ -61,11 +111,15 @@ struct GalaxySSIHealthRecordingNotificationLifecycle: ViewModifier {
       let trigger = UNCalendarNotificationTrigger(dateMatching: date, repeats: false)
       do {
         try await center.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
+        guard current(pass, owner: owner) else { throw GalaxySSIHealthRecords.Failure.stale }
         let fresh = try records.load().recordingReminders
-        if fresh?.settings.version != ledger.settings.version || fresh?.history != ledger.history {
-          center.removePendingNotificationRequests(withIdentifiers: [id])
-        }
-      } catch { continue }
+        guard current(pass, owner: owner), fresh?.settings.version == ledger.settings.version,
+              fresh?.history == ledger.history else { throw GalaxySSIHealthRecords.Failure.stale }
+      } catch {
+        center.removePendingNotificationRequests(withIdentifiers: [id])
+        center.removeDeliveredNotifications(withIdentifiers: [id])
+        return
+      }
     }
   }
 }

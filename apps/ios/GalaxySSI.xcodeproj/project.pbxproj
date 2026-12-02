@@ -1075,6 +1075,7 @@
     A10000000000000000009831 /* GalaxySSIHealthKitImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009831 /* GalaxySSIHealthKitImport.swift */; };
     AC3701000000000000000001 /* GalaxySSIHealthKitQueryRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3701000000000000000002 /* GalaxySSIHealthKitQueryRunner.swift */; };
     AC3701000000000000000003 /* GalaxySSIHealthKitQueryRunnerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3701000000000000000004 /* GalaxySSIHealthKitQueryRunnerTests.swift */; };
+    AC3696000000000000000001 /* GalaxySSIHealthRecordingDeliveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3696000000000000000002 /* GalaxySSIHealthRecordingDeliveryTests.swift */; };
     AC3703000000000000000001 /* GalaxySSIHealthKitSyncOwnershipTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3703000000000000000002 /* GalaxySSIHealthKitSyncOwnershipTests.swift */; };
     E38970000000000000000001 /* GalaxySSIHealthSourceAttention.swift in Sources */ = {isa = PBXBuildFile; fileRef = E38970000000000000000002 /* GalaxySSIHealthSourceAttention.swift */; };
     A10000000000000000009836 /* GalaxySSIHealthKitSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000009836 /* GalaxySSIHealthKitSync.swift */; };
@@ -3592,6 +3593,7 @@
     A20000000000000000009831 /* GalaxySSIHealthKitImport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthKitImport.swift; sourceTree = "<group>"; };
     AC3701000000000000000002 /* GalaxySSIHealthKitQueryRunner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthKitQueryRunner.swift; sourceTree = "<group>"; };
     AC3701000000000000000004 /* GalaxySSIHealthKitQueryRunnerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthKitQueryRunnerTests.swift; sourceTree = "<group>"; };
+    AC3696000000000000000002 /* GalaxySSIHealthRecordingDeliveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthRecordingDeliveryTests.swift; sourceTree = "<group>"; };
     AC3703000000000000000002 /* GalaxySSIHealthKitSyncOwnershipTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthKitSyncOwnershipTests.swift; sourceTree = "<group>"; };
     E38970000000000000000002 /* GalaxySSIHealthSourceAttention.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthSourceAttention.swift; sourceTree = "<group>"; };
     A20000000000000000009836 /* GalaxySSIHealthKitSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalaxySSIHealthKitSync.swift; sourceTree = "<group>"; };
@@ -7202,6 +7204,7 @@
         B37150000000000000000004 /* GalaxySSIHealthBodyMechanismTests.swift */,
         AC3702000000000000000002 /* GalaxySSIHealthBluetoothCaptureTests.swift */,
         AC3701000000000000000004 /* GalaxySSIHealthKitQueryRunnerTests.swift */,
+        AC3696000000000000000002 /* GalaxySSIHealthRecordingDeliveryTests.swift */,
         AC3703000000000000000002 /* GalaxySSIHealthKitSyncOwnershipTests.swift */,
         AC3777000000000000000004 /* GalaxySSIHealthTablePreviewGridTests.swift */,
         F37680000000000000000002 /* GalaxySSIHealthImageReviewNotificationTests.swift */,
@@ -9893,6 +9896,7 @@
         B37150000000000000000003 /* GalaxySSIHealthBodyMechanismTests.swift in Sources */,
         AC3702000000000000000001 /* GalaxySSIHealthBluetoothCaptureTests.swift in Sources */,
         AC3701000000000000000003 /* GalaxySSIHealthKitQueryRunnerTests.swift in Sources */,
+        AC3696000000000000000001 /* GalaxySSIHealthRecordingDeliveryTests.swift in Sources */,
         AC3703000000000000000001 /* GalaxySSIHealthKitSyncOwnershipTests.swift in Sources */,
         AC3777000000000000000003 /* GalaxySSIHealthTablePreviewGridTests.swift in Sources */,
         F37680000000000000000001 /* GalaxySSIHealthImageReviewNotificationTests.swift in Sources */,
