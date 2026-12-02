@@ -1,7 +1,7 @@
 // Source contracts only; no Swift, native encryption, file-provider or fixture execution.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
-const base = 'c316dc992', approved = '1743dc14d885934aacdea952d931e9f794ae5750';
+const base = 'c316dc992', approved = '0feca3cc507b13c8b7a21b70089a6c18e9b78e16';
 const stream = app + 'GalaxySSIHealthAndroidBackupStream.swift', codec = app + 'GalaxySSIHealthAndroidBackup.swift';
 const input = app + 'GalaxySSIHealthBackupInput.swift', view = app + 'GalaxySSIHealthBackupView.swift';
 const fixture = 'apps/ios/GalaxySSITests/GalaxySSIHealthAndroidBackupTests.swift';
@@ -35,6 +35,7 @@ const requirements = new Map([
     'try counter.finish()', 'guard try stream.integer() == 0x47484245', 'try stream.requireAuthenticatedEnd()',
     'hash.finalize().map({ String(format: "%02x", $0) }).joined() == original.sha256',
     'value.id > previousOriginal', 'value.id > previousRecord', 'bytes.addingReportingOverflow(value.bytes)',
+    'guard evidence.valid, evidence.confirmed, byID[evidence.original] == evidence.sha256',
     'value.confirmed, value.resolvedKind == source, byID[value.original] == value.sha256',
     'secondaryCount == (manifest.secondary ?? 0)', '(12...256).contains(password.utf16.count)',
     'Integrity verification only. Android clinical value validation and restore are not implied.'
@@ -77,6 +78,8 @@ if (require.main === module) {
     }
   }
   const code = read(codec), ui = read(view);
+  const primary = code.slice(code.indexOf('if let evidence = value.draft.evidence'), code.indexOf('previousRecord = value.id'));
+  assert(!primary.includes('source:'), 'Primary evidence must not acquire the secondary-only source-kind restriction');
   assert(code.indexOf('try stream.requireAuthenticatedEnd()') < code.indexOf('return Summary('), 'Never publish a provisional manifest summary');
   assert(code.includes('private var byID: [String: String]') && code.includes('(0...100_000).contains(originals)'));
   for (const f of [stream, codec, input]) assert(!/Data\(contentsOf:|FileManager|URLSession|GalaxySSIHealthRecords|\.write\(|persist\(/.test(read(f)), 'No whole-file read, plaintext staging, network or record mutation: ' + f);
@@ -84,7 +87,7 @@ if (require.main === module) {
   for (const name of ['GalaxySSIHealthPortableBackup', 'GalaxySSIHealthBackupHistory', 'GalaxySSIHealthBackupOperation'])
     assert.equal(read(app + name + '.swift'), show(base, app + name + '.swift'), 'Legacy codec/storage/restore boundary unchanged');
   const test = read(fixture); validate(fixture, test);
-  assert.equal((test.match(/^  func test/gm) || []).length, 11, 'Eleven authored methods, not executed');
+  assert.equal((test.match(/^  func test/gm) || []).length, 12, 'Twelve authored methods, not executed');
   const project = read('apps/ios/GalaxySSI.xcodeproj/project.pbxproj');
   for (const name of ['GalaxySSIHealthAndroidBackupStream', 'GalaxySSIHealthAndroidBackup', 'GalaxySSIHealthBackupInput', 'GalaxySSIHealthAndroidBackupTests']) {
     assert.equal(project.split(name + '.swift in Sources').length - 1, 2, name);
@@ -103,5 +106,5 @@ if (require.main === module) {
   for (const token of ['const val VERSION = 2', '"GSSIHBAK"', '600_000', '"GalaxySSI health backup proof v1"',
     '"GalaxySSI health backup stream v1"', 'stream.readInt() == END && stream.read() == -1']) assert(reference.includes(token), token);
   assert(primitive.includes('AesGcmHkdfStreaming(key, "HmacSha256", 32, 64 * 1024, 0)'));
-  console.log('Android backup streaming source contracts and ' + mutations + ' negative source mutations passed; eleven native methods authored only, not executed.');
+  console.log('Android backup streaming source contracts and ' + mutations + ' negative source mutations passed; twelve native methods authored only, not executed.');
 }
