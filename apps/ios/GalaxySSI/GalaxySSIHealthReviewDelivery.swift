@@ -97,6 +97,20 @@ enum GalaxySSIHealthReviewDelivery {
     return item
   }
 
+  @MainActor
+  static func recognition(for reminder: GalaxySSIHealthReviewReminders.Job,
+                          in archive: GalaxySSIHealthRecords.Archive,
+                          originals: [GalaxySSIHealthOriginalStore.Original]) -> GalaxySSIHealthRecognitionJobs.Job? {
+    guard reminder.kind == .report else { return nil }
+    let removed = (archive.originalIndex?.removals.pending ?? []).union(archive.originalIndex?.removals.metadata.map(\.id) ?? [])
+    return (archive.recognitionJobs ?? []).filter { job in
+      job.original.id == reminder.target && reminder.versions.contains(job.version) &&
+        job.phase == .completed && job.original.kind.isReport && job.reportImportOutcome?.releaseOriginal != true &&
+        !removed.contains(job.original.id) && originals.contains(job.original) &&
+        (job.reviewPages.contains { !$0.lines.isEmpty } || job.reportVision?.rows.isEmpty == false)
+    }.max { ($0.addedAt, $0.id.uuidString) < ($1.addedAt, $1.id.uuidString) }
+  }
+
   static func request(_ ticket: Ticket, title: String, body: String, now: Date) -> UNNotificationRequest {
     let content = UNMutableNotificationContent()
     content.title = title
@@ -243,11 +257,17 @@ struct GalaxySSIHealthReviewNotificationLifecycle: ViewModifier {
   @ObservedObject var store: GalaxySSIStore
   @State private var generation = UUID()
   @State private var destination: Destination?
+  @State private var readable = false
+  @State private var visible = false
+  @State private var reconciling = false
+  @State private var rerun = false
+  @State private var committing = false
 
   private struct Destination: Identifiable {
     let records: GalaxySSIHealthRecords
     let job: GalaxySSIHealthReviewReminders.Job
     let original: GalaxySSIHealthOriginalStore.Original?
+    let recognition: UUID?
     var id: String { job.key }
   }
 
@@ -257,14 +277,22 @@ struct GalaxySSIHealthReviewNotificationLifecycle: ViewModifier {
 
   func body(content: Content) -> some View {
     content
-      .onAppear(perform: refresh)
-      .onChange(of: scene) { if $0 == .active { refresh() } else if $0 == .background { destination = nil } }
+      .onAppear { visible = true; readable = true; refresh() }
+      .onDisappear { visible = false; suspend() }
+      .onChange(of: scene) { if $0 == .active { readable = true; refresh() } else { suspend() } }
       .onChange(of: store.profile.identityFingerprint) { _ in destination = nil; refresh() }
-      .onReceive(NotificationCenter.default.publisher(for: .galaxySSIRuntimePlaintextWillClear)) { _ in destination = nil }
+      .onReceive(NotificationCenter.default.publisher(for: .galaxySSIRuntimePlaintextWillClear)) { _ in suspend() }
+      .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in suspend() }
+      .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+        readable = true; refresh()
+      }
       .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in refresh() }
       .onReceive(NotificationCenter.default.publisher(for: GalaxySSIHealthReviewDelivery.openNotification)) { _ in refresh() }
       .onReceive(NotificationCenter.default.publisher(for: GalaxySSIHealthRecords.reviewInputsChanged)) {
         if $0.object as? String == records.owner { refresh() }
+      }
+      .onReceive(NotificationCenter.default.publisher(for: GalaxySSIHealthRecords.recordsChanged)) {
+        if $0.object as? String == records.owner && !committing { refresh() }
       }
       .onReceive(NotificationCenter.default.publisher(for: GalaxySSIHealthRecordingReminders.changed)) {
         if $0.object as? String == records.owner { refresh() }
@@ -273,7 +301,11 @@ struct GalaxySSIHealthReviewNotificationLifecycle: ViewModifier {
       .sheet(item: $destination) { route in
         NavigationView {
           Group {
-            if let original = route.original {
+            if let recognition = route.recognition {
+              GalaxySSIHealthRecognitionJobsView(records: route.records,
+                store: GalaxySSIHealthOriginalStore(owner: route.records.owner, secrets: route.records.secrets),
+                initialLocalReview: recognition)
+            } else if let original = route.original {
               GalaxySSIHealthReportBatchView(records: route.records,
                 store: GalaxySSIHealthOriginalStore(owner: route.records.owner, secrets: route.records.secrets), original: original)
             } else {
@@ -290,19 +322,47 @@ struct GalaxySSIHealthReviewNotificationLifecycle: ViewModifier {
   }
 
   private func refresh() {
-    guard scene == .active else { return }
+    guard visible, readable, scene == .active, UIApplication.shared.isProtectedDataAvailable else { return }
     openPending()
+    if reconciling { rerun = true }
     generation = UUID()
   }
 
+  private func suspend() {
+    readable = false; destination = nil; rerun = false; generation = UUID()
+  }
+
+  private func current(_ id: UUID, owner: String) -> Bool {
+    visible && readable && scene == .active && !Task.isCancelled && generation == id &&
+      owner == store.profile.identityFingerprint && UIApplication.shared.isProtectedDataAvailable
+  }
+
+  // Mask only our synchronous persistence notifications; external changes still revoke the generation.
+  private func ownCommit<T>(_ action: () throws -> T) rethrows -> T {
+    committing = true
+    defer { committing = false }
+    return try action()
+  }
+
   private func reconcile() async {
-    guard scene == .active else { return }
+    let id = generation
     let records = records
+    guard current(id, owner: records.owner) else { return }
+    // Retire a cancelled center.add before another pass may submit the same persisted ticket.
+    guard !reconciling else { rerun = true; return }
+    reconciling = true
+    defer {
+      reconciling = false
+      if rerun {
+        rerun = false
+        if visible && readable && scene == .active { generation = UUID() }
+      }
+    }
     let center = UNUserNotificationCenter.current()
     let settings = await center.notificationSettings()
     let pending = await center.pendingNotificationRequests()
     let delivered = await center.deliveredNotifications()
-    guard scene == .active, !Task.isCancelled, records.owner == store.profile.identityFingerprint else { return }
+    guard current(id, owner: records.owner) else { return }
     let pendingIDs = Set(pending.compactMap { GalaxySSIHealthReviewDelivery.token($0.identifier) })
     let calendarPendingIDs = Set(pending.compactMap { request in
       request.trigger is UNCalendarNotificationTrigger ? GalaxySSIHealthReviewDelivery.token(request.identifier) : nil
@@ -313,15 +373,17 @@ struct GalaxySSIHealthReviewNotificationLifecycle: ViewModifier {
     guard let archive = try? records.load() else { return }
     let reviews = archive.reportReview ?? []
     var availableOriginals = Set<UUID>()
-    if !reviews.isEmpty {
+    let reports = GalaxySSIHealthReviewReminders.jobs(in: archive).filter { $0.kind == .report }
+    if !reports.isEmpty {
       let store = GalaxySSIHealthOriginalStore(owner: records.owner, secrets: records.secrets)
       guard let listing = try? store.list() else { return }
-      availableOriginals = Set(GalaxySSIHealthReviewReminders.jobs(in: archive).compactMap {
-        GalaxySSIHealthReviewDelivery.reportOriginal(for: $0, in: listing.originals, reviews: reviews)?.id
+      availableOriginals = Set(reports.compactMap {
+        GalaxySSIHealthReviewDelivery.recognition(for: $0, in: archive, originals: listing.originals)?.original.id ??
+          GalaxySSIHealthReviewDelivery.reportOriginal(for: $0, in: listing.originals, reviews: reviews)?.id
       })
     }
-    guard let plan = try? records.reconcileReviewDelivery(now: Date(), calendar: calendar,
-      permitted: permitted, scheduled: pendingIDs, delivered: deliveredIDs, availableOriginals: availableOriginals)
+    guard let plan = try? ownCommit({ try records.reconcileReviewDelivery(now: Date(), calendar: calendar,
+      permitted: permitted, scheduled: pendingIDs, delivered: deliveredIDs, availableOriginals: availableOriginals) })
     else { return }
     let keepPending = Set(plan.pending.map(\.token))
     center.removePendingNotificationRequests(withIdentifiers: pendingIDs.subtracting(keepPending).map {
@@ -331,13 +393,13 @@ struct GalaxySSIHealthReviewNotificationLifecycle: ViewModifier {
       GalaxySSIHealthReviewDelivery.prefix + $0.uuidString
     })
     for ticket in plan.pending where !calendarPendingIDs.contains(ticket.token) && !deliveredIDs.contains(ticket.token) {
-      guard scene == .active, !Task.isCancelled, records.owner == store.profile.identityFingerprint else { return }
+      guard current(id, owner: records.owner) else { return }
       do {
         try await center.add(GalaxySSIHealthReviewDelivery.request(ticket,
           title: t("notification_title", "GalaxySSI reminder"), body: t("notification_body", "Open GalaxySSI to review."),
           now: Date()))
-        guard records.owner == store.profile.identityFingerprint else { throw GalaxySSIHealthRecords.Failure.stale }
-        try records.markReviewDeliverySubmitted(ticket, calendar: Calendar.current)
+        guard current(id, owner: records.owner) else { throw GalaxySSIHealthRecords.Failure.stale }
+        try ownCommit { try records.markReviewDeliverySubmitted(ticket, calendar: Calendar.current) }
       } catch {
         center.removePendingNotificationRequests(withIdentifiers: [ticket.identifier])
         center.removeDeliveredNotifications(withIdentifiers: [ticket.identifier])
@@ -346,6 +408,7 @@ struct GalaxySSIHealthReviewNotificationLifecycle: ViewModifier {
   }
 
   private func openPending() {
+    guard visible, readable, scene == .active, UIApplication.shared.isProtectedDataAvailable else { return }
     let defaults = UserDefaults.standard
     let key = GalaxySSIHealthReviewDelivery.pendingKey
     guard let raw = defaults.string(forKey: key), let token = UUID(uuidString: raw) else { return }
@@ -355,14 +418,19 @@ struct GalaxySSIHealthReviewNotificationLifecycle: ViewModifier {
           let job = GalaxySSIHealthReviewDelivery.target(for: token, jobs: GalaxySSIHealthReviewReminders.jobs(in: archive),
             state: state, now: Date(), settings: archive.recordingReminders?.settings) else { return }
     let original: GalaxySSIHealthOriginalStore.Original?
+    var recognition: UUID?
     if job.kind == .report {
       let originals = GalaxySSIHealthOriginalStore(owner: records.owner, secrets: records.secrets)
-      guard let listing = try? originals.list(),
-            let item = GalaxySSIHealthReviewDelivery.reportOriginal(for: job, in: listing.originals,
-              reviews: archive.reportReview ?? []) else { return }
-      original = item
+      guard let listing = try? originals.list() else { return }
+      if let raw = GalaxySSIHealthReviewDelivery.recognition(for: job, in: archive, originals: listing.originals) {
+        recognition = raw.id; original = raw.original
+      } else {
+        guard let item = GalaxySSIHealthReviewDelivery.reportOriginal(for: job, in: listing.originals,
+          reviews: archive.reportReview ?? []) else { return }
+        original = item
+      }
     } else { original = nil }
-    destination = .init(records: records, job: job, original: original)
+    destination = .init(records: records, job: job, original: original, recognition: recognition)
   }
 
   private func t(_ key: String, _ fallback: String) -> String {
