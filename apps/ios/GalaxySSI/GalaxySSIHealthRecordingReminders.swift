@@ -109,9 +109,13 @@ enum GalaxySSIHealthRecordingReminders {
               let end = calendar.date(byAdding: .day, value: 1, to: day) else { return nil }
         let key = Self.key(day, calendar: calendar)
         let item = history.first { $0.day == key }
-        if let item, item.completedAt != nil || item.disabled { return nil }
+        if let item {
+          if item.completedAt != nil || item.disabled { return nil }
+        } else {
+          // Admission gates new occurrences; existing snapshots may wait through a pause.
+          guard due >= effectiveAt, due >= (settings.pausedUntil ?? .distantPast) else { return nil }
+        }
         let target = item?.snoozedUntil ?? item?.scheduledAt ?? due
-        guard target >= effectiveAt, target >= (settings.pausedUntil ?? .distantPast) else { return nil }
         let allowed = settings.nextDelivery(target, calendar: calendar)
         guard allowed > now, allowed < end else { return nil }
         return (key, allowed)

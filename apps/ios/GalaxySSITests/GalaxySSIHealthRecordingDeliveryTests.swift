@@ -50,7 +50,7 @@ final class GalaxySSIHealthRecordingDeliveryTests: XCTestCase {
     XCTAssertEqual(value.history, history)
   }
 
-  func testQuietHoursDeferAndPauseSuppressesWithoutHandlingTheOccurrence() {
+  func testQuietHoursAndPauseDeferWithoutHandlingTheOccurrence() {
     var value = ledger()
     value.history = [occurrence()]
     let history = value.history
@@ -58,7 +58,7 @@ final class GalaxySSIHealthRecordingDeliveryTests: XCTestCase {
     value.settings.quietEnd = 10
     XCTAssertEqual(value.upcoming(at: instant(hour: 8), calendar: calendar).first?.1, instant(hour: 10))
     value.settings.pausedUntil = instant(hour: 12)
-    XCTAssertFalse(value.upcoming(at: instant(hour: 8), calendar: calendar).contains { $0.0 == "2026-11-05" })
+    XCTAssertEqual(value.upcoming(at: instant(hour: 8), calendar: calendar).first?.1, instant(hour: 12))
     XCTAssertTrue(value.keepsDelivered(at: instant(hour: 11), calendar: calendar).isEmpty)
     XCTAssertNil(value.history.first?.completedAt)
     XCTAssertEqual(value.history, history)
@@ -113,5 +113,93 @@ final class GalaxySSIHealthRecordingDeliveryTests: XCTestCase {
     XCTAssertEqual(components.timeZone?.secondsFromGMT(for: due), 0)
     XCTAssertGreaterThanOrEqual(restored, due)
     XCTAssertLessThan(restored.timeIntervalSince(due), 1)
+  }
+
+  func testExistingPendingReminderDefersToPauseEndWithoutChangingItsSnapshot() {
+    var value = ledger()
+    let item = occurrence()
+    value.history = [item]
+    value.settings.pausedUntil = instant(hour: 12)
+    let pending = value.upcoming(at: instant(hour: 10), calendar: calendar)
+    XCTAssertEqual(pending.first?.0, item.day)
+    XCTAssertEqual(pending.first?.1, instant(hour: 12))
+    XCTAssertEqual(value.history, [item])
+  }
+
+  func testPauseDoesNotAdmitANewOccurrenceBeforePauseEnd() {
+    var value = ledger()
+    value.settings.pausedUntil = instant(hour: 12)
+    XCTAssertFalse(value.upcoming(at: instant(hour: 10), calendar: calendar).contains { $0.0 == "2026-11-05" })
+    value.reconcile(at: instant(hour: 13), calendar: calendar)
+    XCTAssertTrue(value.history.isEmpty)
+  }
+
+  func testResavingPlanDoesNotReapplyAdmissionToAnExistingOccurrence() {
+    var value = ledger()
+    let item = occurrence()
+    value.history = [item]
+    value.settings.version = UUID()
+    value.settings.effectiveAt = instant(hour: 10)
+    value.settings.hour = 15
+    value.settings.category = .glucose
+    value.settings.pausedUntil = instant(hour: 12)
+    let pending = value.upcoming(at: instant(hour: 10), calendar: calendar)
+    XCTAssertEqual(pending.first?.0, item.day)
+    XCTAssertEqual(pending.first?.1, instant(hour: 12))
+    XCTAssertEqual(value.history, [item])
+  }
+
+  func testNewPlanStillRejectsScheduleBeforeItsEffectiveTime() {
+    var value = ledger()
+    value.settings.effectiveAt = instant(hour: 10)
+    XCTAssertFalse(value.upcoming(at: instant(hour: 10), calendar: calendar).contains { $0.0 == "2026-11-05" })
+    value.reconcile(at: instant(hour: 12), calendar: calendar)
+    XCTAssertTrue(value.history.isEmpty)
+  }
+
+  func testSnoozeBeforePauseEndDefersTheSameDayToPauseEnd() {
+    var value = ledger()
+    var item = occurrence()
+    item.snoozedUntil = instant(hour: 11)
+    value.history = [item]
+    value.settings.pausedUntil = instant(hour: 12)
+    let pending = value.upcoming(at: instant(hour: 10), calendar: calendar)
+    XCTAssertEqual(pending.first?.0, item.day)
+    XCTAssertEqual(pending.first?.1, instant(hour: 12))
+    XCTAssertEqual(value.history, [item])
+  }
+
+  func testSnoozeAfterPauseEndKeepsTheLaterUserSelectedTime() {
+    var value = ledger()
+    var item = occurrence()
+    item.snoozedUntil = instant(hour: 13)
+    value.history = [item]
+    value.settings.pausedUntil = instant(hour: 12)
+    let pending = value.upcoming(at: instant(hour: 10), calendar: calendar)
+    XCTAssertEqual(pending.first?.1, item.snoozedUntil)
+    XCTAssertEqual(value.history, [item])
+  }
+
+  func testPauseAcrossMidnightDoesNotRelabelOrNotifyAnExpiredOccurrence() {
+    var value = ledger()
+    let item = occurrence()
+    value.history = [item]
+    value.settings.pausedUntil = instant(hour: 12).addingTimeInterval(86_400)
+    let pending = value.upcoming(at: instant(hour: 10), calendar: calendar)
+    XCTAssertFalse(pending.contains { $0.0 == item.day })
+    XCTAssertEqual(value.history, [item])
+  }
+
+  func testQuietWindowAfterPauseDefersTheOriginalOccurrenceAgain() {
+    var value = ledger()
+    let item = occurrence()
+    value.history = [item]
+    value.settings.pausedUntil = instant(hour: 12)
+    value.settings.quietStart = 11
+    value.settings.quietEnd = 14
+    let pending = value.upcoming(at: instant(hour: 10), calendar: calendar)
+    XCTAssertEqual(pending.first?.0, item.day)
+    XCTAssertEqual(pending.first?.1, instant(hour: 14))
+    XCTAssertEqual(value.history, [item])
   }
 }
