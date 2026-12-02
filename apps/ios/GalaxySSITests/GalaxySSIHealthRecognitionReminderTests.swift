@@ -105,8 +105,8 @@ final class GalaxySSIHealthRecognitionReminderTests: XCTestCase {
     XCTAssertEqual(staged.reportVersions, [item.version])
     XCTAssertEqual(GalaxySSIHealthReviewDelivery.reportOriginal(for: staged, in: [recognition.original],
       reviews: [item]), recognition.original)
-    var changed = item
-    changed.version = UUID()
+    let changed = GalaxySSIHealthReportReview.Item(version: UUID(), source: item.source,
+      excerpt: item.excerpt, reading: item.reading)
     XCTAssertNil(GalaxySSIHealthReviewDelivery.reportOriginal(for: staged, in: [recognition.original], reviews: [changed]))
     XCTAssertNil(GalaxySSIHealthReviewDelivery.reportOriginal(for: staged, in: [], reviews: [item]))
   }
