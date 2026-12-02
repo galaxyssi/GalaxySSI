@@ -3,7 +3,7 @@ const assert = require('node:assert/strict'), fs = require('node:fs'), path = re
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
 const parent = app + 'GalaxySSIHealthRecordingReminderView.swift', detail = app + 'GalaxySSIHealthRecordingReminderDetailView.swift';
 const center = app + 'GalaxySSIHealthCenterView.swift', fixture = 'apps/ios/GalaxySSITests/GalaxySSIHealthReminderPageOwnershipTests.swift';
-const base = '43a33aa39', approved = '717678bf5674377435e1b5f014cedfac3cb40b1b';
+const base = '43a33aa39', approved = 'a84205e4efdb4824221ec54050a5d2a6e2786ecb';
 const clean = s => s.replace(/\r\n/g, '\n'), read = f => clean(fs.readFileSync(path.join(root, f), 'utf8')), memo = new Map();
 function show(ref, file) {
   const key = ref + ':' + file;
@@ -37,7 +37,8 @@ const parentTokens = [
   'route.owner == records.owner, route.dataset == records.isolatedFile',
   '.background(NavigationLink(isActive:', 'GalaxySSIHealthRecordingReminderDetailView(records: records, day: day, record: record)',
   'GalaxySSIHealthKitSyncView(records: records, focusedScope: scope)',
-  'fresh.history.contains(item)', 'records.load().syncIncident(incident.scope) == incident',
+  'guard canAct, fresh.history.contains(item)', 'records.load().syncIncident(incident.scope)',
+  'guard canAct, current == incident',
   'try ownCommit { try records.acknowledgeHealthKitIncident(incident) }',
   'guard canAct, !authorizationPrompt else { return }',
   'authorizationRequest = nil; authorizationPrompt = false',
@@ -50,6 +51,7 @@ const parentTokens = [
   'for _ in 0..<80', 'Task.sleep(nanoseconds: 25_000_000)',
   'if note.object as? String == records.owner, !committing, !loading',
   'guard ready, !loading else { return }',
+  'guard ready else { clearSnapshots(); return }',
   'if archive.recordingReminders == nil, loaded { fresh.settings.version = ledger.settings.version }',
   'set: { if canAct { draft[keyPath: key] = $0 } }',
   'guard canAct, draft != ledger.settings else'
@@ -61,6 +63,9 @@ const detailTokens = [
   '.onDisappear { visible = false; clear() }', 'galaxySSIRuntimePlaintextWillClear',
   'UIApplication.protectedDataWillBecomeUnavailableNotification',
   'owner = nil; dataset = nil; ledger = nil',
+  'private var canAct: Bool { ready && ledger != nil }',
+  'guard ready else { ledger = nil; return }',
+  'guard canAct else { return }',
   'guard ready, !loading else', 'fresh.history.contains(item), eligible(item, settings: fresh.settings)',
   'records.updateRecordingReminder(item, complete: complete',
   'private func disable(_ expected:', 'var disabled = expected',
