@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 @MainActor
@@ -10,7 +11,9 @@ struct GalaxySSIHealthBackupView: View {
   enum Entry { case all, create, history, verify, restore }
   var entry: Entry = .all
   @State private var plan: GalaxySSIHealthPortableBackup.Plan?
-  @State private var verificationInput: Data?
+  @State private var verificationInput: GalaxySSIHealthBackupInput?
+  @State private var androidOutcome: AndroidResult?
+  @State private var androidRestoreUnsupported = false
   @State private var password = ""
   @State private var repeated = ""
   @State private var generated: BackupFile?
@@ -52,7 +55,14 @@ struct GalaxySSIHealthBackupView: View {
   private enum WorkResult: Sendable {
     case created(Data, GalaxySSIHealthPortableBackup.Summary)
     case verified(GalaxySSIHealthPortableBackup.Summary)
+    case androidVerified(GalaxySSIHealthAndroidBackup.Summary)
     case unlocked(GalaxySSIHealthPortableBackup.RestoreInput)
+  }
+
+  private struct AndroidResult {
+    let summary: GalaxySSIHealthAndroidBackup.Summary
+    let owner: String
+    let dataset: URL?
   }
 
   var body: some View {
@@ -120,6 +130,28 @@ struct GalaxySSIHealthBackupView: View {
             }
           }
         }
+        if let result = androidOutcome, result.owner == records.owner, result.dataset == records.isolatedFile,
+           UIApplication.shared.isProtectedDataAvailable {
+          let androidOutcome = result.summary
+          Section(t("android_verified", "Android backup integrity verified")) {
+            Text(String(format: t("android_counts", "%1$lld measurements · %2$lld originals · %3$lld primary links · %4$lld secondary links"),
+              androidOutcome.records, Int64(androidOutcome.originals), androidOutcome.linked, androidOutcome.secondary))
+            Text(String(format: t("android_bytes", "Original data: %lld bytes"), androidOutcome.originalBytes))
+            if androidOutcome.records > 0 {
+              Text(Date(timeIntervalSince1970: Double(androidOutcome.first) / 1_000), format: .dateTime)
+              Text(Date(timeIntervalSince1970: Double(androidOutcome.last) / 1_000), format: .dateTime)
+            }
+            if androidOutcome.missing > 0 {
+              Text(String(format: t("android_missing", "Incomplete: %lld missing original files"), Int64(androidOutcome.missing)))
+                .foregroundColor(.orange)
+            }
+            Text(t("android_no_import", "No records imported.")).foregroundColor(.secondary)
+          }
+        }
+        if androidRestoreUnsupported {
+          Text(t("android_restore_unavailable", "Restoring Android backups is not supported in this build."))
+            .foregroundColor(.secondary)
+        }
         if let restorePreview { restoreSection(restorePreview) }
         if restored { Text(t("restored", "Health backup restored")) }
         if pendingRestore != nil {
@@ -131,7 +163,7 @@ struct GalaxySSIHealthBackupView: View {
         }
         if task != nil {
           ProgressView(t("working", "Processing backup"))
-          if inputRequest != nil || savePreparing {
+          if inputRequest != nil || savePreparing || verificationInput != nil {
             Button(GalaxySSILocalization.string("galaxyssi.common.cancel", fallback: "Cancel", language: language), action: reset)
           }
         }
@@ -162,6 +194,9 @@ struct GalaxySSIHealthBackupView: View {
       if $0.object as? String == records.owner, historyLoaded { reloadHistory() }
     }
     .onReceive(NotificationCenter.default.publisher(for: .galaxySSIRuntimePlaintextWillClear)) { _ in
+      clearSavePresentation(); reset(); entries = []; historyLoaded = false
+    }
+    .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
       clearSavePresentation(); reset(); entries = []; historyLoaded = false
     }
     .onDisappear {
@@ -239,7 +274,7 @@ struct GalaxySSIHealthBackupView: View {
     let job = UUID()
     token = job
     task = Task {
-      let worker = Task.detached(priority: .utility) { try GalaxySSIHealthBackupOperation.readInput(url) }
+      let worker = Task.detached(priority: .utility) { try GalaxySSIHealthBackupInput.select(url) }
       do {
         let data = try await withTaskCancellationHandler(operation: { try await worker.value },
                                                          onCancel: { worker.cancel() })
@@ -247,7 +282,10 @@ struct GalaxySSIHealthBackupView: View {
         guard token == job, inputRequest === request else { return }
         guard visible, request.matches(inputRequest, owner: records.owner, dataset: records.isolatedFile),
               scene != .background else { reset(); return }
-        verificationInput = data
+        if case .android = data, request.restoring {
+          androidRestoreUnsupported = true
+          verificationInput = nil
+        } else { verificationInput = data }
         restoring = request.restoring
         inputRequest = nil
       } catch {
@@ -365,7 +403,7 @@ struct GalaxySSIHealthBackupView: View {
           .disabled(password.count < 8 || password != repeated || task != nil)
       } else {
         Button(restoring ? t("restore_preview", "Unlock restore preview") : t("verify", "Verify without restoring"), action: verify)
-          .disabled(password.count < 8 || task != nil)
+          .disabled(verificationInput?.passwordAllowed(password) != true || task != nil)
       }
     }
   }
@@ -488,8 +526,14 @@ struct GalaxySSIHealthBackupView: View {
   private func verify() {
     guard visible, scene == .active, task == nil, let verificationInput else { return }
     run { [secret = password, restoring] in
-      if restoring { return .unlocked(try GalaxySSIHealthPortableBackup.unlock(verificationInput, password: secret)) }
-      return .verified(try GalaxySSIHealthPortableBackup.verify(verificationInput, password: secret))
+      switch verificationInput {
+      case .legacy(let data):
+        if restoring { return .unlocked(try GalaxySSIHealthPortableBackup.unlock(data, password: secret)) }
+        return .verified(try GalaxySSIHealthPortableBackup.verify(data, password: secret))
+      case .android(let source):
+        guard !restoring else { throw GalaxySSIHealthAndroidBackup.Failure.format }
+        return .androidVerified(try source.verify(password: secret))
+      }
     }
   }
 
@@ -523,7 +567,7 @@ struct GalaxySSIHealthBackupView: View {
 
   private func run(_ work: @escaping @Sendable () throws -> WorkResult) {
     password = ""; repeated = ""; error = false
-    let request = UUID()
+    let request = UUID(), owner = records.owner, dataset = records.isolatedFile
     token = request
     task = Task {
       let worker = Task.detached(priority: .userInitiated, operation: work)
@@ -531,7 +575,8 @@ struct GalaxySSIHealthBackupView: View {
         let result = try await withTaskCancellationHandler(operation: { try await worker.value },
                                                            onCancel: { worker.cancel() })
         guard token == request else { return }
-        guard visible, scene != .background else { reset(); return }
+        guard visible, scene != .background, records.owner == owner, records.isolatedFile == dataset,
+              UIApplication.shared.isProtectedDataAvailable else { reset(); return }
         switch result {
         case .created(let data, let summary):
           guard let generationRequest else { throw GalaxySSIHealthPortableBackup.Failure.stale }
@@ -542,6 +587,7 @@ struct GalaxySSIHealthBackupView: View {
           generated = BackupFile(data: data)
           outcome = summary
         case .verified(let summary): outcome = summary
+        case .androidVerified(let summary): androidOutcome = .init(summary: summary, owner: owner, dataset: dataset)
         case .unlocked(let input):
           restorePreview = try GalaxySSIHealthPortableBackup.previewRestore(input, records: records, originals: originals)
           restoreInput = input
@@ -550,7 +596,8 @@ struct GalaxySSIHealthBackupView: View {
         verificationInput = nil
       } catch {
         guard token == request else { return }
-        guard visible, scene != .background else { reset(); return }
+        guard visible, scene != .background, records.owner == owner, records.isolatedFile == dataset,
+              UIApplication.shared.isProtectedDataAvailable else { reset(); return }
         if generationID != nil {
           if let generationRequest { GalaxySSIHealthBackupOperation.release(generationRequest) }
           try? history.recover()
@@ -576,6 +623,7 @@ struct GalaxySSIHealthBackupView: View {
     task?.cancel(); task = nil; token = nil
     password = ""; repeated = ""
     plan = nil; verificationInput = nil; generated = nil; outcome = nil; error = false
+    androidOutcome = nil; androidRestoreUnsupported = false
     restoring = false; restoreInput = nil; restorePreview = nil; acknowledged = false; restored = false; shownConflicts = 30
     pendingRestore = nil
     replacements = []

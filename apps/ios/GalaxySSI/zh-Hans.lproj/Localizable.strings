@@ -8255,3 +8255,10 @@
 "galaxyssi.pinned_desktop_team.changed" = "输入内容或 Desktop 绑定已变化，或研究组保存失败。原会话未发送，请重新打开确认页。";
 "galaxyssi.pinned_desktop_team.close" = "关闭";
 "galaxyssi.pinned_desktop_team.binding_changed" = "已确认的 Desktop 研究组绑定已失效，未发送到其他资源。";
+
+"galaxyssi.health.backup.android_verified" = "Android 备份完整性校验通过";
+"galaxyssi.health.backup.android_counts" = "%1$lld 条测量 · %2$lld 个原件 · %3$lld 个主来源链接 · %4$lld 个次要来源链接";
+"galaxyssi.health.backup.android_bytes" = "原件数据：%lld 字节";
+"galaxyssi.health.backup.android_missing" = "备份不完整：缺少 %lld 个原件文件";
+"galaxyssi.health.backup.android_no_import" = "未导入任何记录。";
+"galaxyssi.health.backup.android_restore_unavailable" = "当前版本暂不支持恢复 Android 备份。";
