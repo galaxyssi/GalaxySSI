@@ -3,7 +3,7 @@ const assert = require('node:assert/strict'), fs = require('node:fs'), path = re
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
 const source = app + 'GalaxySSIHealthReviewDelivery.swift';
 const fixture = 'apps/ios/GalaxySSITests/GalaxySSIHealthRecognitionNotificationTests.swift';
-const base = '40c6f3d7a3113ddb6a29b82f3697e41e0e2efda4', approved = '587620e57b80ea430e8bb7587ac6a62a966d11c2';
+const base = '40c6f3d7a3113ddb6a29b82f3697e41e0e2efda4', approved = '18b6b84a1a6474cad84b24186b011914dd373eb7';
 const clean = s => s.replace(/\r\n/g, '\n'), read = f => clean(fs.readFileSync(path.join(root, f), 'utf8')), memo = new Map();
 function show(ref, file) {
   const key = ref + ':' + file;
@@ -32,6 +32,7 @@ const requirements = [
   'originals.contains(job.original)', 'job.reviewPages.contains { !$0.lines.isEmpty } || job.reportVision?.rows.isEmpty == false',
   '($0.addedAt, $0.id.uuidString) < ($1.addedAt, $1.id.uuidString)',
   '.onDisappear { visible = false; suspend() }', 'galaxySSIRuntimePlaintextWillClear',
+  'destination = nil; readable = true; generation = UUID(); refresh()',
   'UIApplication.protectedDataWillBecomeUnavailableNotification', 'UIApplication.protectedDataDidBecomeAvailableNotification',
   'generation == id', 'owner == store.profile.identityFingerprint && UIApplication.shared.isProtectedDataAvailable',
   'visible && readable && scene == .active && !Task.isCancelled',
