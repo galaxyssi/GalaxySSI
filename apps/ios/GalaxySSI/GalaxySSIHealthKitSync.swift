@@ -1,5 +1,6 @@
-import HealthKit
+@preconcurrency import HealthKit
 import SwiftUI
+import UIKit
 
 enum GalaxySSIHealthKitSync {
   static let pageSize = 250
@@ -95,11 +96,14 @@ enum GalaxySSIHealthKitSync {
         onCheckpoint(checkpoint)
         if !page.more { return checkpoint }
       }
+      try checkActive()
       try records.finishHealthKitSync(scope, run: checkpoint.run, status: .interrupted)
       checkpoint.status = .interrupted
       return checkpoint
     } catch {
-      try? records.finishHealthKitSync(scope, run: checkpoint.run, status: classification(error))
+      if !Task.isCancelled && isActive() {
+        try? records.finishHealthKitSync(scope, run: checkpoint.run, status: classification(error))
+      }
       throw error
     }
   }
@@ -146,9 +150,14 @@ extension GalaxySSIHealthRecords.Archive {
 
 @MainActor
 final class GalaxySSIHealthKitSyncProvider {
-  private typealias Batch = ([HKSample], Int, HKQueryAnchor?)
-  private let store = HKHealthStore()
-  private var pending: (id: UUID, query: HKAnchoredObjectQuery, continuation: CheckedContinuation<Batch, Error>)?
+  private let store: HKHealthStore
+  private let queries: GalaxySSIHealthKitQueryRunner
+
+  init() {
+    let store = HKHealthStore()
+    self.store = store
+    queries = .init(execute: { store.execute($0) })
+  }
 
   func page(scope: GalaxySSIHealthKitImport.Scope,
             checkpoint: GalaxySSIHealthKitSync.Checkpoint) async throws -> GalaxySSIHealthKitSync.Page {
@@ -170,37 +179,25 @@ final class GalaxySSIHealthKitSyncProvider {
       previous = decoded
     } else { previous = nil }
     let predicate = HKQuery.predicateForSamples(withStart: checkpoint.floor, end: nil, options: .strictStartDate)
-    let id = UUID()
-    let result: Batch = try await withTaskCancellationHandler(operation: {
-      try Task.checkCancellation()
-      return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Batch, Error>) in
-        guard pending == nil else {
-          continuation.resume(throwing: GalaxySSIHealthKitSync.Failure.stalled)
-          return
-        }
-        let query = HKAnchoredObjectQuery(type: type, predicate: predicate, anchor: previous,
-                                        limit: GalaxySSIHealthKitSync.pageSize) { [weak self] _, samples, deleted, anchor, error in
-          let outcome: Result<Batch, Error>
-          if let error {
-            let ns = error as NSError
-            if ns.domain == HKErrorDomain, ns.code == HKError.Code.errorNoData.rawValue {
-              outcome = .success(([], 0, previous))
-            } else if previous != nil, ns.domain == HKErrorDomain, ns.code == HKError.Code.errorInvalidArgument.rawValue {
-              outcome = .failure(GalaxySSIHealthKitSync.Failure.invalidAnchor)
-            } else { outcome = .failure(error) }
-          } else if let anchor {
-            outcome = .success((samples ?? [], deleted?.count ?? 0, anchor))
-          } else { outcome = .failure(GalaxySSIHealthKitSync.Failure.stalled) }
-          Task { @MainActor [weak self] in self?.finish(id, outcome: outcome) }
-        }
-        pending = (id, query, continuation)
-        store.execute(query)
+    let result = try await queries.run { completion in
+      HKAnchoredObjectQuery(type: type, predicate: predicate, anchor: previous,
+                            limit: GalaxySSIHealthKitSync.pageSize) { _, samples, deleted, anchor, error in
+        if let error {
+          let ns = error as NSError
+          if ns.domain == HKErrorDomain, ns.code == HKError.Code.errorNoData.rawValue {
+            completion(.success(.anchored([], 0, previous)))
+          } else if previous != nil, ns.domain == HKErrorDomain, ns.code == HKError.Code.errorInvalidArgument.rawValue {
+            completion(.failure(GalaxySSIHealthKitSync.Failure.invalidAnchor))
+          } else { completion(.failure(error)) }
+        } else if let anchor {
+          completion(.success(.anchored(samples ?? [], deleted?.count ?? 0, anchor)))
+        } else { completion(.failure(GalaxySSIHealthKitSync.Failure.stalled)) }
       }
-    }, onCancel: { [weak self] in
-      Task { @MainActor [weak self] in self?.finish(id, outcome: .failure(CancellationError()), cancel: true) }
-    })
+    }
     try Task.checkCancellation()
-    let (samples, deleted, anchor) = result
+    guard case .anchored(let samples, let deleted, let anchor) = result else {
+      throw GalaxySSIHealthKitSync.Failure.stalled
+    }
     let count = samples.count + deleted
     let more = count >= GalaxySSIHealthKitSync.pageSize
     if more && anchor == previous { throw GalaxySSIHealthKitSync.Failure.stalled }
@@ -208,13 +205,6 @@ final class GalaxySSIHealthKitSyncProvider {
     let interval = DateInterval(start: checkpoint.floor, end: max(checkpoint.floor, Date()))
     let rows = samples.compactMap { GalaxySSIHealthKitImport.convert($0, scope: scope, interval: interval) }
     return .init(rows: rows, anchor: bytes, providerCount: count, more: more)
-  }
-
-  private func finish(_ id: UUID, outcome: Result<Batch, Error>, cancel: Bool = false) {
-    guard let pending, pending.id == id else { return }
-    self.pending = nil
-    if cancel { store.stop(pending.query) }
-    pending.continuation.resume(with: outcome)
   }
 }
 
@@ -230,7 +220,12 @@ struct GalaxySSIHealthKitSyncView: View {
   @State private var checkpoints: [String: GalaxySSIHealthKitSync.Checkpoint] = [:]
   @State private var incidents: [GalaxySSIHealthKitImport.Scope: GalaxySSIHealthKitSync.Incident] = [:]
   @State private var task: Task<Void, Never>?
-  @State private var token = UUID()
+  @State private var request: GalaxySSIHealthKitImportRequest?
+  @State private var pageOwner: String?
+  @State private var pageDataset: URL?
+  @State private var pagePhase = ScenePhase.inactive
+  @State private var visible = false
+  @State private var authorizing = false
   @State private var current: GalaxySSIHealthKitImport.Scope?
   @State private var failure: GalaxySSIHealthKitSync.Status?
   @State private var confirmingReset = false
@@ -317,14 +312,21 @@ struct GalaxySSIHealthKitSyncView: View {
     }
     .navigationTitle(t("title", "Sync and Data Coverage"))
     .galaxySSIHealthTheme()
-    .onAppear(perform: reload)
-    .onDisappear(perform: stop)
+    .privacySensitive()
+    .onAppear { visible = true; pagePhase = scene; resumePage() }
+    .onDisappear { visible = false; revokePage() }
     .onChange(of: scene) {
-      if $0 == .active { reload() }
-      else if $0 == .background || current != nil {
-        stop(); checkpoints = [:]; incidents = [:]; lastBluetoothReceipt = nil
-      }
+      pagePhase = $0
+      if $0 == .active { resumePage() }
+      else if $0 == .background || !authorizing { revokePage() }
+      else { clearSnapshots() }
     }
+    .onChange(of: records.owner) { _ in revokePage(); resumePage() }
+    .onChange(of: records.isolatedFile) { _ in revokePage(); resumePage() }
+    .onChange(of: focusedScope) { _ in revokePage(); resumePage() }
+    .onReceive(NotificationCenter.default.publisher(for: .galaxySSIRuntimePlaintextWillClear)) { _ in revokePage() }
+    .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in revokePage() }
+    .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in resumePage() }
     .confirmationDialog(t("reset_confirm", "Restart the selected scans? Local records will be kept."),
                         isPresented: $confirmingReset, titleVisibility: .visible) {
       Button(t("restart", "Restart recent scan")) { start(reset: true) }
@@ -332,68 +334,125 @@ struct GalaxySSIHealthKitSyncView: View {
   }
 
   private func start(reset: Bool) {
-    guard task == nil, scene == .active, !selected.isEmpty else { return }
+    guard task == nil, visible, pagePhase == .active, scene == .active, !selected.isEmpty,
+          pageOwner == records.owner, pageDataset == records.isolatedFile,
+          UIApplication.shared.isProtectedDataAvailable else { return }
     var local = calendar
     local.timeZone = timeZone
     let now = Date()
     guard let floor = local.date(byAdding: .day, value: -30, to: local.startOfDay(for: now)) else { return }
-    let selection = selected
+    let selection = selected, ordered = scopes.filter { selected.contains($0) }
     do { try records.updateHealthKitSyncSelection(selection, enabled: true) }
     catch { failure = .failed; return }
-    let request = UUID()
-    token = request
+    let owned = GalaxySSIHealthKitImportRequest(owner: records.owner, dataset: records.isolatedFile)
+    request = owned
     failure = nil
+    authorizing = true
     task = Task {
       defer {
-        if token == request { task = nil; current = nil; reload() }
+        if request == owned { request = nil; task = nil; current = nil; authorizing = false; reload() }
       }
-      do { try await GalaxySSIHealthKitImport().authorize(selection) }
-      catch {
-        if token == request, scene == .active, !Task.isCancelled {
+      do {
+        try requireCurrent(owned)
+        do { try await GalaxySSIHealthKitImport().authorize(selection) }
+        catch {
           let status = GalaxySSIHealthKitSync.classification(error)
+          try await waitForForeground(owned)
+          try requireCurrent(owned)
+          authorizing = false
           failure = status
           try? records.recordHealthKitAuthorizationFailure(selection, status: status)
+          return
         }
-        return
-      }
-      let provider = GalaxySSIHealthKitSyncProvider()
-      for scope in scopes where selection.contains(scope) {
-        guard !Task.isCancelled, token == request, scene == .active else { return }
-        current = scope
-        do {
-          let finished = try await GalaxySSIHealthKitSync.run(scope: scope, records: records, floor: floor, reset: reset,
-            isActive: { token == request && scene == .active },
-            read: { try await provider.page(scope: scope, checkpoint: $0) },
-            onCheckpoint: { checkpoints[scope.rawValue] = $0 })
-          if token == request { checkpoints[scope.rawValue] = finished }
-        } catch {
-          if token == request { failure = GalaxySSIHealthKitSync.classification(error); reload() }
+        try await waitForForeground(owned)
+        try requireCurrent(owned)
+        authorizing = false
+        let provider = GalaxySSIHealthKitSyncProvider()
+        for scope in ordered {
+          try requireCurrent(owned)
+          current = scope
+          do {
+            let finished = try await GalaxySSIHealthKitSync.run(scope: scope, records: records, floor: floor, reset: reset,
+              isActive: { owns(owned) && !Task.isCancelled },
+              read: { try await provider.page(scope: scope, checkpoint: $0) },
+              onCheckpoint: { if owns(owned), !Task.isCancelled { checkpoints[scope.rawValue] = $0 } })
+            try requireCurrent(owned)
+            checkpoints[scope.rawValue] = finished
+          } catch {
+            try requireCurrent(owned)
+            failure = GalaxySSIHealthKitSync.classification(error)
+            reload()
+          }
         }
+      } catch {
+        if owns(owned), !Task.isCancelled { failure = GalaxySSIHealthKitSync.classification(error) }
       }
     }
   }
 
   private func stop() {
-    token = UUID()
-    task?.cancel()
-    task = nil; current = nil
+    cancelRequest()
     reload()
   }
 
+  private func cancelRequest() {
+    request = nil; authorizing = false
+    task?.cancel()
+    task = nil; current = nil
+  }
+
+  private func clearSnapshots() {
+    checkpoints = [:]; incidents = [:]; lastBluetoothReceipt = nil; failure = nil; confirmingReset = false
+  }
+
+  private func revokePage() {
+    cancelRequest(); pageOwner = nil; pageDataset = nil; clearSnapshots()
+    selected = Set(focusedScope.map { [$0] } ?? [])
+  }
+
+  private func resumePage() {
+    guard visible, pagePhase == .active, UIApplication.shared.isProtectedDataAvailable else { return }
+    pageOwner = records.owner; pageDataset = records.isolatedFile
+    reload()
+  }
+
+  private func owns(_ owned: GalaxySSIHealthKitImportRequest, allowInactive: Bool = false) -> Bool {
+    visible && (pagePhase == .active || (allowInactive && authorizing && pagePhase == .inactive)) &&
+      UIApplication.shared.isProtectedDataAvailable &&
+      owned.matches(request, owner: pageOwner ?? "", dataset: pageDataset) &&
+      owned.owner == records.owner && owned.dataset == records.isolatedFile
+  }
+
+  private func requireCurrent(_ owned: GalaxySSIHealthKitImportRequest, allowInactive: Bool = false) throws {
+    try Task.checkCancellation()
+    guard owns(owned, allowInactive: allowInactive) else { throw CancellationError() }
+  }
+
+  private func waitForForeground(_ owned: GalaxySSIHealthKitImportRequest) async throws {
+    for _ in 0..<80 {
+      try requireCurrent(owned, allowInactive: true)
+      if pagePhase == .active { return }
+      try await Task.sleep(nanoseconds: 25_000_000)
+    }
+    throw CancellationError()
+  }
+
   private func reload() {
-    guard scene == .active else { return }
+    guard visible, pagePhase == .active, scene == .active, pageOwner == records.owner,
+          pageDataset == records.isolatedFile, UIApplication.shared.isProtectedDataAvailable else { return }
     do {
       let archive = try records.load()
       if focusedScope == nil { selected = archive.healthKitSyncSelection ?? [] }
       checkpoints = archive.healthKitSync ?? [:]
       incidents = Dictionary(uniqueKeysWithValues: archive.syncIncidents.map { ($0.scope, $0) })
-      lastBluetoothReceipt = archive.current.compactMap { $0.bluetoothReceipt?.receivedAt }.max()
+      lastBluetoothReceipt = archive.derivesOverview == true ? archive.current.compactMap { $0.bluetoothReceipt?.receivedAt }.max() : nil
     }
-    catch { failure = .failed }
+    catch { clearSnapshots(); failure = .failed }
   }
 
   private func setSelected(_ scope: GalaxySSIHealthKitImport.Scope, enabled: Bool) {
-    guard scene == .active, task == nil else { return }
+    guard visible, pagePhase == .active, scene == .active, task == nil, pageOwner == records.owner,
+          pageDataset == records.isolatedFile, UIApplication.shared.isProtectedDataAvailable else { return }
     do {
       try records.updateHealthKitSyncSelection([scope], enabled: enabled)
       if enabled { selected.insert(scope) } else { selected.remove(scope) }
