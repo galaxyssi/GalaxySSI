@@ -22,6 +22,8 @@ struct GalaxySSIHealthRecordingReminderDetailView: View {
       dataset == records.isolatedFile && UIApplication.shared.isProtectedDataAvailable
   }
 
+  private var canAct: Bool { ready && ledger != nil }
+
   var body: some View {
     List {
       if ready {
@@ -80,7 +82,9 @@ struct GalaxySSIHealthRecordingReminderDetailView: View {
     loading = true
     defer { loading = false }
     do {
-      ledger = try records.loadRecordingReminders(at: Date(), calendar: .autoupdatingCurrent)
+      let fresh = try records.loadRecordingReminders(at: Date(), calendar: .autoupdatingCurrent)
+      guard ready else { ledger = nil; return }
+      ledger = fresh
       failed = false
     } catch { ledger = nil; failed = true }
   }
@@ -97,22 +101,22 @@ struct GalaxySSIHealthRecordingReminderDetailView: View {
   }
 
   private func startRecording(_ item: GalaxySSIHealthRecordingReminders.Occurrence) {
-    guard ready else { return }
+    guard canAct else { return }
     do {
       let fresh = try ownCommit { try records.loadRecordingReminders(at: Date(), calendar: .autoupdatingCurrent) }
-      guard fresh.history.contains(item), eligible(item, settings: fresh.settings) else { throw GalaxySSIHealthRecords.Failure.stale }
+      guard canAct, fresh.history.contains(item), eligible(item, settings: fresh.settings) else { throw GalaxySSIHealthRecords.Failure.stale }
       record(item.category.metric)
     } catch { reload(); failed = true }
   }
 
   private func update(_ item: GalaxySSIHealthRecordingReminders.Occurrence, complete: Bool) {
-    guard ready else { return }
+    guard canAct else { return }
     do { try ownCommit { try records.updateRecordingReminder(item, complete: complete, at: Date()) }; reload() }
     catch { reload(); failed = true }
   }
 
   private func disable(_ expected: GalaxySSIHealthRecordingReminders.Settings) {
-    guard ready else { return }
+    guard canAct else { return }
     var disabled = expected
     disabled.enabled = false
     do { try ownCommit { try records.saveRecordingReminderSettings(disabled, at: Date()) }; reload() }

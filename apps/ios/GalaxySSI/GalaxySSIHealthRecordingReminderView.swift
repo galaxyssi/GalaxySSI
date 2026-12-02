@@ -298,7 +298,7 @@ struct GalaxySSIHealthRecordingReminderView: View {
     guard canAct else { return }
     do {
       let fresh = try ownCommit { try records.loadRecordingReminders(at: Date(), calendar: .autoupdatingCurrent) }
-      guard fresh.history.contains(item) else { throw GalaxySSIHealthRecords.Failure.stale }
+      guard canAct, fresh.history.contains(item) else { throw GalaxySSIHealthRecords.Failure.stale }
       route = .init(owner: records.owner, dataset: records.isolatedFile, target: .recording(item.day))
     } catch { reload(); failed = true }
   }
@@ -306,7 +306,8 @@ struct GalaxySSIHealthRecordingReminderView: View {
   private func openSync(_ incident: GalaxySSIHealthKitSync.Incident) {
     guard canAct else { return }
     do {
-      guard try records.load().syncIncident(incident.scope) == incident else { throw GalaxySSIHealthRecords.Failure.stale }
+      let current = try records.load().syncIncident(incident.scope)
+      guard canAct, current == incident else { throw GalaxySSIHealthRecords.Failure.stale }
       route = .init(owner: records.owner, dataset: records.isolatedFile, target: .sync(incident.scope))
     } catch { reload(); failed = true }
   }
@@ -462,6 +463,7 @@ struct GalaxySSIHealthRecordingReminderView: View {
     do {
       var fresh = try records.loadRecordingReminders(at: Date(), calendar: .autoupdatingCurrent)
       let archive = try records.load()
+      guard ready else { clearSnapshots(); return }
       if archive.recordingReminders == nil, loaded { fresh.settings.version = ledger.settings.version }
       if resetDraft || !loaded { draft = fresh.settings }
       ledger = fresh
