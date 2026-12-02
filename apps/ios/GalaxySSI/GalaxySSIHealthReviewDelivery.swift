@@ -280,7 +280,9 @@ struct GalaxySSIHealthReviewNotificationLifecycle: ViewModifier {
       .onAppear { visible = true; readable = true; refresh() }
       .onDisappear { visible = false; suspend() }
       .onChange(of: scene) { if $0 == .active { readable = true; refresh() } else { suspend() } }
-      .onChange(of: store.profile.identityFingerprint) { _ in destination = nil; refresh() }
+      .onChange(of: store.profile.identityFingerprint) { _ in
+        destination = nil; readable = true; generation = UUID(); refresh()
+      }
       .onReceive(NotificationCenter.default.publisher(for: .galaxySSIRuntimePlaintextWillClear)) { _ in suspend() }
       .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in suspend() }
       .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
