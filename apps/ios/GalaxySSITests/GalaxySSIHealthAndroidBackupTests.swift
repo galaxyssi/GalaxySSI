@@ -37,6 +37,13 @@ final class GalaxySSIHealthAndroidBackupTests: XCTestCase {
     XCTAssertEqual(value.secondary, 1)
   }
 
+  func testPrimaryEvidenceMayKeepItsKindAfterRecordSourceChanges() throws {
+    let value = try verify(package(original: Data("synthetic retained source".utf8), sourceOverride: "manual"))
+    XCTAssertEqual(value.records, 1)
+    XCTAssertEqual(value.linked, 1)
+    XCTAssertEqual(value.secondary, 0)
+  }
+
   func testWrongPasswordCannotReturnASummary() throws {
     let data = try package(record: false)
     XCTAssertThrowsError(try verify(data, password: "another synthetic password"))
@@ -105,7 +112,8 @@ final class GalaxySSIHealthAndroidBackupTests: XCTestCase {
 
   // Deterministic synthetic wire fixture. It is not evidence of an executed Android/iOS round trip.
   private func package(version: UInt32 = 2, original: Data? = nil, missing: Bool = false,
-                       record: Bool = true, secondary: Bool = false, badDigest: Bool = false, badCount: Bool = false) throws -> Data {
+                       record: Bool = true, secondary: Bool = false, badDigest: Bool = false, badCount: Bool = false,
+                       sourceOverride: String? = nil) throws -> Data {
     let digest = original.map { SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined() } ?? ""
     let time: Int64 = 1_735_732_800_000
     var manifest: [String: Any] = ["id": "33333333-3333-4333-8333-333333333333", "created_at": time,
@@ -128,7 +136,7 @@ final class GalaxySSIHealthAndroidBackupTests: XCTestCase {
         "document_page": 0, "kind": "ocr", "table_row": 0, "table_sheet": ""]
       if original != nil { draft["evidence"] = evidence }
       plaintext.append(try frame(["format": 1, "id": recordID, "revision": 1, "received_at": time,
-        "source": original == nil ? "manual" : "ocr", "profile_id": "self", "draft": draft]))
+        "source": sourceOverride ?? (original == nil ? "manual" : "ocr"), "profile_id": "self", "draft": draft]))
       if version >= 2 {
         if secondary { plaintext.append(try frame(evidence)) }
         plaintext.append(integer(0))

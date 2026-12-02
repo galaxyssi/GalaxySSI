@@ -216,7 +216,7 @@ enum GalaxySSIHealthAndroidBackup {
             value.draft.recordID.isEmpty, value.draft.revision == 0, (1...120).contains(value.source.utf16.count)
       else { throw Failure.damaged }
       if let evidence = value.draft.evidence {
-        try link(evidence, source: value.source)
+        guard evidence.valid, evidence.confirmed, byID[evidence.original] == evidence.sha256 else { throw Failure.damaged }
         linked += 1
       }
       previousRecord = value.id
