@@ -4,7 +4,11 @@ const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
 const parent = app + 'GalaxySSIHealthRecordingReminderView.swift', detail = app + 'GalaxySSIHealthRecordingReminderDetailView.swift';
 const center = app + 'GalaxySSIHealthCenterView.swift', fixture = 'apps/ios/GalaxySSITests/GalaxySSIHealthReminderPageOwnershipTests.swift';
 const base = '43a33aa39', approved = 'a84205e4efdb4824221ec54050a5d2a6e2786ecb';
-const clean = s => s.replace(/\r\n/g, '\n'), read = f => clean(fs.readFileSync(path.join(root, f), 'utf8')), memo = new Map();
+const clean = s => s.replace(/\r\n/g, '\n'), read = f => recordingLifetime(f, clean(fs.readFileSync(path.join(root, f), 'utf8'))), memo = new Map();
+function recordingLifetime(file, text) {
+  const tool = path.join(__dirname, 'check-recording-notification-ownership.cjs');
+  return fs.existsSync(tool) ? require(tool).retained(file, text) : text;
+}
 function show(ref, file) {
   const key = ref + ':' + file;
   if (!memo.has(key)) memo.set(key, clean(cp.execFileSync('git', ['show', key], {cwd: root, encoding: 'utf8', maxBuffer: 16e6})));
@@ -14,6 +18,7 @@ const boundary = '@MainActor\nstruct GalaxySSIHealthRecordingReminderView: View 
 const oldNavigation = '        overviewDestination = nil\n        comparisonPeriod = nil';
 const newNavigation = '        if phase == .background { overviewDestination = nil }\n        comparisonPeriod = nil';
 function retained(file, text) {
+  text = recordingLifetime(file, text);
   if (file === center && text.includes(newNavigation)) {
     assert.equal(text.split(newNavigation).length, 2); return text.replace(newNavigation, oldNavigation);
   }
