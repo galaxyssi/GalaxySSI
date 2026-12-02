@@ -3,7 +3,11 @@ const assert = require('node:assert/strict'), fs = require('node:fs'), path = re
 const root = path.resolve(__dirname, '../../..'), app = 'apps/ios/GalaxySSI/';
 const approved = '3d6597721d8bc52aae33eb6b44e5fc241931fafb', base = 'c2cba63d4';
 const clean = s => s.replace(/\r\n/g, '\n'), cache = new Map();
-const read = f => clean(fs.readFileSync(path.join(root, f), 'utf8'));
+const read = f => sourceNavigation(f, clean(fs.readFileSync(path.join(root, f), 'utf8')));
+function sourceNavigation(file, text) {
+  const tool = path.join(__dirname, 'check-source-navigation-lifetime.cjs');
+  return fs.existsSync(tool) ? require(tool).retained(file, text) : text;
+}
 function show(ref, file) {
   const key = ref + ':' + file;
   if (!cache.has(key)) cache.set(key, clean(cp.execFileSync('git', ['show', key], {cwd: root, encoding: 'utf8', maxBuffer: 16e6})));
