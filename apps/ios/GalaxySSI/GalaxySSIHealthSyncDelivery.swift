@@ -98,6 +98,11 @@ struct GalaxySSIHealthSyncNotificationLifecycle: ViewModifier {
   @ObservedObject var store: GalaxySSIStore
   @State private var generation = UUID()
   @State private var destination: Destination?
+  @State private var visible = false
+  @State private var readable = false
+  @State private var reconciling = false
+  @State private var rerun = false
+  @State private var committing = false
 
   private struct Destination: Identifiable {
     let records: GalaxySSIHealthRecords
@@ -111,14 +116,24 @@ struct GalaxySSIHealthSyncNotificationLifecycle: ViewModifier {
 
   func body(content: Content) -> some View {
     content
-      .onAppear(perform: refresh)
-      .onChange(of: scene) { if $0 == .active { refresh() } else if $0 == .background { destination = nil } }
-      .onChange(of: store.profile.identityFingerprint) { _ in destination = nil; refresh() }
-      .onReceive(NotificationCenter.default.publisher(for: .galaxySSIRuntimePlaintextWillClear)) { _ in destination = nil }
+      .onAppear { visible = true; readable = true; refresh() }
+      .onDisappear { visible = false; suspend() }
+      .onChange(of: scene) { if $0 == .active { readable = true; refresh() } else { suspend() } }
+      .onChange(of: store.profile.identityFingerprint) { _ in
+        destination = nil; readable = true; generation = UUID(); refresh()
+      }
+      .onReceive(NotificationCenter.default.publisher(for: .galaxySSIRuntimePlaintextWillClear)) { _ in suspend() }
+      .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in suspend() }
+      .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+        readable = true; refresh()
+      }
       .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in refresh() }
       .onReceive(NotificationCenter.default.publisher(for: GalaxySSIHealthSyncDelivery.openNotification)) { _ in refresh() }
       .onReceive(NotificationCenter.default.publisher(for: GalaxySSIHealthRecords.syncIncidentsChanged)) {
         if $0.object as? String == records.owner { refresh() }
+      }
+      .onReceive(NotificationCenter.default.publisher(for: GalaxySSIHealthRecords.recordsChanged)) {
+        if $0.object as? String == records.owner && !committing { refresh() }
       }
       .onReceive(NotificationCenter.default.publisher(for: GalaxySSIHealthRecordingReminders.changed)) {
         if $0.object as? String == records.owner { refresh() }
@@ -135,27 +150,55 @@ struct GalaxySSIHealthSyncNotificationLifecycle: ViewModifier {
   }
 
   private func refresh() {
-    guard scene == .active else { return }
+    guard visible, readable, scene == .active, UIApplication.shared.isProtectedDataAvailable else { return }
     openPending()
+    if reconciling { rerun = true }
     generation = UUID()
   }
 
+  private func suspend() {
+    readable = false; destination = nil; rerun = false; generation = UUID()
+  }
+
+  private func current(_ id: UUID, owner: String) -> Bool {
+    visible && readable && scene == .active && !Task.isCancelled && generation == id &&
+      owner == store.profile.identityFingerprint && UIApplication.shared.isProtectedDataAvailable
+  }
+
+  // Only our synchronous receipt writes are masked; external changes still retire the current pass.
+  private func ownCommit<T>(_ action: () throws -> T) rethrows -> T {
+    committing = true
+    defer { committing = false }
+    return try action()
+  }
+
   private func reconcile() async {
-    guard scene == .active else { return }
+    let id = generation
     let records = records
+    guard current(id, owner: records.owner) else { return }
+    // A cancelled submission must clean up before another pass can reuse its persisted token.
+    guard !reconciling else { rerun = true; return }
+    reconciling = true
+    defer {
+      reconciling = false
+      if rerun {
+        rerun = false
+        if visible && readable && scene == .active { generation = UUID() }
+      }
+    }
     let center = UNUserNotificationCenter.current()
     let settings = await center.notificationSettings()
     let pending = await center.pendingNotificationRequests()
     let delivered = await center.deliveredNotifications()
-    guard scene == .active, !Task.isCancelled, records.owner == store.profile.identityFingerprint else { return }
+    guard current(id, owner: records.owner) else { return }
     let pendingIDs = Set(pending.compactMap { GalaxySSIHealthSyncDelivery.token($0.identifier) })
     let calendarPendingIDs = Set(pending.compactMap { request in
       request.trigger is UNCalendarNotificationTrigger ? GalaxySSIHealthSyncDelivery.token(request.identifier) : nil
     })
     let deliveredIDs = Set(delivered.compactMap { GalaxySSIHealthSyncDelivery.token($0.request.identifier) })
-    guard let plan = try? records.reconcileSyncDelivery(now: Date(), calendar: .current,
+    guard let plan = try? ownCommit({ try records.reconcileSyncDelivery(now: Date(), calendar: .current,
       permitted: GalaxySSIHealthSyncDelivery.permitted(settings.authorizationStatus),
-      scheduled: pendingIDs, delivered: deliveredIDs) else { return }
+      scheduled: pendingIDs, delivered: deliveredIDs) }) else { return }
     let keepPending = Set(plan.pending.map(\.token))
     center.removePendingNotificationRequests(withIdentifiers: pendingIDs.subtracting(keepPending).map {
       GalaxySSIHealthSyncDelivery.prefix + $0.uuidString
@@ -164,13 +207,13 @@ struct GalaxySSIHealthSyncNotificationLifecycle: ViewModifier {
       GalaxySSIHealthSyncDelivery.prefix + $0.uuidString
     })
     for receipt in plan.pending where !calendarPendingIDs.contains(receipt.token) && !deliveredIDs.contains(receipt.token) {
-      guard scene == .active, !Task.isCancelled, records.owner == store.profile.identityFingerprint else { return }
+      guard current(id, owner: records.owner) else { return }
       guard let request = GalaxySSIHealthSyncDelivery.request(receipt, title: t("title", "GalaxySSI reminder"),
         body: t("body", "Open GalaxySSI to review."), now: Date()) else { continue }
       do {
         try await center.add(request)
-        guard records.owner == store.profile.identityFingerprint else { throw GalaxySSIHealthRecords.Failure.stale }
-        try records.markSyncDeliverySubmitted(receipt, calendar: .current)
+        guard current(id, owner: records.owner) else { throw GalaxySSIHealthRecords.Failure.stale }
+        try ownCommit { try records.markSyncDeliverySubmitted(receipt, calendar: .current) }
       } catch {
         center.removePendingNotificationRequests(withIdentifiers: [receipt.identifier])
         center.removeDeliveredNotifications(withIdentifiers: [receipt.identifier])
@@ -179,6 +222,7 @@ struct GalaxySSIHealthSyncNotificationLifecycle: ViewModifier {
   }
 
   private func openPending() {
+    guard visible, readable, scene == .active, UIApplication.shared.isProtectedDataAvailable else { return }
     let defaults = UserDefaults.standard
     let key = GalaxySSIHealthSyncDelivery.pendingKey
     guard let raw = defaults.string(forKey: key) else { return }
