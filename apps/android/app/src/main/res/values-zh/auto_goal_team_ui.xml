@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="auto_goal_team_title">临时团队</string>
-    <string name="auto_goal_team_help">希望团队完成什么目标？在 /team 后写下完整目标，也可以直接要求团队协作或独立审核。不必指定角色或人数。输入 /team stop 可停止本次任务。</string>
+    <string name="auto_goal_team_help">希望团队交付什么？例如，输入“请找一位独立审阅员核对发布清单”，并附上清单文字。也可以输入 /team 加目标，让团队自行分工。输入 /team stop 可停止任务。</string>
     <string name="auto_goal_team_limit">请将目标缩短至 4000 个字符以内。尚未发送任何内容。</string>
     <string name="auto_goal_team_chat">临时团队仅适用于普通的活跃智能体会话，不适用于群聊、私密会话或健康讨论。尚未发送任何内容。</string>
     <string name="auto_goal_team_extras">请先移除待发送的附件和成员提及，再使用临时团队。草稿未被修改。</string>

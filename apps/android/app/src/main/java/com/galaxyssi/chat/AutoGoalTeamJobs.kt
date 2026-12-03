@@ -127,8 +127,8 @@ internal object AutoGoalTeamJobs {
                 val labels = TeamResultLabels(ctx.getString(R.string.auto_team_correction), ctx.getString(R.string.auto_team_objections),
                     ctx.getString(R.string.auto_team_passing), ctx.getString(R.string.auto_team_none), ctx.getString(R.string.auto_team_limitation),
                     ctx.getString(R.string.auto_team_review_reason_missing),
-                    ctx.teamContrastText())
-                runAutoGoalTeam(job.getString("objective"), labels, { instructions, payload -> coroutineScope {
+                    ctx.teamContrastText(), ctx.getString(R.string.auto_team_review_unverified_quote))
+                runAutoGoalTeamDelivery(job.getString("objective"), labels, { instructions, payload -> coroutineScope {
                     val call = AgentNativeToolCancellationSource()
                     val registration = cancel.token.invokeOnCancellation { call.cancel() }
                     // Provider HTTP calls need an explicit cancellation signal on sibling failure or timeout.
@@ -148,9 +148,15 @@ internal object AutoGoalTeamJobs {
                             instructions, payload, call.token, writerSession)
                     } } finally { guard.cancel(); registration.dispose() }
                 } })
-            }.also { check(it.isNotBlank() && it.length <= 64_000) }.let { result ->
-                ctx.getString(R.string.auto_team_job_receipt, roles.get(), calls.get()) +
-                    "\n\n" + result
+            }.let { result ->
+                check(result.text.isNotBlank() && result.text.length <= 64_000)
+                val audit = result.review?.let { receipt -> ctx.getString(when (receipt.scope) {
+                    TeamReviewScope.DRAFT -> R.string.auto_team_review_draft
+                    TeamReviewScope.REVISION -> R.string.auto_team_review_revision
+                    TeamReviewScope.EDITOR_CHANGE -> R.string.auto_team_review_edited
+                    TeamReviewScope.TABLE -> R.string.auto_team_review_table
+                }, receipt.roleNumber) } ?: ctx.getString(R.string.auto_team_review_none)
+                result.withReceipt(ctx.getString(R.string.auto_team_job_receipt, roles.get(), calls.get()), audit)
             }
         } catch (_: TeamFinalAuditMissing) {
             ctx.getString(R.string.auto_team_final_audit_missing)

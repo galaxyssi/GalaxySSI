@@ -47,8 +47,21 @@ internal sealed interface AutoGoalTeamCommand {
             """(?i)^(?:请(?:你)?\s*)?(?:只|仅)?(?:使用|用|让|安排|调用|创建)\s*$SUBAGENT_MODIFIERS$SUBAGENT"""
         )
         private val declineSubagents = Regex(
-            """(?i)(?:不要|不用|无需|不必|别|禁止|不需要)\s*(?:使用|用|让|安排|调用|创建)?\s*$SUBAGENT_MODIFIERS$SUBAGENT"""
+            """(?i)(?:不要|不用|无需|不必|别|禁止|不需要)\s*(?:再)?(?:使用|用|让|安排|调用|创建|启动|派|找|增派|邀请)?\s*(?:一[个位名]|个)?\s*(?:独立)?(?:$SUBAGENT_MODIFIERS$SUBAGENT|审阅员|审核员|测试员|研究员)""" +
+                """|\b(?:do not|don't|don’t|never|without)\s+(?:(?:start|spawn|assign|add|use|ask|recruit)(?:ing)?\s+)?(?:an?\s+)?(?:independent\s+)?(?:sub[ -]?agents?|reviewer|tester|researcher)\b"""
         )
+        // Require both a delegated identity and a concrete action; merely discussing a role stays in chat.
+        private const val ROLE_ZH = """(?:请(?:你|帮我)?|帮我|麻烦你?)?(?:再)?(?:启动|创建|调用|安排|派|找|增派|邀请)\s*(?:一[名个位]|个)?\s*""" +
+            """(?:$SUBAGENT_MODIFIERS$SUBAGENT|(?:独立)?(?:审阅员|审核员|测试员|研究员))"""
+        private const val ROLE_EN = """(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:start|spawn|add|assign|ask|recruit)\s+(?:an?\s+)?""" +
+            """(?:sub[ -]?agent|independent (?:reviewer|tester|researcher))"""
+        private val bareRole = Regex("""(?i)(?:$ROLE_ZH|$ROLE_EN)""")
+        private val typedAssignment = Regex(
+            """(?i)^(?:$ROLE_ZH\s*[,，:：]?\s*(?:来|负责|帮我)?\s*""" +
+                """(?:核对|检查|复核|验证|比较|整理|审阅|审查|审核|测试|分析|调查|编写|撰写|实现|设计)\s*\S""" +
+                """|$ROLE_EN\s+to\s+(?:$WORK_EN|verify|test)\b\s+\S)"""
+        )
+        private val typedFinalAudit = Regex("""(?i)(?:独立(?:审阅员|审核员)\s*[,，:：]?\s*(?:来|负责|帮我)?(?:复核|核对|审核|审阅|审查)(?:最终|最后)(?:的)?(?:结论|报告|答案|草稿)|independent reviewer to (?:check|review|verify|assess) (?:the )?final (?:answer|report|draft|conclusion)\b)""")
         private val assignMembers = Regex(
             """^(?:请让|请安排|请|让|由|安排|交给)?(?:各(?:位|个)?|所有|团队)?成员(?:们)?(?:自行|自主|各自|分别|自己)?(?:分工|协作|分配任务)"""
         )
@@ -87,11 +100,23 @@ internal sealed interface AutoGoalTeamCommand {
                 """|(?:^|请|并|再|然后|需要)(?:安排|进行|做一次)?独立(?:审核|复核|审查|评审)(?:一下)?(?:最后|最终)(?:的)?(?:答复|答案|回复|结论|报告|草稿)"""
         )
 
-        fun requestsFinalAudit(text: String): Boolean =
-            separator.splitToSequence(quoted.replace(text, " ")).map(String::trim).any { clause ->
-                !noDelegation.containsMatchIn(clause) && !meta.containsMatchIn(clause) &&
-                    (finalAudit.containsMatchIn(clause) || independentMemberAudit.containsMatchIn(clause))
+        private fun typedClauses(parts: List<String>): Sequence<String> = sequence {
+            if (parts.firstOrNull()?.let(meta::containsMatchIn) != false) return@sequence
+            for ((i, clause) in parts.withIndex()) {
+                val task = parts.getOrNull(i + 1)
+                val candidate = if (bareRole.matches(clause) && task != null) "$clause $task" else clause
+                if (!meta.containsMatchIn(candidate) && typedAssignment.containsMatchIn(candidate)) yield(candidate)
             }
+        }
+
+        fun requestsFinalAudit(text: String): Boolean {
+            val visible = quoted.replace(text, " ")
+            if (noDelegation.containsMatchIn(visible) || declineSubagents.containsMatchIn(visible)) return false
+            val parts = separator.split(visible).map(String::trim).filter(String::isNotEmpty)
+            return typedClauses(parts).any(typedFinalAudit::containsMatchIn) || parts.any { clause ->
+                !meta.containsMatchIn(clause) && (finalAudit.containsMatchIn(clause) || independentMemberAudit.containsMatchIn(clause))
+            }
+        }
 
         fun parse(input: String): AutoGoalTeamCommand? {
             val text = input.trim()
@@ -104,10 +129,12 @@ internal sealed interface AutoGoalTeamCommand {
                 }
             }
             if (text.length <= 100 && (stopEn.matches(text) || stopZh.matches(text))) return Stop
+            if (bareRole.matches(text.trimEnd('。', '.', '!', '！'))) return Help
             val visible = quoted.replace(text.take(LIMIT), " ")
             if (noDelegation.containsMatchIn(visible) || declineSubagents.containsMatchIn(visible)) return null
             val parts = separator.split(visible).map(String::trim).filter(String::isNotEmpty)
             val clauses = parts.filterNot(meta::containsMatchIn)
+            val typed = typedClauses(parts).any()
             val requested = clauses.any { clause ->
                 requestEn.containsMatchIn(clause) || requestZh.containsMatchIn(clause) || withTeamEn.containsMatchIn(clause)
             }
@@ -116,7 +143,7 @@ internal sealed interface AutoGoalTeamCommand {
                 clauses.any(askForSubagents::containsMatchIn) &&
                 clauses.any { assignMembers.containsMatchIn(it) || independentMemberAudit.containsMatchIn(it) }
             // The objective may precede the request. Confirm the entire typed turn, verbatim.
-            return if (requested || delegated) start(text) else null
+            return if (requested || delegated || typed) start(text) else null
         }
     }
 }

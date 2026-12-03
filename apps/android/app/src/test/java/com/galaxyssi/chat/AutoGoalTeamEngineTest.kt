@@ -15,6 +15,244 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AutoGoalTeamEngineTest {
+    @Test fun malformedMemberAloneRetriesWhileItsSiblingAndCompletedDependenciesSurvive() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val repaired = CompletableDeferred<Unit>()
+        val calls = mutableListOf<String>()
+        val objective = "Summarize this inventory (5 and 9 in stock, 2 unusable) and independently review the final report."
+        val result = withTimeout(5000) { runAutoGoalTeamDelivery(objective, TeamResultLabels(), { system, raw ->
+            val p = JSONObject(raw)
+            val stage = p.getString("stage")
+            val id = p.optString("id")
+            calls += "$stage:$id"
+            when (stage) {
+                "plan" -> plan("WORK|-|Count stock", "WORK|-|Check dispatch", "WORK|1|Read the count", "REVIEW|-|Audit the report")
+                "role" -> when (id) {
+                    "role1" -> """{"finding":"Two boxes on hand; two units unavailable.","sum_terms":[5,9,-2]}"""
+                    "role2" -> { started.await(); "An unstructured reply." }
+                    "role3" -> {
+                        val sum = p.getJSONArray("reports").getJSONObject(0).getJSONObject("checked_sum")
+                        assertEquals(12L, sum.getLong("total"))
+                        assertEquals("[5,9,-2]", sum.getJSONArray("signed_terms").toString())
+                        started.complete(Unit)
+                        repaired.await()
+                        """{"finding":"Read the count."}"""
+                    }
+                    else -> error("unexpected role")
+                }
+                "role_retry" -> {
+                    assertEquals(independentTextMemberSystem, system)
+                    assertEquals("role2", id)
+                    assertEquals("Check dispatch", p.getString("assignment"))
+                    assertEquals(0, p.getJSONArray("reports").length())
+                    assertFalse(raw.contains("An unstructured reply."))
+                    repaired.complete(Unit)
+                    """{"finding":"Dispatch unconfirmed.","dissent":"Delivery is not assured.","sum_terms":[]}"""
+                }
+                "synthesis" -> {
+                    val reports = p.getJSONArray("reports")
+                    assertEquals(listOf("role1","role2","role3"), (0 until reports.length()).map { reports.getJSONObject(it).getString("id") })
+                    assertFalse(reports.getJSONObject(1).has("checked_sum"))
+                    """{"answer":"12 on hand; delivery unconfirmed."}"""
+                }
+                "audit" -> {
+                    assertEquals(0, p.getJSONArray("reports").length())
+                    assertFalse(raw.contains("signed_terms"))
+                    assertEquals("Delivery is not assured.", p.getJSONArray("additional_objections").getJSONObject(0).getString("dissent"))
+                    """{"verdict":"accept"}"""
+                }
+                else -> error("unexpected stage")
+            }
+        }) }
+        assertTrue(result.text.startsWith("12 on hand"))
+        assertEquals(7, calls.size)
+        assertEquals(calls.size, calls.toSet().size)
+    }
+
+    @Test fun aBadMemberCannotBuyUnboundedRetriesOrSubmitACalculatedTotalAsVerified() = runBlocking {
+        val objective = "Check the inventory and independently review the final report."
+        for (bad in listOf("""{"finding":"ok","checked_sum":{"total":99}}""",
+            """{"finding":"ok","sum_terms":["5"]}""", """{"finding":"ok","sum_terms":[1.1]}""",
+            """{"finding":"ok","sum_terms":[1000000001]}""", """{"finding":"first","finding":"second"}""",
+            """{"finding":"ok","sum_terms":[1,2,3,4,5,6,7,8,9,10,11,12,13]}""", "transport", "cancel", "no headroom")) {
+            val stages = mutableListOf<String>()
+            val result = runCatching { runAutoGoalTeamDelivery(objective, TeamResultLabels(), { _, raw ->
+                val p = JSONObject(raw)
+                val stage = p.getString("stage")
+                stages += stage
+                when (stage) {
+                    "plan" -> plan(*((1..(if (bad == "no headroom") 7 else 1)).map { "WORK|-|Count box $it" } + "REVIEW|-|Audit the count").toTypedArray())
+                    "role", "role_retry" -> when (bad) {
+                        "transport" -> throw IOException("offline")
+                        "cancel" -> throw CancellationException()
+                        else -> bad
+                    }
+                    else -> error("Unexpected stage")
+                }
+            }) }
+            assertTrue(result.isFailure)
+            if (bad == "cancel") assertTrue(result.exceptionOrNull() is CancellationException)
+            assertFalse("synthesis" in stages)
+            assertEquals(if (bad in setOf("transport", "cancel", "no headroom")) 0 else 1, stages.count { it == "role_retry" })
+        }
+    }
+
+    @Test fun copiedFindingsAreMarkedForTheWriterWithoutSuppressingDissentOrLeakingReportsToReview() = runBlocking {
+        val objective = "Compare two event ledgers. Then independently review the final report."
+        val seen = Collections.synchronizedList(mutableListOf<String>())
+        val delivery = runAutoGoalTeamDelivery(objective, TeamResultLabels(), { system, raw ->
+            val p = JSONObject(raw)
+            val stage = p.getString("stage")
+            seen.add(stage)
+            when (stage) {
+                "plan" -> plan("WORK|-|Inspect ledger A", "WORK|-|Inspect ledger B", "WORK|-|Inspect schedule", "REVIEW|-|Check the report")
+                "role" -> when (p.getString("id")) {
+                    "role1" -> """{"finding":"18 open."}"""
+                    "role2" -> """{"finding":"18 open.","dissent":"One entry is disputed."}"""
+                    else -> report("Closed on Friday.")
+                }
+                "synthesis", "rewrite" -> {
+                    assertEquals(3, p.getJSONArray("reports").length())
+                    val copies = p.getJSONArray("matching_finding_ids")
+                    assertEquals(1, copies.length())
+                    assertEquals(listOf("role1", "role2"), copies.getJSONArray(0).let { (0 until it.length()).map(it::getString) })
+                    if (stage == "rewrite") """{"answer":"18 open; one is disputed."}""" else """{"answer":"18 open."}"""
+                }
+                "audit", "recheck" -> {
+                    assertEquals(if (stage == "audit") independentTextAuditSystem else independentTextRecheckSystem, system)
+                    assertFalse(p.has("matching_finding_ids"))
+                    assertEquals(0, p.getJSONArray("reports").length())
+                    assertEquals("One entry is disputed.", p.getJSONArray("additional_objections").getJSONObject(0).getString("dissent"))
+                    if (stage == "audit") """{"verdict":"request_changes","objection":"Dispute missing.","source_quote":"Compare two event ledgers","draft_quote":""}""" else """{"verdict":"accept"}"""
+                }
+                else -> error("Unexpected stage")
+            }
+        })
+        assertEquals(8, seen.size)
+        assertEquals(TeamReviewReceipt(4, TeamReviewScope.REVISION), delivery.review)
+        assertTrue(delivery.text.startsWith("18 open; one is disputed."))
+    }
+
+    @Test fun aPlannersConclusionIsNotWriterEvidenceAndBothHandbacksUseOnlyVerifiedPassages() = runBlocking {
+        val source = "Note B: handover moved to Thursday."
+        val task = "Write a notice. $source Then independently review the final report."
+        val original = "Handover is Friday."
+        val revised = "Handover is Thursday."
+        val badBrief = "Announce Monday as confirmed"
+        for (mode in listOf("error", "omission", "invented-source", "invented-draft", "missing-source", "blank", "non-string", "uncited-editor")) {
+            var turns = 0
+            val result = runCatching { runAutoGoalTeamDelivery(task, TeamResultLabels(), { system, raw ->
+                turns++
+                val input = JSONObject(raw)
+                when (val stage = input.getString("stage")) {
+                    "plan" -> JSONObject().put("roles", org.json.JSONArray()).put("synthesis", badBrief)
+                        .put("final_review", "Check the date in the notice").toString()
+                    "synthesis", "rewrite" -> {
+                        assertEquals(if (stage == "synthesis") independentTextWriterSystem else independentTextRewriteSystem, system)
+                        assertFalse(raw.contains(badBrief))
+                        assertFalse(input.has("brief"))
+                        assertEquals(task, input.getString("objective"))
+                        if (stage == "rewrite") assertEquals(source, input.getJSONObject("citation").getString("source_quote"))
+                        JSONObject().put("answer", if (stage == "synthesis") original else revised).toString()
+                    }
+                    "audit" -> JSONObject().put("verdict", if (mode == "uncited-editor") "revise" else "request_changes")
+                        .apply { if (mode == "uncited-editor") put("answer", "Unverified replacement") }
+                        .put("objection", "Use the date in note B.")
+                        .put("source_quote", when (mode) {
+                            "invented-source" -> "Note C: Tuesday."
+                            "blank" -> " "
+                            "non-string" -> 12
+                            "missing-source", "uncited-editor" -> null
+                            else -> source
+                        }).put("draft_quote", when (mode) { "invented-draft" -> "Saturday"; "omission" -> ""; else -> "Friday" }).toString()
+                    "recheck" -> {
+                        assertEquals(if (mode == "omission") "" else "Friday", input.getJSONObject("citation").getString("draft_quote"))
+                        assertEquals(original, input.getString("rejected_draft"))
+                        assertEquals(revised, input.getString("draft"))
+                        """{"verdict":"accept"}"""
+                    }
+                    else -> error("unexpected stage")
+                }
+            }) }
+            if (mode in setOf("error", "omission")) {
+                assertEquals(5, turns)
+                assertTrue(result.getOrThrow().text.startsWith(revised))
+            } else {
+                assertEquals(3, turns)
+                assertEquals(TeamResultLabels().unverifiedReview, (result.exceptionOrNull() as TeamAnswerWithheld).reservation)
+            }
+        }
+    }
+
+    @Test fun explicitFinalAuditCannotPublishTheReviewersOwnReplacement() = runBlocking {
+        val objective = "Check the release checklist. Offline results are missing. Then independently review the final report."
+        for (accept in listOf(true, false)) {
+            val stages = mutableListOf<String>()
+            val result = runCatching { runAutoGoalTeamDelivery(objective, TeamResultLabels(), { _, raw ->
+                val p = JSONObject(raw)
+                stages += p.getString("stage")
+                when (stages.last()) {
+                    "plan" -> plan("WORK|-|Check the offline case", "REVIEW|-|Review release readiness")
+                    "role" -> report("Offline check is missing.")
+                    "synthesis" -> """{"answer":"Ready to release."}"""
+                    "audit" -> """{"verdict":"revise","objection":"No offline test result.","answer":"Release tomorrow.","source_quote":"Offline results are missing.","draft_quote":"Ready to release."}"""
+                    "rewrite" -> {
+                        assertFalse(raw.contains("Release tomorrow."))
+                        """{"answer":"Release is pending an offline test."}"""
+                    }
+                    "recheck" -> {
+                        assertEquals("role2", p.getString("id"))
+                        assertEquals("Release is pending an offline test.", p.getString("draft"))
+                        if (accept) """{"verdict":"accept"}""" else """{"verdict":"withhold","objection":"No result yet."}"""
+                    }
+                    else -> error("Unexpected stage")
+                }
+            }) }
+            assertEquals(listOf("plan", "role", "synthesis", "audit", "rewrite", "recheck"), stages)
+            if (accept) {
+                val delivery = result.getOrThrow()
+                assertEquals(TeamReviewReceipt(2, TeamReviewScope.REVISION), delivery.review)
+                assertTrue(delivery.withReceipt("2 roles", "rechecked").startsWith("Release is pending an offline test."))
+                assertTrue(delivery.withReceipt("2 roles", "rechecked").endsWith("2 roles\nrechecked"))
+                assertFalse(delivery.text.contains("Release tomorrow."))
+            } else assertEquals("No result yet.", (result.exceptionOrNull() as TeamAnswerWithheld).reservation)
+        }
+    }
+
+    @Test fun tableOnlyReceiptCannotPassForAnExplicitReviewOfTheWholeDraft() = runBlocking {
+        val objective = "Compare bids. Then independently review the final report.\n" +
+            "| input | gate | west | east |\n|---|---|---|---|\n| price | < 2 | 2 | 1 |"
+        for (mode in listOf("accept", "table-only", "wrong-set", "veto")) {
+            var checkedText = ""
+            val result = runCatching { runAutoGoalTeamDelivery(objective, TeamResultLabels(), { _, raw ->
+                val p = JSONObject(raw)
+                when (p.getString("stage")) {
+                    "plan" -> plan("REVIEW|-|Review the report")
+                    "synthesis" -> """{"answer":"Only east meets the price limit."}"""
+                    "audit" -> {
+                        checkedText = p.getString("draft")
+                        assertTrue("Pass all gates: east" in checkedText)
+                        when (mode) {
+                            "accept" -> """{"verdict":"accept","pass_all":["east"]}"""
+                            "table-only" -> """{"pass_all":["east"],"purpose":"Compare","limitation":"Quoted prices only."}"""
+                            "wrong-set" -> """{"verdict":"accept","pass_all":["west"]}"""
+                            else -> """{"verdict":"withhold","objection":"Quotes expired."}"""
+                        }
+                    }
+                    else -> error("Unexpected stage")
+                }
+            }) }
+            when (mode) {
+                "accept" -> {
+                    assertEquals(checkedText, result.getOrThrow().text)
+                    assertEquals(TeamReviewReceipt(1, TeamReviewScope.DRAFT), result.getOrThrow().review)
+                }
+                "veto" -> assertEquals("Quotes expired.", (result.exceptionOrNull() as TeamAnswerWithheld).reservation)
+                else -> assertTrue(result.exceptionOrNull() is TeamTableMismatch)
+            }
+        }
+    }
+
     @Test fun rewriteMustReachTheSameIndependentEditorAndCanStillBeVetoed() = runBlocking {
         for (mode in listOf("approve", "request", "repeat-request", "reject", "ambiguous", "duplicate", "cut-review", "cut-rewrite", "unchanged", "cancel", "offline", "blank", "oversized")) {
             val draft = "Confirmed on Friday."

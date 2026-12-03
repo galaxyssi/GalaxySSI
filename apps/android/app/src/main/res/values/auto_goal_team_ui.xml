@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="auto_goal_team_title">Temporary team</string>
-    <string name="auto_goal_team_help">What should the team work on? Type /team followed by a self-contained objective, or ask for team collaboration or an independent review. You do not need to choose roles or a team size. Use /team stop to stop a run.</string>
+    <string name="auto_goal_team_help">What should the team deliver? For example: “Assign an independent reviewer to check this release checklist”, followed by the checklist. You can also type /team and a goal without choosing roles. Use /team stop to stop the run.</string>
     <string name="auto_goal_team_limit">Keep the objective to 4,000 characters or fewer. Nothing was sent.</string>
     <string name="auto_goal_team_chat">Teams are available only in an ordinary active Agent chat, not a group, private chat, or health discussion. Nothing was sent.</string>
     <string name="auto_goal_team_extras">Remove pending attachments and member mentions before using a team. Your draft has not been changed.</string>
