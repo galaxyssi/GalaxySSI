@@ -7,6 +7,7 @@
     <string name="health_overview_today_steps">今日步数</string>
     <string name="health_overview_no_today_steps">暂无今日步数</string>
     <string name="health_cycling_stopped">停止</string>
+    <string name="health_cycling_waiting">等待运动识别信号</string>
     <string name="health_cycling_auto_off">自动识别未开启</string>
     <string name="health_cycling_riding">骑行中</string>
     <string name="health_cycling_unavailable">需要 Google Play 服务</string>

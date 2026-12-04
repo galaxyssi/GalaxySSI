@@ -31,7 +31,7 @@ internal class HealthCyclingStore(context: Context) {
                         start.readElapsed("gap"), start.readElapsed("still"),
                         start.optJSONObject("departure")?.let {
                             HealthCyclingDeparture(HealthCyclingMotion.valueOf(it.getString("motion")), it.getLong("from"), it.getLong("last"))
-                        })
+                        }, start.optBoolean("transitionOpen", false))
                 },
                 days.keys().asSequence().associate { key ->
                     LocalDate.parse(key) to days.getLong(key).also { check(it in 0..172_800_000) }
@@ -50,6 +50,7 @@ internal class HealthCyclingStore(context: Context) {
                 ledger.possibleStart?.let { put("candidate", it) }
                 ledger.start?.let { start ->
                     val interval = JSONObject().put("elapsed", start.elapsed).put("wall", start.wall).put("evidence", start.evidence)
+                        .put("transitionOpen", start.transitionOpen)
                     start.gap?.let { interval.put("gap", it) }
                     start.stillSince?.let { interval.put("still", it) }
                     start.departure?.let {

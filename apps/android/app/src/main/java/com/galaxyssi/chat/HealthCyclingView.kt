@@ -53,6 +53,7 @@ internal class HealthCyclingView(private val activity: HealthCenterActivity) {
                 else -> when {
                     state?.enabled != true -> R.string.health_cycling_auto_off
                     riding(reading) -> R.string.health_cycling_riding
+                    state.ledger.awaitingSignal(SystemClock.elapsedRealtime()) -> R.string.health_cycling_waiting
                     else -> R.string.health_cycling_stopped
                 }
             })

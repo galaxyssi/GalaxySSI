@@ -17,6 +17,7 @@ internal data class HealthCyclingDeparture(val motion: HealthCyclingMotion, val 
 internal data class HealthCyclingStart(
     val elapsed: Long, val wall: Long, val evidence: Long = elapsed, val gap: Long? = null,
     val stillSince: Long? = null, val departure: HealthCyclingDeparture? = null,
+    val transitionOpen: Boolean = false,
 ) {
     val confirmedThrough get() = gap ?: evidence
 }
@@ -39,7 +40,10 @@ internal data class HealthCyclingLedger(
         val time = signal.elapsed
         if (time <= lastEvent || time < 0 || time > now) return this
         val bike = signal.motion == HealthCyclingMotion.ENTER || signal.motion == HealthCyclingMotion.PEDALLING
-        val base = start?.takeIf { !isRiding(it, time) }?.let { finish(it, it.confirmedThrough, wall, zone) } ?: this
+        // An OS bicycle transition describes an interval, unlike an isolated activity sample.
+        val corroborates = signal.motion == HealthCyclingMotion.EXIT || signal.motion == HealthCyclingMotion.PEDALLING
+        val base = start?.takeIf { !isRiding(it, time) && !(corroborates && awaitingSignal(time)) }
+            ?.let { finish(it, it.confirmedThrough, wall, zone) } ?: this
         val ride = base.start
         if (ride == null) {
             val candidate = base.possibleStart?.takeIf { time - it in 1..SAMPLE_CONTINUITY_MS }
@@ -48,17 +52,19 @@ internal data class HealthCyclingLedger(
             if (signal.motion == HealthCyclingMotion.ENTER || (candidate != null && time - candidate >= START_CONFIRM_MS)) {
                 val began = candidate ?: time
                 return base.copy(lastEvent = time, possibleStart = null,
-                    start = HealthCyclingStart(began, wall - (now - began), evidence = time))
+                    start = HealthCyclingStart(began, wall - (now - began), evidence = time,
+                        transitionOpen = signal.motion == HealthCyclingMotion.ENTER))
             }
             return base.copy(lastEvent = time, possibleStart = candidate ?: time)
         }
         val updated = when (signal.motion) {
             HealthCyclingMotion.ENTER, HealthCyclingMotion.PEDALLING ->
-                ride.copy(evidence = time, gap = null, stillSince = null, departure = null)
+                ride.copy(evidence = time, gap = null, stillSince = null, departure = null,
+                    transitionOpen = signal.motion == HealthCyclingMotion.ENTER || ride.transitionOpen)
             HealthCyclingMotion.EXIT ->
-                ride.copy(gap = ride.gap ?: time)
+                ride.copy(gap = ride.gap ?: time, transitionOpen = false)
             HealthCyclingMotion.STILL ->
-                ride.copy(gap = ride.gap ?: time, stillSince = ride.stillSince ?: time, departure = null)
+                ride.copy(gap = ride.gap ?: time, stillSince = ride.stillSince ?: time, departure = null, transitionOpen = false)
             HealthCyclingMotion.FOOT, HealthCyclingMotion.MOTOR -> {
                 val departure = ride.departure?.takeIf {
                     it.motion == signal.motion && time - it.last <= SAMPLE_CONTINUITY_MS
@@ -67,7 +73,7 @@ internal data class HealthCyclingLedger(
                 if (time - departure.from >= required) {
                     return base.finish(ride, minOf(ride.confirmedThrough, departure.from), wall, zone).copy(lastEvent = time)
                 }
-                ride.copy(gap = ride.gap ?: time, stillSince = null, departure = departure)
+                ride.copy(gap = ride.gap ?: time, stillSince = null, departure = departure, transitionOpen = false)
             }
         }
         return base.copy(lastEvent = time, start = updated)
@@ -96,6 +102,11 @@ internal data class HealthCyclingLedger(
     }
 
     fun riding(elapsed: Long): Boolean = start?.let { isRiding(it, elapsed) } == true
+
+    fun awaitingSignal(elapsed: Long): Boolean = start?.let {
+        it.transitionOpen && it.gap == null && elapsed - it.elapsed in 0..MAX_SESSION_MS &&
+            elapsed - it.evidence >= MAX_SILENCE_MS
+    } == true
 
     private fun isRiding(ride: HealthCyclingStart, elapsed: Long) =
         elapsed - ride.elapsed in 0..MAX_SESSION_MS && elapsed - ride.confirmedThrough < MAX_SILENCE_MS &&
