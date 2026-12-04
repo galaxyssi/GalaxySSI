@@ -1,4 +1,9 @@
 <resources>
+    <string name="auto_team_review_none">No final reviewer.</string>
+    <string name="auto_team_review_draft">Role %1$d reviewed and accepted the answer above.</string>
+    <string name="auto_team_review_revision">Role %1$d rechecked and accepted the revised answer.</string>
+    <string name="auto_team_review_edited">Role %1$d edited the answer. No independent recheck of that edit.</string>
+    <string name="auto_team_review_table">Role %1$d checked the table result, not the entire answer.</string>
     <string name="auto_team_job_receipt">Team result · %1$d delegated roles · %2$d model turns</string>
     <string name="auto_team_job_queued">Team request queued · %1$s</string>
     <string name="auto_team_job_interrupted">The team was interrupted. Its last requests have an unknown outcome and were not repeated. Start a new team request to try again.</string>
@@ -8,6 +13,7 @@
     <string name="auto_team_final_audit_missing">You requested an independent final review, but the model did not assign a final reviewer. No draft was published.</string>
     <string name="auto_team_correction">Reviewer correction:</string>
     <string name="auto_team_review_reason_missing">The reviewer did not give a specific reason.</string>
+    <string name="auto_team_review_unverified_quote">The requested change could not be matched to the original material or draft.</string>
     <string name="auto_team_objections">Reported disagreements:</string>
     <string name="auto_team_passing">Pass all gates:</string>
     <string name="auto_team_none">None</string>

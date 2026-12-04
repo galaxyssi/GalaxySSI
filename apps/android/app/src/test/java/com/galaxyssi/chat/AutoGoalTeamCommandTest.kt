@@ -59,6 +59,18 @@ class AutoGoalTeamCommandTest {
         assertEquals(AutoGoalTeamCommand.PrivateObjective, AutoGoalTeamCommand.parse(private))
     }
 
+    @Test fun typedRoleAndAssignmentNeedNoSeparateTeamSetup() {
+        starts("请找一位独立审阅员核对发布清单", "请启动一个子智能体比较两份说明书",
+            "帮我安排一名测试员验证离线流程", "请启动子智能体，帮我比较两份发布清单",
+            "Please assign an independent reviewer to check the release notes.")
+        assertEquals(AutoGoalTeamCommand.Help, AutoGoalTeamCommand.parse("启动一个子智能体。"))
+        assertTrue(AutoGoalTeamCommand.requestsFinalAudit("请找一位独立审阅员复核最终报告"))
+        staysInChat("请找一位独立审阅员的简历", "不要启动子智能体。请启动一个子智能体比较两份说明书",
+            "请翻译下面的例句。请找一位独立审阅员核对发布清单。", "他说“请启动一个子智能体比较两份说明书”。",
+            "Don't spawn a subagent. Please assign an independent reviewer to check the release notes.")
+        assertEquals(AutoGoalTeamCommand.PrivateObjective, AutoGoalTeamCommand.parse("找一名研究员分析我的体检报告"))
+    }
+
     @Test fun discussionQuotationsNegationAndHealthQuestionsAreNotCommands() {
         staysInChat(
             "What is a multi-agent team and how does it work?",

@@ -61,7 +61,7 @@ class AutoGoalTeamDeviceTest {
     @Test fun phoneReviewerCanReturnAnObjectionWithoutAuthoringTheReplacement() = runReviewFixture(true, false, true)
 
     private fun runReviewFixture(handback: Boolean, reject: Boolean, explicitRequest: Boolean = false) = runBlocking {
-        val objective = "Compare schedules, then independently audit the final answer."
+        val objective = "Compare schedules, then independently audit the final answer. Friday is provisional."
         val assignment = "Verify the claim about the Friday handover against the stated limitation."
         val draft = "The Friday handover is fixed."
         val dissent = "No Friday slot was confirmed."
@@ -72,10 +72,11 @@ class AutoGoalTeamDeviceTest {
             JSONObject().put("finding", "Worker-only calendar note.").put("dissent", dissent),
             JSONObject().put("answer", draft),
             if (explicitRequest) JSONObject().put("verdict", "request_changes").put("objection", dissent)
-            else JSONObject().put("verdict", "revise").put("objection", dissent).put("answer", if (handback) draft else approved)
-        ) + if (handback) listOf(JSONObject().put("answer", approved),
+                .put("source_quote", "Friday is provisional.").put("draft_quote", "fixed")
+            else JSONObject().put("verdict", "revise").put("objection", dissent).put("answer", if (handback) draft else "Editor's replacement")
+                .put("source_quote", "Friday is provisional.").put("draft_quote", "fixed")
+        ) + listOf(JSONObject().put("answer", approved),
             if (reject) JSONObject().put("verdict", "withhold").put("objection", dissent) else JSONObject().put("verdict", "accept"))
-        else emptyList()
         MockWebServer().use { server ->
             for (reply in replies) {
                 val message = JSONObject().put("role", "assistant").put("content", reply.toString())
@@ -110,7 +111,7 @@ class AutoGoalTeamDeviceTest {
                 val messages = body.getJSONArray("messages")
                 JSONObject(messages.getJSONObject(messages.length() - 1).getString("content"))
             }
-            assertEquals(listOf("plan", "role", "synthesis", "audit") + (if (handback) listOf("rewrite", "recheck") else emptyList()), inputs.map { it.getString("stage") })
+            assertEquals(listOf("plan", "role", "synthesis", "audit", "rewrite", "recheck"), inputs.map { it.getString("stage") })
             assertTrue(inputs.first().getBoolean("final_review_required"))
             val audit = inputs[3]
             assertEquals(objective, audit.getString("objective"))
@@ -123,11 +124,15 @@ class AutoGoalTeamDeviceTest {
             assertEquals(1, forwarded.length())
             assertEquals(inputs[1].getString("id"), forwarded.getJSONObject(0).getString("id"))
             assertEquals(dissent, forwarded.getJSONObject(0).getString("dissent"))
-            if (handback) {
-                assertEquals(dissent, inputs[4].getString("objection"))
-                assertEquals(approved, inputs[5].getString("draft"))
-                assertEquals(audit.getString("id"), inputs[5].getString("id"))
+            assertEquals(dissent, inputs[4].getString("objection"))
+            assertFalse(inputs[2].has("brief"))
+            assertFalse(inputs[4].has("brief"))
+            for (stage in listOf(inputs[4], inputs[5])) {
+                assertEquals("Friday is provisional.", stage.getJSONObject("citation").getString("source_quote"))
+                assertEquals("fixed", stage.getJSONObject("citation").getString("draft_quote"))
             }
+            assertEquals(approved, inputs[5].getString("draft"))
+            assertEquals(audit.getString("id"), inputs[5].getString("id"))
             if (reject) assertEquals(dissent, (result.exceptionOrNull() as TeamAnswerWithheld).reservation)
             else {
                 assertTrue(result.getOrThrow().contains(approved))
