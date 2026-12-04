@@ -57,7 +57,7 @@ internal object HealthCyclingTracking {
 
     private fun boot(context: Context) = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
 
-    private suspend fun subscribe(context: Context): Boolean {
+    private suspend fun subscribe(context: Context, alreadyEnabled: Boolean): Boolean {
         val enter = ActivityTransition.ACTIVITY_TRANSITION_ENTER
         val transitions = (listOf(DetectedActivity.ON_BICYCLE, DetectedActivity.WALKING, DetectedActivity.IN_VEHICLE).map { it to enter } +
             (DetectedActivity.ON_BICYCLE to ActivityTransition.ACTIVITY_TRANSITION_EXIT)).map { (activity, type) ->
@@ -81,7 +81,8 @@ internal object HealthCyclingTracking {
         } catch (_: Exception) {
             return false
         } finally {
-            if (!success) { changes.cancel(); samples.cancel() }
+            // Re-registration uses the same tokens. A slow refresh must not revoke a working subscription.
+            if (!success && !alreadyEnabled) { changes.cancel(); samples.cancel() }
         }
     }
 
@@ -124,7 +125,7 @@ internal object HealthCyclingTracking {
                 }
                 access = HealthCyclingAvailability.NO_PERMISSION
             } else if (!registered || restart) {
-                registered = subscribe(context)
+                registered = subscribe(context, alreadyEnabled = true)
                 if (!registered) access = HealthCyclingAvailability.FAILED
             }
         }
@@ -139,7 +140,7 @@ internal object HealthCyclingTracking {
         if (enabled) {
             if (access == HealthCyclingAvailability.READY && !hasPermission(context)) access = HealthCyclingAvailability.NO_PERMISSION
             if (access == HealthCyclingAvailability.READY) {
-                registered = subscribe(context)
+                registered = subscribe(context, alreadyEnabled = prior.enabled)
                 if (!registered) access = HealthCyclingAvailability.FAILED
             }
             if (access != HealthCyclingAvailability.READY) {
@@ -147,7 +148,8 @@ internal object HealthCyclingTracking {
                 return@withLock
             }
         }
-        val ledger = prior.ledger.settle(System.currentTimeMillis(), ZoneId.systemDefault()).copy(lastEvent = changedAt)
+        val ledger = if (prior.enabled == enabled) prior.ledger else
+            prior.ledger.settle(System.currentTimeMillis(), ZoneId.systemDefault()).copy(lastEvent = changedAt)
         val next = prior.copy(enabled = enabled, ledger = ledger)
         try {
             store.save(next)

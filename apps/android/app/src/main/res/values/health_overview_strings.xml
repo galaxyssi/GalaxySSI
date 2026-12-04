@@ -7,6 +7,7 @@
     <string name="health_overview_today_steps">Steps today</string>
     <string name="health_overview_no_today_steps">No steps recorded today</string>
     <string name="health_cycling_stopped">Stopped</string>
+    <string name="health_cycling_waiting">Waiting for activity signal</string>
     <string name="health_cycling_auto_off">Automatic detection off</string>
     <string name="health_cycling_riding">Cycling</string>
     <string name="health_cycling_unavailable">Google Play services required</string>

@@ -88,11 +88,30 @@ class HealthCyclingLedgerTest {
         assertEquals(2 * minute, confirmed.today(wall, zone))
     }
 
-    @Test fun missingExitAndMissingSamplesOnlyKeepObservedTime() {
-        val opened = ledger.event(ENTER, 0).event(PEDALLING, 60)
+    @Test fun sampleOnlyRideDoesNotBridgeAnUnobservedGap() {
+        val opened = ledger.event(PEDALLING, 0).event(PEDALLING, 60)
         val stale = opened.event(EXIT, 1000)
         assertNull(stale.start)
         assertEquals(minute, stale.today(wall, zone))
+    }
+
+    @Test fun delayedExitConfirmsTwoHoursEvenWhenSamplesStopAfter25Minutes() {
+        val active = ledger.event(ENTER, 0).event(PEDALLING, 1500)
+        assertTrue(active.awaitingSignal(7199_000))
+        assertEquals(25 * minute, active.today(wall, zone))
+        val ended = active.event(EXIT, 7200).settle(wall, zone)
+        assertEquals(120 * minute, ended.today(wall, zone))
+        assertEquals(120 * minute, active.event(PEDALLING, 7100).event(EXIT, 7200).today(wall, zone))
+    }
+
+    @Test fun cannotBridgeAfterContradictoryEvidenceRestartOrNewEnter() {
+        val active = ledger.event(ENTER, 0).event(PEDALLING, 1500)
+        for (motion in listOf(FOOT, STILL, EXIT, MOTOR)) {
+            val interrupted = active.event(motion, 1501).event(EXIT, 7200)
+            assertTrue(interrupted.today(wall, zone) <= 1501_000)
+        }
+        assertEquals(25 * minute, active.onBoot(5, wall, zone).event(EXIT, 7200).today(wall, zone))
+        assertEquals(25 * minute, active.event(ENTER, 7200).today(wall, zone))
     }
 
     @Test fun longGapCannotTurnTwoUnrelatedSamplesIntoOneRide() {
