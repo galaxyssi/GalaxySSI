@@ -5,13 +5,18 @@ const base = 'c316dc992', approved = '0feca3cc507b13c8b7a21b70089a6c18e9b78e16';
 const stream = app + 'GalaxySSIHealthAndroidBackupStream.swift', codec = app + 'GalaxySSIHealthAndroidBackup.swift';
 const input = app + 'GalaxySSIHealthBackupInput.swift', view = app + 'GalaxySSIHealthBackupView.swift';
 const fixture = 'apps/ios/GalaxySSITests/GalaxySSIHealthAndroidBackupTests.swift';
-const clean = s => s.replace(/\r\n/g, '\n'), read = f => clean(fs.readFileSync(path.join(root, f), 'utf8')), memo = new Map();
+const clean = s => s.replace(/\r\n/g, '\n'), read = f => fileSave(f, clean(fs.readFileSync(path.join(root, f), 'utf8'))), memo = new Map();
+function fileSave(file, source) {
+  const tool = path.join(__dirname, 'check-backup-file-save.cjs');
+  return fs.existsSync(tool) ? require(tool).retained(file, source) : source;
+}
 function show(ref, file) {
   const key = ref + ':' + file;
   if (!memo.has(key)) memo.set(key, clean(cp.execFileSync('git', ['show', key], {cwd: root, encoding: 'utf8', maxBuffer: 16e6})));
   return memo.get(key);
 }
 function retained(file, source) {
+  source = fileSave(file, source);
   if (file !== view || !source.includes('verificationInput: GalaxySSIHealthBackupInput?')) return source;
   assert.equal(source, show(approved, file), 'Exact Android verification UI extension; prior generation/save/restore retained');
   return show(base, file);

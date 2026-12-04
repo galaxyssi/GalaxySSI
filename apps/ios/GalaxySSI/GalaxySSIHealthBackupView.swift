@@ -16,7 +16,7 @@ struct GalaxySSIHealthBackupView: View {
   @State private var androidRestoreUnsupported = false
   @State private var password = ""
   @State private var repeated = ""
-  @State private var generated: BackupFile?
+  @State private var generationReady = false
   @State private var outcome: GalaxySSIHealthPortableBackup.Summary?
   @State private var task: Task<Void, Never>?
   @State private var token: UUID?
@@ -26,7 +26,7 @@ struct GalaxySSIHealthBackupView: View {
   @State private var generationRequest: GalaxySSIHealthBackupOperation.Request?
   @State private var generationScope: GalaxySSIHealthPortableBackup.Generation?
   @State private var saveAttempt: GalaxySSIHealthBackupOperation.Request?
-  @State private var exportDocument: BackupFile?
+  @State private var exportContext: FileSaveContext?
   @State private var verifyingSave = false
   @State private var savePreparing = false
   @State private var verificationTask: Task<Void, Never>?
@@ -61,6 +61,12 @@ struct GalaxySSIHealthBackupView: View {
 
   private struct AndroidResult {
     let summary: GalaxySSIHealthAndroidBackup.Summary
+    let owner: String
+    let dataset: URL?
+  }
+
+  private struct FileSaveContext {
+    let snapshot: GalaxySSIHealthBackupFileSnapshot
     let owner: String
     let dataset: URL?
   }
@@ -120,9 +126,9 @@ struct GalaxySSIHealthBackupView: View {
           }
         }
         if let outcome {
-          Section(generated != nil ? t("created", "Encrypted backup ready") : t("verified", "Backup verified")) {
+          Section(generationReady ? t("created", "Encrypted backup ready") : t("verified", "Backup verified")) {
             stats(outcome)
-            if generated != nil {
+            if generationReady {
               Button(t("save", "Save encrypted backup")) {
                 if let entry = entries.first(where: { $0.id == generationID }) { save(entry) }
               }
@@ -213,8 +219,8 @@ struct GalaxySSIHealthBackupView: View {
       }
     }
     .background {
-      if let attempt = saveAttempt, let document = exportDocument {
-        BackupSavePresenter(attempt: attempt, document: document, exporting: Binding(
+      if let attempt = saveAttempt, let context = exportContext {
+        GalaxySSIHealthBackupFileSavePresenter(attempt: attempt, snapshot: context.snapshot, exporting: Binding(
           get: { saveAttempt === attempt && exporting },
           set: { if saveAttempt === attempt { exporting = $0 } }), completed: finishSave)
           .id(attempt.token)
@@ -300,29 +306,32 @@ struct GalaxySSIHealthBackupView: View {
   }
 
   private func save(_ entry: GalaxySSIHealthBackupHistory.Entry) {
-    guard visible, scene == .active, task == nil, saveAttempt == nil else { return }
+    guard visible, scene == .active, task == nil, saveAttempt == nil,
+          UIApplication.shared.isProtectedDataAvailable else { return }
     do {
       let targetHistory = history, dataset = records.isolatedFile
       let plan = try targetHistory.savePlan(entry)
       let job = UUID()
       token = job; savePreparing = true; error = false
       task = Task {
-        let worker = Task.detached(priority: .utility) { try plan.read() }
+        let worker = Task.detached(priority: .utility) { try plan.prepareFile() }
         do {
           let prepared = try await withTaskCancellationHandler(operation: { try await worker.value },
                                                                onCancel: { worker.cancel() })
           try Task.checkCancellation()
           guard token == job else { return }
-          guard visible, scene != .background, records.owner == targetHistory.owner, records.isolatedFile == dataset
+          guard visible, scene != .background, records.owner == targetHistory.owner, records.isolatedFile == dataset,
+                UIApplication.shared.isProtectedDataAvailable
           else { reset(); return }
-          let (data, attempt) = try targetHistory.adoptSave(prepared)
+          let (snapshot, attempt) = try targetHistory.adoptFileSave(prepared)
           saveAttempt = attempt
-          exportDocument = BackupFile(data: data)
+          exportContext = .init(snapshot: snapshot, owner: targetHistory.owner, dataset: dataset)
           saveUnverified = false
           exporting = true
         } catch {
           guard token == job else { return }
-          guard visible, scene != .background, records.owner == targetHistory.owner, records.isolatedFile == dataset
+          guard visible, scene != .background, records.owner == targetHistory.owner, records.isolatedFile == dataset,
+                UIApplication.shared.isProtectedDataAvailable
           else { reset(); return }
           self.error = !(error is CancellationError)
         }
@@ -332,8 +341,9 @@ struct GalaxySSIHealthBackupView: View {
   }
 
   private func finishSave(_ attempt: GalaxySSIHealthBackupOperation.Request, result: Result<URL, Error>) {
-    guard visible, let current = saveAttempt, current === attempt, !verifyingSave else { return }
-    guard attempt.scope.owner == records.owner else { clearSavePresentation(); return }
+    guard visible, let current = saveAttempt, current === attempt, !verifyingSave, let context = exportContext else { return }
+    guard attempt.scope.owner == records.owner, context.owner == records.owner, context.dataset == records.isolatedFile,
+          UIApplication.shared.isProtectedDataAvailable else { clearSavePresentation(); return }
     guard scene != .background else { cancelSaveVerification(); return }
     let targetHistory = history
     verifyingSave = true
@@ -341,7 +351,7 @@ struct GalaxySSIHealthBackupView: View {
       let verified: Bool
       if case .success(let url) = result {
         let worker = Task.detached(priority: .utility) {
-          try GalaxySSIHealthBackupHistory.verifyDestination(url, entry: attempt.entry,
+          try context.snapshot.verifyDestination(url,
             checkCancellation: { try Task.checkCancellation() })
         }
         do {
@@ -349,8 +359,10 @@ struct GalaxySSIHealthBackupView: View {
                                                             onCancel: { worker.cancel() })
         } catch { verified = false }
       } else { verified = false }
-      guard visible, let current = saveAttempt, current === attempt else { return }
-      guard attempt.scope.owner == records.owner else { clearSavePresentation(); return }
+      guard visible, let current = saveAttempt, current === attempt, !Task.isCancelled,
+            exportContext?.snapshot === context.snapshot else { return }
+      guard attempt.scope.owner == records.owner, context.owner == records.owner, context.dataset == records.isolatedFile,
+            UIApplication.shared.isProtectedDataAvailable else { clearSavePresentation(); return }
       guard scene != .background else { cancelSaveVerification(); return }
       let refreshed: [GalaxySSIHealthBackupHistory.Entry]?
       do {
@@ -361,7 +373,7 @@ struct GalaxySSIHealthBackupView: View {
       if let refreshed { entries = refreshed; saveUnverified = !verified }
       else { error = true }
       saveAttempt = nil
-      exportDocument = nil
+      exportContext = nil
       verifyingSave = false
       verificationTask = nil
     }
@@ -382,7 +394,7 @@ struct GalaxySSIHealthBackupView: View {
   private func clearSavePresentation() {
     verificationTask?.cancel(); verificationTask = nil
     if let attempt = saveAttempt { GalaxySSIHealthBackupOperation.release(attempt) }
-    saveAttempt = nil; exportDocument = nil; exporting = false; verifyingSave = false
+    saveAttempt = nil; exportContext = nil; exporting = false; verifyingSave = false
   }
 
   private func reloadHistory(recover: Bool = false) {
@@ -584,7 +596,7 @@ struct GalaxySSIHealthBackupView: View {
           try GalaxySSIHealthPortableBackup.validateGeneration(generationScope, records: records, originals: originals)
           try history.publish(data, request: generationRequest)
           entries = try history.entries()
-          generated = BackupFile(data: data)
+          generationReady = true
           outcome = summary
         case .verified(let summary): outcome = summary
         case .androidVerified(let summary): androidOutcome = .init(summary: summary, owner: owner, dataset: dataset)
@@ -622,7 +634,7 @@ struct GalaxySSIHealthBackupView: View {
     generationScope = nil
     task?.cancel(); task = nil; token = nil
     password = ""; repeated = ""
-    plan = nil; verificationInput = nil; generated = nil; outcome = nil; error = false
+    plan = nil; verificationInput = nil; generationReady = false; outcome = nil; error = false
     androidOutcome = nil; androidRestoreUnsupported = false
     restoring = false; restoreInput = nil; restorePreview = nil; acknowledged = false; restored = false; shownConflicts = 30
     pendingRestore = nil
@@ -647,32 +659,4 @@ private struct BackupImportPresenter: View {
         completed(request, result)
       }
   }
-}
-
-@MainActor
-private struct BackupSavePresenter: View {
-  let attempt: GalaxySSIHealthBackupOperation.Request
-  let document: BackupFile
-  @Binding var exporting: Bool
-  let completed: @MainActor (GalaxySSIHealthBackupOperation.Request, Result<URL, Error>) -> Void
-
-  var body: some View {
-    Color.clear.frame(width: 0, height: 0)
-      .fileExporter(isPresented: $exporting, document: document, contentType: .data,
-                    defaultFilename: "GalaxySSI-Health.galaxyhealth") { result in
-        completed(attempt, result)
-      }
-  }
-}
-
-private struct BackupFile: FileDocument {
-  static var readableContentTypes: [UTType] { [.data] }
-  let data: Data
-
-  init(data: Data) { self.data = data }
-  init(configuration: ReadConfiguration) throws {
-    guard let data = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
-    self.data = data
-  }
-  func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: data) }
 }
