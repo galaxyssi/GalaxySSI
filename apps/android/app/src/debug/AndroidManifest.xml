@@ -1,6 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
+        <receiver android:name=".DoorSkillFieldDiagnostic" android:exported="true"
+            android:permission="android.permission.WRITE_SECURE_SETTINGS">
+            <intent-filter>
+                <action android:name="com.android.nfc_extras.action.RF_FIELD_ON_DETECTED" />
+            </intent-filter>
+        </receiver>
         <activity android:name=".ComposerEditingTestActivity" android:exported="false" />
         <service android:name=".HealthCropProcessFixture" android:process=":health_crop_fixture" android:exported="false" />
         <service android:name=".HealthRestoreProcessFixture" android:process=":health_restore_fixture" android:exported="false" />
