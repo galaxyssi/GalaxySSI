@@ -8,7 +8,6 @@ const { acquireGalaxySSILock } = require("./smoke-lock");
 const root = path.resolve(__dirname, "..");
 const electronCliCandidates = [
   process.env.GALAXYSSI_ELECTRON_CLI,
-  path.join(root, ".electron-runtime", "node_modules", "electron", "cli.js"),
   path.join(root, "node_modules", "electron", "cli.js")
 ].filter(Boolean);
 const electronCli = electronCliCandidates.find((candidate) => fs.existsSync(candidate)) || electronCliCandidates[0];

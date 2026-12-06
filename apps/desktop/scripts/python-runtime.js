@@ -51,7 +51,7 @@ function probePython(candidate) {
   const imports = REQUIRED_BACKEND_IMPORTS.join(", ");
   const result = spawnSync(
     candidate,
-    ["-c", `import ${imports}; print("galaxyssi-backend-python-ok")`],
+    ["-c", `import ${imports}; from crypto_runtime_check import check; check(); print("galaxyssi-backend-python-ok")`],
     {
       cwd: backendDir,
       encoding: "utf8",

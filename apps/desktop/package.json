@@ -1,13 +1,13 @@
 {
   "name": "galaxyssi-desktop",
-  "version": "0.20.0",
+  "version": "0.20.1",
   "description": "GalaxySSI Desktop is Super Intelligence agent and trusted mobile gateway.",
   "license": "Apache-2.0",
   "main": "src/main.js",
   "private": true,
   "scripts": {
     "test:pairing-readiness": "node --test scripts/pairing-readiness.test.js",
-    "start": "node .electron-runtime/node_modules/electron/cli.js .",
+    "start": "electron .",
     "check": "node --test scripts/conversation-confirmation.test.js scripts/agent-partial-output.test.js scripts/composer-clipboard.test.js scripts/composer-voice.test.js scripts/conversation-unread.test.js scripts/conversation-unread-indicator.test.js scripts/connecting-animation.test.js scripts/peer-voice-playback.test.js scripts/peer-hold-to-talk.test.js scripts/peer-reminders.test.js scripts/peer-conversation-preview.test.js scripts/peer-send-result.test.js scripts/text-context-menu.test.js scripts/blob-settings.test.js scripts/backend-readiness.test.js scripts/windows-exe-resources.test.js scripts/backend-data-contract.test.js && node scripts/check.js",
     "status:connectors": "node scripts/connector-status.js",
     "smoke": "node scripts/smoke.js",
@@ -41,7 +41,7 @@
     "package:win:python": "node scripts/package-win.js --bundle-python"
   },
   "devDependencies": {
-    "electron": "^31.7.7",
+    "electron": "45.6.1",
     "rcedit": "^5.0.1"
   }
 }
