@@ -17834,7 +17834,8 @@ final class MessageCoordinator: ObservableObject {
     let signalIdentity = signalEngine.identity
     let fallbackSignalName = "galaxyssi:\(store.profile.identityFingerprint.prefix(16))"
     let fallbackSignalBundle: [String: Any] = [
-      "type": "ios-cryptokit-p256-v1",
+      "type": ProfileSigningCurve.forPublicKey(store.profile.identityPublicKey) == .p384
+        ? "ios-cryptokit-p384-v1" : "ios-cryptokit-p256-v1",
       "identity_public_key": store.profile.identityPublicKey,
       "identity_fingerprint": store.profile.identityFingerprint
     ]

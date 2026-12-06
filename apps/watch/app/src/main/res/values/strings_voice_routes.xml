@@ -1,0 +1,7 @@
+<resources>
+    <string name="voice_control_speaker">Watch speaker</string>
+    <string name="voice_control_earpiece">Earpiece</string>
+    <string name="voice_control_bluetooth">Bluetooth headset</string>
+    <string name="voice_control_wired">Wired headset</string>
+    <string name="voice_control_usb">USB headset</string>
+</resources>

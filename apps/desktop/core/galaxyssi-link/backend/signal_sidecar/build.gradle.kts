@@ -3,7 +3,7 @@ plugins {
 }
 
 dependencies {
-    implementation("org.signal:libsignal-client:0.86.5")
+    implementation("org.signal:libsignal-client:0.109.1")
     implementation("org.json:json:20250517")
     implementation("org.xerial:sqlite-jdbc:3.53.4.0")
 }
@@ -13,8 +13,8 @@ application {
 }
 
 java {
-    sourceCompatibility = JavaVersion.VERSION_17
-    targetCompatibility = JavaVersion.VERSION_17
+    sourceCompatibility = JavaVersion.VERSION_21
+    targetCompatibility = JavaVersion.VERSION_21
 }
 
 tasks.register<JavaExec>("verifySignalConcurrency") {

@@ -6,7 +6,7 @@ import org.junit.Assert.*
 import org.junit.Test
 class WatchAndroidWebReuseTest {
     @Test fun sharedProgressHasNoPhoneOnlyRuntimeDependency() {
-        val source = java.io.File("build/generated/phoneWebParser/com/galaxyssi/chat/CloudWebToolLoopProgress.kt").readText()
+        val source = java.io.File("build/generated/watchWebParser/com/galaxyssi/chat/CloudWebToolLoopProgress.kt").readText()
         for (dependency in listOf("CollaborationGoalContractStore", "CollaborationCloudRecall",
             "CollaborationRemoteEvidenceProtocol", "CollaborationEvolutionProtocol")) {
             assertFalse(dependency, source.contains(dependency))

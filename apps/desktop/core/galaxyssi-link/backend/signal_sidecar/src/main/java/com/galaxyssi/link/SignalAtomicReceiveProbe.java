@@ -62,9 +62,10 @@ public final class SignalAtomicReceiveProbe {
                 bundle.getInt("kyberPreKeyId"), new KEMPublicKey(b64.decode(bundle.getString("kyberPreKey"))),
                 b64.decode(bundle.getString("kyberPreKeySignature")));
         var phone = SignalRoundTripProbe.newStore();
-        new SessionBuilder(phone, DESKTOP).process(remote);
         String target = "desktop_" + bundle.getString("identityKeySha256").substring(0, 16);
-        System.out.println(new JSONObject().put("body", Base64.getEncoder().encodeToString(encrypt(phone, target)))
+        var recipient = new SignalProtocolAddress(target, 1);
+        new SessionBuilder(phone, recipient, PHONE).process(remote);
+        System.out.println(new JSONObject().put("body", Base64.getEncoder().encodeToString(encrypt(phone, recipient, target)))
                 .put("signal_type", "prekey").put("message_type", 3).put("from", PHONE.getName())
                 .put("to", target).put("_client_route_id", "isolated-http-pair"));
     }
@@ -73,18 +74,22 @@ public final class SignalAtomicReceiveProbe {
         Path path = root.resolve(name + ".db");
         var phone = SignalRoundTripProbe.newStore();
         try (var store = new PersistentSignalProtocolStore(path, KEY)) {
-            new SessionBuilder(phone, DESKTOP).process(SignalRoundTripProbe.publishBundle(store));
+            new SessionBuilder(phone, DESKTOP, PHONE).process(SignalRoundTripProbe.publishBundle(store));
         }
         return new Fixture(path, phone, encrypt(phone, "probe-desktop"));
     }
 
     private static byte[] encrypt(InMemorySignalProtocolStore phone, String target) throws Exception {
+        return encrypt(phone, DESKTOP, target);
+    }
+
+    private static byte[] encrypt(InMemorySignalProtocolStore phone, SignalProtocolAddress recipient, String target) throws Exception {
         long now = System.currentTimeMillis();
         String envelope = new JSONObject().put("protocol", "galaxyssi-link").put("version", 2)
                 .put("source_id", PHONE.getName()).put("target_id", target).put("message_id", UUID.randomUUID().toString())
                 .put("sent_at", now).put("expires_at", now + 60_000).put("payload", new JSONObject().put("type", "text")
                         .put("content", "private-atomic-receive-marker")).toString();
-        CiphertextMessage message = new SessionCipher(phone, DESKTOP).encrypt(envelope.getBytes(StandardCharsets.UTF_8));
+        CiphertextMessage message = new SessionCipher(phone, PHONE, recipient).encrypt(envelope.getBytes(StandardCharsets.UTF_8));
         return message.serialize();
     }
 
@@ -177,7 +182,7 @@ public final class SignalAtomicReceiveProbe {
 
     private static void invalidUtf8(Path root) throws Exception {
         Fixture f = fixture(root, "invalid-utf8");
-        byte[] invalid = new SessionCipher(f.phone(), DESKTOP).encrypt(new byte[] { (byte) 0xFF }).serialize();
+        byte[] invalid = new SessionCipher(f.phone(), PHONE, DESKTOP).encrypt(new byte[] { (byte) 0xFF }).serialize();
         try (var store = new PersistentSignalProtocolStore(f.path(), KEY)) {
             var journal = new SignalReceiveJournal(store);
             expectFailure(() -> receive(journal, invalid), "invalid UTF-8 rejected without replacement characters");

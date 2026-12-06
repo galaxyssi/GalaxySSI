@@ -174,7 +174,7 @@ public final class SignalSidecar {
             SignalProtocolAddress address = address(req);
             byte[] plaintext = req.getString("plaintext").getBytes(StandardCharsets.UTF_8);
             CiphertextMessage message = sessions.withPeer(address.getName(),
-                    () -> store.transaction(() -> new SessionCipher(store, address).encrypt(plaintext)));
+                    () -> store.transaction(() -> new SessionCipher(store, localAddress(address.getName()), address).encrypt(plaintext)));
             writeJson(exchange, new JSONObject()
                     .put("ok", true)
                     .put("type", message.getType() == CiphertextMessage.PREKEY_TYPE ? "prekey" : "signal")
@@ -209,7 +209,7 @@ public final class SignalSidecar {
                 store.deleteAllSessions(remoteName);
                 store.deleteSenderKeys(remoteName);
                 store.deleteIdentity(remoteName, deviceId);
-                new SessionBuilder(store, new SignalProtocolAddress(remoteName, deviceId)).process(bundle);
+                new SessionBuilder(store, new SignalProtocolAddress(remoteName, deviceId), localAddress(remoteName)).process(bundle);
                 return null;
             }));
             writeJson(exchange, new JSONObject().put("ok", true).put("remoteName", remoteName).put("remoteDeviceId", deviceId));
@@ -313,6 +313,10 @@ public final class SignalSidecar {
 
     private static String desktopIdentityId(IdentityKeyPair identity) throws Exception {
         return "desktop_" + sha256Hex(identity.getPublicKey().serialize()).substring(0, 16);
+    }
+
+    private SignalProtocolAddress localAddress(String peerName) throws Exception {
+        return new SignalProtocolAddress(peerName.equals("android") ? "pc" : desktopIdentityId(store.getIdentityKeyPair()), DEVICE_ID);
     }
 
     private static SignalProtocolAddress address(JSONObject req) {

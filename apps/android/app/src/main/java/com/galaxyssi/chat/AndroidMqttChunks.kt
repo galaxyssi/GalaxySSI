@@ -8,10 +8,6 @@ internal object AndroidMqttChunks {
     fun attachmentIndex(payload: JSONObject): Int =
         if (payload.optString("type") == "input_attachment_chunk") payload.optInt("chunk_index", -1) else -1
 
-    fun pending(context: Context, routes: GalaxySSILinkProtocol.Routes, payload: JSONObject): Boolean =
-        attachmentIndex(payload).let { index -> index >= 0 &&
-            GalaxySSILinkDeliveryStore.hasPendingAttachmentChunk(context, routes, payload.optString("transfer_id"), index) }
-
     @Volatile private var instance: MqttDurableChunks? = null
     @Volatile private var outgoing: MqttOutgoingChunks? = null
     private fun store(context: Context) = instance ?: synchronized(this) {

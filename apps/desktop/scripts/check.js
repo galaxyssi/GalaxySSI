@@ -904,7 +904,9 @@ for (const taskBudgetContract of [
   [html, 'id="taskBudgetSettingsProfile"'],
   [androidTaskBudget, "data class AgentTaskBudget"],
   [androidTaskBudget, "object AgentTaskBudgetPolicy"],
-  [androidMqtt, ".put(\"task_budget\""]
+  [androidMqtt, "desktopAgentRequestPayload("],
+  [fs.readFileSync(path.join(workspaceRoot, "android/app/src/main/java/com/galaxyssi/chat/DesktopAgentRequestPayload.kt"), "utf8"),
+    "put(\"task_budget\", AgentTaskBudgetJsonCodec.encode(budget))"]
 ]) {
   if (!taskBudgetContract[0].includes(taskBudgetContract[1])) {
     throw new Error(`Cross-platform task budget is incomplete: ${taskBudgetContract[1]}`);

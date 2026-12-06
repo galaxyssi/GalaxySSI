@@ -307,13 +307,30 @@ enum AgentSkillMarkdownSigner {
   ) throws -> String {
     let clean = markdown.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !clean.isEmpty else { throw AgentSkillMarkdownError("SKILL.md content is empty") }
-    let key = try signingKey(secrets: secrets)
     let payload = Data(clean.utf8)
-    let signature = try key.signature(for: payload).derRepresentation.base64EncodedString()
-    let publicKey = key.publicKey.x963Representation
+    let publicKey: Data, signature: String, format: String
+    if let legacy = secrets.string(account: signingKeyAccount) {
+      guard let data = Data(base64Encoded: legacy) else { throw AgentSkillMarkdownError("Invalid stored signing key") }
+      let key = try P256.Signing.PrivateKey(rawRepresentation: data)
+      publicKey = key.publicKey.x963Representation
+      signature = try key.signature(for: payload).derRepresentation.base64EncodedString()
+      format = envelopeFormat
+    } else {
+      let key: P384.Signing.PrivateKey
+      if let saved = secrets.string(account: signingKeyAccountV2) {
+        guard let data = Data(base64Encoded: saved) else { throw AgentSkillMarkdownError("Invalid stored signing key") }
+        key = try P384.Signing.PrivateKey(rawRepresentation: data)
+      } else {
+        key = P384.Signing.PrivateKey()
+        try secrets.setString(key.rawRepresentation.base64EncodedString(), account: signingKeyAccountV2)
+      }
+      publicKey = key.publicKey.x963Representation
+      signature = try key.signature(for: payload).derRepresentation.base64EncodedString()
+      format = envelopeFormatV2
+    }
     let fingerprint = SHA256.hash(data: publicKey).map { String(format: "%02x", $0) }.joined()
     let envelope = Envelope(
-      format: envelopeFormat,
+      format: format,
       skillMd: clean,
       signerFingerprint: fingerprint,
       signerPublicKey: publicKey.base64EncodedString(),
@@ -326,7 +343,8 @@ enum AgentSkillMarkdownSigner {
 
   static func inspect(_ raw: String) -> AgentSkillMarkdownInspection? {
     let envelope = raw.data(using: .utf8).flatMap { try? JSONDecoder().decode(Envelope.self, from: $0) }
-    let signed = envelope?.format == envelopeFormat
+    if let envelope, envelope.format != envelopeFormat && envelope.format != envelopeFormatV2 { return nil }
+    let signed = envelope != nil
     let markdown = signed ? envelope?.skillMd ?? "" : raw
     guard let manifest = AgentSkillMarkdownCodec.decode(markdown) else { return nil }
     guard signed, let envelope else {
@@ -349,27 +367,32 @@ enum AgentSkillMarkdownSigner {
 
   private static func verify(envelope: Envelope) -> Bool {
     guard let publicData = Data(base64Encoded: envelope.signerPublicKey),
-          let publicKey = try? P256.Signing.PublicKey(x963Representation: publicData),
-          let signatureData = Data(base64Encoded: envelope.signature),
-          let signature = try? P256.Signing.ECDSASignature(derRepresentation: signatureData) else { return false }
+          let signatureData = Data(base64Encoded: envelope.signature) else { return false }
     let fingerprint = SHA256.hash(data: publicData).map { String(format: "%02x", $0) }.joined()
-    return fingerprint == envelope.signerFingerprint &&
-      publicKey.isValidSignature(signature, for: Data(envelope.skillMd.utf8))
-  }
-
-  private static func signingKey(secrets: GalaxySSISecretStore) throws -> P256.Signing.PrivateKey {
-    if let encoded = secrets.string(account: signingKeyAccount),
-       let data = Data(base64Encoded: encoded),
-       let key = try? P256.Signing.PrivateKey(rawRepresentation: data) {
-      return key
+    guard fingerprint == envelope.signerFingerprint else { return false }
+    let payload = Data(envelope.skillMd.utf8)
+    switch envelope.format {
+    case envelopeFormat:
+      guard let key = try? P256.Signing.PublicKey(x963Representation: publicData),
+            let sig = try? P256.Signing.ECDSASignature(derRepresentation: signatureData) else { return false }
+      return key.isValidSignature(sig, for: payload)
+    case envelopeFormatV2:
+      guard let key = try? P384.Signing.PublicKey(x963Representation: publicData),
+            let sig = try? P384.Signing.ECDSASignature(derRepresentation: signatureData) else { return false }
+      return key.isValidSignature(sig, for: payload)
+    default: return false
     }
-    let key = P256.Signing.PrivateKey()
-    try secrets.setString(key.rawRepresentation.base64EncodedString(), account: signingKeyAccount)
-    return key
   }
 
   private static let envelopeFormat = "galaxyssi-signed-skill-md-v1"
   private static let signingKeyAccount = "galaxyssi-ios-skill-markdown-signing-v1"
+  private static let signingKeyAccountV2 = "galaxyssi-ios-skill-markdown-signing-v2"
+  private static let envelopeFormatV2 = "galaxyssi-signed-skill-md-v2"
+
+  static func destroyKeys(secrets: GalaxySSISecretStore) {
+    secrets.delete(account: signingKeyAccount)
+    secrets.delete(account: signingKeyAccountV2)
+  }
 }
 
 final class AgentSkillMarkdownInstaller {

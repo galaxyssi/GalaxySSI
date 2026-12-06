@@ -26,6 +26,10 @@ object GalaxySSICrypto {
     private const val PREFS = "galaxyssi_signal_trust"
     private const val KEY_VERIFIED_PC_SHA256 = "verified_pc_identity_sha256"
 
+    private fun localAddress(peer: SignalProtocolAddress) = SignalProtocolAddress(
+        if (peer.name == REMOTE_NAME) LOCAL_NAME else localGalaxySSIId(), DEFAULT_DEVICE_ID
+    )
+
     private val remoteAddress = SignalProtocolAddress(REMOTE_NAME, REMOTE_DEVICE_ID)
     private lateinit var appContext: Context
     private lateinit var store: AndroidPersistentSignalStore
@@ -319,7 +323,7 @@ object GalaxySSICrypto {
             val address = SignalProtocolAddress(remoteName, deviceId)
             if (!replaceExisting && store.containsSession(address)) return true
             if (replaceExisting) store.deleteSession(address)
-            SessionBuilder(store, address).process(bundle)
+            SessionBuilder(store, address, localAddress(address)).process(bundle)
             Log.i(
                 TAG,
                 "Peer Signal bundle processed. name=$remoteName sha256=${bundleHash.take(16)} " +
@@ -369,7 +373,7 @@ object GalaxySSICrypto {
                 KEMPublicKey(b64d(bundleJson.getString("kyberPreKey"))),
                 b64d(bundleJson.getString("kyberPreKeySignature"))
             )
-            SessionBuilder(store, remoteAddress).process(bundle)
+            SessionBuilder(store, remoteAddress, localAddress(remoteAddress)).process(bundle)
             hasPcBundle = true
             pendingPcBundle = null
             Log.i(TAG, "PC Signal bundle processed. sha256=${bundleHash.take(16)}")
@@ -415,7 +419,7 @@ object GalaxySSICrypto {
                     KEMPublicKey(b64d(bundleJson.getString("kyberPreKey"))),
                     b64d(bundleJson.getString("kyberPreKeySignature"))
                 )
-                SessionBuilder(store, address).process(bundle)
+                SessionBuilder(store, address, localAddress(address)).process(bundle)
             }
             trustStore().writeString(
                 "verified_desktop_identity_sha256_$desktopId",
@@ -436,7 +440,7 @@ object GalaxySSICrypto {
             return null
         }
         return try {
-            val message = SessionCipher(store, remoteAddress).encrypt(payload.toString().toByteArray(Charsets.UTF_8))
+            val message = SessionCipher(store, localAddress(remoteAddress), remoteAddress).encrypt(payload.toString().toByteArray(Charsets.UTF_8))
             JSONObject()
                 .put("version", 1)
                 .put("scheme", "signal")
@@ -463,7 +467,7 @@ object GalaxySSICrypto {
             return null
         }
         return try {
-            val message = SessionCipher(store, address).encrypt(payload.toString().toByteArray(Charsets.UTF_8))
+            val message = SessionCipher(store, localAddress(address), address).encrypt(payload.toString().toByteArray(Charsets.UTF_8))
             JSONObject()
                 .put("version", 1)
                 .put("protocol", GalaxySSILinkProtocol.NAME)
@@ -490,7 +494,7 @@ object GalaxySSICrypto {
             return null
         }
         return try {
-            val message = SessionCipher(store, address).encrypt(payload.toString().toByteArray(Charsets.UTF_8))
+            val message = SessionCipher(store, localAddress(address), address).encrypt(payload.toString().toByteArray(Charsets.UTF_8))
             JSONObject()
                 .put("version", 1)
                 .put("scheme", "signal")
@@ -530,9 +534,9 @@ object GalaxySSICrypto {
                 SignalProtocolAddress(from, envelope.optInt("device_id", DEFAULT_DEVICE_ID))
             }
             val plaintext = if (type == "prekey" || envelope.optInt("message_type", -1) == CiphertextMessage.PREKEY_TYPE) {
-                SessionCipher(store, address).decrypt(PreKeySignalMessage(body))
+                SessionCipher(store, localAddress(address), address).decrypt(PreKeySignalMessage(body))
             } else {
-                SessionCipher(store, address).decrypt(SignalMessage(body))
+                SessionCipher(store, localAddress(address), address).decrypt(SignalMessage(body))
             }
             val decoded = JSONObject(String(plaintext, Charsets.UTF_8))
             try { acceptPlaintext?.invoke(decoded) }

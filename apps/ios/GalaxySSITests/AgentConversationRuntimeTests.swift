@@ -2247,7 +2247,7 @@ extension GalaxySSIStoreTests {
     let secrets = InMemorySecretStore()
     let store = makeStore(secrets: secrets)
     let originalGalaxySSIId = store.profile.galaxySSIId
-    let originalIdentitySecret = secrets.string(account: "identity.p256.private")
+    let originalIdentitySecret = secrets.string(account: "identity.p384.private")
     let contact = try store.addCloudModelContact(
       displayName: "Model A",
       provider: "OpenAI",
@@ -2294,7 +2294,7 @@ extension GalaxySSIStoreTests {
     store.destroyAllPrivateData()
 
     XCTAssertNotEqual(store.profile.galaxySSIId, originalGalaxySSIId)
-    XCTAssertNotEqual(secrets.string(account: "identity.p256.private"), originalIdentitySecret)
+    XCTAssertNotEqual(secrets.string(account: "identity.p384.private"), originalIdentitySecret)
     XCTAssertNil(secrets.string(account: keychainAccount))
     XCTAssertNotNil(store.contact(id: "hermes"))
     XCTAssertNil(store.contact(id: "cloud:openai"))

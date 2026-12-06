@@ -2,7 +2,7 @@
 // storage layout, key-management implementation, or transaction implementation.
 use aes_gcm::{
     Aes256Gcm, KeyInit, Nonce,
-    aead::{Aead, AeadCore, OsRng, Payload},
+    aead::{Aead, Payload},
 };
 use diskann::{ANNError, ANNResult};
 use galaxyssi_memory_native::store::{MAX_NEIGHBORS, Node, NodeStore};
@@ -59,7 +59,9 @@ impl DiskFixture {
         for value in node.neighbors.iter() {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
-        let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
+        let mut nonce = Nonce::default();
+        getrandom::fill(&mut nonce)
+            .map_err(|_| ANNError::message("Probe nonce generation failed"))?;
         let encrypted = self
             .cipher
             .encrypt(
@@ -92,7 +94,7 @@ impl NodeStore for DiskFixture {
         let bytes = Zeroizing::new(
             self.cipher
                 .decrypt(
-                    Nonce::from_slice(&encrypted[..12]),
+                    encrypted[..12].try_into().expect("checked nonce length"),
                     Payload {
                         msg: &encrypted[12..],
                         aad: &self.aad(id),

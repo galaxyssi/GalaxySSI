@@ -24,7 +24,7 @@ public final class SignalConcurrencyProbe {
         var desktop = SignalRoundTripProbe.newStore();
         var phoneAddress = new SignalProtocolAddress("probe-phone", 1);
         var desktopAddress = new SignalProtocolAddress("probe-desktop", 1);
-        new SessionBuilder(phone, desktopAddress).process(SignalRoundTripProbe.publishBundle(desktop));
+        new SessionBuilder(phone, desktopAddress, phoneAddress).process(SignalRoundTripProbe.publishBundle(desktop));
         var phoneTransactions = new SignalSessionTransactions();
         var desktopTransactions = new SignalSessionTransactions();
         roundTrip(phone, desktop, phoneAddress, desktopAddress, phoneTransactions, desktopTransactions, "handshake");
@@ -67,14 +67,14 @@ public final class SignalConcurrencyProbe {
             String marker) throws Exception {
         byte[] plain = marker.getBytes(StandardCharsets.UTF_8);
         CiphertextMessage request = phoneTransactions.withPeer(desktopAddress.getName(),
-                () -> new SessionCipher(phone, desktopAddress).encrypt(plain));
+                () -> new SessionCipher(phone, phoneAddress, desktopAddress).encrypt(plain));
         byte[] received = desktopTransactions.withPeer(phoneAddress.getName(),
-                () -> decrypt(new SessionCipher(desktop, phoneAddress), request));
+                () -> decrypt(new SessionCipher(desktop, desktopAddress, phoneAddress), request));
         if (!marker.equals(new String(received, StandardCharsets.UTF_8))) throw new IllegalStateException("Request crossed turns");
         CiphertextMessage reply = desktopTransactions.withPeer(phoneAddress.getName(),
-                () -> new SessionCipher(desktop, phoneAddress).encrypt(("reply:" + marker).getBytes(StandardCharsets.UTF_8)));
+                () -> new SessionCipher(desktop, desktopAddress, phoneAddress).encrypt(("reply:" + marker).getBytes(StandardCharsets.UTF_8)));
         byte[] response = phoneTransactions.withPeer(desktopAddress.getName(),
-                () -> decrypt(new SessionCipher(phone, desktopAddress), reply));
+                () -> decrypt(new SessionCipher(phone, phoneAddress, desktopAddress), reply));
         if (!("reply:" + marker).equals(new String(response, StandardCharsets.UTF_8))) throw new IllegalStateException("Response crossed turns");
     }
 

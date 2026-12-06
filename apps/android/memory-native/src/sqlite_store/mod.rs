@@ -7,7 +7,6 @@ mod record_migration;
 mod records;
 mod session;
 use crate::store::{MAX_NEIGHBORS, Node, ROOT};
-use aes_gcm::aead::{OsRng, rand_core::RngCore};
 use cache::NodeCache;
 pub use cache::NodeCacheStats;
 use codec::{Crypto, Metadata};
@@ -105,7 +104,8 @@ impl SqliteIndexStore {
         fs::create_dir(path)?;
         let crypto = Crypto::new(key, identity);
         let mut instance = [0; 16];
-        OsRng.fill_bytes(&mut instance);
+        getrandom::fill(&mut instance)
+            .map_err(|_| ANNError::message("Native index instance generation failed"))?;
         let meta = Metadata {
             dimensions: config.dimensions,
             shards: config.shards,

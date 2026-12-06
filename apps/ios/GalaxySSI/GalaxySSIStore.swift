@@ -398,7 +398,6 @@ final class GalaxySSIStore: ObservableObject {
   private let agentPreferenceModeStore: AgentPreferenceModeStore
   let workflowExecutionHistoryStore: AgentWorkflowExecutionHistoryStore
   let agentTaskHistoryPersistence: AgentTaskHistoryPersistence
-  private let identityPrivateKeyAccount = "identity.p256.private"
   private let phonePairingSessionsKey = "galaxyssi.opaque_phone_pairing_v2.sessions"
   private let phoneAcceptedControlsKey = "galaxyssi.opaque_phone_pairing_v2.accepted_controls"
   private let phoneContactCardsKey = "galaxyssi.phone_contact_cards"
@@ -552,10 +551,9 @@ final class GalaxySSIStore: ObservableObject {
         save()
       }
     } else {
-      let generatedProfile = unavailable
-        ? GalaxySSIProfile(galaxySSIId: "", name: "GalaxySSI", identityFingerprint: "", identityPublicKey: "")
-        : GalaxySSIStore.makeProfile(secrets: secrets, account: identityPrivateKeyAccount)
-      profile = generatedProfile
+      let generatedProfile = unavailable ? nil : (try? GalaxySSIStore.makeProfile(secrets: secrets))
+      profile = generatedProfile ?? GalaxySSIProfile(galaxySSIId: "", name: "GalaxySSI", identityFingerprint: "", identityPublicKey: "")
+      savedStateUnavailable = generatedProfile == nil
       contacts = unavailable ? [] : [GalaxySSIContact.hermes(), GalaxySSIContact.system()]
       friendRequests = []
       let defaultMessages = GalaxySSIStore.defaultMessages()
@@ -583,7 +581,7 @@ final class GalaxySSIStore: ObservableObject {
       homeAssistantSettings = .default
       modelPlannerSettings = .default
       globalAgentSettings = .default
-      if !unavailable, !save() { savedStateUnavailable = true }
+      if !savedStateUnavailable, !save() { savedStateUnavailable = true }
     }
     if !savedStateUnavailable {
       agentPreferenceModeStore.save(agentPreferenceMode)
@@ -1184,7 +1182,8 @@ final class GalaxySSIStore: ObservableObject {
     for connector in customDeviceConnectors {
       secrets.delete(account: customDeviceAuthTokenAccount(id: connector.id))
     }
-    secrets.delete(account: identityPrivateKeyAccount)
+    for curve in ProfileSigningCurve.allCases { secrets.delete(account: curve.account) }
+    AgentSkillMarkdownSigner.destroyKeys(secrets: secrets)
     secrets.delete(account: homeAssistantAccessTokenAccount)
     GalaxySSIEncryptedStateStore.destroy(defaults: defaults, secrets: secrets)
     agentTaskHistoryPersistence.clear()
@@ -2237,9 +2236,10 @@ final class GalaxySSIStore: ObservableObject {
     let globalAgentState = exportGlobalAgentBackupData()
     let transcriptEntries = UserDefaultsAgentTranscriptEntryStore(defaults: defaults, secrets: secrets)
       .listAll(limit: 500)
-    let identity = secrets.string(account: identityPrivateKeyAccount).map {
-      GalaxySSIBackupIdentity(
-        identityPrivateKey: $0,
+    let identity = ProfileSigningCurve.forPublicKey(profile.identityPublicKey).flatMap { curve -> GalaxySSIBackupIdentity? in
+      guard let key = secrets.string(account: curve.account) else { return nil }
+      return GalaxySSIBackupIdentity(
+        kind: curve.rawValue, identityPrivateKey: key,
         identityPublicKey: profile.identityPublicKey,
         identityFingerprint: profile.identityFingerprint
       )
@@ -2309,8 +2309,23 @@ final class GalaxySSIStore: ObservableObject {
   }
 
   func restoreBackupPayload(_ payload: GalaxySSIBackupPayload, includeMessages: Bool = true) throws {
-    if let identity = payload.identity, !identity.identityPrivateKey.isEmpty {
-      try secrets.setString(identity.identityPrivateKey, account: identityPrivateKeyAccount)
+    let recoveringIdentity = savedStateUnavailable
+    if recoveringIdentity {
+      guard defaults.object(forKey: GalaxySSIEncryptedStateStore.stateKey) == nil,
+            defaults.object(forKey: GalaxySSIEncryptedStateStore.legacyStateKey) == nil,
+            let identity = payload.identity,
+            let curve = try? identity.validatedCurve(for: payload.profile),
+            secrets.string(account: curve.account) == identity.identityPrivateKey else {
+        throw GalaxySSIError.invalidPayload("The local profile is unavailable; cannot safely restore this backup.")
+      }
+    }
+    if let identity = payload.identity {
+      let curve = try identity.validatedCurve(for: payload.profile)
+      try secrets.setString(identity.identityPrivateKey, account: curve.account)
+    } else if payload.profile.galaxySSIId != profile.galaxySSIId ||
+      payload.profile.identityPublicKey != profile.identityPublicKey ||
+      payload.profile.identityFingerprint != profile.identityFingerprint {
+      throw GalaxySSIError.invalidPayload("Restoring a different identity requires its signing key.")
     }
     if payload.includesAgentData {
       try importCloudAPISecrets(payload.agentData.cloudAPISecrets)
@@ -2373,7 +2388,11 @@ final class GalaxySSIStore: ObservableObject {
         activeAgentConversationId = agentConversationDatabase.firstActive()?.id ?? ""
       }
     }
-    save()
+    if recoveringIdentity { savedStateUnavailable = false }
+    guard save() else {
+      if recoveringIdentity { savedStateUnavailable = true }
+      throw GalaxySSIError.invalidPayload("Could not persist the restored profile.")
+    }
   }
 
   @discardableResult
@@ -3367,7 +3386,12 @@ final class GalaxySSIStore: ObservableObject {
     UserDefaultsAgentRemoteProactiveWebhookStore.shared.clear()
     workflowExecutionHistoryStore.clear()
     UserDefaultsAgentSelfModelStore(defaults: defaults, secrets: secrets).clear()
-    profile = GalaxySSIStore.makeProfile(secrets: secrets, account: identityPrivateKeyAccount)
+    if let fresh = try? GalaxySSIStore.makeProfile(secrets: secrets) {
+      profile = fresh
+    } else {
+      profile = GalaxySSIProfile(galaxySSIId: "", name: "GalaxySSI", identityFingerprint: "", identityPublicKey: "")
+      savedStateUnavailable = true
+    }
     contacts = [GalaxySSIContact.hermes(), GalaxySSIContact.system()]
     friendRequests = []
     messagesByContact = GalaxySSIStore.defaultMessages()
@@ -3654,17 +3678,22 @@ final class GalaxySSIStore: ObservableObject {
     }
   }
 
-  private static func makeProfile(secrets: GalaxySSISecretStore, account: String) -> GalaxySSIProfile {
-    let privateKey: P256.Signing.PrivateKey
-    if let saved = secrets.string(account: account),
-       let data = Data(base64Encoded: saved),
-       let restored = try? P256.Signing.PrivateKey(rawRepresentation: data) {
-      privateKey = restored
-    } else {
-      privateKey = P256.Signing.PrivateKey()
-      try? secrets.setString(privateKey.rawRepresentation.base64EncodedString(), account: account)
+  private static func makeProfile(secrets: GalaxySSISecretStore) throws -> GalaxySSIProfile {
+    let publicData: Data
+    let modernKey = secrets.string(account: ProfileSigningCurve.p384.account)
+    let legacyKey = secrets.string(account: ProfileSigningCurve.p256.account)
+    guard modernKey == nil || legacyKey == nil else {
+      throw GalaxySSIError.invalidPayload("More than one saved signing identity; restore its matching profile backup.")
     }
-    let publicData = privateKey.publicKey.rawRepresentation
+    if let saved = modernKey {
+      publicData = try ProfileSigningCurve.p384.publicBytes(privateKey: saved)
+    } else if let saved = legacyKey {
+      publicData = try ProfileSigningCurve.p256.publicBytes(privateKey: saved)
+    } else {
+      let key = P384.Signing.PrivateKey()
+      try secrets.setString(key.rawRepresentation.base64EncodedString(), account: ProfileSigningCurve.p384.account)
+      publicData = key.publicKey.rawRepresentation
+    }
     let digest = Data(SHA256.hash(data: publicData))
     let signalId = "ios_\(digest.prefix(12).base64URLEncodedString())"
     return GalaxySSIProfile(

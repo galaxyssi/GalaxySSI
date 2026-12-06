@@ -314,7 +314,7 @@ dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     implementation("androidx.recyclerview:recyclerview:1.1.0")
     implementation(project(path = ":paho-runtime", configuration = "packagedRuntime"))
-    implementation("org.signal:libsignal-android:0.86.5")
+    implementation("org.signal:libsignal-android:0.109.1")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.squareup.okhttp3:okhttp-sse:4.12.0")

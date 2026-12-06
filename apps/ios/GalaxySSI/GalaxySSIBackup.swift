@@ -4,6 +4,30 @@ import Security
 import SwiftUI
 import UniformTypeIdentifiers
 
+enum ProfileSigningCurve: String, CaseIterable {
+  case p256 = "ios-p256-signing"
+  case p384 = "ios-p384-signing"
+
+  var account: String { self == .p256 ? "identity.p256.private" : "identity.p384.private" }
+
+  static func forPublicKey(_ encoded: String) -> Self? {
+    guard let raw = Data(base64URLEncoded: encoded) else { return nil }
+    if (try? P256.Signing.PublicKey(rawRepresentation: raw)) != nil { return .p256 }
+    if (try? P384.Signing.PublicKey(rawRepresentation: raw)) != nil { return .p384 }
+    return nil
+  }
+
+  func publicBytes(privateKey: String) throws -> Data {
+    guard let data = Data(base64Encoded: privateKey) else {
+      throw GalaxySSIError.invalidPayload("Invalid profile signing key.")
+    }
+    switch self {
+    case .p256: return try P256.Signing.PrivateKey(rawRepresentation: data).publicKey.rawRepresentation
+    case .p384: return try P384.Signing.PrivateKey(rawRepresentation: data).publicKey.rawRepresentation
+    }
+  }
+}
+
 struct GalaxySSIBackupIdentity: Codable, Equatable {
   var kind: String
   var identityPrivateKey: String
@@ -27,6 +51,20 @@ struct GalaxySSIBackupIdentity: Codable, Equatable {
     case identityPrivateKey = "identity_private_key"
     case identityPublicKey = "identity_public_key"
     case identityFingerprint = "identity_fingerprint"
+  }
+
+  func validatedCurve(for profile: GalaxySSIProfile) throws -> ProfileSigningCurve {
+    guard let curve = ProfileSigningCurve(rawValue: kind) else {
+      throw GalaxySSIError.invalidPayload("Unsupported backup identity.")
+    }
+    let bytes = try curve.publicBytes(privateKey: identityPrivateKey)
+    let digest = Data(SHA256.hash(data: bytes))
+    guard bytes.base64URLEncodedString() == identityPublicKey, identityPublicKey == profile.identityPublicKey,
+          digest.hexString() == identityFingerprint, identityFingerprint == profile.identityFingerprint,
+          profile.galaxySSIId == "ios_\(digest.prefix(12).base64URLEncodedString())" else {
+      throw GalaxySSIError.invalidPayload("Backup signing key does not match its profile.")
+    }
+    return curve
   }
 }
 

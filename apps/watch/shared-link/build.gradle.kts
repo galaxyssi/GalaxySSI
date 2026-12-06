@@ -8,6 +8,12 @@ plugins {
 val syncPhoneSources by tasks.registering(Sync::class) {
     from("../../android/app/src/main/java") {
         include(
+            "com/galaxyssi/chat/AgentEncryptedRowCache.kt",
+            "com/galaxyssi/chat/RuntimeCachePolicy.kt",
+            "com/galaxyssi/chat/PhoneRelationshipRouteCache.kt",
+            "com/galaxyssi/chat/AgentInvocationMetadataCache.kt",
+            "com/galaxyssi/chat/RetiredAgentModelPolicy.kt",
+            "com/galaxyssi/chat/ContactReminderPolicy.kt",
             "com/galaxyssi/chat/AgentEncryptedStorage.kt",
             "com/galaxyssi/chat/NearbyContactProtocol.kt",
             "com/galaxyssi/chat/AndroidPersistentSignalStore.kt",
@@ -22,6 +28,7 @@ val syncPhoneSources by tasks.registering(Sync::class) {
             "com/galaxyssi/chat/GalaxySSILinkInbox.kt",
             "com/galaxyssi/chat/GalaxySSILinkTransportDiagnostics.kt"
         )
+        exclude("com/galaxyssi/chat/MqttGuardedPublish.kt") // Instrumentation of the phone-only publisher.
     }
     from("../../android/app/src/main/java") {
         include("com/galaxyssi/chat/PhoneContactCard.kt")
@@ -29,6 +36,23 @@ val syncPhoneSources by tasks.registering(Sync::class) {
         filter { line: String -> line.replace("AppStore.profile(context)", "WatchContactProfile.current(context)") }
     }
     into(layout.buildDirectory.dir("generated/phone-sources"))
+}
+
+val phoneRoot = file("../../android/app/src/main/java/com/galaxyssi/chat")
+val sharedModelSources = layout.buildDirectory.dir("generated/watch-model")
+val generateSharedModel by tasks.registering {
+    inputs.files(phoneRoot.resolve("AgentModelSelectionSettings.kt"), phoneRoot.resolve("AgentNativeToolRegistry.kt"))
+    outputs.dir(sharedModelSources)
+    doLast {
+        val dir = sharedModelSources.get().asFile.apply { mkdirs() }
+        val profile = phoneRoot.resolve("AgentModelSelectionSettings.kt").readText()
+        val codec = phoneRoot.resolve("AgentNativeToolRegistry.kt").readText()
+        require("object AgentModelSelectionPolicy {" in profile && "object AgentNativeJsonCodec {" in codec)
+        dir.resolve("AgentInvocationProfile.kt").writeText(profile.substringBefore("object AgentModelSelectionPolicy {")
+            .replace("\${BuildConfig.VERSION_CODE}:\${BuildConfig.VERSION_NAME}", "watch-model-v1"))
+        dir.resolve("AgentNativeJsonCodec.kt").writeText("package com.galaxyssi.chat\nimport java.security.MessageDigest\nimport java.util.Locale\n" +
+            "object AgentNativeJsonCodec {" + codec.substringAfter("object AgentNativeJsonCodec {"))
+    }
 }
 android {
     namespace = "com.galaxyssi.watch.link"
@@ -38,6 +62,7 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     sourceSets.getByName("main").java.srcDir(syncPhoneSources.map { it.destinationDir })
+    sourceSets.getByName("main").java.srcDir(sharedModelSources)
     compileOptions {
         isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
@@ -50,7 +75,7 @@ android {
         resources.excludes += listOf("**/*.dll", "**/*.dylib", "**/*.so")
     }
 }
-tasks.named("preBuild").configure { dependsOn(syncPhoneSources) }
+tasks.named("preBuild").configure { dependsOn(syncPhoneSources, generateSharedModel) }
 // Run the phone's transport contract tests against the sources shipped on Wear OS.
 val syncPhoneTransportTests by tasks.registering(Sync::class) {
     from("../../android/app/src/test/java") {
@@ -67,7 +92,7 @@ android.sourceSets.getByName("test").java.srcDir(syncPhoneTransportTests.map { i
 tasks.named("preBuild").configure { dependsOn(syncPhoneTransportTests) }
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
-    api("org.signal:libsignal-android:0.86.5")
+    api("org.signal:libsignal-android:0.109.1")
     implementation("org.eclipse.paho:org.eclipse.paho.client.mqttv3:1.2.5")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

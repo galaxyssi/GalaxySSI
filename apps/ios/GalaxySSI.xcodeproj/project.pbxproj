@@ -932,6 +932,8 @@
     E50000000000000000002401 /* onnxruntime in Frameworks */ = {isa = PBXBuildFile; productRef = E40000000000000000002401 /* onnxruntime */; };
     E50000000000000000002402 /* USearch in Frameworks */ = {isa = PBXBuildFile; productRef = E40000000000000000002402 /* USearch */; };
     E50000000000000000003007 /* SwiftSoup in Frameworks */ = {isa = PBXBuildFile; productRef = E40000000000000000003007 /* SwiftSoup */; };
+    E50000000000000000003101 /* LibSignalClient in Frameworks */ = {isa = PBXBuildFile; productRef = E40000000000000000003101 /* LibSignalClient */; };
+    E50000000000000000003102 /* GalaxySSISignalFfi in Frameworks */ = {isa = PBXBuildFile; productRef = E40000000000000000003102 /* GalaxySSISignalFfi */; };
     C30070000000000000000001 /* AgentIOSPublicSearchParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = C30070000000000000000002 /* AgentIOSPublicSearchParser.swift */; };
     C3007B200000000000000001 /* AgentIOSPublicAddressPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3007B200000000000000002 /* AgentIOSPublicAddressPolicy.swift */; };
     C3007B300000000000000001 /* CloudModelRoundTiming.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3007B300000000000000002 /* CloudModelRoundTiming.swift */; };
@@ -5152,7 +5154,7 @@
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
-    A30000000000000000000001 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (F30050000000000000000001 /* GalaxySSIMemory in Frameworks */, E50000000000000000002401 /* onnxruntime in Frameworks */, E50000000000000000002402 /* USearch in Frameworks */, E50000000000000000003007 /* SwiftSoup in Frameworks */,); runOnlyForDeploymentPostprocessing = 0; };
+    A30000000000000000000001 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (F30050000000000000000001 /* GalaxySSIMemory in Frameworks */, E50000000000000000002401 /* onnxruntime in Frameworks */, E50000000000000000002402 /* USearch in Frameworks */, E50000000000000000003007 /* SwiftSoup in Frameworks */, E50000000000000000003101 /* LibSignalClient in Frameworks */, E50000000000000000003102 /* GalaxySSISignalFfi in Frameworks */,); runOnlyForDeploymentPostprocessing = 0; };
     A30000000000000000000002 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXFrameworksBuildPhase section */
 
@@ -7820,6 +7822,8 @@
         E40000000000000000002401 /* onnxruntime */,
         E40000000000000000002402 /* USearch */,
         E40000000000000000003007 /* SwiftSoup */,
+        E40000000000000000003101 /* LibSignalClient */,
+        E40000000000000000003102 /* GalaxySSISignalFfi */,
       );
       productName = GalaxySSI;
       productReference = A20000000000000000000008 /* GalaxySSI.app */;
@@ -7875,6 +7879,8 @@
         E30000000000000000002401 /* XCRemoteSwiftPackageReference "onnxruntime-swift-package-manager" */,
         E30000000000000000002402 /* XCRemoteSwiftPackageReference "USearch" */,
         E30000000000000000003007 /* XCRemoteSwiftPackageReference "SwiftSoup" */,
+        E30000000000000000003101 /* XCRemoteSwiftPackageReference "LibSignalClient" */,
+        E30000000000000000003102 /* XCLocalSwiftPackageReference "SignalFfi" */,
       );
       productRefGroup = A40000000000000000000004 /* Products */;
       projectDirPath = "";
@@ -10449,6 +10455,11 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin XCRemoteSwiftPackageReference section */
+    E30000000000000000003101 /* XCRemoteSwiftPackageReference "LibSignalClient" */ = {
+      isa = XCRemoteSwiftPackageReference;
+      repositoryURL = "https://github.com/signalapp/libsignal";
+      requirement = {kind = exactVersion; version = 0.109.1;};
+    };
     E30000000000000000002401 /* XCRemoteSwiftPackageReference "onnxruntime-swift-package-manager" */ = {
       isa = XCRemoteSwiftPackageReference;
       repositoryURL = "https://github.com/microsoft/onnxruntime-swift-package-manager";
@@ -10475,7 +10486,16 @@
     };
 /* End XCRemoteSwiftPackageReference section */
 
+/* Begin XCLocalSwiftPackageReference section */
+    E30000000000000000003102 /* XCLocalSwiftPackageReference "SignalFfi" */ = {
+      isa = XCLocalSwiftPackageReference;
+      relativePath = SignalFfi;
+    };
+/* End XCLocalSwiftPackageReference section */
+
 /* Begin XCSwiftPackageProductDependency section */
+    E40000000000000000003101 /* LibSignalClient */ = {isa = XCSwiftPackageProductDependency; package = E30000000000000000003101; productName = LibSignalClient;};
+    E40000000000000000003102 /* GalaxySSISignalFfi */ = {isa = XCSwiftPackageProductDependency; package = E30000000000000000003102; productName = GalaxySSISignalFfi;};
     E40000000000000000002401 /* onnxruntime */ = {
       isa = XCSwiftPackageProductDependency;
       package = E30000000000000000002401 /* XCRemoteSwiftPackageReference "onnxruntime-swift-package-manager" */;
