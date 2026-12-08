@@ -557,6 +557,7 @@ enum GalaxySSIBackupManager {
   static let cipher = "aes-256-gcm"
   static let legacyIterations = 180_000
   static let iterations = 600_000
+  private static let supportedIterations = 1...iterations
   static let minimumPasswordLength = 8
   static let chunkByteCount = 64 * 1024
 
@@ -613,9 +614,7 @@ enum GalaxySSIBackupManager {
     archiveVersion: Int
   ) throws -> Data {
     try validatePassword(password)
-    guard iterations > 0 else {
-      throw GalaxySSIError.invalidPayload("Backup KDF iterations must be positive.")
-    }
+    try validateIterations(iterations)
     var metadataPayload = payload
     let knowledge = archiveVersion == version ? (metadataPayload.agentData.knowledge ?? []) : []
     if archiveVersion == version { metadataPayload.agentData.knowledge = nil }
@@ -758,9 +757,7 @@ enum GalaxySSIBackupManager {
     iterations: Int = GalaxySSIBackupManager.legacyIterations
   ) throws -> Data {
     try validatePassword(password)
-    guard iterations > 0 else {
-      throw GalaxySSIError.invalidPayload("Backup KDF iterations must be positive.")
-    }
+    try validateIterations(iterations)
     let payloadData = try backupEncoder.encode(payload)
     let salt = try randomData(count: saltByteCount)
     let iv = try randomData(count: nonceByteCount)
@@ -792,7 +789,8 @@ enum GalaxySSIBackupManager {
     iterations: Int,
     keyByteCount: Int
   ) throws -> Data {
-    guard iterations > 0, keyByteCount > 0 else {
+    try validateIterations(iterations)
+    guard keyByteCount > 0 else {
       throw GalaxySSIError.invalidPayload("Backup KDF parameters are invalid.")
     }
     let passwordKey = SymmetricKey(data: Data(password.utf8))
@@ -840,6 +838,7 @@ enum GalaxySSIBackupManager {
           root.cipher == cipher else {
       throw GalaxySSIError.invalidPayload("Backup file format is not supported.")
     }
+    try validateIterations(root.iterations)
     guard let salt = Data(base64Encoded: root.salt),
           let iv = Data(base64Encoded: root.iv),
           let combined = Data(base64Encoded: root.ciphertext),
@@ -872,12 +871,11 @@ enum GalaxySSIBackupManager {
     _ root: GalaxySSIStreamingBackupRoot,
     password: String
   ) throws -> (payload: Data, knowledge: [AgentKnowledgeItem]?) {
+    try validateIterations(root.iterations)
     guard [chunkedVersion, version].contains(root.version),
           root.type == type,
           root.kdf == kdf,
           root.cipher == cipher,
-          root.iterations > 0,
-          root.iterations <= iterations,
           root.chunkByteCount == chunkByteCount,
           root.plaintextByteCount >= 0,
           let salt = Data(base64Encoded: root.salt),
@@ -890,12 +888,6 @@ enum GalaxySSIBackupManager {
     guard root.chunks.count == expectedChunkCount else {
       throw GalaxySSIError.invalidPayload("Backup archive is incomplete.")
     }
-    let key = SymmetricKey(data: try pbkdf2SHA256(
-      password: password,
-      salt: salt,
-      iterations: root.iterations,
-      keyByteCount: keyByteCount
-    ))
     var footerInput = streamingHeaderAuthenticationData(
       archiveVersion: root.version,
       iterations: root.iterations,
@@ -912,10 +904,11 @@ enum GalaxySSIBackupManager {
       guard chunk.index == expectedIndex,
             chunk.plaintextByteCount >= 0,
             chunk.plaintextByteCount <= chunkByteCount,
+            chunk.plaintextByteCount <= root.plaintextByteCount - totalByteCount,
             let nonce = Data(base64Encoded: chunk.nonce),
             nonce.count == nonceByteCount,
             let combined = Data(base64Encoded: chunk.ciphertext),
-            combined.count == chunk.plaintextByteCount + gcmTagByteCount else {
+            matchesSealedLength(combined.count, plaintext: chunk.plaintextByteCount) else {
         throw GalaxySSIError.invalidPayload("Backup archive contains an invalid chunk.")
       }
       totalByteCount += chunk.plaintextByteCount
@@ -935,7 +928,7 @@ enum GalaxySSIBackupManager {
               record.plaintextByteCount > 0,
               let nonce = Data(base64Encoded: record.nonce), nonce.count == nonceByteCount,
               let combined = Data(base64Encoded: record.ciphertext),
-              combined.count == record.plaintextByteCount + gcmTagByteCount else {
+              matchesSealedLength(combined.count, plaintext: record.plaintextByteCount) else {
           throw GalaxySSIError.invalidPayload("Backup archive contains an invalid knowledge record.")
         }
         footerInput.append(Data(record.identitySHA256.utf8))
@@ -948,6 +941,13 @@ enum GalaxySSIBackupManager {
     guard totalByteCount == root.plaintextByteCount else {
       throw GalaxySSIError.invalidPayload("Backup archive byte count does not match its footer.")
     }
+    // Derive the key only after all unauthenticated lengths and record counts agree.
+    let key = SymmetricKey(data: try pbkdf2SHA256(
+      password: password,
+      salt: salt,
+      iterations: root.iterations,
+      keyByteCount: keyByteCount
+    ))
     let actualFooter = Data(HMAC<SHA256>.authenticationCode(for: footerInput, using: key))
     guard actualFooter.constantTimeEquals(expectedFooter) else {
       throw GalaxySSIError.invalidPayload("Backup password is incorrect or the file is damaged.")
@@ -1090,6 +1090,16 @@ enum GalaxySSIBackupManager {
   private static func expectedStreamingChunkCount(for plaintextByteCount: Int) -> Int {
     guard plaintextByteCount > 0 else { return 1 }
     return (plaintextByteCount / chunkByteCount) + (plaintextByteCount % chunkByteCount == 0 ? 0 : 1)
+  }
+
+  static func matchesSealedLength(_ measured: Int, plaintext declared: Int) -> Bool {
+    measured >= gcmTagByteCount && measured - gcmTagByteCount == declared
+  }
+
+  private static func validateIterations(_ count: Int) throws {
+    guard supportedIterations.contains(count) else {
+      throw GalaxySSIError.invalidPayload("Unsupported backup KDF iteration count.")
+    }
   }
 
   private static func validatePassword(_ password: String) throws {

@@ -312,6 +312,38 @@ final class GalaxySSIBackupTests: XCTestCase {
     )
   }
 
+  func testLegacyReaderRejectsUnsupportedKDFCountAsAParameterError() throws {
+    let password = "password123"
+    let legacy = try GalaxySSIBackupManager.encryptLegacyPayload(
+      makeStore().exportBackupPayload(), password: password, iterations: 1
+    )
+    var root = try GalaxySSIBackupManager.decodeRoot(from: legacy)
+    for count in [0, GalaxySSIBackupManager.iterations + 1] {
+      root.iterations = count
+      XCTAssertThrowsError(try GalaxySSIBackupManager.importBackup(
+        data: JSONEncoder().encode(root), password: password
+      )) { error in
+        XCTAssertEqual(error.localizedDescription,
+          GalaxySSIError.invalidPayload("Unsupported backup KDF iteration count.").localizedDescription)
+      }
+    }
+  }
+
+  func testWritersRejectKDFCountsOutsideReaderPolicy() {
+    let payload = makeStore().exportBackupPayload()
+    let count = GalaxySSIBackupManager.iterations + 1
+    XCTAssertThrowsError(try GalaxySSIBackupManager.encryptLegacyPayload(payload, password: "password123", iterations: count))
+    XCTAssertThrowsError(try GalaxySSIBackupManager.encryptPayload(payload, password: "password123", iterations: count))
+  }
+
+  func testSealedByteCountsUseMeasuredLengthAndRequireWholeTag() {
+    XCTAssertTrue(GalaxySSIBackupManager.matchesSealedLength(16, plaintext: 0))
+    XCTAssertTrue(GalaxySSIBackupManager.matchesSealedLength(17, plaintext: 1))
+    XCTAssertFalse(GalaxySSIBackupManager.matchesSealedLength(15, plaintext: 0))
+    XCTAssertFalse(GalaxySSIBackupManager.matchesSealedLength(17, plaintext: -1))
+    XCTAssertFalse(GalaxySSIBackupManager.matchesSealedLength(17, plaintext: Int.max))
+  }
+
   func testBackupRejectsShortPassword() {
     XCTAssertThrowsError(try GalaxySSIBackupManager.exportBackup(
       store: makeStore(),
