@@ -119,6 +119,34 @@ final class GalaxySSIHealthActivityComparisonTests: XCTestCase {
     }
   }
 
+  @MainActor
+  func testChartRefreshesSelectionCallbacksAndChangedReadings() throws {
+    let calendar = utcCalendar
+    let end = try date("2026-11-25", calendar: calendar)
+    let start = try date("2026-11-24", calendar: calendar)
+    let result = try GalaxySSIHealthActivityComparison(first: start, last: end, now: end,
+      calendar: calendar, rows: [], kind: .steps)
+    let view = GalaxySSIHealthActivityChartView(frame: CGRect(x: 0, y: 0, width: 320, height: 220))
+    let locale = Locale(identifier: "en_US")
+    view.configure(result: result, kind: .steps, locale: locale, zone: calendar.timeZone,
+      language: "en", selectedDay: "", onSelection: { _ in XCTFail("Stale callback") })
+    var selections: [String] = []
+    view.configure(result: result, kind: .steps, locale: locale, zone: calendar.timeZone,
+      language: "en", selectedDay: "2026-11-24", onSelection: { selections.append($0) })
+    XCTAssertTrue(view.accessibilityLabel?.contains("11/24") == true)
+    view.accessibilityIncrement()
+    view.accessibilityIncrement()
+    XCTAssertEqual(selections, ["2026-11-25"])
+    XCTAssertTrue(view.accessibilityLabel?.contains("No record") == true)
+
+    let updated = try result.withDay(.init(kind: .steps, day: "2026-11-25", total: 42),
+      kind: .steps, zone: calendar.timeZone)
+    view.configure(result: updated, kind: .steps, locale: locale, zone: calendar.timeZone,
+      language: "en", selectedDay: "2026-11-25", onSelection: { selections.append($0) })
+    XCTAssertTrue(view.accessibilityLabel?.contains("42 steps") == true)
+    XCTAssertEqual(selections, ["2026-11-25"])
+  }
+
   func testHorizontalFractionsSelectCalendarDatesIncludingGaps() throws {
     let today = try date("2026-11-25", calendar: utcCalendar)
     let range = try GalaxySSIHealthActivityComparison.trailing(days: 7, now: today, calendar: utcCalendar)
