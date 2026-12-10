@@ -17,9 +17,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
-import org.eclipse.paho.client.mqttv3.IMqttActionListener
 import org.eclipse.paho.client.mqttv3.IMqttDeliveryToken
-import org.eclipse.paho.client.mqttv3.IMqttToken
 import org.eclipse.paho.client.mqttv3.MqttMessage
 import org.json.JSONObject
 import org.json.JSONArray
@@ -72,12 +70,12 @@ object GalaxySSIMqttClient {
     private val inboundMqttPool = MqttInboundRoutePool<InboundPacket>(
         process = { packet ->
             if (BuildConfig.DEBUG) Log.d("GalaxySSILatency",
-                "mqtt_inbound stage=queue ms=${android.os.SystemClock.elapsedRealtime() - packet.enqueuedAt} bytes=${packet.payload.size}")
+                "mqtt_inbound stage=queue ms=${SystemClock.elapsedRealtime() - packet.enqueuedAt} bytes=${packet.payload.size}")
             timedInbound("handle") { handleIncoming(packet.topic, packet.payload, packet.ingress) }
         },
         onFailure = { Log.e(TAG, "MQTT inbound handler failed type=${it.javaClass.simpleName}") }
     )
-    private val inboundAdmissionLogAt = java.util.concurrent.atomic.AtomicLong()
+    private val inboundAdmissionLogAt = AtomicLong()
     private val resumeFailureLogAt = AtomicLong()
     private val attachmentTransferExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "galaxyssi-link-attachments").apply { isDaemon = true }
@@ -2189,11 +2187,11 @@ object GalaxySSIMqttClient {
 
     private inline fun <T> timedInbound(stage: String, block: () -> T): T {
         if (!BuildConfig.DEBUG) return block()
-        val started = android.os.SystemClock.elapsedRealtime()
+        val started = SystemClock.elapsedRealtime()
         try {
             return block()
         } finally {
-            Log.d("GalaxySSILatency", "mqtt_inbound stage=$stage ms=${android.os.SystemClock.elapsedRealtime() - started}")
+            Log.d("GalaxySSILatency", "mqtt_inbound stage=$stage ms=${SystemClock.elapsedRealtime() - started}")
         }
     }
 

@@ -53,6 +53,7 @@ class MessageService : Service(), GalaxySSIMqttClient.Listener {
         super.onCreate()
         ensureNotificationChannel()
         startForeground(NOTIFICATION_ID, serviceNotification())
+        HealthMotionRecovery.onStartup(this)
         GalaxySSIMqttClient.addListener(this)
         GalaxySSIMqttClient.connect(this)
         registerNetworkRecoveryCallback()

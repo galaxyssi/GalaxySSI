@@ -500,7 +500,7 @@ class HealthCenterActivity : ComponentActivity() {
                 phoneSteps = HealthPhoneStepReading(stored.getOrNull()?.second, failed = stored.isFailure)
                 overview.updatePhoneSteps(phoneSteps, supported = true)
             }
-            if (stored.getOrNull()?.first == true && HealthPhoneStepUpdates.readings.value?.let { it.active || it.failed } != true &&
+            if (stored.getOrNull()?.first == true && HealthPhoneStepUpdates.readings.value?.active != true &&
                 HealthPhoneStepService.hasPermission(this@HealthCenterActivity)) startPhoneSteps(resume = true)
             HealthPhoneStepUpdates.readings.collect { reading ->
                 if (reading != null) {
@@ -512,14 +512,21 @@ class HealthCenterActivity : ComponentActivity() {
     }
 
     internal fun editPhoneSteps() {
-        if (overviewNames.fixture != null || !HealthPhoneStepService.supported(this)) return
-        if (phoneSteps?.active == true) {
-            showHealthDialog(AlertDialog.Builder(this).setTitle(R.string.health_phone_steps_title)
+        if (overviewNames.fixture != null) return
+        val active = phoneSteps?.active == true
+        if (active || HealthPhoneStepStore(this).enabled) {
+            val dialog = AlertDialog.Builder(this).setTitle(R.string.health_phone_steps_title)
                 .setNegativeButton(R.string.common_cancel, null)
                 .setPositiveButton(R.string.health_phone_steps_stop) { _, _ ->
                     startService(Intent(this, HealthPhoneStepService::class.java).setAction(HealthPhoneStepService.STOP))
-                }.create())
-        } else if (HealthPhoneStepService.hasPermission(this)) startPhoneSteps()
+                }
+            if (!active) dialog.setNeutralButton(R.string.common_retry) { _, _ -> requestPhoneSteps() }
+            showHealthDialog(dialog.create())
+        } else if (HealthPhoneStepService.supported(this)) requestPhoneSteps()
+    }
+
+    private fun requestPhoneSteps() {
+        if (HealthPhoneStepService.hasPermission(this)) startPhoneSteps()
         else stepPermission.launch(Manifest.permission.ACTIVITY_RECOGNITION)
     }
 

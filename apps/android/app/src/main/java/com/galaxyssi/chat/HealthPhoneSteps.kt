@@ -45,13 +45,16 @@ internal class HealthPhoneStepStore(context: Context) {
         } finally { plain.fill(0) }
     }
 
-    fun save(value: HealthPhoneStepLedger, enabled: Boolean) {
+    fun setEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("enabled", enabled).apply()
+    }
+
+    fun save(value: HealthPhoneStepLedger) {
         archive(value)
         val plain = ByteBuffer.allocate(28).putLong(value.day.toEpochDay()).putLong(value.total)
             .putLong(value.counter ?: -1).putInt(value.boot).array()
         val encrypted = try { AgentStorageCipher.encryptBinary(plain, aad) } finally { plain.fill(0) }
-        prefs.edit().putString("checkpoint", Base64.encodeToString(encrypted, Base64.NO_WRAP))
-            .putBoolean("enabled", enabled).apply()
+        prefs.edit().putString("checkpoint", Base64.encodeToString(encrypted, Base64.NO_WRAP)).apply()
     }
 
     fun archive(value: HealthPhoneStepLedger) {

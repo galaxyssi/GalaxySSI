@@ -1320,6 +1320,7 @@ open class MainActivity : Activity(), GalaxySSIMqttClient.Listener {
             resumeCheckpointAt = now
         }
         super.onResume()
+        HealthMotionRecovery.onStartup(this)
         healthCareSurface?.resume()
         val restoredRuntimePlaintext = restoreRuntimePlaintextAfterForeground()
         healthCareDiscussion.resume()
