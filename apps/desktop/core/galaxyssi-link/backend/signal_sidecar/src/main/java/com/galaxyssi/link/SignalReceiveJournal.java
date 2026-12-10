@@ -42,7 +42,7 @@ final class SignalReceiveJournal {
                 if (!record.getString("contentHash").equals(contentHash)) throw new IllegalStateException("Receive body digest mismatch");
                 return new Receipt(plaintext, digest, contentHash, true);
             }
-            SessionCipher cipher = new SessionCipher(store, address);
+            SessionCipher cipher = new SessionCipher(store, new SignalProtocolAddress(address.getName().equals("android") ? "pc" : expectedTarget, 1), address);
             byte[] plaintext = prekey ? cipher.decrypt(new PreKeySignalMessage(ciphertext)) : cipher.decrypt(new SignalMessage(ciphertext));
             String decoded = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
                     .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(plaintext)).toString();

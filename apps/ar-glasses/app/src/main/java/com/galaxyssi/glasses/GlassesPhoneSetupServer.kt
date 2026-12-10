@@ -62,7 +62,7 @@ internal class GlassesPhoneSetupServer(
                 if (!keys.containsAlias(alias)) {
                     KeyPairGenerator.getInstance("EC", "AndroidKeyStore").apply {
                         initialize(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
-                            .setAlgorithmParameterSpec(java.security.spec.ECGenParameterSpec("secp256r1"))
+                            .setAlgorithmParameterSpec(java.security.spec.ECGenParameterSpec("secp384r1"))
                             .setDigests(KeyProperties.DIGEST_NONE, KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA384)
                             .setCertificateSubject(X500Principal("CN=GalaxySSI Glasses Setup"))
                             .setCertificateSerialNumber(BigInteger.ONE)

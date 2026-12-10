@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import XCTest
 @testable import GalaxySSI
@@ -866,6 +867,15 @@ final class AgentEvalOpsTests: XCTestCase {
     XCTAssertTrue(inspection.signatureValid)
     XCTAssertEqual(inspection.manifest.id, manifest.id)
     XCTAssertFalse(inspection.manifest.autoInvoke)
+    XCTAssertTrue(signed.contains("galaxyssi-signed-skill-md-v2"))
+    let wrongCurve = signed.replacingOccurrences(of: "signed-skill-md-v2", with: "signed-skill-md-v1")
+    XCTAssertEqual(AgentSkillMarkdownSigner.inspect(wrongCurve)?.signatureValid, false)
+    let legacy = InMemorySecretStore()
+    try legacy.setString(P256.Signing.PrivateKey().rawRepresentation.base64EncodedString(),
+                         account: "galaxyssi-ios-skill-markdown-signing-v1")
+    let previous = try AgentSkillMarkdownSigner.sign(AgentSkillMarkdownCodec.encode(manifest), secrets: legacy)
+    XCTAssertTrue(previous.contains("galaxyssi-signed-skill-md-v1"))
+    XCTAssertEqual(AgentSkillMarkdownSigner.inspect(previous)?.signatureValid, true)
   }
 
   func testShadowReleaseRollsBackCrashRegression() {

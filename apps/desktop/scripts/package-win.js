@@ -10,13 +10,11 @@ const packageMetadata = JSON.parse(fs.readFileSync(path.join(root, "package.json
 const expectedResources = resourceMetadata(packageMetadata.version);
 const rcedit = findResourceTool(root);
 const workspaceRoot = path.resolve(root, "..");
-const electronDistCandidates = [
-  path.join(root, ".electron-runtime", "node_modules", "electron", "dist"),
-  path.join(root, "node_modules", "electron", "dist")
-];
-const electronDist = electronDistCandidates.find((candidate) => (
-  fs.existsSync(path.join(candidate, "electron.exe"))
-)) || electronDistCandidates[0];
+const electronDist = path.dirname(require("electron"));
+const electronVersion = fs.readFileSync(path.join(electronDist, "version"), "utf8").trim().replace(/^v/, "");
+if (electronVersion !== packageMetadata.devDependencies.electron) {
+  throw new Error("Electron runtime version mismatch. Run npm ci in apps/desktop before packaging.");
+}
 const backendSrc = path.join(root, "core", "galaxyssi-link", "backend");
 const outRoot = path.join(root, "dist");
 const appName = "GalaxySSI Desktop";
@@ -169,8 +167,8 @@ function pythonCanImportBackendDeps(pythonExe) {
   try {
     execFileSync(
       pythonExe,
-      ["-c", "import fastapi, json5, multipart, uvicorn, sqlalchemy, websockets, paho.mqtt.client, qrcode, yaml, markdown_it, docx, pptx, openpyxl, xlsxwriter, faster_whisper; print('backend deps ok')"],
-      { stdio: "ignore", windowsHide: true }
+      ["-c", "import fastapi, json5, multipart, uvicorn, sqlalchemy, websockets, paho.mqtt.client, qrcode, yaml, markdown_it, docx, pptx, openpyxl, xlsxwriter, faster_whisper; from crypto_runtime_check import check; check()"],
+      { cwd: backendSrc, stdio: "ignore", windowsHide: true }
     );
     return true;
   } catch {
@@ -180,6 +178,9 @@ function pythonCanImportBackendDeps(pythonExe) {
 
 function ensureRuntimePythonVenv() {
   if (process.env.GALAXYSSI_PYTHON_VENV) {
+    if (!pythonCanImportBackendDeps(path.join(process.env.GALAXYSSI_PYTHON_VENV, "Scripts", "python.exe"))) {
+      throw new Error("GALAXYSSI_PYTHON_VENV does not satisfy the backend dependencies.");
+    }
     return process.env.GALAXYSSI_PYTHON_VENV;
   }
 
@@ -206,6 +207,7 @@ requirePath(path.join(electronDist, "electron.exe"), "Electron runtime executabl
 requirePath(backendSrc, "GalaxySSI backend");
 ensureSignalSidecarRuntime();
 requirePath(sidecarRuntimeDir, "GalaxySSI Link sidecar runtime");
+const pythonVenvSrc = bundlePython ? ensureRuntimePythonVenv() : null;
 
 stopPackagedProcesses();
 removeIfExists(packageDir);
@@ -268,9 +270,7 @@ copyRecursive(
   path.join(packagedBackendDir, "signal_sidecar", "build", "install", sidecarRuntimeName)
 );
 
-if (bundlePython) {
-  const pythonVenvSrc = ensureRuntimePythonVenv();
-  requirePath(pythonVenvSrc || "", "Bundled Python source venv");
+if (pythonVenvSrc) {
   copyRecursive(pythonVenvSrc, bundledPythonDir, {
     ignore: (_full, entry) => entry === "__pycache__" || entry === ".pytest_cache" || entry.endsWith(".pyc")
   });

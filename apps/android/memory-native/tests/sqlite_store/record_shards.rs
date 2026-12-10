@@ -1,7 +1,7 @@
 use super::*;
 use aes_gcm::{
     Aes256Gcm, KeyInit, Nonce,
-    aead::{Aead, AeadCore, OsRng, Payload},
+    aead::{Aead, Payload},
 };
 
 pub(super) fn attached(fixture: &Fixture) -> Connection {
@@ -74,7 +74,7 @@ pub(super) fn downgrade(fixture: &Fixture) {
     let cipher = Aes256Gcm::new_from_slice(&KEY).unwrap();
     let mut bytes = cipher
         .decrypt(
-            Nonce::from_slice(&envelope[..12]),
+            envelope[..12].try_into().unwrap(),
             Payload {
                 msg: &envelope[12..],
                 aad: &aad,
@@ -84,7 +84,8 @@ pub(super) fn downgrade(fixture: &Fixture) {
     assert_eq!(&bytes[..8], b"GSAN0002");
     bytes.truncate(48);
     bytes[..8].copy_from_slice(b"GSAN0001");
-    let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
+    let mut nonce = Nonce::default();
+    getrandom::fill(&mut nonce).unwrap();
     let mut sealed = nonce.to_vec();
     sealed.extend(
         cipher

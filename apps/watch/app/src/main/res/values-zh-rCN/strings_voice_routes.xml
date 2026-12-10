@@ -1,0 +1,7 @@
+<resources>
+    <string name="voice_control_speaker">手表扬声器</string>
+    <string name="voice_control_earpiece">听筒</string>
+    <string name="voice_control_bluetooth">蓝牙耳机</string>
+    <string name="voice_control_wired">有线耳机</string>
+    <string name="voice_control_usb">USB 耳机</string>
+</resources>

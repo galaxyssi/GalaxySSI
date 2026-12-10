@@ -209,7 +209,7 @@ GalaxySSI iOS is a native SwiftUI client for iOS 15 and later. It mirrors the An
 
 ## Compatibility Note
 
-Android uses libsignal-backed Signal sessions after the encrypted pairing claim is accepted. iOS now has the matching `LibSignalClient` CocoaPod integration, an encrypted persistent Signal store, bundle exchange, and `prekey`/`signal` MQTT wire adapter. Run CocoaPods from `apps/ios` before building so `canImport(LibSignalClient)` enables the native session path; without the Pod, the app keeps the explicitly labelled legacy preview transport for development compatibility.
+Android and iOS use libsignal-backed sessions after the encrypted pairing claim is accepted. Open the iOS Xcode project and resolve its Swift packages. The project links the pinned LibSignalClient Swift package and its matching checksum-verified native XCFramework via the local SignalFfi package. No CocoaPods install is required. The encrypted persistent Signal store and the prekey/signal MQTT wire format remain in use.
 
 ## iOS Version
 

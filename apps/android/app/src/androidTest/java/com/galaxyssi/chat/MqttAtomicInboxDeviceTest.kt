@@ -359,12 +359,12 @@ class MqttAtomicInboxDeviceTest {
         val bobAddress = SignalProtocolAddress("bob", 1)
         val bundle = bob.currentBundleJson("bob", 1)
         fun bytes(name: String) = Base64.decode(bundle.getString(name), Base64.DEFAULT)
-        SessionBuilder(alice, bobAddress).process(PreKeyBundle(bundle.getInt("registrationId"), 1,
+        SessionBuilder(alice, bobAddress, aliceAddress).process(PreKeyBundle(bundle.getInt("registrationId"), 1,
             bundle.getInt("preKeyId"), ECPublicKey(bytes("preKey")), bundle.getInt("signedPreKeyId"),
             ECPublicKey(bytes("signedPreKey")), bytes("signedPreKeySignature"), IdentityKey(bytes("identityKey")),
             bundle.getInt("kyberPreKeyId"), KEMPublicKey(bytes("kyberPreKey")), bytes("kyberPreKeySignature")))
         val plain = payload()
-        val wire = SessionCipher(alice, bobAddress).encrypt(plain.toString().toByteArray()).serialize()
+        val wire = SessionCipher(alice, aliceAddress, bobAddress).encrypt(plain.toString().toByteArray()).serialize()
         val receiptHash = MqttDeliveryEnvelope.contentHash(JSONObject().put("scheme", "signal").put("from", "alice")
             .put("to", "bob").put("signal_type", "prekey").put("message_type", 3)
             .put("body", Base64.encodeToString(wire, Base64.NO_WRAP)))
@@ -372,7 +372,7 @@ class MqttAtomicInboxDeviceTest {
         val frame = MqttDeliveryEnvelope.Frame(MqttDeliveryEnvelope.Message("message", receiptHash,
             "a".repeat(64), "b".repeat(64), "message"), MqttDeliveryEnvelope.Attempt("c".repeat(32), "hivemq", 1))
         fun receive(delivery: MqttDeliveryEnvelope.Frame = frame) = bob.transaction {
-            val decrypted = SessionCipher(bob, aliceAddress).decrypt(PreKeySignalMessage(wire))
+            val decrypted = SessionCipher(bob, bobAddress, aliceAddress).decrypt(PreKeySignalMessage(wire))
             val decoded = JSONObject(String(decrypted, Charsets.UTF_8))
             delivery.validateApplication(decoded.getString("message_id"), receiptHash)
             inbox.accept(peer, "message", MqttImmutableContent.hash(decoded), decoded, digest, true, receiptHash)

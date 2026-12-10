@@ -662,6 +662,9 @@ final class GalaxySSISignalEngine {
   }
 }
 #else
+#if !DEBUG
+#error("Release builds require the pinned LibSignalClient package and native SignalFfi framework.")
+#endif
 final class GalaxySSISignalEngine {
   static let isAvailable = false
   init(profileName: String, defaults: UserDefaults = .standard, secrets: GalaxySSISecretStore = KeychainSecretStore.shared) {}

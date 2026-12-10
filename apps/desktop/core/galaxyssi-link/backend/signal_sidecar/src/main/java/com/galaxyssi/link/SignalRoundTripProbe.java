@@ -30,18 +30,18 @@ public final class SignalRoundTripProbe {
         PreKeyBundle pcBundle = publishBundle(pcStore);
 
         InMemorySignalProtocolStore androidStore = newStore();
-        new SessionBuilder(androidStore, pcAddress).process(pcBundle);
+        new SessionBuilder(androidStore, pcAddress, androidAddress).process(pcBundle);
 
         byte[] plaintext = "{\"type\":\"text\",\"content\":\"signal_probe_plaintext\"}".getBytes(StandardCharsets.UTF_8);
-        CiphertextMessage androidToPc = new SessionCipher(androidStore, pcAddress).encrypt(plaintext);
-        byte[] decryptedAtPc = new SessionCipher(pcStore, androidAddress).decrypt(new PreKeySignalMessage(androidToPc.serialize()));
+        CiphertextMessage androidToPc = new SessionCipher(androidStore, androidAddress, pcAddress).encrypt(plaintext);
+        byte[] decryptedAtPc = new SessionCipher(pcStore, pcAddress, androidAddress).decrypt(new PreKeySignalMessage(androidToPc.serialize()));
         if (!new String(decryptedAtPc, StandardCharsets.UTF_8).contains("signal_probe_plaintext")) {
             throw new IllegalStateException("PC decrypt failed");
         }
 
         byte[] reply = "{\"type\":\"text\",\"content\":\"signal_probe_reply\"}".getBytes(StandardCharsets.UTF_8);
-        CiphertextMessage pcToAndroid = new SessionCipher(pcStore, androidAddress).encrypt(reply);
-        byte[] decryptedAtAndroid = new SessionCipher(androidStore, pcAddress).decrypt(new SignalMessage(pcToAndroid.serialize()));
+        CiphertextMessage pcToAndroid = new SessionCipher(pcStore, pcAddress, androidAddress).encrypt(reply);
+        byte[] decryptedAtAndroid = new SessionCipher(androidStore, androidAddress, pcAddress).decrypt(new SignalMessage(pcToAndroid.serialize()));
         String decodedReply = new String(decryptedAtAndroid, StandardCharsets.UTF_8);
         if (!decodedReply.contains("signal_probe_reply")) {
             throw new IllegalStateException("Android decrypt failed");

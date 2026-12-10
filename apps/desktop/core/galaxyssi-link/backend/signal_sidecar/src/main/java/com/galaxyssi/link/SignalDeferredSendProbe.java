@@ -16,9 +16,9 @@ public final class SignalDeferredSendProbe {
         var desktop = SignalRoundTripProbe.newStore();
         var p = new SignalProtocolAddress("phone", 1);
         var d = new SignalProtocolAddress("desktop", 1);
-        new SessionBuilder(phone, d).process(SignalRoundTripProbe.publishBundle(desktop));
-        var sender = new SessionCipher(phone, d);
-        var receiver = new SessionCipher(desktop, p);
+        new SessionBuilder(phone, d, p).process(SignalRoundTripProbe.publishBundle(desktop));
+        var sender = new SessionCipher(phone, p, d);
+        var receiver = new SessionCipher(desktop, d, p);
         exchange(sender, receiver, "manifest");
         exchange(receiver, sender, "missing");
         byte[] task = "summarize-all-pages".getBytes(StandardCharsets.UTF_8);

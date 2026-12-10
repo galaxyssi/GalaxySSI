@@ -1,7 +1,7 @@
 use crate::store::{MAX_NEIGHBORS, Node, PackedVector};
 use aes_gcm::{
     Aes256Gcm, KeyInit, Nonce,
-    aead::{Aead, AeadCore, OsRng, Payload},
+    aead::{Aead, Payload},
 };
 use diskann::{ANNError, ANNResult};
 use zeroize::Zeroizing;
@@ -27,6 +27,30 @@ pub(super) struct Crypto {
     cipher: Aes256Gcm,
     identity: [u8; 32],
 }
+
+#[cfg(test)]
+mod compatibility {
+    use super::*;
+
+    #[test]
+    fn opens_v1_envelope_and_rejects_changed_domain_or_tag() {
+        // Independent AES-256-GCM fixture: 12-byte nonce, ciphertext, 16-byte tag.
+        let mut wire = vec![
+            0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0x34, 0x7b, 0xb8, 0x6f, 0xad, 0x80, 0xb6, 0x72,
+            0xee, 0x61, 0xfe, 0xe5, 0xd5, 0x8c, 0x00, 0xcc, 0x0d, 0x90, 0xd4, 0x6d, 0x38, 0x4c,
+            0x0f, 0x35, 0x77, 0x8d, 0x9e, 0xea, 0xa9, 0x9c, 0x46,
+        ];
+        let crypto = Crypto::new(Zeroizing::new(std::array::from_fn(|i| i as u8)), [7; 32]);
+        let aad = crypto.aad(b"metadata");
+        assert_eq!(
+            crypto.unseal(&wire, &aad).unwrap().as_slice(),
+            b"synthetic index"
+        );
+        assert!(crypto.unseal(&wire, &crypto.aad(b"record")).is_err());
+        *wire.last_mut().unwrap() ^= 1;
+        assert!(crypto.unseal(&wire, &aad).is_err());
+    }
+}
 impl Crypto {
     pub fn new(key: Zeroizing<[u8; 32]>, identity: [u8; 32]) -> Self {
         Self {
@@ -41,7 +65,9 @@ impl Crypto {
         aad
     }
     fn seal(&self, bytes: &[u8], aad: &[u8]) -> ANNResult<Vec<u8>> {
-        let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
+        let mut nonce = Nonce::default();
+        getrandom::fill(&mut nonce)
+            .map_err(|_| ANNError::message("Native index nonce generation failed"))?;
         let encrypted = self
             .cipher
             .encrypt(&nonce, Payload { msg: bytes, aad })
@@ -56,7 +82,7 @@ impl Crypto {
         }
         self.cipher
             .decrypt(
-                Nonce::from_slice(&bytes[..12]),
+                bytes[..12].try_into().expect("checked nonce length"),
                 Payload {
                     msg: &bytes[12..],
                     aad,

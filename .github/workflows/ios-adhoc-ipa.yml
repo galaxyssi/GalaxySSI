@@ -576,6 +576,16 @@ jobs:
             GCC_INSTRUMENT_PROGRAM_FLOW_ARCS=NO \
             build
 
+      - name: Check Signal store, signing and encrypted backup compatibility
+        run: |
+          xcodebuild test -project apps/ios/GalaxySSI.xcodeproj -scheme GalaxySSI \
+            -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+            -derivedDataPath build/ios-ui-screenshots -disableAutomaticPackageResolution \
+            -only-testing:GalaxySSITests/MqttSignalStateJournalTests \
+            -only-testing:GalaxySSITests/GalaxySSIBackupTests \
+            -only-testing:GalaxySSITests/AgentEvalOpsTests/testSignedSkillMarkdownCanBeVerified \
+            CODE_SIGNING_ALLOWED=NO
+
       - name: Save iOS UI build cache
         if: ${{ always() && steps.ui-build-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4

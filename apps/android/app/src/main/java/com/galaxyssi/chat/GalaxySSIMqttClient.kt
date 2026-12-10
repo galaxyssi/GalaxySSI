@@ -1200,7 +1200,9 @@ object GalaxySSIMqttClient {
             GalaxySSILinkProtocol.allServerLinks(context).firstOrNull { topic in it.routes.sendWindow }?.routes
         } else AppStore.phoneRoutesForIdentity(context, contactId)?.takeIf { topic in it.sendWindow }
         if (receiptRoutes == null) return MqttPublishResult.FAILED
-        if (AndroidMqttChunks.pending(context, receiptRoutes, payload)) return MqttPublishResult.QUEUED
+        val pendingIndex = AndroidMqttChunks.attachmentIndex(payload)
+        if (pendingIndex >= 0 && GalaxySSILinkDeliveryStore.hasPendingAttachmentChunk(
+                context, receiptRoutes, payload.optString("transfer_id"), pendingIndex)) return MqttPublishResult.QUEUED
         if (!callerRetried && !GalaxySSILinkDeliveryStore.hasCapacity(context, receiptRoutes, MqttTrafficPolicy.classify(payload))) {
             Log.w(TAG, "Message deferred: durable outbox capacity reached")
             return MqttPublishResult.BACKPRESSURE

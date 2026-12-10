@@ -105,16 +105,17 @@ class WatchSecurityTest {
         val remote = AndroidPersistentSignalStore(TestContext(base, "$scope-receiver"))
         val bundle = remote.currentBundleJson("receiver", 1)
         fun decode(field: String) = android.util.Base64.decode(bundle.getString(field), android.util.Base64.NO_WRAP)
+        val localAddress = org.signal.libsignal.protocol.SignalProtocolAddress("sender", 1)
         val remoteAddress = org.signal.libsignal.protocol.SignalProtocolAddress("receiver", 1)
-        org.signal.libsignal.protocol.SessionBuilder(local, remoteAddress).process(
+        org.signal.libsignal.protocol.SessionBuilder(local, remoteAddress, localAddress).process(
             org.signal.libsignal.protocol.state.PreKeyBundle(bundle.getInt("registrationId"), 1,
                 bundle.getInt("preKeyId"), org.signal.libsignal.protocol.ecc.ECPublicKey(decode("preKey")),
                 bundle.getInt("signedPreKeyId"), org.signal.libsignal.protocol.ecc.ECPublicKey(decode("signedPreKey")),
                 decode("signedPreKeySignature"), org.signal.libsignal.protocol.IdentityKey(decode("identityKey")),
                 bundle.getInt("kyberPreKeyId"), org.signal.libsignal.protocol.kem.KEMPublicKey(decode("kyberPreKey")), decode("kyberPreKeySignature")))
         val payload = Link.makeEnvelope(JSONObject().put("type", "text").put("content", "watch-test"), "sender", "receiver")
-        val encrypted = org.signal.libsignal.protocol.SessionCipher(local, remoteAddress).encrypt(payload.toString().toByteArray())
-        val cipher = org.signal.libsignal.protocol.SessionCipher(remote, org.signal.libsignal.protocol.SignalProtocolAddress("sender", 1))
+        val encrypted = org.signal.libsignal.protocol.SessionCipher(local, localAddress, remoteAddress).encrypt(payload.toString().toByteArray())
+        val cipher = org.signal.libsignal.protocol.SessionCipher(remote, remoteAddress, localAddress)
         val bytes = encrypted.serialize()
         val decoded = if (encrypted.type == org.signal.libsignal.protocol.message.CiphertextMessage.PREKEY_TYPE) {
             cipher.decrypt(org.signal.libsignal.protocol.message.PreKeySignalMessage(bytes))

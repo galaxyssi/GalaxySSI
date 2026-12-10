@@ -1,8 +1,49 @@
+import CryptoKit
 import XCTest
 @testable import GalaxySSI
 
 @MainActor
 final class GalaxySSIBackupTests: XCTestCase {
+  func testSigningIdentityUpgradePreservesBothCurvesAndRejectsMixedBackups() throws {
+    let secrets = InMemorySecretStore()
+    let legacy = P256.Signing.PrivateKey()
+    try secrets.setString(legacy.rawRepresentation.base64EncodedString(), account: ProfileSigningCurve.p256.account)
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+    let old = GalaxySSIStore(defaults: defaults, secrets: secrets)
+    let oldPayload = old.exportBackupPayload()
+    XCTAssertEqual(oldPayload.identity?.kind, ProfileSigningCurve.p256.rawValue)
+    let fresh = makeStore()
+    let newPayload = fresh.exportBackupPayload()
+    XCTAssertEqual(newPayload.identity?.kind, ProfileSigningCurve.p384.rawValue)
+    var mixed = oldPayload
+    mixed.identity = newPayload.identity
+    XCTAssertThrowsError(try fresh.restoreBackupPayload(mixed))
+    XCTAssertEqual(fresh.exportBackupPayload().identity, newPayload.identity)
+    var dataOnly = oldPayload
+    dataOnly.identity = nil
+    XCTAssertThrowsError(try fresh.restoreBackupPayload(dataOnly))
+    XCTAssertEqual(fresh.profile, newPayload.profile)
+    XCTAssertNoThrow(try old.restoreBackupPayload(dataOnly))
+    try fresh.restoreBackupPayload(oldPayload)
+    XCTAssertEqual(fresh.exportBackupPayload().identity, oldPayload.identity)
+    try fresh.restoreBackupPayload(newPayload)
+    XCTAssertEqual(fresh.exportBackupPayload().identity, newPayload.identity)
+  }
+
+  func testMissingProfileWithTwoSigningKeysRequiresMatchingBackup() throws {
+    let secrets = InMemorySecretStore()
+    let first = GalaxySSIStore(defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)), secrets: secrets)
+    let backup = first.exportBackupPayload()
+    try secrets.setString(P256.Signing.PrivateKey().rawRepresentation.base64EncodedString(), account: ProfileSigningCurve.p256.account)
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+    let store = GalaxySSIStore(defaults: defaults, secrets: secrets)
+    XCTAssertTrue(store.savedStateUnavailable)
+    XCTAssertThrowsError(try store.restoreBackupPayload(makeStore().exportBackupPayload()))
+    try store.restoreBackupPayload(backup)
+    XCTAssertFalse(store.savedStateUnavailable)
+    XCTAssertEqual(GalaxySSIStore(defaults: defaults, secrets: secrets).profile, backup.profile)
+  }
+
   func testPBKDF2SHA256MatchesKnownVector() throws {
     let key = try GalaxySSIBackupManager.pbkdf2SHA256(
       password: "password",

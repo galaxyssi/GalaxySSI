@@ -95,7 +95,7 @@ final class GalaxySSIEncryptedRootRecoveryTests: XCTestCase {
     try withSeed { store, defaults, secrets, message in
       let root = defaults.data(forKey: GalaxySSIEncryptedStateStore.stateKey)
       let key = secrets.rootKey, writes = secrets.rootKeyWrites
-      let identity = secrets.string(account: "identity.p256.private")
+      let identity = secrets.string(account: "identity.p384.private")
       secrets.hideRootKey = true
       let blocked = GalaxySSIStore(defaults: defaults, secrets: secrets)
       XCTAssertTrue(blocked.savedStateUnavailable)
@@ -109,7 +109,7 @@ final class GalaxySSIEncryptedRootRecoveryTests: XCTestCase {
       XCTAssertEqual(defaults.data(forKey: GalaxySSIEncryptedStateStore.stateKey), root)
       XCTAssertEqual(secrets.rootKey, key)
       XCTAssertEqual(secrets.rootKeyWrites, writes)
-      XCTAssertEqual(secrets.string(account: "identity.p256.private"), identity)
+      XCTAssertEqual(secrets.string(account: "identity.p384.private"), identity)
       XCTAssertEqual(blocked.chatHistoryDatabase.message(id: message.id), message)
       secrets.hideRootKey = false
       XCTAssertFalse(blocked.save(), "A failed instance cannot save default state after the key returns")

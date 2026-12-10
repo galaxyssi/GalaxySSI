@@ -1,6 +1,6 @@
 use super::*;
 use aes_gcm::{
-    Aes256Gcm, KeyInit, Nonce,
+    Aes256Gcm, KeyInit,
     aead::{Aead, Payload},
 };
 use std::time::Instant;
@@ -75,7 +75,7 @@ fn node_frame(fixture: &Fixture, store: &SqliteIndexStore, id: u64) -> (Vec<u8>,
     let cipher = Aes256Gcm::new_from_slice(&KEY).unwrap();
     let metadata = cipher
         .decrypt(
-            Nonce::from_slice(&metadata[..12]),
+            metadata[..12].try_into().unwrap(),
             Payload {
                 msg: &metadata[12..],
                 aad: &aad(b"metadata"),
@@ -103,7 +103,7 @@ fn node_frame(fixture: &Fixture, store: &SqliteIndexStore, id: u64) -> (Vec<u8>,
     binding.extend_from_slice(&revision.to_le_bytes());
     let body = cipher
         .decrypt(
-            Nonce::from_slice(&frame[..12]),
+            frame[..12].try_into().unwrap(),
             Payload {
                 msg: &frame[12..],
                 aad: &binding,
@@ -130,7 +130,7 @@ fn replace_frame(
         &Aes256Gcm::new_from_slice(&KEY)
             .unwrap()
             .encrypt(
-                Nonce::from_slice(&nonce),
+                (&nonce).into(),
                 Payload {
                     msg: body,
                     aad: binding,

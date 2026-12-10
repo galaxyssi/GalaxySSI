@@ -49,6 +49,7 @@ tasks.named("preBuild").configure { dependsOn(prepareWakeModel) }
 android {
     namespace = "com.galaxyssi.watch"
     compileSdk = 35
+    buildFeatures { buildConfig = true }
     ndkVersion = "29.0.13113456"
     defaultConfig {
         applicationId = "com.galaxyssi.watch"
@@ -94,6 +95,7 @@ dependencies {
     implementation("org.eclipse.paho:org.eclipse.paho.client.mqttv3:1.2.5")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("androidx.wear:wear:1.3.0")
+    implementation("androidx.core:core:1.13.1")
     implementation("org.jsoup:jsoup:1.23.1")
     implementation("org.commonmark:commonmark:0.24.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
@@ -154,7 +156,6 @@ tasks.named("preBuild").configure { dependsOn(syncPhonePeerVoice) }
 val phoneWebRoot = file("../../android/app/src/main/java/com/galaxyssi/chat")
 val webFiles = listOf(
     "DoorAccessCore.kt", "DoorAccessActivity.kt", "DoorAccessConfiguration.kt", "WatchSkillTransfer.kt",
-    "RetiredAgentModelPolicy.kt",
     "GalaxySSIIdenticon.kt", "GalaxySSIIdenticonDrawable.kt",
     "AgentRemoteRecoveryClient.kt", "AgentResultRecoveryClient.kt", "AgentResultRecoveryPageCodec.kt",
     "AgentResultPageCheckpoint.kt", "AgentResultPageDatabase.kt", "GalaxySSITransportPrivacyPolicy.kt",
@@ -169,15 +170,19 @@ val webFiles = listOf(
     "AgentDynamicWebArticleFetcher.kt", "AgentIsolatedWebViewRenderer.kt", "AgentIsolatedWebRenderService.kt",
     "AgentInlineMarkdown.kt", "AgentRichInlineMarkdownRenderer.kt",
     "AgentRichContent.kt", "AgentRichFormatRegistry.kt", "AgentMarkdownImages.kt",
-    "MicrosoftEdgeTts.kt", "MicrosoftEdgeTtsProtocol.kt", "MicrosoftTtsVoiceCatalog.kt",
+    "MicrosoftEdgeTts.kt", "MicrosoftEdgeTtsProtocol.kt", "MicrosoftTtsVoiceCatalog.kt", "MicrosoftEdgeTtsGec.kt",
+    "SpeechAudioDataSource.kt", "WipingByteArrayMediaDataSource.kt", "voice/audio/PlaybackEchoReference.kt",
+    "AgentInputAttachment.kt", "AgentVisualTurnPolicy.kt", "AgentDirectVisionPolicy.kt",
+    "AgentSearchResponseQuality.kt", "AgentWebTextDecoder.kt", "ui/ComposerImageContentReceiver.kt",
     "voice/metrics/VoiceLatencyTracer.kt", "voice/audio/VoiceCommunicationAudioSession.kt",
     "voice/modelstream/SentenceCommitter.kt", "ui/AgentComposerUiPolicy.kt", "ui/ParagraphSelectingTextView.kt", "ui/ParagraphSelectingEditText.kt",
     "AgentWebReadingWindow.kt", "AgentResearchTrace.kt", "ResearchEvidenceAudit.kt",
     "CloudEvidenceCitations.kt", "ResearchQualityStandard.kt", "CloudWebToolLoopProgress.kt", "CloudGoalPageProtocol.kt", "CloudMethodHistoryProgress.kt", "CloudWebGrounding.kt", "CloudWeatherLookup.kt", "CloudImageSearchEvidence.kt", "CloudImageAnnotationPlan.kt"
 )
-val webSlices = listOf("CollaborationResearchCandidates.kt", "AgentModelSelectionSettings.kt", "MobileAgentConnectors.kt", "AgentWebMediaNativeTools.kt", "AgentNativeToolRegistry.kt",
+val webSlices = listOf("CollaborationResearchCandidates.kt", "CollaborationMethodEvaluations.kt", "AgentVisualOutputContract.kt",
+    "LocalWhisperAsr.kt", "voice/audio/PcmCaptureModels.kt", "MobileAgentConnectors.kt", "AgentWebMediaNativeTools.kt", "AgentNativeToolRegistry.kt",
     "AgentWebIntelligenceNativeTools.kt", "AgentUntrustedEvidenceBoundary.kt", "GalaxySSIApplication.kt", "AgentRemoteOutcomeCodec.kt", "AgentResultReceipt.kt")
-val webParserOutput = layout.buildDirectory.dir("generated/phoneWebParser")
+val webParserOutput = layout.buildDirectory.dir("generated/watchWebParser")
 val syncPhoneWebParser by tasks.registering {
     inputs.files((webFiles + webSlices).map { phoneWebRoot.resolve(it) })
     outputs.dir(webParserOutput)
@@ -193,13 +198,28 @@ val syncPhoneWebParser by tasks.registering {
         }
         // Compile the phone's desktop readiness rules verbatim, including its TTL and clock skew.
         // Keep capability normalization, retired-model filtering and wire fields identical to Android.
-        write("AgentInvocationProfile.kt", phoneWebRoot.resolve("AgentModelSelectionSettings.kt").readText()
-            .substringBefore("object AgentModelSelectionPolicy {"))
+        val connectors = phoneWebRoot.resolve("MobileAgentConnectors.kt").readText()
         write("AgentConnectorAvailability.kt", "package com.galaxyssi.chat\nimport org.json.JSONObject\nimport java.util.Locale\n" +
-            slice(phoneWebRoot.resolve("MobileAgentConnectors.kt").readText(),
-                "object AgentConnectorAvailability {", "    fun cloudModelReady(") + "}\n")
+            slice(connectors, "object AgentConnectorAvailability {", "    // A recent degraded heartbeat") +
+            slice(connectors, "    fun desktopAgentReady(", "    fun cloudModelReady(") + "}\n")
+        val evaluations = phoneWebRoot.resolve("CollaborationMethodEvaluations.kt").readText()
+        write("WatchMethodEvaluationFields.kt", "package com.galaxyssi.chat\n" +
+            slice(evaluations, "internal object CollaborationMethodEvaluations {", "    const val SCAN_PAGE") + "}\n")
+        val visual = phoneWebRoot.resolve("AgentVisualOutputContract.kt").readText()
+        write("AgentVisualOutputContract.kt", "package com.galaxyssi.chat\ninternal object AgentVisualOutputContract {\n" +
+            slice(visual, "    fun htmlIssue(", "    fun isDocumentCode(") +
+            slice(visual, "    private val OPEN_HTML", "    private val RAW_DOCUMENT") + "}\n")
+        val pcm = phoneWebRoot.resolve("LocalWhisperAsr.kt").readText()
+        write("WatchPlaybackPcm.kt", "package com.galaxyssi.chat\nimport android.media.*\nimport java.io.*\nimport java.nio.*\nimport kotlin.math.*\n" +
+            "internal object WatchPlaybackPcm {\n" + pcm.lineSequence().single { "private const val TARGET_SAMPLE_RATE =" in it } + "\n" +
+            slice(pcm, "    internal fun decodeAudioBytesToPcm16(", "internal fun shouldBypassWhisperCertificationForManualQnn("))
+        write("voice/audio/PcmFramePacket.kt", "package com.galaxyssi.chat.voice.audio\n" +
+            slice(phoneWebRoot.resolve("voice/audio/PcmCaptureModels.kt").readText(), "data class PcmFramePacket(", "data class PcmSnapshot("))
         webFiles.forEach { write(it, phoneWebRoot.resolve(it).readText().let { source ->
             when (it) {
+                "MicrosoftEdgeTts.kt" -> source.replace("BuildConfig.DEBUG", "com.galaxyssi.watch.BuildConfig.DEBUG")
+                    .replace("LocalWhisperAsr.decodeAudioBytesToPcm16", "WatchPlaybackPcm.decodeAudioBytesToPcm16")
+                "voice/audio/VoiceCommunicationAudioSession.kt" -> source.replace("import com.galaxyssi.chat.R", "import com.galaxyssi.watch.R")
                 "CloudWebGrounding.kt" -> source.replace("package com.galaxyssi.chat", "package com.galaxyssi.chat\nimport com.galaxyssi.watch.R")
                 // The watch exposes web tools, not the phone's private collaboration-rule service.
                 // Reject its rule pages rather than replacing exact host-reference validation with trust in model text.
@@ -217,8 +237,11 @@ val syncPhoneWebParser by tasks.registering {
         // Share the exact pure identity comparison without compiling the phone's candidate store.
         write("WatchSharedMethodIdentity.kt", "package com.galaxyssi.chat\nimport org.json.JSONObject\ninternal object WatchSharedMethodIdentity {\n" +
             slice(phoneWebRoot.resolve("CollaborationResearchCandidates.kt").readText(), "        fun same(", "        fun reference(") + "}\n")
-        write("GalaxySSIApplication.kt", phoneWebRoot.resolve("GalaxySSIApplication.kt").readText()
-            .replace("class GalaxySSIApplication", "open class GalaxySSIApplication"))
+        val application = phoneWebRoot.resolve("GalaxySSIApplication.kt").readText()
+        // Watch uses the isolated renderer, but does not own the phone health import queue.
+        write("GalaxySSIApplication.kt", application.substringBefore("    override fun onCreate()")
+            .replace("class GalaxySSIApplication", "open class GalaxySSIApplication") +
+            "    override fun attachBaseContext" + application.substringAfter("    override fun attachBaseContext"))
         // The UI response bus below this boundary belongs to the phone; version fencing is shared.
         write("AgentRemoteOutcomeCodec.kt", phoneWebRoot.resolve("AgentRemoteOutcomeCodec.kt").readText()
             .substringBefore("    fun observation(") + "}\n")
@@ -236,8 +259,7 @@ val syncPhoneWebParser by tasks.registering {
         write("WatchSharedWebPrimitives.kt", "package com.galaxyssi.chat\n$registryImports\n" +
             "typealias AgentNativeJsonObject = Map<String, Any?>\n" +
             slice(registry, "enum class AgentNativeToolAvailabilityStatus", "data class AgentNativePermissionRequirement") +
-            slice(registry, "fun interface AgentNativeClock", "class AgentNativeToolInvocation internal constructor") +
-            "object AgentNativeJsonCodec" + registry.substringAfter("object AgentNativeJsonCodec"))
+            slice(registry, "fun interface AgentNativeClock", "class AgentNativeToolInvocation internal constructor"))
         val nativeTools = phoneWebRoot.resolve("AgentWebIntelligenceNativeTools.kt").readText()
         write("WatchSharedWebToolIds.kt", "package com.galaxyssi.chat\n" +
             slice(nativeTools, "object AgentWebIntelligenceNativeTools", "    private const val VERSION") + "}\n")

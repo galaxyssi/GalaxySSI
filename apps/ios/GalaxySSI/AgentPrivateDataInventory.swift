@@ -163,6 +163,7 @@ enum AgentPrivateDataInventory {
       "identity",
       "Identity keys and installation identity",
       "keychain:identity.p256.private",
+      "keychain:identity.p384.private",
       "user_defaults:galaxyssi_signal_store",
       "user_defaults:galaxyssi_signal_trust",
       backupPath: "root.identity",
