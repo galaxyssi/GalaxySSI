@@ -1,6 +1,7 @@
 import java.security.MessageDigest
 import org.gradle.api.tasks.testing.Test
 import org.gradle.api.tasks.testing.logging.TestExceptionFormat
+import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 plugins {
     id("com.android.application")
@@ -163,8 +164,8 @@ android {
         applicationId = "com.galaxyssi.chat"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1815
-        versionName = "0.20.1"
+        versionCode = 1817
+        versionName = "0.20.3"
         testInstrumentationRunner = when (providers.gradleProperty("healthResearchAcceptance").orNull) {
             "true" -> "com.galaxyssi.chat.HealthResearchAcceptanceRunner"
             "related" -> "com.galaxyssi.chat.HealthRelatedResearchAcceptanceRunner"
@@ -292,6 +293,15 @@ tasks.matching { task ->
     dependsOn(verifyEmbeddedRuntimeBundle)
 }
 
+// Kotlin 2.2 otherwise resolves android.jar's JSON stubs before the JVM test implementation.
+val jvmJson = configurations.create("jvmJson") { isCanBeConsumed = false }
+configurations.named("testImplementation") { extendsFrom(jvmJson) }
+tasks.withType<KotlinCompile>().configureEach {
+    if (name.endsWith("UnitTestKotlin")) {
+        libraries.setFrom(jvmJson, libraries.from.toList())
+    }
+}
+
 tasks.withType<Test>().configureEach {
     val blobInteropFixture = providers.environmentVariable("GALAXYSSI_BLOB_TEST_ROOT").orElse("")
     inputs.property("galaxyssi.blobInteropFixture", blobInteropFixture)
@@ -357,7 +367,7 @@ dependencies {
     implementation("com.google.mlkit:text-recognition-korean:16.0.1")
     implementation("com.google.mlkit:text-recognition-devanagari:16.0.1")
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.json:json:20250517")
+    add(jvmJson.name, "org.json:json:20250517")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
