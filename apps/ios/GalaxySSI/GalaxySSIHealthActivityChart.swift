@@ -25,8 +25,9 @@ final class GalaxySSIHealthActivityChartView: UIView, UIGestureRecognizerDelegat
   private var language = "en", selectedDay = ""
   private var onSelection: (String) -> Void = { _ in }
   private var area = CGRect.zero, dates: [String] = [], values: [String] = []
-  private var days: [Int] { result.map { Array($0.pairs.indices) } ?? [] }
-  private var selectedIndex: Int? { days.first { key($0) == selectedDay } }
+  private var dayKeys: [String] = [], indexByDay: [String: Int] = [:]
+  private var selectedIndex: Int? { indexByDay[selectedDay] }
+  private var cachedDateWidth: CGFloat?
   private var maximum: Double = 3, interval: Double = 1
   private var outsideTap: UITapGestureRecognizer?
   private var timeline: GalaxySSIHealthActivityTimelineGesture!
@@ -47,14 +48,22 @@ final class GalaxySSIHealthActivityChartView: UIView, UIGestureRecognizerDelegat
   }
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
   override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-    super.traitCollectionDidChange(previousTraitCollection); setNeedsDisplay()
+    super.traitCollectionDidChange(previousTraitCollection)
+    cachedDateWidth = nil
+    setNeedsDisplay()
   }
 
   func configure(result: GalaxySSIHealthActivityComparison, kind: GalaxySSIHealthActivityKind,
                  locale: Locale, zone: TimeZone, language: String, selectedDay: String,
                  onSelection: @escaping (String) -> Void, onTracking: @escaping (Bool) -> Void = { _ in }) {
+    self.onSelection = onSelection; self.onTracking = onTracking
+    let selectionChanged = self.selectedDay != selectedDay || self.language != language
+    self.language = language; self.selectedDay = selectedDay
+    if self.result == result, self.kind == kind, self.locale == locale, self.zone == zone {
+      if selectionChanged { updateDescription(); setNeedsDisplay() }
+      return
+    }
     self.result = result; self.kind = kind; self.locale = locale; self.zone = zone
-    self.language = language; self.selectedDay = selectedDay; self.onSelection = onSelection; self.onTracking = onTracking
     let divisor: Double = kind == .cycling ? 60_000 : 1
     interval = max(1, ceil(Double(result.pairs.compactMap(\.current).max() ?? 0) / divisor / 3))
     maximum = interval * 3 * divisor
@@ -66,12 +75,11 @@ final class GalaxySSIHealthActivityChartView: UIView, UIGestureRecognizerDelegat
       calendar.component(.year, from: first.day) == calendar.component(.year, from: result.pairs.last?.day ?? first.day)
     } == true ? "M/d" : "yy/M/d"
     dates = result.pairs.map { formatter.string(from: $0.day) }
-    accessibilityTraits = days.isEmpty ? .staticText : [.button, .adjustable]
+    cachedDateWidth = nil
+    dayKeys = result.pairs.map { GalaxySSIHealthActivityComparison.dayKey($0.day, zone: zone) }
+    indexByDay = Dictionary(zip(dayKeys, dayKeys.indices), uniquingKeysWith: { first, _ in first })
+    accessibilityTraits = dayKeys.isEmpty ? .staticText : [.button, .adjustable]
     updateDescription(); setNeedsDisplay()
-  }
-  private func key(_ index: Int) -> String {
-    guard let result, result.pairs.indices.contains(index) else { return "" }
-    return GalaxySSIHealthActivityComparison.dayKey(result.pairs[index].day, zone: zone)
   }
   private func point(_ index: Int) -> CGPoint {
     guard let pairs = result?.pairs else { return .zero }
@@ -106,7 +114,8 @@ final class GalaxySSIHealthActivityChartView: UIView, UIGestureRecognizerDelegat
     guard let context = UIGraphicsGetCurrentContext(), let result, !result.pairs.isEmpty else { return }
     let attributes: [NSAttributedString.Key: Any] = [.font: axisFont, .foregroundColor: UIColor.secondaryLabel]
     func width(_ text: String) -> CGFloat { (text as NSString).size(withAttributes: attributes).width }
-    let dateWidth = dates.map(width).max() ?? 0
+    let dateWidth = cachedDateWidth ?? (dates.lazy.map(width).max() ?? 0)
+    cachedDateWidth = dateWidth
     let left = max((values.map(width).max() ?? 0) + 9, dateWidth / 2 + 1)
     let right = bounds.width - max(10, dateWidth / 2 + 1)
     let top = max(14, axisFont.lineHeight / 2 + 1), bottom = bounds.height - axisFont.lineHeight - 12
@@ -164,7 +173,7 @@ final class GalaxySSIHealthActivityChartView: UIView, UIGestureRecognizerDelegat
     (label as NSString).draw(with: box.insetBy(dx: 8, dy: 5), options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attributes, context: nil)
   }
   private func select(_ index: Int?) {
-    let day = index.map(key) ?? ""
+    let day = index.map { dayKeys[$0] } ?? ""
     guard day != selectedDay else { return }
     selectedDay = day; onSelection(day); updateDescription(); setNeedsDisplay()
   }
@@ -182,15 +191,15 @@ final class GalaxySSIHealthActivityChartView: UIView, UIGestureRecognizerDelegat
       select(result.nearestDayIndex(fraction: Double((p.x - area.minX) / area.width))); becomeFirstResponder()
     } else if timeline.state == .ended { select(nil) }
   }
-  override func accessibilityActivate() -> Bool { guard let last = days.last else { return false }; if selectedIndex == nil { select(last) }; return true }
+  override func accessibilityActivate() -> Bool { guard let last = dayKeys.indices.last else { return false }; if selectedIndex == nil { select(last) }; return true }
   override func accessibilityIncrement() { moveSelection(forward: true) }
   override func accessibilityDecrement() { moveSelection(forward: false) }
   private func moveSelection(forward: Bool) {
-    let current = selectedIndex
-    let next = forward ? days.first { current == nil || $0 > current! } : days.last { current == nil || $0 < current! }
-    if let next { select(next); UIAccessibility.post(notification: .announcement, argument: label(next)) }
+    let next = selectedIndex.map { $0 + (forward ? 1 : -1) } ?? (forward ? 0 : dayKeys.count - 1)
+    guard dayKeys.indices.contains(next) else { return }
+    select(next); UIAccessibility.post(notification: .announcement, argument: label(next))
   }
-  override var canBecomeFirstResponder: Bool { !days.isEmpty }
+  override var canBecomeFirstResponder: Bool { !dayKeys.isEmpty }
   override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
     if presses.contains(where: { $0.key?.keyCode == .keyboardRightArrow }) { moveSelection(forward: true); return }
     if presses.contains(where: { $0.key?.keyCode == .keyboardLeftArrow }) { moveSelection(forward: false); return }
