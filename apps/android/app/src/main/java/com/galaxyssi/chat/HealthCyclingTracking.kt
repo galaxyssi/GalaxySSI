@@ -42,6 +42,10 @@ internal object HealthCyclingTracking {
     val readings = updates.asStateFlow()
     val worker = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var registered = false
+    private var lastRegistration = 0L
+    @Volatile private var lastSample = 0L
+
+    fun sampleDelivered() { lastSample = SystemClock.elapsedRealtime() }
 
     fun hasPermission(context: Context): Boolean =
         context.checkSelfPermission(if (Build.VERSION.SDK_INT >= 29) Manifest.permission.ACTIVITY_RECOGNITION
@@ -75,6 +79,7 @@ internal object HealthCyclingTracking {
                 sampleTask.await()
                 true
             } == true
+            if (success) lastRegistration = SystemClock.elapsedRealtime()
             return success
         } catch (failure: CancellationException) {
             throw failure
@@ -111,7 +116,24 @@ internal object HealthCyclingTracking {
         return saved.copy(ledger = ledger).also { if (it != saved) store.save(it) }
     }
 
-    suspend fun refresh(context: Context, restart: Boolean = false) = gate.withLock {
+    suspend fun recover(context: Context, restart: Boolean) = gate.withLock {
+        if (!HealthCyclingStore(context).enabled) return@withLock true
+        if (hasPermission(context) && !needsRegistration(restart)) return@withLock true
+        val access = refreshLocked(context, restart)
+        // Recover the periodic check on a cold start even for cycling-only users.
+        if (!restart && access == HealthCyclingAvailability.READY) HealthMotionRecovery.schedule(context)
+        access == HealthCyclingAvailability.READY || access == HealthCyclingAvailability.NO_PERMISSION
+    }
+
+    private fun needsRegistration(restart: Boolean) = HealthMotionPolicy.renewCycling(
+        registered, restart, SystemClock.elapsedRealtime(), lastRegistration, lastSample)
+
+    suspend fun refresh(context: Context) = gate.withLock {
+        if (refreshLocked(context, false) == HealthCyclingAvailability.FAILED)
+            HealthMotionRecovery.schedule(context, retry = true)
+    }
+
+    private suspend fun refreshLocked(context: Context, restart: Boolean): HealthCyclingAvailability {
         val store = HealthCyclingStore(context)
         var state = restoreState(context, store, resetUnknownBoot = restart)
         var access = availability(context)
@@ -124,12 +146,13 @@ internal object HealthCyclingTracking {
                     store.save(state)
                 }
                 access = HealthCyclingAvailability.NO_PERMISSION
-            } else if (!registered || restart) {
+            } else if (needsRegistration(restart)) {
                 registered = subscribe(context, alreadyEnabled = true)
                 if (!registered) access = HealthCyclingAvailability.FAILED
             }
         }
         updates.value = HealthCyclingReading(state, access)
+        return access
     }
 
     suspend fun setEnabled(context: Context, enabled: Boolean) = gate.withLock {
@@ -143,7 +166,7 @@ internal object HealthCyclingTracking {
                 registered = subscribe(context, alreadyEnabled = prior.enabled)
                 if (!registered) access = HealthCyclingAvailability.FAILED
             }
-            if (access != HealthCyclingAvailability.READY) {
+            if (access != HealthCyclingAvailability.READY && access != HealthCyclingAvailability.FAILED) {
                 updates.value = HealthCyclingReading(prior, access)
                 return@withLock
             }
@@ -161,6 +184,7 @@ internal object HealthCyclingTracking {
             throw failure
         }
         updates.value = HealthCyclingReading(next, access)
+        HealthMotionRecovery.schedule(context, retry = access == HealthCyclingAvailability.FAILED)
         if (!enabled) {
             registered = false
             unsubscribe(context, canRequest = access == HealthCyclingAvailability.READY && hasPermission(context))
@@ -200,7 +224,7 @@ class HealthCyclingReceiver : BroadcastReceiver() {
         HealthCyclingTracking.worker.launch {
             try {
                 if (restart) {
-                    if (HealthCyclingStore(app).enabled) HealthCyclingTracking.refresh(app, restart = true)
+                    HealthMotionRecovery.restore(app, restart = true)
                 } else HealthCyclingTracking.receive(app, signals)
             } catch (_: Exception) {
                 HealthCyclingTracking.failed()
@@ -222,6 +246,7 @@ class HealthCyclingReceiver : BroadcastReceiver() {
             motion?.let { HealthCyclingSignal(it, event.elapsedRealTimeNanos / 1_000_000) }
         }
         HealthCyclingTracking.SAMPLE -> ActivityRecognitionResult.extractResult(intent)?.let { result ->
+            HealthCyclingTracking.sampleDelivered()
             val bike = result.getActivityConfidence(DetectedActivity.ON_BICYCLE)
             val foot = maxOf(result.getActivityConfidence(DetectedActivity.ON_FOOT),
                 result.getActivityConfidence(DetectedActivity.WALKING), result.getActivityConfidence(DetectedActivity.RUNNING))

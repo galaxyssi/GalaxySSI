@@ -22,6 +22,7 @@ import android.provider.Settings
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlinx.coroutines.launch
 
 class HealthPhoneStepService : Service(), SensorEventListener {
     private lateinit var thread: HandlerThread
@@ -35,7 +36,7 @@ class HealthPhoneStepService : Service(), SensorEventListener {
     @Volatile private var destroyed = false
     private val checkpoint = Runnable {
         pendingWrite = false
-        if (registered) persist(true)
+        if (registered) persist()
     }
 
     override fun onCreate() {
@@ -48,28 +49,32 @@ class HealthPhoneStepService : Service(), SensorEventListener {
         if (intent?.action == STOP) {
             worker.post {
                 detach()
+                store.setEnabled(false)
+                HealthMotionRecovery.schedule(applicationContext)
                 ledger?.let { runCatching { store.archive(it) } }
-                ledger = (ledger ?: runCatching { store.load() }.getOrNull() ?: HealthPhoneStepLedger(LocalDate.now()))
-                    .today(LocalDate.now()).copy(counter = null)
-                val saved = persist(false)
+                ledger = (ledger ?: runCatching { store.load() }.getOrNull())
+                    ?.today(LocalDate.now())?.copy(counter = null)
+                val saved = persist()
                 publish(false, failed = !saved)
                 stopSelfResult(startId)
             }
             return START_NOT_STICKY
         }
+        val fromWorker = intent?.action == WORKER_RESUME
         if (!runCatching { startForeground(NOTIFICATION_ID, notification()) }.isSuccess) {
+            if (!fromWorker) HealthCyclingTracking.worker.launch { HealthMotionRecovery.schedule(applicationContext, retry = true) }
             HealthPhoneStepUpdates.publish(HealthPhoneStepReading(null, failed = true))
             stopSelfResult(startId)
             return START_NOT_STICKY
         }
-        worker.post { if (!destroyed) begin(intent?.action == START, startId) }
+        worker.post { if (!destroyed) begin(intent?.action == START, startId, fromWorker) }
         return START_STICKY
     }
 
-    private fun begin(userRequested: Boolean, startId: Int) {
+    private fun begin(userRequested: Boolean, startId: Int, fromWorker: Boolean) {
         if (registered) return
         val sensor = sensors?.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)
-        if (!hasPermission(this) || sensor == null || (!userRequested && !store.enabled)) {
+        if (!HealthMotionPolicy.canStartSteps(userRequested, store.enabled, hasPermission(this))) {
             stopSelfResult(startId)
             return
         }
@@ -79,14 +84,21 @@ class HealthPhoneStepService : Service(), SensorEventListener {
         val today = LocalDate.now()
         ledger = if (restored.isFailure) null else (restored.getOrNull() ?: HealthPhoneStepLedger(today)).today(today)
             .let { if (!store.enabled || boot < 0 || it.boot != boot) it.copy(counter = null, boot = boot) else it }
-        registered = ledger != null && runCatching {
+        if (userRequested) store.setEnabled(true)
+        registered = sensor != null && ledger != null && runCatching {
             sensors?.registerListener(this, sensor, SensorManager.SENSOR_DELAY_NORMAL, 5_000_000, worker) == true
         }.getOrDefault(false)
-        if (!registered || !persist(true)) {
+        if (!registered || !persist()) {
+            android.util.Log.w("HealthMotionRecovery", "Step registration or checkpoint failed")
             detach()
             publish(false, failed = true)
+            if (!fromWorker) HealthMotionRecovery.schedule(applicationContext, retry = true)
             stopSelfResult(startId)
-        } else publish(true)
+        } else {
+            publish(true)
+            android.util.Log.i("HealthMotionRecovery", "Step listener registered")
+            HealthMotionRecovery.schedule(applicationContext)
+        }
     }
 
     override fun onSensorChanged(event: SensorEvent) {
@@ -111,7 +123,7 @@ class HealthPhoneStepService : Service(), SensorEventListener {
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun persist(enabled: Boolean): Boolean = runCatching { store.save(requireNotNull(ledger), enabled) }.isSuccess
+    private fun persist(): Boolean = runCatching { store.save(requireNotNull(ledger)) }.isSuccess
     private fun publish(active: Boolean, failed: Boolean = false) {
         if (!destroyed) HealthPhoneStepUpdates.publish(HealthPhoneStepReading(ledger, active, failed))
     }
@@ -131,7 +143,7 @@ class HealthPhoneStepService : Service(), SensorEventListener {
         worker.post {
             val flush = registered && pendingWrite
             detach()
-            if (flush) persist(true)
+            if (flush) persist()
         }
         thread.quitSafely()
         super.onDestroy()
@@ -161,6 +173,7 @@ class HealthPhoneStepService : Service(), SensorEventListener {
         private const val CHANNEL = "health-phone-steps"
         private const val NOTIFICATION_ID = 71109
         const val START = "com.galaxyssi.chat.health.START_PHONE_STEPS"
+        const val WORKER_RESUME = "com.galaxyssi.chat.health.RESUME_PHONE_STEPS"
         const val STOP = "com.galaxyssi.chat.health.STOP_PHONE_STEPS"
         fun hasPermission(context: Context) = Build.VERSION.SDK_INT < 29 ||
             context.checkSelfPermission(Manifest.permission.ACTIVITY_RECOGNITION) == PackageManager.PERMISSION_GRANTED
