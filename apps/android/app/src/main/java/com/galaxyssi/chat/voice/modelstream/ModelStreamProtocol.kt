@@ -1,5 +1,6 @@
 package com.galaxyssi.chat.voice.modelstream
 
+import com.galaxyssi.chat.OpenAiResponses
 import kotlinx.coroutines.flow.Flow
 
 enum class ModelStreamProvider {
@@ -31,7 +32,8 @@ data class ModelStreamRequest(
     val transport: ModelStreamTransport = ModelStreamTransport.SSE,
     val connectTimeoutMs: Long = 20_000L,
     val readTimeoutMs: Long = 300_000L,
-    val auditSink: ModelCallAuditSink? = null
+    val auditSink: ModelCallAuditSink? = null,
+    val responses: OpenAiResponses? = null
 ) {
     init {
         require(requestId.isNotBlank())
