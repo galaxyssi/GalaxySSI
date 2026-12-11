@@ -437,6 +437,7 @@
 , "Display name": "显示名称"
 , "Endpoint URL": "API 地址"
 , "Model ID": "模型 ID"
+, "Custom model ID": "自定义模型 ID"
 , "API key": "API 密钥"
 , "Context window": "上下文窗口"
 , "Reserved output": "输出预留"
