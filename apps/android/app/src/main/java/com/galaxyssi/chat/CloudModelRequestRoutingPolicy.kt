@@ -107,7 +107,7 @@ internal object CloudModelRequestRoutingPolicy {
         uri.scheme.equals("https", ignoreCase = true) && uri.host.equals("api.deepseek.com", ignoreCase = true)
     }.getOrDefault(false)
 
-    private fun providerPresets(contact: JSONObject): List<CloudModelPreset> {
+    fun providerPresets(contact: JSONObject): List<CloudModelPreset> {
         val provider = contact.optString("cloud_provider")
         if (provider.isBlank() || provider == "Custom") return emptyList()
         val style = contact.optString("cloud_api_style", "openai")
