@@ -560,6 +560,22 @@ def _agent_adapter_descriptors() -> list[AgentAdapterDescriptor]:
 
 
 def _execute_agent_adapter_request(agent_id: str, request: AgentAdapterRequest) -> str:
+    if request.return_path != "desktop-ui":
+        return _run_agent_adapter_request(agent_id, request)
+    from agent_task_manager import agent_task_manager
+    from desktop_reply_model import capture_reply_model
+
+    task = agent_task_manager.get(str(request.checkpoint.get("task_id") or request.run_id))
+    if not task or not task.source_message_id.startswith("desktop:"):
+        return _run_agent_adapter_request(agent_id, request)
+    expected = agent_task_manager._execution_key(task, task.execution_generation)
+    with capture_reply_model() as receipt:
+        reply = _run_agent_adapter_request(agent_id, request)
+        agent_task_manager.set_reply_model(expected, receipt)
+        return reply
+
+
+def _run_agent_adapter_request(agent_id: str, request: AgentAdapterRequest) -> str:
     from agent_connector_modes import is_structured_connector_task_mode
     from agent_collaboration_channels import (
         CollaborationContext,
@@ -631,6 +647,9 @@ def _execute_agent_adapter_request(agent_id: str, request: AgentAdapterRequest) 
     agent_reasoning_effort = str(
         request.checkpoint.get("agent_reasoning_effort") or ""
     ).strip().casefold()
+    if agent_id == "codex" and request.return_path == "desktop-ui" and not agent_reasoning_effort and spec:
+        from desktop_reply_model import command_effort
+        agent_reasoning_effort = command_effort(_command_for(spec) or [])
     from agent_vision import task_image_paths
     from vision_provenance import task_image_source_turns
     image_task_id = str(request.checkpoint.get("task_id") or request.run_id)
@@ -2628,7 +2647,12 @@ def _run_managed_codex_chat(spec, command, text, *, task_id, progress_task_id,
                 codex_task_callbacks.pop(run_id, None)
 
     def on_event(event):
-        nonlocal last_step
+        nonlocal last_step, rerouted_model
+        if event.get("provider_usage_only"):
+            usage = event.get("provider_usage") or {}
+            if usage.get("kind") == "model_rerouted":
+                rerouted_model = usage.get("reported_to_model") or ""
+            return
         from agent_latency import record_task
         stage = event.get("desktop_stage")
         if stage in {"model_started", "model_completed"}:
@@ -2649,12 +2673,16 @@ def _run_managed_codex_chat(spec, command, text, *, task_id, progress_task_id,
 
     from agent_latency import record_task
     record_task(progress_task_id, "desktop_model_submit_started", provider="codex", once=True)
+    rerouted_model = ""
     reply = run_chat_turn(server=server, register=register, unregister=unregister,
         prompt=protect_agent_prompt(_styled_turn_prompt(spec, text, response_language)),
         fresh_prompt=protect_agent_prompt(_compiled_cli_prompt(spec, text, task_id, conversation_id,
                                                               response_language=response_language)),
         conversation_id=conversation_id, cwd=str(workspace), model=model, policy=policy,
         on_event=on_event, cancelled=cancelled)
+    from desktop_reply_model import observe
+    observe(rerouted_model or model, policy.reasoning_effort.value,
+            source="reroute" if rerouted_model else "dispatch")
     return clean_agent_output(spec, reply, text)
 
 
@@ -2737,14 +2765,8 @@ def _run_cli_agent_process(
                 str(agent_reasoning_effort or "").strip().casefold()
                 or execution_policy_for(original_text).reasoning_effort.value
             )
-            args = [
-                (
-                    f'model_reasoning_effort="{effort}"'
-                    if value.startswith("model_reasoning_effort=")
-                    else value
-                )
-                for value in args
-            ]
+            from desktop_reply_model import apply_command_effort
+            args = apply_command_effort(args, effort)
         support_directory = task_workspace(task_id, spec.id)
         execution_directory = (
             Path(working_directory).expanduser().resolve()
@@ -2844,6 +2866,8 @@ def _run_cli_agent_process(
                     pooled.session_id,
                 )
             reply = clean_agent_output(spec, pooled.reply, text)
+            from desktop_reply_model import observe_command
+            observe_command(args)
             if not _agent_reply_failed(reply):
                 _mark_native_session_synced(
                     spec,
@@ -2961,6 +2985,8 @@ def _run_cli_agent_process(
         if image_paths:
             raw = final_cli_output(spec.id, raw)
         reply = clean_agent_output(spec, raw, text)
+        from desktop_reply_model import observe_command
+        observe_command(args)
         if not plan_only and not _agent_reply_failed(reply):
             _mark_native_session_synced(
                 spec,
@@ -3967,7 +3993,10 @@ def _post_json(url: str, payload: dict, timeout: int, headers: dict | None = Non
     )
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            return json.loads(response.read().decode("utf-8"))
+            result = json.loads(response.read().decode("utf-8"))
+            from desktop_reply_model import observe_http
+            observe_http(payload, result)
+            return result
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")
         raise ModelHttpError(exc.code, detail) from exc

@@ -17,6 +17,45 @@ const context = vm.createContext({
 });
 vm.runInContext(renderSource, context);
 
+test("completed replies use per-turn receipt and precise elapsed time, never current settings", () => {
+  const task = { task_id: "a", status: "completed", result: "Answer", elapsed_ms: 12832 };
+  const receipt = { model: "gpt-6.3-astra", effort: "xhigh", source: "dispatch" };
+  const html = context.renderTurn({ ...task, reply_model: receipt });
+  assert.match(html, /Answer.*Model sent with request.*GPT-6\.3 Astra · Extra high · 12\.8 s.*data-speak-task/);
+  assert.match(context.renderTurn(task), /reply-model-meta[^>]*>12\.8 s<\/span>/);
+  assert.doesNotMatch(context.renderTurn({ ...task, status: "running", reply_model: receipt }), /reply-model-meta/);
+  assert.doesNotMatch(context.renderReplyModel({ reply_model: { model: "<script>" } }), /<script>/);
+  assert.match(context.renderReplyModel({ reply_model: { model: "other", source: "reroute" } }), /reroute.*>other</);
+});
+
+test("effort can be changed or reset without disturbing model, prompt or unrelated config", () => {
+  const command = { value: "codex exec -m gpt-6.3-astra -c other=true -",
+    setRangeText(text, start, end) { this.value = this.value.slice(0, start) + text + this.value.slice(end); } };
+  const picker = { value: "xhigh" };
+  const scope = vm.createContext({ $: id => id === "#cmdCodex" ? command : picker,
+    reasoningEffortLabel: context.reasoningEffortLabel });
+  vm.runInContext(source.slice(source.indexOf("function codexModelSlot("), source.indexOf("function acpRuntimeConfig(")), scope);
+  const initial = command.value;
+  scope.applyCodexEffort();
+  assert.equal(command.value, 'codex exec -c model_reasoning_effort="xhigh" -m gpt-6.3-astra -c other=true -');
+  picker.value = "high";
+  scope.applyCodexEffort();
+  assert.match(command.value, /effort="high"/);
+  picker.value = "";
+  scope.applyCodexEffort();
+  assert.equal(command.value, initial);
+  command.value = 'codex exec --config=model_reasoning_effort="medium" -';
+  picker.value = "low";
+  scope.applyCodexEffort();
+  assert.equal(command.value, 'codex exec --config=model_reasoning_effort="low" -');
+  for (const raw of ["wrapper exec -", "codex exec -c model_reasoning_effort=custom -",
+    "codex exec -c model_reasoning_effort=low --config model_reasoning_effort=high -"]) {
+    command.value = raw;
+    scope.applyCodexEffort();
+    assert.equal(command.value, raw);
+  }
+});
+
 test("running turn renders user-visible output before completion without final controls", () => {
   const html = context.renderTurn({ task_id: "a", status: "running", partial_result: { user_visible: true, text: "Early answer" } });
   assert.match(html, /partial-answer/);
