@@ -24,7 +24,7 @@ const CLOUD_PROVIDER_PRESETS = Object.freeze({
   openai: {
     name: "OpenAI",
     endpoint: OPENAI_RESPONSES_URL,
-    models: ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.5", "gpt-5.4-mini"]
+    models: ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.5", "gpt-5.4-mini"]
   },
   deepseek: {
     name: "DeepSeek",
@@ -40,7 +40,7 @@ const CLOUD_PROVIDER_PRESETS = Object.freeze({
     name: "OpenRouter",
     endpoint: "https://openrouter.ai/api/v1/chat/completions",
     models: [
-      "openai/gpt-6.2-astra", "openai/gpt-6.2-sol", "openai/gpt-6.1-terra", "openai/gpt-6-luna",
+      "openai/gpt-6.3-astra", "openai/gpt-6.2-astra", "openai/gpt-6.2-sol", "openai/gpt-6.1-terra", "openai/gpt-6-luna",
       "anthropic/claude-opus-5.5", "google/gemini-4-neon", "deepseek/deepseek-v4.1-flash",
       "deepseek/deepseek-v4.1-flash-1017", "qwen/qwen4-max", "moonshotai/kimi-k3.1-pro",
       "z-ai/glm-5.3-flash", "minimax/minimax-m3.1-flash"
@@ -2144,6 +2144,7 @@ function fillAgentSettings() {
   const commands = config.commands || {};
   $("#cmdHermes").value = commands.hermes || "";
   $("#cmdCodex").value = commands.codex || "";
+  fillCodexModelPicker();
   $("#cmdClaude").value = commands.claude || "";
   $("#cmdGemini").value = commands.gemini || "";
   $("#cmdOpenClaw").value = commands.openclaw || "";
@@ -2152,6 +2153,55 @@ function fillAgentSettings() {
   fillCloudModelSettings(config.cloud_model || {});
   fillWebSearchSettings(config.web_search || {});
   fillTaskBudgetSettings();
+}
+
+function fillCodexModelPicker() {
+  const profile = state.agents.find(agent => agent.id === "codex")?.invocation_profile;
+  const select = $("#codexModel");
+  const models = profile?.models || [];
+  $("#codexModelField").hidden = !models.length;
+  select.replaceChildren(...models.map(model => new Option(model.id, model.id)));
+  syncCodexModel();
+}
+
+// Only rewrite a plain Codex exec invocation. Leave wrappers, quoted prompts and ambiguous flags alone.
+function codexModelSlot(command) {
+  const exec = /^\s*codex(?:\.exe|\.cmd)?\s+exec(?=\s|$)/i.exec(command);
+  if (!exec) return null;
+  const tokens = [...command.matchAll(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g)];
+  const flags = tokens.filter(token => /^(?:--model(?:=|$)|-m$)/.test(token[0]));
+  if (flags.length > 1 || tokens.some(token => token[0] === "--")) return null;
+  if (!flags.length) return { start: exec[0].length, value: "", prefix: " --model " };
+  const flag = flags[0];
+  const inline = flag[0].startsWith("--model=");
+  const token = inline ? flag : tokens[tokens.indexOf(flag) + 1];
+  if (!token) return null;
+  const raw = inline ? token[0].slice("--model=".length) : token[0];
+  const parsed = /^(["']?)([a-zA-Z0-9][a-zA-Z0-9._:/-]*)\1$/.exec(raw);
+  if (!parsed) return null;
+  return { start: token.index + token[0].length - raw.length + parsed[1].length, value: parsed[2], prefix: "" };
+}
+
+function syncCodexModel() {
+  const slot = codexModelSlot($("#cmdCodex").value);
+  const select = $("#codexModel");
+  select.disabled = !slot;
+  select.querySelector("option:disabled")?.remove();
+  select.value = slot?.value || "";
+  if (select.selectedIndex < 0) {
+    const label = slot ? slot.value || t("CLI default") : t("Custom");
+    const current = new Option(label, "", false, true);
+    current.disabled = true;
+    select.prepend(current);
+  }
+}
+
+function applyCodexModel() {
+  const command = $("#cmdCodex");
+  const slot = codexModelSlot(command.value);
+  const model = $("#codexModel").value;
+  if (!slot || !model) return;
+  command.setRangeText(slot.prefix + model, slot.start, slot.start + slot.value.length, "preserve");
 }
 
 function acpRuntimeConfig(config = state.agentConfig || {}) {
@@ -5501,6 +5551,8 @@ function bindEvents() {
     closePanel();
   });
   $("#saveCustomAgentButton").addEventListener("click", saveCustomAgent);
+  $("#codexModel").addEventListener("change", applyCodexModel);
+  $("#cmdCodex").addEventListener("input", syncCodexModel);
   $("#saveAgentCommandsButton").addEventListener("click", saveAgentCommands);
   $("#saveAcpRuntimeButton").addEventListener("click", () => saveAcpRuntimeSettings().catch((error) => showToast(error.message || String(error))));
   $("#refreshAcpRuntimeButton").addEventListener("click", () => refreshAcpRuntime().catch((error) => showToast(error.message || String(error))));

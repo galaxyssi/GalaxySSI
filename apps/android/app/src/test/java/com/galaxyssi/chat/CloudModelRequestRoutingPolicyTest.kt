@@ -18,8 +18,9 @@ class CloudModelRequestRoutingPolicyTest {
         assertTrue(groups.getValue("Anthropic").all {
             it.apiStyle == "anthropic" && it.endpoint == "https://api.anthropic.com/v1/messages"
         })
-        val direct = groups.getValue("OpenAI").take(4)
-        assertEquals(listOf("gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"), direct.map { it.modelId })
+        val direct = groups.getValue("OpenAI").take(5)
+        assertEquals(listOf("gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"), direct.map { it.modelId })
+        assertTrue(groups.getValue("OpenRouter").any { it.modelId == "openai/gpt-6.3-astra" })
         assertTrue(direct.all { it.endpoint == "https://api.openai.com/v1/responses" && it.apiStyle == "openai" })
         val gpt62 = groups.getValue("OpenRouter").filter { "gpt-6.2" in it.modelId }
         assertEquals(listOf("openai/gpt-6.2-astra", "openai/gpt-6.2-sol"), gpt62.map { it.modelId })
@@ -34,9 +35,9 @@ class CloudModelRequestRoutingPolicyTest {
             .put("cloud_endpoint", legacy).put("cloud_api_key", "fixture")
         val profile = CloudModelRequestRoutingPolicy.invocationProfile(contact)
         assertEquals("gpt-5.5", profile.defaultModelId)
-        assertEquals("gpt-6.2-astra", profile.models.first().id)
-        val next = CloudModelRequestRoutingPolicy.resolve(contact, "gpt-6.2-sol", true)
-        assertEquals("gpt-6.2-sol", next.getString("cloud_model"))
+        assertEquals("gpt-6.3-astra", profile.models.first().id)
+        val next = CloudModelRequestRoutingPolicy.resolve(contact, "gpt-6.3-astra", true)
+        assertEquals("gpt-6.3-astra", next.getString("cloud_model"))
         assertEquals(OpenAiResponses.ENDPOINT, next.getString("cloud_endpoint"))
         assertEquals("fixture", next.getString("cloud_api_key"))
         assertEquals(legacy, CloudModelRequestRoutingPolicy.resolve(next, "gpt-5.5", false).getString("cloud_endpoint"))
