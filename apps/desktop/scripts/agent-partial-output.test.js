@@ -17,6 +17,13 @@ const context = vm.createContext({
 });
 vm.runInContext(renderSource, context);
 
+test("a rejected Codex model keeps the model ID and suggests how to fix it", () => {
+  const error = "The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account.";
+  const task = { task_id: "turn", status: "failed", agent_id: "desktop", delegate_agent_id: "codex", error };
+  assert.match(context.renderTurn(task), /cannot use gpt-6\.3-astra.*Update Codex/);
+  assert.equal(context.taskFailureMessage({ ...task, error: "Connection failed" }), "Connection failed");
+});
+
 test("completed replies use per-turn receipt and precise elapsed time, never current settings", () => {
   const task = { task_id: "a", status: "completed", result: "Answer", elapsed_ms: 12832 };
   const receipt = { model: "gpt-6.3-astra", effort: "xhigh", source: "dispatch" };

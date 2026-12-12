@@ -437,6 +437,7 @@
 , "Display name": "显示名称"
 , "Endpoint URL": "API 地址"
 , "Codex model": "Codex 模型"
+, "Codex cannot use {model} with this account. Update Codex or choose another model in Settings.": "当前 Codex 无法通过此账号使用 {model}。请更新 Codex，或在设置中选择其他模型。"
 , "Reasoning effort": "推理强度"
 , "Extra high": "极高"
 , "{seconds} s": "{seconds} 秒"

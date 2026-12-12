@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Callable
 
+from codex_desktop_runtime import model_rejected
+
 from agent_execution_harness import (
     AgentExecutionMode,
     AgentExecutionPolicy,
@@ -442,6 +444,9 @@ class DesktopSuperAgent:
                         learn=True,
                     )
                 observation = artifact_observation
+            if delegate == "codex" and model_rejected(observation.message):
+                # Don't send the prompt to another provider to mask a configuration error.
+                raise RuntimeError(observation.message)
             can_replan, same_failure_attempt = self._record_failure(
                 observation.failure_kind.value if observation.failure_kind else "agent_execution",
                 observation.message,
