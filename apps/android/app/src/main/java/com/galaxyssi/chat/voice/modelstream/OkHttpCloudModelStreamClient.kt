@@ -136,7 +136,7 @@ class OkHttpCloudModelStreamClient(
     private fun readStream(request: ModelStreamRequest, active: ActiveRequest, timings: ModelStreamTimings,
                            accounting: ModelCallAccounting?): Flow<ModelStreamEvent> = flow {
         val call = active.call
-        val adapter = ModelStreamProviderAdapters.create(request.provider)
+        val adapter = ModelStreamProviderAdapters.create(request.provider, request.responses)
         val state = StreamEmissionState(timings = timings)
         try {
             call.execute().use { response ->
