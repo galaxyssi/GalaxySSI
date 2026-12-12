@@ -21,6 +21,7 @@ class AgentInvocationProfileTests(unittest.TestCase):
         self.assertEqual("gpt-5.6-sol", profile.default_model)
         self.assertEqual(
             (
+                "gpt-6.3-astra",
                 "gpt-6.2-astra",
                 "gpt-6.2-sol",
                 "gpt-6.1-terra",
@@ -37,7 +38,7 @@ class AgentInvocationProfileTests(unittest.TestCase):
         self.assertEqual(("low", "medium", "high", "xhigh"), profile.reasoning_efforts)
         self.assertEqual(
             "\u590d\u6742\u7f16\u7801\u4e0e\u957f\u671f\u4efb\u52a1",
-            profile.public()["models"][6]["description"],
+            next(entry["description"] for entry in profile.public()["models"] if entry["id"] == "gpt-5.6-sol"),
         )
 
     def test_codex_additional_models_are_advertised_without_duplicates(self):
@@ -56,7 +57,7 @@ class AgentInvocationProfileTests(unittest.TestCase):
 
     def test_gpt6_models_are_selectable_and_preserved_for_image_input(self):
         command = ["codex", "exec", "--model", "gpt-5.6-sol", "-"]
-        for model in ("gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna"):
+        for model in ("gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna"):
             for effort in ("auto", "low", "medium", "high", "xhigh"):
                 with self.subTest(model=model, effort=effort):
                     selection = requested_agent_invocation(
@@ -79,11 +80,11 @@ class AgentInvocationProfileTests(unittest.TestCase):
                     "codex", model, has_image_input=False))
 
     def test_known_codex_default_does_not_change_catalog_order(self):
-        for model in ("gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.5"):
+        for model in ("gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.5"):
             with self.subTest(model=model):
                 profile = invocation_profile_for("codex", ["codex", "--model", model])
                 self.assertEqual(model, profile.default_model)
-                self.assertEqual(("gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra"), profile.models[:3])
+                self.assertEqual(("gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra"), profile.models[:4])
 
     def test_astra_catalog_preserves_defaults_and_deduplicates_configuration(self):
         self.assertEqual("gpt-5.6-sol", invocation_profile_for("codex", []).default_model)

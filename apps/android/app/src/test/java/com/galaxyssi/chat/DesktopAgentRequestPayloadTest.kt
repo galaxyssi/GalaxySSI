@@ -14,12 +14,12 @@ class DesktopAgentRequestPayloadTest {
     )
 
     @Test fun researchMemberCarriesModelEffortAndIndependentIdentifiers() {
-        val p = payload("member-b", "team-a", "gpt-6.2-astra", "xhigh")
+        val p = payload("member-b", "team-a", "gpt-6.3-astra", "xhigh")
         assertEquals("chat", p.getString("conversation_id"))
         assertEquals("member-b", p.getString("agent_instance_id"))
         assertEquals("team-a", p.getString("team_id"))
         assertEquals(CollaborationResultContract.WORKSPACE, p.getString("result_contract"))
-        assertEquals("gpt-6.2-astra", p.getJSONObject("agent_invocation").getString("model_id"))
+        assertEquals("gpt-6.3-astra", p.getJSONObject("agent_invocation").getString("model_id"))
         assertEquals("xhigh", p.getJSONObject("agent_invocation").getString("reasoning_effort"))
     }
 

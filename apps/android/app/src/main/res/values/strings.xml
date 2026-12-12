@@ -106,7 +106,7 @@
     <string name="cloud_configure_api_key_first">Configure the API Key for %1$s first</string>
     <string name="cloud_switched_model">Switched to %1$s</string>
     <string name="cloud_model_tag">Model</string>
-    <string name="cloud_provider_openai_subtitle">OpenAI Chat Completions models</string>
+    <string name="cloud_provider_openai_subtitle">GPT-6.3 Astra · GPT-6.2 Sol · GPT-6.1 Terra · GPT-6 Luna</string>
     <string name="cloud_provider_anthropic_subtitle">Claude Fable, Opus, Sonnet and Haiku</string>
     <string name="cloud_provider_gemini_subtitle">Gemini 4 and Flash-Lite</string>
     <string name="cloud_provider_deepseek_subtitle">deepseek-v4-pro, deepseek-flash</string>

@@ -317,7 +317,7 @@ internal class AgentModelPickerPage(
     private fun addModel(data: AgentModelPickerSnapshot, target: AgentCallableTarget, model: AgentModelOption, selected: Boolean) {
         val title = model.displayName.takeUnless { it == model.id }.orEmpty().ifBlank { friendlyModel(model.id) }
         val detail = when (model.id) {
-            "gpt-6.2-astra" -> activity.getString(R.string.agent_model_picker_astra)
+            "gpt-6.3-astra", "gpt-6.2-astra" -> activity.getString(R.string.agent_model_picker_astra)
             "gpt-6.2-sol" -> activity.getString(R.string.agent_model_picker_sol)
             "gpt-6.1-terra" -> activity.getString(R.string.agent_model_picker_terra)
             "gpt-6-luna" -> activity.getString(R.string.agent_model_picker_luna)

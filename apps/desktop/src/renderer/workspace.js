@@ -18,26 +18,38 @@ const ACP_AGENT_NAMES = Object.freeze({
   gemini: "Gemini CLI",
   openclaw: "OpenClaw"
 });
+const OPENAI_CHAT_URL = "https://api.openai.com/v1/chat/completions";
+const OPENAI_RESPONSES_URL = "https://api.openai.com/v1/responses";
 const CLOUD_PROVIDER_PRESETS = Object.freeze({
   openai: {
     name: "OpenAI",
-    endpoint: "https://api.openai.com/v1/chat/completions"
+    endpoint: OPENAI_RESPONSES_URL,
+    models: ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.5", "gpt-5.4-mini"]
   },
   deepseek: {
     name: "DeepSeek",
-    endpoint: "https://api.deepseek.com/chat/completions"
+    endpoint: "https://api.deepseek.com/chat/completions",
+    models: ["deepseek-flash", "deepseek-v4-pro"]
   },
   qwen: {
     name: "Qwen",
-    endpoint: "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+    endpoint: "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
+    models: ["qwen4-max", "qwen3.7-plus", "qwen3.8-flash"]
   },
   openrouter: {
     name: "OpenRouter",
-    endpoint: "https://openrouter.ai/api/v1/chat/completions"
+    endpoint: "https://openrouter.ai/api/v1/chat/completions",
+    models: [
+      "openai/gpt-6.3-astra", "openai/gpt-6.2-astra", "openai/gpt-6.2-sol", "openai/gpt-6.1-terra", "openai/gpt-6-luna",
+      "anthropic/claude-opus-5.5", "google/gemini-4-neon", "deepseek/deepseek-v4.1-flash",
+      "deepseek/deepseek-v4.1-flash-1017", "qwen/qwen4-max", "moonshotai/kimi-k3.1-pro",
+      "z-ai/glm-5.3-flash", "minimax/minimax-m3.1-flash"
+    ]
   },
   custom: {
     name: "Cloud Model",
-    endpoint: ""
+    endpoint: "",
+    models: []
   }
 });
 const LANGUAGE_POLICY_CHOICES = new Set(["auto", "zh-CN", "en-US", "zh-HK", "zh-TW"]);
@@ -2132,6 +2144,7 @@ function fillAgentSettings() {
   const commands = config.commands || {};
   $("#cmdHermes").value = commands.hermes || "";
   $("#cmdCodex").value = commands.codex || "";
+  fillCodexModelPicker();
   $("#cmdClaude").value = commands.claude || "";
   $("#cmdGemini").value = commands.gemini || "";
   $("#cmdOpenClaw").value = commands.openclaw || "";
@@ -2140,6 +2153,55 @@ function fillAgentSettings() {
   fillCloudModelSettings(config.cloud_model || {});
   fillWebSearchSettings(config.web_search || {});
   fillTaskBudgetSettings();
+}
+
+function fillCodexModelPicker() {
+  const profile = state.agents.find(agent => agent.id === "codex")?.invocation_profile;
+  const select = $("#codexModel");
+  const models = profile?.models || [];
+  $("#codexModelField").hidden = !models.length;
+  select.replaceChildren(...models.map(model => new Option(model.id, model.id)));
+  syncCodexModel();
+}
+
+// Only rewrite a plain Codex exec invocation. Leave wrappers, quoted prompts and ambiguous flags alone.
+function codexModelSlot(command) {
+  const exec = /^\s*codex(?:\.exe|\.cmd)?\s+exec(?=\s|$)/i.exec(command);
+  if (!exec) return null;
+  const tokens = [...command.matchAll(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g)];
+  const flags = tokens.filter(token => /^(?:--model(?:=|$)|-m$)/.test(token[0]));
+  if (flags.length > 1 || tokens.some(token => token[0] === "--")) return null;
+  if (!flags.length) return { start: exec[0].length, value: "", prefix: " --model " };
+  const flag = flags[0];
+  const inline = flag[0].startsWith("--model=");
+  const token = inline ? flag : tokens[tokens.indexOf(flag) + 1];
+  if (!token) return null;
+  const raw = inline ? token[0].slice("--model=".length) : token[0];
+  const parsed = /^(["']?)([a-zA-Z0-9][a-zA-Z0-9._:/-]*)\1$/.exec(raw);
+  if (!parsed) return null;
+  return { start: token.index + token[0].length - raw.length + parsed[1].length, value: parsed[2], prefix: "" };
+}
+
+function syncCodexModel() {
+  const slot = codexModelSlot($("#cmdCodex").value);
+  const select = $("#codexModel");
+  select.disabled = !slot;
+  select.querySelector("option:disabled")?.remove();
+  select.value = slot?.value || "";
+  if (select.selectedIndex < 0) {
+    const label = slot ? slot.value || t("CLI default") : t("Custom");
+    const current = new Option(label, "", false, true);
+    current.disabled = true;
+    select.prepend(current);
+  }
+}
+
+function applyCodexModel() {
+  const command = $("#cmdCodex");
+  const slot = codexModelSlot(command.value);
+  const model = $("#codexModel").value;
+  if (!slot || !model) return;
+  command.setRangeText(slot.prefix + model, slot.start, slot.start + slot.value.length, "preserve");
 }
 
 function acpRuntimeConfig(config = state.agentConfig || {}) {
@@ -2281,6 +2343,7 @@ function cloudProviderFor(config) {
   const saved = String(config.provider || "").trim().toLowerCase();
   if (Object.hasOwn(CLOUD_PROVIDER_PRESETS, saved)) return saved;
   const endpoint = String(config.url || "").trim().toLowerCase();
+  if (endpoint === OPENAI_CHAT_URL || !endpoint) return "openai";
   return Object.entries(CLOUD_PROVIDER_PRESETS)
     .find(([, preset]) => preset.endpoint && endpoint === preset.endpoint.toLowerCase())?.[0] || "custom";
 }
@@ -2307,19 +2370,44 @@ function setCloudModelStatus(status, detail = "") {
   result.className = `cloud-test-result ${status === "ready" ? "ok" : (status === "error" ? "bad" : "")}`;
 }
 
+function selectedCloudModelId() {
+  return $("#cloudModelId").value || $("#cloudCustomModelId").value.trim();
+}
+
+function updateCloudModelPicker(syncEndpoint = true) {
+  const provider = $("#cloudProvider").value;
+  const model = $("#cloudModelId").value;
+  $("#cloudCustomModelRow").hidden = Boolean(model);
+  $("#cloudModelPicker").hidden = provider === "custom";
+  $("#cloudModelPicker").classList.toggle("wide", provider === "openrouter" || !model);
+  const endpoint = $("#cloudEndpoint");
+  if (syncEndpoint && provider === "openai" && [OPENAI_CHAT_URL, OPENAI_RESPONSES_URL].includes(endpoint.value.trim())) {
+    endpoint.value = selectedCloudModelId().startsWith("gpt-6") ? OPENAI_RESPONSES_URL : OPENAI_CHAT_URL;
+  }
+}
+
+function fillCloudModelPicker(provider, saved = "") {
+  const { models } = CLOUD_PROVIDER_PRESETS[provider];
+  const select = $("#cloudModelId");
+  select.replaceChildren(...models.map(id => new Option(id, id)), new Option(t("Custom"), ""));
+  select.value = saved ? (models.includes(saved) ? saved : "") : (models[0] || "");
+  $("#cloudCustomModelId").value = select.value ? "" : saved;
+  updateCloudModelPicker(!saved || models.includes(saved));
+}
+
 function fillCloudModelSettings(config = {}) {
   const provider = cloudProviderFor(config);
   $("#cloudProvider").value = provider;
   $("#cloudDisplayName").value = config.name || CLOUD_PROVIDER_PRESETS[provider].name;
   $("#cloudEndpoint").value = config.url || CLOUD_PROVIDER_PRESETS[provider].endpoint;
-  $("#cloudModelId").value = config.model || "";
+  fillCloudModelPicker(provider, config.model || "");
   $("#cloudApiKey").value = config.api_key || "";
   $("#cloudContextWindow").value = String(config.context_window_tokens || 64000);
   $("#cloudOutputReserve").value = String(config.max_output_tokens || 4096);
   $("#cloudInputPrice").value = priceMicrosAsUsd(config.input_micros_per_million_tokens);
   $("#cloudOutputPrice").value = priceMicrosAsUsd(config.output_micros_per_million_tokens);
   $("#cloudModelSummary").checked = ![false, "", "false", "0"].includes(config.context_model_summary);
-  const ready = Boolean($("#cloudEndpoint").value.trim() && $("#cloudModelId").value.trim() && $("#cloudApiKey").value.trim());
+  const ready = Boolean(config.url && config.model && config.api_key);
   setCloudModelStatus(ready ? "ready" : "missing");
 }
 
@@ -2328,12 +2416,17 @@ function applyCloudProviderPreset() {
   const preset = CLOUD_PROVIDER_PRESETS[provider] || CLOUD_PROVIDER_PRESETS.custom;
   const endpoint = $("#cloudEndpoint");
   const displayName = $("#cloudDisplayName");
-  const presetEndpoints = Object.values(CLOUD_PROVIDER_PRESETS).map((item) => item.endpoint).filter(Boolean);
-  if (provider === "custom") {
-    if (presetEndpoints.includes(endpoint.value.trim())) endpoint.value = "";
-  } else {
-    endpoint.value = preset.endpoint;
+  const saved = state.agentConfig?.cloud_model;
+  if (saved && cloudProviderFor(saved) === provider) {
+    fillCloudModelSettings(saved);
+    return;
   }
+  endpoint.value = preset.endpoint;
+  $("#cloudApiKey").value = "";
+  $("#cloudInputPrice").value = "";
+  $("#cloudOutputPrice").value = "";
+  fillCloudModelPicker(provider);
+  setCloudModelStatus("missing");
   if (!displayName.value.trim() || Object.values(CLOUD_PROVIDER_PRESETS).some((item) => item.name === displayName.value.trim())) {
     displayName.value = preset.name;
   }
@@ -2366,7 +2459,7 @@ function readCloudModelSettings() {
     provider: $("#cloudProvider").value,
     name: $("#cloudDisplayName").value.trim() || CLOUD_PROVIDER_PRESETS[$("#cloudProvider").value]?.name || "Cloud Model",
     url: $("#cloudEndpoint").value.trim(),
-    model: $("#cloudModelId").value.trim(),
+    model: selectedCloudModelId(),
     api_key: $("#cloudApiKey").value.trim(),
     context_window_tokens: boundedInteger("#cloudContextWindow", 64000, 4096, 1000000),
     max_output_tokens: boundedInteger("#cloudOutputReserve", 4096, 512, 128000),
@@ -5458,6 +5551,8 @@ function bindEvents() {
     closePanel();
   });
   $("#saveCustomAgentButton").addEventListener("click", saveCustomAgent);
+  $("#codexModel").addEventListener("change", applyCodexModel);
+  $("#cmdCodex").addEventListener("input", syncCodexModel);
   $("#saveAgentCommandsButton").addEventListener("click", saveAgentCommands);
   $("#saveAcpRuntimeButton").addEventListener("click", () => saveAcpRuntimeSettings().catch((error) => showToast(error.message || String(error))));
   $("#refreshAcpRuntimeButton").addEventListener("click", () => refreshAcpRuntime().catch((error) => showToast(error.message || String(error))));
@@ -5469,6 +5564,15 @@ function bindEvents() {
       .catch((error) => showToast(error.message || String(error)));
   });
   $("#cloudProvider").addEventListener("change", applyCloudProviderPreset);
+  $("#cloudModelId").addEventListener("change", () => {
+    updateCloudModelPicker();
+    setCloudModelStatus("missing");
+    if (!$("#cloudModelId").value) $("#cloudCustomModelId").focus();
+  });
+  $("#cloudEndpoint").addEventListener("input", () => {
+    $("#cloudApiKey").value = "";
+    setCloudModelStatus("missing");
+  });
   $("#saveCloudModelButton").addEventListener("click", () => saveCloudModelSettings(false));
   $("#testCloudModelButton").addEventListener("click", () => saveCloudModelSettings(true));
   $("#saveWebSearchButton").addEventListener("click", saveWebSearchSettings);

@@ -480,7 +480,8 @@
             </div>
             <label><span data-i18n="Endpoint URL">Endpoint URL</span><input id="cloudEndpoint" type="url" inputmode="url" maxlength="500" spellcheck="false" placeholder="https://api.openai.com/v1/chat/completions"></label>
             <div class="cloud-settings-grid">
-              <label><span data-i18n="Model ID">Model ID</span><input id="cloudModelId" maxlength="160" spellcheck="false" placeholder="gpt-5.4-mini"></label>
+              <label id="cloudModelPicker"><span data-i18n="Model ID">Model ID</span><select id="cloudModelId"></select></label>
+              <label id="cloudCustomModelRow" hidden><span data-i18n="Custom model ID">Custom model ID</span><input id="cloudCustomModelId" maxlength="160" spellcheck="false" autocomplete="off"></label>
               <label><span data-i18n="API key">API key</span><input id="cloudApiKey" type="password" maxlength="500" autocomplete="off" spellcheck="false" placeholder="sk-..."></label>
             </div>
             <div class="cloud-settings-grid">
@@ -574,6 +575,7 @@
         <h3 data-i18n="Agent commands">Agent commands</h3>
         <div class="form-stack compact-forms">
           <label><span>Hermes</span><input id="cmdHermes" spellcheck="false"></label>
+          <label id="codexModelField" hidden><span data-i18n="Codex model">Codex model</span><select id="codexModel"></select></label>
           <label><span>Codex</span><input id="cmdCodex" spellcheck="false"></label>
           <label><span>Claude Code</span><input id="cmdClaude" spellcheck="false"></label>
           <label><span>Gemini CLI</span><input id="cmdGemini" spellcheck="false"></label>

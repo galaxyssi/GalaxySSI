@@ -18,10 +18,34 @@ class CloudModelRequestRoutingPolicyTest {
         assertTrue(groups.getValue("Anthropic").all {
             it.apiStyle == "anthropic" && it.endpoint == "https://api.anthropic.com/v1/messages"
         })
-        val gpt62 = CLOUD_MODEL_PRESETS.filter { "gpt-6.2" in it.modelId }
+        val direct = groups.getValue("OpenAI").take(5)
+        assertEquals(listOf("gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"), direct.map { it.modelId })
+        assertTrue(groups.getValue("OpenRouter").any { it.modelId == "openai/gpt-6.3-astra" })
+        assertTrue(direct.all { it.endpoint == "https://api.openai.com/v1/responses" && it.apiStyle == "openai" })
+        val gpt62 = groups.getValue("OpenRouter").filter { "gpt-6.2" in it.modelId }
         assertEquals(listOf("openai/gpt-6.2-astra", "openai/gpt-6.2-sol"), gpt62.map { it.modelId })
         assertTrue(gpt62.all { it.provider == "OpenRouter" && it.apiStyle == "openai" })
         assertEquals(CLOUD_MODEL_PRESETS.size, CLOUD_MODEL_PRESETS.distinctBy { it.provider to it.modelId }.size)
+    }
+
+    @Test
+    fun officialOpenAiContactsCanSwitchBothWaysWithoutChangingCustomRoutes() {
+        val legacy = "https://api.openai.com/v1/chat/completions"
+        val contact = JSONObject().put("cloud_provider", "OpenAI").put("cloud_model", "gpt-5.5")
+            .put("cloud_endpoint", legacy).put("cloud_api_key", "fixture")
+        val profile = CloudModelRequestRoutingPolicy.invocationProfile(contact)
+        assertEquals("gpt-5.5", profile.defaultModelId)
+        assertEquals("gpt-6.3-astra", profile.models.first().id)
+        val next = CloudModelRequestRoutingPolicy.resolve(contact, "gpt-6.3-astra", true)
+        assertEquals("gpt-6.3-astra", next.getString("cloud_model"))
+        assertEquals(OpenAiResponses.ENDPOINT, next.getString("cloud_endpoint"))
+        assertEquals("fixture", next.getString("cloud_api_key"))
+        assertEquals(legacy, CloudModelRequestRoutingPolicy.resolve(next, "gpt-5.5", false).getString("cloud_endpoint"))
+        assertEquals(legacy, contact.getString("cloud_endpoint"))
+        val custom = "https://proxy.example/v1/chat/completions"
+        contact.put("cloud_endpoint", custom)
+        assertTrue(CloudModelRequestRoutingPolicy.providerPresets(contact).isEmpty())
+        assertEquals(custom, CloudModelRequestRoutingPolicy.resolve(contact, "gpt-6.2-sol", false).getString("cloud_endpoint"))
     }
 
     @Test
