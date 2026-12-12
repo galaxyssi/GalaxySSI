@@ -1345,7 +1345,7 @@ function renderTurn(task) {
   const answer = task.status === "completed"
     ? `<article class="assistant-answer">${renderTaskOutput(task, answerText)}${evolutionMetadata}<div class="assistant-actions">${isEvolution ? "" : renderReplyModel(task)}<button data-speak-task="${escapeHtml(task.task_id)}">${escapeHtml(t("Read aloud"))}</button></div></article>${renderArtifacts(task)}`
     : (TERMINAL_STATES.has(task.status)
-      ? `<article class="assistant-answer error-answer">${escapeHtml(task.error || task.result || t("The task could not be completed."))}${renderRecoveryActions(task)}</article>`
+      ? `<article class="assistant-answer error-answer">${escapeHtml(taskFailureMessage(task))}${renderRecoveryActions(task)}</article>`
       : (partialText ? `<article class="assistant-answer partial-answer">${renderMarkdown(partialText)}</article>` : ""));
   const events = Array.isArray(task?.run_timeline?.events)
     ? task.run_timeline.events
@@ -1395,6 +1395,17 @@ function renderTurn(task) {
       <div class="run-detail" data-run-detail="${escapeHtml(task.task_id)}" ${detailHidden}>${latencySummary}${detail}</div>
       ${answer}
     </article>`;
+}
+
+function taskFailureMessage(task) {
+  const message = task.error || task.result || t("The task could not be completed.");
+  if ((task.delegate_agent_id || task.agent_id) !== "codex") return message;
+  const rejected = /The '([\w./:-]+)' model is not supported when using Codex with a ChatGPT account/i.exec(message);
+  if (rejected) {
+    return t("Codex cannot use {model} with this account. Update Codex or choose another model in Settings.")
+      .replace("{model}", rejected[1]);
+  }
+  return message;
 }
 
 function reasoningEffortLabel(value) {

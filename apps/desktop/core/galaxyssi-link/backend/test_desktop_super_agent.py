@@ -595,6 +595,27 @@ class DesktopSuperAgentTest(unittest.TestCase):
         self.assertIn("verification did not pass", outcome.reply)
         self.assertEqual(len(registry.calls), 1)
 
+    def test_codex_model_rejection_does_not_forward_prompt_to_hermes(self):
+        deliveries = []
+
+        def deliver(agent_id, _prompt, **_kwargs):
+            deliveries.append(agent_id)
+            raise RuntimeError("The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account.")
+
+        coordinator = DesktopSuperAgent(
+            task_manager=FakeTaskManager(),
+            diagnostics=lambda quick=True: {"agents": [
+                {"id": "codex", "status": "ready"},
+                {"id": "hermes", "status": "ready"},
+            ]},
+            deliver=deliver, registry=FakeRegistry({}), memory=FakeMemory(),
+            skills=FakeSkills(), mcp=FakeMcp(),
+        )
+        with self.assertRaisesRegex(RuntimeError, "gpt-6.3-astra"):
+            coordinator.run(task_id="model-rejected", conversation_id="test",
+                            prompt="Hello", compiled_prompt="Hello", attachments=[])
+        self.assertEqual(["codex"], deliveries)
+
     def test_delegate_failure_is_isolated_and_next_agent_can_finish(self):
         manager = FakeTaskManager()
         deliveries: list[str] = []
