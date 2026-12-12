@@ -1343,7 +1343,7 @@ function renderTurn(task) {
     ? String(task.partial_result.text || "")
     : "";
   const answer = task.status === "completed"
-    ? `<article class="assistant-answer">${renderTaskOutput(task, answerText)}${evolutionMetadata}<div class="assistant-actions"><button data-speak-task="${escapeHtml(task.task_id)}">${escapeHtml(t("Read aloud"))}</button></div></article>${renderArtifacts(task)}`
+    ? `<article class="assistant-answer">${renderTaskOutput(task, answerText)}${evolutionMetadata}<div class="assistant-actions">${isEvolution ? "" : renderReplyModel(task)}<button data-speak-task="${escapeHtml(task.task_id)}">${escapeHtml(t("Read aloud"))}</button></div></article>${renderArtifacts(task)}`
     : (TERMINAL_STATES.has(task.status)
       ? `<article class="assistant-answer error-answer">${escapeHtml(task.error || task.result || t("The task could not be completed."))}${renderRecoveryActions(task)}</article>`
       : (partialText ? `<article class="assistant-answer partial-answer">${renderMarkdown(partialText)}</article>` : ""));
@@ -1397,6 +1397,30 @@ function renderTurn(task) {
     </article>`;
 }
 
+function reasoningEffortLabel(value) {
+  switch (value) {
+    case "low": return t("Low");
+    case "medium": return t("Medium");
+    case "high": return t("High");
+    case "xhigh": return t("Extra high");
+    default: return "";
+  }
+}
+
+function renderReplyModel(task) {
+  const receipt = task.reply_model || {};
+  const model = String(receipt.model || "").replace(/^gpt-([\d.]+)-astra$/i, "GPT-$1 Astra");
+  const elapsed = task.elapsed_ms ?? (task.completed_at - (task.started_at || task.created_at));
+  const time = Number.isFinite(elapsed) && elapsed >= 0
+    ? t("{seconds} s").replace("{seconds}", (elapsed / 1000).toFixed(1)) : "";
+  const label = [model, reasoningEffortLabel(receipt.effort), time].filter(Boolean).join(" · ");
+  if (!label) return "";
+  const title = !model ? "" : receipt.source === "reroute"
+    ? t("Last model reroute reported by provider") : receipt.source === "provider"
+    ? t("Model reported by provider") : t("Model sent with request");
+  return '<span class="reply-model-meta" title="' + escapeHtml(title) + '">' + escapeHtml(label) + '</span>';
+}
+
 function renderConversation(force = false) {
   syncPromptPlaceholder();
   if (state.activePeerRouteId) {
@@ -1411,6 +1435,10 @@ function renderConversation(force = false) {
     task.updated_at,
     task.result?.length,
     task.result_sha256,
+    task.reply_model?.model,
+    task.reply_model?.effort,
+    task.reply_model?.source,
+    task.status === "completed" ? task.elapsed_ms : null,
     task.result_chunk_count,
     task.partial_result?.sequence,
     task.partial_result?.text,
@@ -2161,6 +2189,9 @@ function fillCodexModelPicker() {
   const models = profile?.models || [];
   $("#codexModelField").hidden = !models.length;
   select.replaceChildren(...models.map(model => new Option(model.id, model.id)));
+  const efforts = (profile?.reasoning_efforts || []).filter(reasoningEffortLabel);
+  $("#codexEffort").replaceChildren(new Option(t("Auto"), ""),
+    ...efforts.map(value => new Option(reasoningEffortLabel(value), value)));
   syncCodexModel();
 }
 
@@ -2182,8 +2213,38 @@ function codexModelSlot(command) {
   return { start: token.index + token[0].length - raw.length + parsed[1].length, value: parsed[2], prefix: "" };
 }
 
+function codexEffortSlot(command) {
+  const tokens = [...command.matchAll(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g)];
+  let found;
+  for (let i = 2; i < tokens.length; i++) {
+    const flag = tokens[i];
+    const inline = flag[0].startsWith("--config=");
+    if (!inline && !["-c", "--config"].includes(flag[0])) continue;
+    const token = inline ? flag : tokens[++i];
+    if (!token) return null;
+    const raw = token[0].replace(/^--config=/, "");
+    if (!/^["']?model_reasoning_effort\b/.test(raw)) continue;
+    const match = /^(["']?)model_reasoning_effort\s*=\s*(["']?)([a-z]+)\2\1$/.exec(raw);
+    if (found || !match || !reasoningEffortLabel(match[3])) return null;
+    const end = token.index + token[0].length;
+    found = { value: match[3], start: token.index + token[0].lastIndexOf(match[3]), end, flag: flag.index };
+  }
+  return found || { value: "", start: tokens[1].index + tokens[1][0].length };
+}
+
 function syncCodexModel() {
-  const slot = codexModelSlot($("#cmdCodex").value);
+  const command = $("#cmdCodex").value;
+  const slot = codexModelSlot(command);
+  const effort = slot && codexEffortSlot(command);
+  const picker = $("#codexEffort");
+  picker.querySelector("option:disabled")?.remove();
+  picker.disabled = !effort || picker.options.length < 2;
+  picker.value = effort?.value || "";
+  if (!effort || picker.selectedIndex < 0) {
+    const unknown = new Option(t("Custom"), "custom", false, true);
+    unknown.disabled = true;
+    picker.append(unknown);
+  }
   const select = $("#codexModel");
   select.disabled = !slot;
   select.querySelector("option:disabled")?.remove();
@@ -2202,6 +2263,20 @@ function applyCodexModel() {
   const model = $("#codexModel").value;
   if (!slot || !model) return;
   command.setRangeText(slot.prefix + model, slot.start, slot.start + slot.value.length, "preserve");
+}
+
+function applyCodexEffort() {
+  const command = $("#cmdCodex");
+  const slot = codexModelSlot(command.value) && codexEffortSlot(command.value);
+  const value = $("#codexEffort").value;
+  if (!slot || value === slot.value || (value && !reasoningEffortLabel(value))) return;
+  if (!value) {
+    command.setRangeText("", slot.flag - 1, slot.end, "preserve");
+  } else if (!slot.value) {
+    command.setRangeText(' -c model_reasoning_effort="' + value + '"', slot.start, slot.start, "preserve");
+  } else {
+    command.setRangeText(value, slot.start, slot.start + slot.value.length, "preserve");
+  }
 }
 
 function acpRuntimeConfig(config = state.agentConfig || {}) {
@@ -5552,6 +5627,7 @@ function bindEvents() {
   });
   $("#saveCustomAgentButton").addEventListener("click", saveCustomAgent);
   $("#codexModel").addEventListener("change", applyCodexModel);
+  $("#codexEffort").addEventListener("change", applyCodexEffort);
   $("#cmdCodex").addEventListener("input", syncCodexModel);
   $("#saveAgentCommandsButton").addEventListener("click", saveAgentCommands);
   $("#saveAcpRuntimeButton").addEventListener("click", () => saveAcpRuntimeSettings().catch((error) => showToast(error.message || String(error))));

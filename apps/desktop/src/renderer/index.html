@@ -575,7 +575,10 @@
         <h3 data-i18n="Agent commands">Agent commands</h3>
         <div class="form-stack compact-forms">
           <label><span>Hermes</span><input id="cmdHermes" spellcheck="false"></label>
-          <label id="codexModelField" hidden><span data-i18n="Codex model">Codex model</span><select id="codexModel"></select></label>
+          <div id="codexModelField" hidden>
+            <label><span data-i18n="Codex model">Codex model</span><select id="codexModel"></select></label>
+            <label><span data-i18n="Reasoning effort">Reasoning effort</span><select id="codexEffort"></select></label>
+          </div>
           <label><span>Codex</span><input id="cmdCodex" spellcheck="false"></label>
           <label><span>Claude Code</span><input id="cmdClaude" spellcheck="false"></label>
           <label><span>Gemini CLI</span><input id="cmdGemini" spellcheck="false"></label>
