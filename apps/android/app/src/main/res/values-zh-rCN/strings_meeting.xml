@@ -1,5 +1,9 @@
 <resources>
     <string name="meeting_chat">实时对话</string>
+    <string name="meeting_you">你</string>
+    <string name="meeting_reply">语音回复</string>
+    <string name="meeting_chat_stop">结束对话</string>
+    <string name="meeting_chat_notice">GalaxySSI 将通过语音回复，双方的文字记录会保存到当前会话。</string>
     <string name="meeting_title">会议字幕</string>
     <string name="meeting_onsite">现场会议</string>
     <string name="meeting_external">其他设备外放</string>
@@ -15,10 +19,9 @@
     <string name="meeting_unsupported">当前无法获取本机通话中对方的声音。请在电脑或另一部手机上外放会议，用这部手机收音。</string>
     <string name="meeting_switch">切换到其他设备外放</string>
     <string name="meeting_ready">准备开始转写</string>
-    <string name="meeting_notice">Codex 在线转写，英文在本机翻译。字幕将保存到当前 Agent 会话，请先征得参会者同意。</string>
+    <string name="meeting_notice">GalaxySSI 在线转写，英文在本机翻译。字幕将保存到当前会话，请先征得参会者同意。</string>
     <string name="meeting_wait">等待发言…</string>
     <string name="meeting_silent">仅显示字幕</string>
-    <string name="meeting_start">开始转写</string>
     <string name="meeting_stop">结束转写</string>
     <string name="meeting_pause">暂停</string>
     <string name="meeting_resume">继续</string>

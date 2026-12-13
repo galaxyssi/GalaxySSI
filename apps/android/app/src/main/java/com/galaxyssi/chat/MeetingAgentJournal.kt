@@ -19,7 +19,10 @@ internal class MeetingAgentJournal(
     private val onSaved: () -> Unit
 ) {
     val transcript = MeetingTranscript()
-    private val key = "meeting-caption:" + UUID.randomUUID()
+    private val key by lazy {
+        val kind = if (transcript.lines.firstOrNull()?.speaker.isNullOrBlank()) "" else "chat:"
+        "meeting-caption:" + kind + UUID.randomUUID()
+    }
     private val dirty = linkedSetOf<Int>()
     private val timestamps = mutableMapOf<Int, Long>()
     private val scope = CoroutineScope(Dispatchers.Main.immediate)
@@ -45,12 +48,13 @@ internal class MeetingAgentJournal(
             .joinToString("\n\n") { line ->
                 val original = line.original.trim()
                 val translated = line.translation?.trim()?.takeIf { it.isNotEmpty() && it != original }
-                line.time + "  " + original + (translated?.let { "\n$it" } ?: "")
+                line.heading + "  " + original + (translated?.let { "\n$it" } ?: "")
             }
     }
 
     private fun write() {
         if (writer?.isActive == true || dirty.isEmpty()) return
+        val sessionKey = key
         writer = scope.launch {
             while (dirty.isNotEmpty()) {
                 val batch = dirty.sorted().map { Triple(it, timestamps.getValue(it), snapshot(it)) }
@@ -59,7 +63,7 @@ internal class MeetingAgentJournal(
                     withContext(Dispatchers.IO) {
                         val conversation = checkNotNull(store.conversation(conversationId))
                         for ((block, time, text) in batch) {
-                            store.upsert(AgentTranscriptRole.PROCESS, text, "$key:$block", time, conversationId)
+                            store.upsert(AgentTranscriptRole.PROCESS, text, "$sessionKey:$block", time, conversationId)
                         }
                         if (conversation.title == "New session") store.renameConversation(conversationId, title)
                     }
@@ -93,7 +97,8 @@ internal fun MainActivity.meetingCaptionRow(entry: AgentTranscriptEntry): View =
         setPadding(0, dp(8), 0, dp(8))
         if (entry.dedupeKey.endsWith(":0")) {
             addView(TextView(context).apply {
-                setText(R.string.meeting_title)
+                setText(if (entry.dedupeKey.startsWith("meeting-caption:chat:")) R.string.meeting_chat
+                    else R.string.meeting_title)
                 textSize = 13f
                 setTextColor(context.getColor(R.color.agent_model_picker_accent))
                 setPadding(0, 0, 0, dp(6))

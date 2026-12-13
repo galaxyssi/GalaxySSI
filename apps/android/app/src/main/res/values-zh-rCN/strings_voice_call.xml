@@ -1,11 +1,11 @@
 <resources>
-    <string name="codex_voice_connecting">正在连接 Codex…</string>
-    <string name="codex_voice_listening">Codex · 正在聆听</string>
+    <string name="codex_voice_connecting">正在连接 GalaxySSI…</string>
+    <string name="codex_voice_listening">GalaxySSI · 正在聆听</string>
     <string name="codex_voice_local">使用原有语音模式</string>
-    <string name="codex_voice_timeout">Codex 语音连接超时，请检查网络并确认 GalaxySSI Desktop 已更新。</string>
+    <string name="codex_voice_timeout">GalaxySSI 语音连接超时，请检查网络并确认 GalaxySSI Desktop 已更新。</string>
     <string name="codex_voice_offline">请连接已配对的 Desktop，并确认 Codex 在线后重试。</string>
-    <string name="codex_voice_failed">Codex 实时语音连接失败，请检查网络和账号的语音使用权限。</string>
-    <string name="codex_voice_closed">Codex 实时语音已结束</string>
+    <string name="codex_voice_failed">GalaxySSI 实时语音连接失败，请检查网络和账号的语音使用权限。</string>
+    <string name="codex_voice_closed">GalaxySSI 实时语音已结束</string>
     <string name="codex_voice_busy">已有语音通话，请稍后重试。</string>
     <string name="codex_voice_login">请在已配对电脑上登录 Codex。</string>
     <string name="codex_voice_unsupported">请先更新已配对电脑上的 Codex。</string>

@@ -56,8 +56,6 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
     private var realtime: CodexRealtimeCall? = null
     internal var meeting: MeetingCaptionsDialog? = null
         private set
-    internal var modePicker: AlertDialog? = null
-        private set
     private var pendingWakePermission = false
     private var speechRevision = 0L
     private var captureRevision = 0L
@@ -109,7 +107,7 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
         setPadding(activity.dp(14), activity.dp(12), activity.dp(14), activity.dp(12))
         contentDescription = activity.getString(R.string.voice_call_start)
         tooltipText = contentDescription
-        setOnClickListener { if (session.active) expand() else chooseVoiceMode() }
+        setOnClickListener { if (session.active) expand() else openVoice() }
         setOnLongClickListener { showSettings(); true }
     }
 
@@ -149,7 +147,10 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
         }
         panel.hangup.setOnClickListener { end() }
         AppVoiceControlBridge.bind(activity)
-        communicationAudio.onRouteChanged = { panel.route.text = communicationAudio.label() }
+        communicationAudio.onRouteChanged = {
+            panel.route.text = communicationAudio.label()
+            meeting?.refreshRoute()
+        }
         panel.route.setOnClickListener {
             val devices = communicationAudio.choices()
             if (devices.isNotEmpty()) AlertDialog.Builder(externalSurface.get() ?: activity)
@@ -365,39 +366,40 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
         if (requested == activity.agentTranscriptStore.activeConversation().id) startCodex()
     }
 
-    private fun chooseVoiceMode() {
-        if (meeting != null || modePicker != null || realtime != null || pendingCodex != null) return
-        modePicker = AlertDialog.Builder(activity)
-            .setItems(arrayOf(activity.getString(R.string.meeting_chat), activity.getString(R.string.meeting_title))) { _, which ->
-                if (which == 0) startCodex()
-                else if (!session.active && foreground) {
-                    val store = activity.agentTranscriptStore
-                    val id = store.activeConversation().id
-                    val journal = MeetingAgentJournal(store, id, activity.getString(R.string.meeting_title)) {
-                        activity.requestAgentTranscriptWindowRefresh(id)
-                    }
-                    meeting = MeetingCaptionsDialog(activity, ::startCodex, { realtime?.toggleMute() }, { closeCodex() }, journal) {
-                        pendingCodex = null
-                        meeting = null
-                        if (journal.transcript.lines.isNotEmpty() && activity.agentRenderedConversationId == id &&
-                            !activity.isFinishing && !activity.isDestroyed) {
-                            activity.agentTranscriptAutoFollow = true
-                            activity.refreshAgentConversationHeader()
-                            activity.requestAgentTranscriptWindowRefresh(id)
-                            activity.scrollAgentTranscriptToBottom()
-                        }
-                        refreshWake()
-                    }
-                    refreshWake()
-                    meeting?.show()
-                }
-            }.setOnDismissListener { modePicker = null }.show()
+    private fun openVoice() {
+        if (!foreground || !hasAgentSurface() || meeting != null || realtime != null || pendingCodex != null) return
+        val store = activity.agentTranscriptStore
+        val id = store.activeConversation().id
+        val scene = MeetingScene.saved(activity)
+        val journal = MeetingAgentJournal(store, id, activity.getString(
+            if (scene == MeetingScene.CHAT) R.string.meeting_chat else R.string.meeting_title
+        )) { activity.requestAgentTranscriptWindowRefresh(id) }
+        val dialog = MeetingCaptionsDialog(activity, ::startCodex, { realtime?.toggleMute() }, {
+            pendingCodex = null
+            closeCodex()
+        }, journal) {
+            pendingCodex = null
+            meeting = null
+            if (journal.transcript.lines.isNotEmpty() && activity.agentRenderedConversationId == id &&
+                !activity.isFinishing && !activity.isDestroyed) {
+                activity.agentTranscriptAutoFollow = true
+                activity.refreshAgentConversationHeader()
+                activity.requestAgentTranscriptWindowRefresh(id)
+                activity.scrollAgentTranscriptToBottom()
+            }
+            refreshWake()
+        }
+        meeting = dialog
+        refreshWake()
+        dialog.open(scene)
     }
 
     private fun startCodex() {
-        if (!foreground || !hasAgentSurface() || realtime != null || session.active) return
+        val dialog = meeting ?: return
+        if (!foreground || !hasAgentSurface() || realtime != null || session.active || !dialog.isShowing) return
         val conversation = activity.agentTranscriptStore.activeConversation().id
-        if (meeting?.conversationChanged(conversation) == true) return
+        if (dialog.conversationChanged(conversation)) return
+        dialog.connecting()
         if (!activity.ensureRecordPermission()) {
             pendingCodex = conversation
             return
@@ -409,20 +411,20 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
         AgentRichPlaybackCoordinator.pauseAudioVideo()
         stopReplySpeech()
         if (!communicationAudio.acquire()) {
+            dialog.disconnected(R.string.voice_call_audio_route_unavailable)
             Toast.makeText(activity, R.string.voice_call_audio_route_unavailable, Toast.LENGTH_LONG).show()
             refreshWake()
             return
         }
-        val call = CodexRealtimeCall(activity, panel, conversation, meeting) {
+        val call = CodexRealtimeCall(activity, conversation, dialog) {
             realtime = null
-            panel.setRealtime(false)
             lastStatus = ""
             communicationAudio.release()
             render()
             refreshWake()
         }
         realtime = call
-        meeting?.connecting() ?: panel.setRealtime(true)
+        dialog.refreshRoute()
         activity.setAgentActionTrayExpanded(false)
         activity.exitAgentComposerTextMode(hideKeyboard = true)
         render()
@@ -456,6 +458,7 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
         if (pendingCodex != null) {
             if (!granted) {
                 pendingCodex = null
+                meeting?.disconnected(R.string.voice_call_permission)
                 Toast.makeText(activity, R.string.voice_call_permission, Toast.LENGTH_LONG).show()
             } else if (foreground) resumeCodex()
             return true
@@ -643,7 +646,6 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
     }
 
     fun release() {
-        modePicker?.dismiss()
         meeting?.dismiss()
         end(preserveNews = true)
         newsPlayback.release()
@@ -1295,7 +1297,7 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
 
     private fun render() {
         updateReminders(activity.renderedAgentTranscriptSourceEntries.isEmpty())
-        val expanded = realtime != null && meeting == null || session.active && session.expanded
+        val expanded = session.active && session.expanded
         panel.visibility = if (expanded) View.VISIBLE else View.GONE
         activity.agentChatShortcuts.visibility = if (expanded) View.GONE else View.VISIBLE
         activity.agentComposerRow.visibility = if (expanded) View.GONE else View.VISIBLE

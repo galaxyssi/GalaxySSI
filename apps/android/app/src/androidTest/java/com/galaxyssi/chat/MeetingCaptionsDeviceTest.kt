@@ -41,8 +41,9 @@ class MeetingCaptionsDeviceTest {
             inst.runOnMainSync {
                 val voice = requireNotNull(host.agentVoiceConversation)
                 voice.entry.performClick()
-                requireNotNull(voice.modePicker).listView.performItemClick(null, 1, 1L)
                 dialog = requireNotNull(voice.meeting)
+                // Stop the real lookup on the same main-loop turn, before a WebView can open.
+                assertTrue(voice.closeCodex())
                 dialog.connecting()
                 dialog.connected()
                 dialog.caption("""["第一段会议字幕",1000,1200,"first"]""")
@@ -120,7 +121,7 @@ class MeetingCaptionsDeviceTest {
         val popup = requireNotNull(dialog.picker)
         assertTrue(popup.isShowing)
         val menu = popup.contentView as ViewGroup
-        assertEquals(3, menu.childCount)
+        assertEquals(if (current in MeetingScene.entries.map { it.title }) 4 else 3, menu.childCount)
         val items = (0 until menu.childCount).map(menu::getChildAt)
         fun item(res: Int) = items.single { row ->
             row.tree().filterIsInstance<TextView>().any { it.text == dialog.context.getString(res) }
@@ -166,6 +167,7 @@ class MeetingCaptionsDeviceTest {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
         val preferences = host.getSharedPreferences("galaxyssi_voice_conversation", 0)
         val originalSize = preferences.getInt("meeting_text_sp", -1)
+        val originalScene = preferences.getString("meeting_scene", null)
         lateinit var dialog: MeetingCaptionsDialog
         lateinit var list: RecyclerView
         var toggles = 0
@@ -194,14 +196,13 @@ class MeetingCaptionsDeviceTest {
                 assertTrue(label(R.string.meeting_unavailable).isShown)
                 tap(R.string.meeting_switch)
                 assertTrue(label(R.string.meeting_external).isShown)
-                assertEquals(0, starts)
+                assertEquals(1, starts)
                 choose(dialog, R.string.meeting_external, R.string.meeting_onsite)
-                tap(R.string.meeting_start)
                 assertEquals(1, starts)
                 assertFalse(label(R.string.meeting_pause).isEnabled)
                 dialog.disconnected(R.string.codex_voice_offline)
                 assertTrue(label(R.string.codex_voice_offline).isShown)
-                tap(R.string.meeting_start)
+                tap(R.string.common_retry)
                 dialog.connected()
                 choose(dialog, R.string.meeting_onsite, R.string.meeting_external, phoneEnabled = false)
                 assertEquals(2, starts)
@@ -286,9 +287,76 @@ class MeetingCaptionsDeviceTest {
             }
         } finally {
             preferences.edit().apply {
+                putString("meeting_scene", originalScene)
                 if (originalSize == -1) remove("meeting_text_sp") else putInt("meeting_text_sp", originalSize)
             }.apply()
             inst.runOnMainSync { dialog.dismiss(); host.finish() }
+        }
+    }
+
+    @Test fun liveVoiceSwitchesPeersAndKeepsBothSidesWithoutUnpausing() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val host = inst.startActivitySync(Intent(inst.targetContext, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        val prefs = host.getSharedPreferences("galaxyssi_voice_conversation", 0)
+        val previous = prefs.getString("meeting_scene", null)
+        val store = AgentTranscriptStore(inst.targetContext, "voice-test-" + java.util.UUID.randomUUID())
+        val id = store.createConversation(privateMode = true).id
+        val journal = MeetingAgentJournal(store, id, host.getString(R.string.meeting_chat)) {}
+        val modes = mutableListOf<Boolean>()
+        lateinit var dialog: MeetingCaptionsDialog
+        fun visible() = dialog.window!!.decorView.tree().filterIsInstance<TextView>().filter { it.isShown }
+        fun tap(res: Int) = assertTrue(visible().first { it.text == host.getString(res) }.performClick())
+        try {
+            inst.runOnMainSync {
+                prefs.edit().remove("meeting_scene").apply()
+                dialog = MeetingCaptionsDialog(host, {
+                    modes.add(dialog.chat)
+                    dialog.connecting()
+                    dialog.connected()
+                }, {}, { dialog.disconnected(0) }, journal) {}
+                dialog.open(MeetingScene.saved(host))
+                assertEquals(listOf(false), modes)
+            }
+            inst.waitForIdleSync()
+            inst.runOnMainSync {
+                assertTrue(visible().first { it.text == host.getString(R.string.meeting_silent) }
+                    .compoundDrawables.all { it == null })
+                dialog.caption("""["忽略",10,30,"reply"]""", reply = true)
+                assertTrue(journal.transcript.lines.isEmpty())
+                choose(dialog, R.string.meeting_onsite, R.string.meeting_chat)
+                assertEquals(MeetingScene.CHAT, MeetingScene.saved(host))
+                assertEquals(listOf(false, true), modes)
+                dialog.caption("""["今天",100,200,"a"]""")
+                dialog.caption("""["开会吗",200,300,"b"]""")
+                dialog.caption("""["下午三点",400,500,"a"]""", reply = true)
+                dialog.caption("""["下午三点",400,500,"a"]""", reply = true)
+                assertEquals(listOf("今天开会吗", "下午三点"), journal.transcript.lines.map { it.original })
+            }
+            inst.waitForIdleSync()
+            inst.runOnMainSync {
+                fun avatar(name: Int) = (visible().first { it.text.startsWith(host.getString(name) + " · ") }
+                    .parent as ViewGroup).tree().filterIsInstance<android.widget.ImageView>().single { it.isShown }
+                assertTrue(avatar(R.string.meeting_you).drawable is GalaxySSIIdenticonDrawable)
+                assertTrue(avatar(R.string.app_name).drawable is android.graphics.drawable.BitmapDrawable)
+                tap(R.string.meeting_pause)
+                choose(dialog, R.string.meeting_chat, R.string.meeting_external)
+                assertEquals(listOf(false, true), modes)
+                tap(R.string.meeting_resume)
+                assertEquals(listOf(false, true, false), modes)
+                dialog.caption("""["继续会议",100,300,"a"]""")
+                assertEquals(3, journal.transcript.lines.size)
+            }
+            kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.Main) { assertTrue(journal.flush()) }
+            val entry = store.page(id).entries.single()
+            assertTrue(entry.isMeetingCaption)
+            assertTrue(entry.text.contains(host.getString(R.string.meeting_you) + " · "))
+            assertTrue(entry.text.contains(host.getString(R.string.app_name) + " · "))
+            assertTrue(entry.text.endsWith("继续会议"))
+        } finally {
+            prefs.edit().putString("meeting_scene", previous).apply()
+            inst.runOnMainSync { dialog.dismiss(); host.finish() }
+            store.deleteConversation(id)
         }
     }
 

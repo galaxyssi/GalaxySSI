@@ -3,12 +3,19 @@ package com.galaxyssi.chat
 import java.util.Locale
 
 internal class MeetingTranscript {
-    class Line(val time: String, var original: String, var end: Long, var translation: String? = null)
+    class Line(val time: String, var original: String, var end: Long, val speaker: String = "",
+               var translation: String? = null) {
+        val heading get() = if (speaker.isBlank()) time else "$speaker · $time"
+    }
     val lines = ArrayList<Line>()
     private val seen = linkedSetOf<String>()
     private var separate = true
 
     fun boundary() { separate = true }
+    fun newConnection() {
+        boundary()
+        seen.clear()
+    }
 
     companion object {
         // Expand ambiguous terms for the offline translator, never for the transcript or minutes.
@@ -28,12 +35,12 @@ internal class MeetingTranscript {
         }
     }
 
-    fun append(fragment: String, start: Long, end: Long, id: String): Boolean {
-        if (fragment.isEmpty() || id.isNotBlank() && !seen.add(id)) return false
+    fun append(fragment: String, start: Long, end: Long, id: String, speaker: String = ""): Boolean {
+        if (fragment.isEmpty() || id.isNotBlank() && !seen.add("$speaker:$id")) return false
         if (seen.size > 128) seen.remove(seen.first())
         val last = lines.lastOrNull()
         // V3 can put the previous sentence's punctuation on the next speech fragment.
-        val prefix = if (last == null) "" else fragment.takeWhile { it in ".?!。！？" }
+        val prefix = if (last == null || separate || last.speaker != speaker) "" else fragment.takeWhile { it in ".?!。！？" }
         val splitAfterPrefix = prefix.isNotEmpty() && (fragment.getOrNull(prefix.length)?.isWhitespace() == true ||
             prefix.last() in "。！？" || last != null && start - last.end >= 900)
         val text = if (splitAfterPrefix) {
@@ -41,12 +48,13 @@ internal class MeetingTranscript {
             last.translation = null
             fragment.drop(prefix.length)
         } else fragment
-        if (separate || splitAfterPrefix || last == null || start - last.end >= 900 || last.original.length >= 160 ||
+        if (separate || splitAfterPrefix || last == null || last.speaker != speaker ||
+            start - last.end >= 900 || last.original.length >= 160 ||
             last.original.trimEnd().lastOrNull() in listOf('。', '！', '？', '!', '?') ||
             last.original.endsWith('.') && text.first().isWhitespace()) {
             if (text.isBlank()) return splitAfterPrefix
             val time = String.format(Locale.ROOT, "%02d:%02d", start / 60000, start / 1000 % 60)
-            lines.add(Line(time, text.trimStart(), end))
+            lines.add(Line(time, text.trimStart(), end, speaker))
             separate = false
         } else {
             last.original += text
