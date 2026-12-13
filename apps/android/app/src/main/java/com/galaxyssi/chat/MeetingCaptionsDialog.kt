@@ -50,8 +50,11 @@ internal class MeetingCaptionsDialog(
         setBackgroundColor(surface)
         setPadding(dp(16), dp(4), dp(16), dp(14))
     }
-    private val source = label(16, ink, true)
-    private val modes = row()
+    private val source = label(19, ink, true)
+    private val modes = intArrayOf(R.string.meeting_source, R.string.meeting_both, R.string.meeting_zh)
+    private val displayMode = label(15, accent, true)
+    internal var picker: PopupWindow? = null
+        private set
     private val status = label(13, accent, true)
     private val direction = label(13, muted)
     private val notice = label(14, muted)
@@ -85,13 +88,89 @@ internal class MeetingCaptionsDialog(
         if (bold) setTypeface(Typeface.DEFAULT, Typeface.BOLD)
         gravity = Gravity.CENTER_VERTICAL
     }
-    private fun TextView.symbol(drawable: Int, color: Int = accent, right: Boolean = false) {
+    private fun TextView.symbol(drawable: Int, color: Int = accent) {
         val icon = host.getDrawable(drawable)?.mutate()?.apply {
             setTint(color)
             setBounds(0, 0, dp(19), dp(19))
         }
         compoundDrawablePadding = dp(6)
-        setCompoundDrawablesRelative(if (right) null else icon, null, if (right) icon else null, null)
+        setCompoundDrawablesRelative(icon, null, null, null)
+    }
+
+    private fun TextView.chevron(open: Boolean = false) {
+        val arrow = host.getDrawable(R.drawable.ic_chevron_down)?.mutate()?.apply {
+            setTint(if (this@chevron === source) muted else accent)
+            setBounds(0, 0, dp(16), dp(16))
+        }
+        compoundDrawablePadding = dp(5)
+        setCompoundDrawablesRelative(compoundDrawablesRelative[0], null, if (open && arrow != null)
+            android.graphics.drawable.RotateDrawable().apply {
+                drawable = arrow
+                fromDegrees = 180f
+                toDegrees = 180f
+                setBounds(0, 0, dp(16), dp(16))
+            } else arrow, null)
+    }
+
+    private fun showPicker(anchor: TextView) {
+        if (closing || picker != null) return
+        val scene = anchor === source
+        val options = if (scene) sources else modes
+        val current = if (scene) sourceIndex else rows.mode
+        val icons = if (scene) intArrayOf(R.drawable.ic_hub_groups, R.drawable.ic_voice_call_wave,
+            R.drawable.ic_voice_call_end) else intArrayOf(R.drawable.ic_chat_shortcut_list,
+            R.drawable.ic_settings_language, R.drawable.ic_tab_chat)
+        val menu = LinearLayout(host).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+        }
+        val popup = PopupWindow(menu, minOf(dp(if (scene) 236 else 170), root.width - dp(12)), -2, true)
+        popup.setBackgroundDrawable(round(surface, 14))
+        popup.elevation = dp(8).toFloat()
+        popup.isOutsideTouchable = true
+        options.forEachIndexed { index, title ->
+            val selected = index == current
+            val phone = title == R.string.meeting_phone
+            val item = row().apply {
+                minimumHeight = dp(50)
+                setPadding(dp(10), dp(7), dp(10), dp(7))
+                isSelected = selected
+                if (selected) background = round((accent and 0xffffff) or 0x19000000)
+                contentDescription = host.getString(title) + if (phone) " · " + host.getString(R.string.meeting_unavailable) else ""
+                addView(ImageView(host).apply {
+                    setImageResource(icons[index])
+                    setColorFilter(if (selected) accent else muted)
+                }, dp(19), dp(19))
+                addView(LinearLayout(host).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(10), 0, dp(5), 0)
+                    addView(label(15, if (selected) accent else ink, selected).apply { setText(title) })
+                    if (phone) addView(label(12, muted).apply { setText(R.string.meeting_unavailable) })
+                }, flex())
+                if (selected) addView(ImageView(host).apply {
+                    setImageResource(R.drawable.ic_attention_check)
+                    setColorFilter(accent)
+                }, dp(18), dp(18))
+                // The two microphone scenes can switch without reconnecting the live stream.
+                isEnabled = !phone || (state == State.READY || state == State.ENDED) && rows.itemCount == 0
+                isFocusable = isEnabled
+                if (isEnabled) setOnClickListener {
+                    popup.dismiss()
+                    if (selected) return@setOnClickListener
+                    if (scene) {
+                        sourceIndex = index
+                        error = 0
+                    } else rows.mode = index
+                    render()
+                    if (!scene) redraw()
+                } else alpha = .65f
+            }
+            menu.addView(item, -1, -2)
+        }
+        picker = popup
+        anchor.chevron(true)
+        popup.setOnDismissListener { anchor.chevron(); picker = null }
+        popup.showAsDropDown(anchor, 0, 0, if (scene) Gravity.START else Gravity.END)
     }
 
     init {
@@ -103,20 +182,6 @@ internal class MeetingCaptionsDialog(
             if (Color.red(surface) < 128) decorView.systemUiVisibility = 0
         }
         setCanceledOnTouchOutside(false)
-        val size = SeekBar(host).apply {
-            visibility = View.GONE
-            contentDescription = host.getString(R.string.meeting_size)
-            max = MeetingCaptionRows.MAX_SIZE - MeetingCaptionRows.MIN_SIZE
-            progress = rows.size - MeetingCaptionRows.MIN_SIZE
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(bar: SeekBar, value: Int, user: Boolean) {
-                    rows.size = MeetingCaptionRows.MIN_SIZE + value
-                    redraw()
-                }
-                override fun onStartTrackingTouch(bar: SeekBar) {}
-                override fun onStopTrackingTouch(bar: SeekBar) {}
-            })
-        }
         root.addView(row().apply {
             addView(ImageButton(host).apply {
                 setImageResource(R.drawable.ic_navigation_back)
@@ -125,37 +190,22 @@ internal class MeetingCaptionsDialog(
                 contentDescription = host.getString(R.string.meeting_exit)
                 setOnClickListener { onBackPressed() }
             }, dp(42), dp(48))
-            addView(label(21, ink, true).apply { setText(R.string.meeting_title) }, flex())
-            addView(label(19, ink, true).apply {
-                text = "Aa"
-                gravity = Gravity.CENTER
-                contentDescription = host.getString(R.string.meeting_size)
-                setOnClickListener { size.visibility = if (size.visibility == View.GONE) View.VISIBLE else View.GONE }
-            }, dp(48), dp(48))
-        }, -1, -2)
-        root.addView(size, -1, dp(48))
-        source.minHeight = dp(48)
-        source.symbol(R.drawable.ic_chevron_down, muted, true)
-        source.setOnClickListener {
-            PopupMenu(host, source).apply {
-                sources.forEachIndexed { i, title -> menu.add(0, i, i, title) }
-                setOnMenuItemClickListener { sourceIndex = it.itemId; error = 0; render(); true }
-            }.show()
-        }
-        root.addView(source)
-        modes.setPadding(dp(3), dp(3), dp(3), dp(3))
-        modes.background = round(host.getColor(R.color.page_bg))
-        listOf(R.string.meeting_source, R.string.meeting_both, R.string.meeting_zh).forEachIndexed { i, title ->
-            modes.addView(label(15, ink).apply {
-                setText(title)
-                gravity = Gravity.CENTER
-                minHeight = dp(44)
-                setOnClickListener { rows.mode = i; render(); redraw() }
+            addView(FrameLayout(host).apply {
+                addView(source.apply {
+                    minHeight = dp(48)
+                    chevron()
+                    setOnClickListener { showPicker(source) }
+                }, -2, -2)
             }, flex())
-        }
-        root.addView(modes, -1, -2)
+            addView(displayMode.apply {
+                minHeight = dp(48)
+                symbol(R.drawable.ic_settings_language)
+                chevron()
+                setOnClickListener { showPicker(displayMode) }
+            })
+        }, -1, -2)
         root.addView(row().apply {
-            minimumHeight = dp(44)
+            minimumHeight = dp(36)
             addView(status, flex())
             addView(direction)
         }, -1, -2)
@@ -170,6 +220,7 @@ internal class MeetingCaptionsDialog(
             addView(list, -1, -1)
             addView(ScrollView(host).apply { isFillViewport = true; addView(empty) }, -1, -1)
         }, LinearLayout.LayoutParams(-1, 0, 1f))
+        rows.enablePinchZoom(list) { following }
         list.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrollStateChanged(view: RecyclerView, newState: Int) {
                 following = newState == RecyclerView.SCROLL_STATE_IDLE && !view.canScrollVertically(1)
@@ -227,15 +278,9 @@ internal class MeetingCaptionsDialog(
         val active = state != State.READY && state != State.ENDED
         val phone = sourceIndex == 2
         source.setText(sources[sourceIndex])
-        source.isEnabled = !active && rows.itemCount == 0
-        if (!source.isEnabled) source.setCompoundDrawablesRelative(null, null, null, null)
-        else source.symbol(R.drawable.ic_chevron_down, muted, true)
-        for (i in 0..2) (modes.getChildAt(i) as TextView).apply {
-            isSelected = i == rows.mode
-            background = if (isSelected) round(surface, 6) else null
-            setTextColor(if (isSelected) accent else ink)
-            setTypeface(Typeface.DEFAULT, if (isSelected) Typeface.BOLD else Typeface.NORMAL)
-        }
+        displayMode.setText(modes[rows.mode])
+        if (state == State.LIVE) status.symbol(R.drawable.ic_voice_call_wave)
+        else status.setCompoundDrawablesRelative(null, null, null, null)
         status.setText(when {
             phone -> R.string.meeting_unavailable
             error != 0 -> error
@@ -404,6 +449,7 @@ internal class MeetingCaptionsDialog(
 
     override fun dismiss() {
         if (!isShowing) return
+        picker?.dismiss()
         stopCall()
         if (!closing && journal != null) CoroutineScope(Dispatchers.Main.immediate).launch { journal.flush() }
         scope.cancel()

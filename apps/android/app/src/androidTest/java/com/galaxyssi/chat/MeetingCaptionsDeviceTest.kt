@@ -1,6 +1,9 @@
 package com.galaxyssi.chat
 
 import android.content.Intent
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
@@ -110,6 +113,53 @@ class MeetingCaptionsDeviceTest {
         (0 until childCount).flatMap { getChildAt(it).tree() }
     } else emptyList()
 
+    private fun choose(dialog: MeetingCaptionsDialog, current: Int, next: Int, phoneEnabled: Boolean? = null) {
+        val labels = dialog.window!!.decorView.tree().filterIsInstance<TextView>().filter { it.isShown }
+        val trigger = labels.single { it.text == dialog.context.getString(current) }
+        assertTrue(trigger.performClick())
+        val popup = requireNotNull(dialog.picker)
+        assertTrue(popup.isShowing)
+        val menu = popup.contentView as ViewGroup
+        assertEquals(3, menu.childCount)
+        val items = (0 until menu.childCount).map(menu::getChildAt)
+        fun item(res: Int) = items.single { row ->
+            row.tree().filterIsInstance<TextView>().any { it.text == dialog.context.getString(res) }
+        }
+        assertEquals(item(current), items.single { it.isSelected })
+        if (phoneEnabled != null) assertEquals(phoneEnabled, item(R.string.meeting_phone).isEnabled)
+        assertTrue(item(next).performClick())
+        assertNull(dialog.picker)
+        assertEquals(dialog.context.getString(next), trigger.text.toString())
+    }
+
+    private fun pinch(list: RecyclerView, expand: Boolean) {
+        val down = SystemClock.uptimeMillis()
+        val fingers = Array(2) { i -> MotionEvent.PointerProperties().apply {
+            id = i
+            toolType = MotionEvent.TOOL_TYPE_FINGER
+        } }
+        var time = down
+        fun dispatch(action: Int, count: Int, step: Int) {
+            val span = list.width * (0.12f + 0.04f * if (expand) step else 20 - step)
+            val points = Array(count) { i -> MotionEvent.PointerCoords().apply {
+                x = list.width / 2f + if (i == 0) -span / 2 else span / 2
+                y = list.height / 2f
+                pressure = 1f
+                size = 1f
+            } }
+            val event = MotionEvent.obtain(down, time, action, count, fingers, points, 0, 0,
+                1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
+            try { list.dispatchTouchEvent(event) } finally { event.recycle() }
+            time += 16
+        }
+        val second = 1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT
+        dispatch(MotionEvent.ACTION_DOWN, 1, 0)
+        dispatch(MotionEvent.ACTION_POINTER_DOWN or second, 2, 0)
+        for (i in 1..20) dispatch(MotionEvent.ACTION_MOVE, 2, i)
+        dispatch(MotionEvent.ACTION_POINTER_UP or second, 2, 20)
+        dispatch(MotionEvent.ACTION_UP, 1, 20)
+    }
+
     @Test fun meetingControlsAndRetryKeepHistoryAndProtectComposer() {
         val inst = InstrumentationRegistry.getInstrumentation()
         val host = inst.startActivitySync(Intent(inst.targetContext, MainActivity::class.java)
@@ -134,7 +184,18 @@ class MeetingCaptionsDeviceTest {
                 dialog = MeetingCaptionsDialog(host, { starts++; dialog.connecting() }, { toggles++ },
                     { stops++; dialog.disconnected(0) }, null, {})
                 dialog.show()
+            }
+            onMain {
                 assertEquals(0, starts)
+                assertFalse(visible().filterIsInstance<TextView>().any { it.text == host.getString(R.string.meeting_title) })
+                assertTrue(label(R.string.meeting_onsite).isClickable)
+                assertTrue(label(R.string.meeting_both).isClickable)
+                choose(dialog, R.string.meeting_onsite, R.string.meeting_phone, phoneEnabled = true)
+                assertTrue(label(R.string.meeting_unavailable).isShown)
+                tap(R.string.meeting_switch)
+                assertTrue(label(R.string.meeting_external).isShown)
+                assertEquals(0, starts)
+                choose(dialog, R.string.meeting_external, R.string.meeting_onsite)
                 tap(R.string.meeting_start)
                 assertEquals(1, starts)
                 assertFalse(label(R.string.meeting_pause).isEnabled)
@@ -142,7 +203,9 @@ class MeetingCaptionsDeviceTest {
                 assertTrue(label(R.string.codex_voice_offline).isShown)
                 tap(R.string.meeting_start)
                 dialog.connected()
-                assertFalse(label(R.string.meeting_onsite).isEnabled)
+                choose(dialog, R.string.meeting_onsite, R.string.meeting_external, phoneEnabled = false)
+                assertEquals(2, starts)
+                assertEquals(0, stops)
                 tap(R.string.meeting_pause)
                 dialog.caption("""["忽略",0,50,"skip"]""")
                 tap(R.string.meeting_resume)
@@ -155,15 +218,21 @@ class MeetingCaptionsDeviceTest {
             }
             onMain {
                 assertTrue(visible().filterIsInstance<TextView>().any { it.text == "模拟会议第32段" })
-                tap(R.string.meeting_zh)
-                assertTrue(label(R.string.meeting_zh).isSelected)
-                assertTrue(control(R.string.meeting_size).performClick())
-                visible().filterIsInstance<SeekBar>().single().progress = 24
+                choose(dialog, R.string.meeting_both, R.string.meeting_source)
+                assertFalse(visible().filterIsInstance<TextView>().any { it.text == host.getString(R.string.meeting_direction) })
+                choose(dialog, R.string.meeting_source, R.string.meeting_zh)
+                assertTrue(label(R.string.meeting_direction).isShown)
+                choose(dialog, R.string.meeting_zh, R.string.meeting_both)
+                assertEquals(32, list.adapter!!.itemCount)
+                assertFalse(dialog.window!!.decorView.tree().any { it is SeekBar || it is TextView && it.text == "Aa" })
+                repeat(2) { pinch(list, expand = true) }
             }
             onMain {
                 val latest = visible().filterIsInstance<TextView>().first { it.text == "模拟会议第32段" }
-                assertTrue(latest.textSize >= 35 * host.resources.displayMetrics.scaledDensity)
-                visible().filterIsInstance<SeekBar>().single().progress = 0
+                val expected = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP,
+                    36f, host.resources.displayMetrics)
+                assertEquals(expected, latest.textSize, 0.5f)
+                repeat(2) { pinch(list, expand = false) }
             }
             onMain {
                 val latest = visible().filterIsInstance<TextView>().first { it.text == "模拟会议第32段" }
@@ -185,6 +254,10 @@ class MeetingCaptionsDeviceTest {
             }
             onMain {
                 assertFalse("New caption interrupted history", list.canScrollVertically(-1))
+                pinch(list, expand = true)
+            }
+            onMain {
+                assertTrue("Pinch interrupted history", list.canScrollVertically(1))
                 assertTrue(control(R.string.meeting_stop).performClick())
                 assertEquals(1, stops)
                 dialog.caption("""["忽略",71000,72000,"late"]""")
@@ -277,17 +350,17 @@ class MeetingCaptionsDeviceTest {
             }
             inst.runOnMainSync {
                 assertTrue("Expected two translations with the installed language pack", translated)
-                tap(R.string.meeting_zh)
+                choose(dialog, R.string.meeting_both, R.string.meeting_zh)
             }
             inst.waitForIdleSync()
             inst.runOnMainSync {
                 assertFalse(shown().any { it.text == "Hello everyone" || it.text == "Next meeting" })
-                tap(R.string.meeting_both)
+                choose(dialog, R.string.meeting_zh, R.string.meeting_both)
             }
             inst.waitForIdleSync()
             inst.runOnMainSync {
                 assertTrue(shown().any { it.text == "Hello everyone" })
-                tap(R.string.meeting_source)
+                choose(dialog, R.string.meeting_both, R.string.meeting_source)
             }
             inst.waitForIdleSync()
             inst.runOnMainSync {

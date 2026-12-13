@@ -11,7 +11,6 @@
     <string name="meeting_both">Both</string>
     <string name="meeting_zh">Chinese</string>
     <string name="meeting_direction">English → Chinese</string>
-    <string name="meeting_size">Caption size</string>
     <string name="meeting_unavailable">Call audio not connected</string>
     <string name="meeting_unsupported">Audio from the other party is unavailable on this phone. Play the meeting on another device and use this microphone.</string>
     <string name="meeting_switch">Use an external speaker</string>

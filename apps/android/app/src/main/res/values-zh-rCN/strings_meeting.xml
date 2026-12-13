@@ -11,7 +11,6 @@
     <string name="meeting_both">双语</string>
     <string name="meeting_zh">中文</string>
     <string name="meeting_direction">英语 → 中文</string>
-    <string name="meeting_size">字幕大小</string>
     <string name="meeting_unavailable">未接入通话音频</string>
     <string name="meeting_unsupported">当前无法获取本机通话中对方的声音。请在电脑或另一部手机上外放会议，用这部手机收音。</string>
     <string name="meeting_switch">切换到其他设备外放</string>

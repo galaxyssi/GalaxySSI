@@ -2,11 +2,15 @@ package com.galaxyssi.chat
 
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import kotlin.math.roundToInt
 
 internal class MeetingCaptionRows(private val host: MainActivity, private val transcript: MeetingTranscript) :
     RecyclerView.Adapter<MeetingCaptionRows.Row>() {
@@ -29,6 +33,48 @@ internal class MeetingCaptionRows(private val host: MainActivity, private val tr
         RecyclerView.ViewHolder(root)
 
     override fun getItemCount() = transcript.lines.size
+
+    fun enablePinchZoom(list: RecyclerView, following: () -> Boolean) {
+        val detector = ScaleGestureDetector(host, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            private var scaled = 0f
+
+            override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                scaled = size.toFloat()
+                return itemCount > 0
+            }
+
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                scaled = (scaled * detector.scaleFactor).coerceIn(MIN_SIZE.toFloat(), MAX_SIZE.toFloat())
+                val next = scaled.roundToInt()
+                if (next == size) return true
+                val anchor = list.findChildViewUnder(detector.focusX, detector.focusY)
+                val position = anchor?.let(list::getChildAdapterPosition) ?: RecyclerView.NO_POSITION
+                size = next
+                notifyItemRangeChanged(0, itemCount)
+                if (following()) {
+                    list.scrollToPosition(itemCount - 1)
+                } else if (anchor != null && position != RecyclerView.NO_POSITION) {
+                    (list.layoutManager as LinearLayoutManager).scrollToPositionWithOffset(position, anchor.top)
+                }
+                return true
+            }
+        }).apply {
+            isQuickScaleEnabled = false
+            isStylusScaleEnabled = false
+        }
+        list.addOnItemTouchListener(object : RecyclerView.SimpleOnItemTouchListener() {
+            override fun onInterceptTouchEvent(rv: RecyclerView, e: MotionEvent): Boolean {
+                detector.onTouchEvent(e)
+                // Take over only after the second finger lands; ordinary swipes stay with the list.
+                return e.actionMasked == MotionEvent.ACTION_POINTER_DOWN
+            }
+
+            override fun onTouchEvent(rv: RecyclerView, e: MotionEvent) {
+                detector.onTouchEvent(e)
+            }
+        })
+    }
+
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Row {
         val root = LinearLayout(host)
         root.layoutParams = RecyclerView.LayoutParams(-1, -2).apply { bottomMargin = host.dp(12) }
