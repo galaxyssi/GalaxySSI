@@ -2,10 +2,48 @@
 
 ## Implemented entry points
 
-The existing Agent voice entry opens the compact status/route/stop panel. The ordinary
-composer is unchanged when voice mode is off. Long-pressing the entry still opens voice
-settings. Optional camera, keyboard and screen actions remain under a long press on the
-status, without a permanent second control row.
+### Realtime voice on Android (0.20.12)
+
+With a paired GalaxySSI Desktop and microphone permission, tap the voice icon in
+the Agent composer to connect immediately. The first session opens in the
+on-site meeting scene. Later sessions reopen the last supported scene. Long-press
+the icon for voice settings. Get consent before starting a meeting transcription.
+
+- **On-site meeting:** displays speech as captions without spoken answers or
+  web searches. Bilingual display is the default. Use the language menu for the
+  original or Chinese only, and pinch the transcript to change the text size.
+- **Realtime conversation:** shows both speakers with the local user's generated
+  avatar and the GalaxySSI logo. Ask for current news here, not in a meeting.
+  The paired Desktop can delegate public lookups to live web search.
+- **External speaker:** uses the phone microphone to hear a meeting playing on
+  another device. It does not capture the remote party in a call on this phone.
+
+Switch scenes from the title menu. Switching while paused keeps the microphone
+paused until you resume. Returning to the originating Agent conversation lets
+you read the saved transcript without opening a separate history panel.
+
+### Academic conference caption example
+
+The following fictional talk illustrates the English side of the bilingual
+meeting preview. The participant count and result are examples, not research
+findings. The app displays live speech, not this script.
+
+| Time | Speaker's words |
+| --- | --- |
+| 00:38 | Do bilingual captions help us remember technical terms? |
+| 00:47 | We randomly assigned 120 students to two groups. |
+| 00:55 | Both groups watched the same talk. Only one had bilingual captions. |
+| 01:04 | A week later, that group recalled three more terms on average. |
+
+In the preview, each translation follows its source sentence. Only the latest
+passage is highlighted. The right-hand conversation example is independent of
+the talk.
+
+### Standard voice control
+
+The standard voice control session uses the compact status, route and stop
+panel. Optional camera, keyboard and screen actions remain under a long press
+on the status, without a permanent second control row.
 
 The foreground voice session keeps its original Agent conversation while opening a
 peer chat or the news reader. ASR finals are claimed once per trace/generation. Changing
