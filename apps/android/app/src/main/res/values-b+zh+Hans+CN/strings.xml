@@ -76,7 +76,7 @@
     <string name="cloud_configure_api_key_first">请先配置 %1$s 的 API Key</string>
     <string name="cloud_switched_model">已切换到 %1$s</string>
     <string name="cloud_model_tag">模型</string>
-    <string name="cloud_provider_openai_subtitle">GPT-6.2 Astra · GPT-6.2 Sol · GPT-6.1 Terra · GPT-6 Luna</string>
+    <string name="cloud_provider_openai_subtitle">GPT-6.3 Astra · GPT-6.2 Sol · GPT-6.1 Terra · GPT-6 Luna</string>
     <string name="cloud_provider_anthropic_subtitle">Claude Fable、Opus、Sonnet 和 Haiku</string>
     <string name="cloud_provider_gemini_subtitle">Gemini 4 和 Flash-Lite</string>
     <string name="cloud_provider_deepseek_subtitle">deepseek-v4-pro、deepseek-flash</string>

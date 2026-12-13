@@ -6,9 +6,9 @@ import org.junit.Test
 
 class AgentModelPickerPolicyTest {
     @Test fun activeOlderModelStaysVisibleWithoutExpandingTheOtherOlderModels() {
-        val codex = target("desktop:codex", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-5.6-sol")
+        val codex = target("desktop:codex", "gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-5.6-sol")
         val (visible, folded) = AgentModelPickerPolicy.modelGroups(codex, "gpt-6-astra")
-        assertEquals(listOf("gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra"), visible.map { it.id })
+        assertEquals(listOf("gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra"), visible.map { it.id })
         assertEquals(listOf("gpt-5.6-sol"), folded.map { it.id })
     }
 
@@ -36,6 +36,7 @@ class AgentModelPickerPolicyTest {
         }
         assertEquals(claude.invocationProfile.models, AgentModelPickerPolicy.modelGroups(claude, "old-opus").first)
         assertEquals("Codex Agent" to "Desktop-T14", AgentModelPickerPolicy.desktopLabel("Codex Agent \u00b7 Desktop-T14"))
+        assertEquals("GPT-6.3 Astra", AgentModelPickerPolicy.modelLabel("gpt-6.3-astra"))
         assertEquals("GPT-6.2 Astra", AgentModelPickerPolicy.modelLabel("gpt-6.2-astra"))
         assertEquals("GPT-6.2 Sol", AgentModelPickerPolicy.modelLabel("gpt-6.2-sol"))
     }

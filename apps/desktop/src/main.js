@@ -1869,6 +1869,7 @@ async function detectAgents() {
           status: agent.status === "ready" ? "detected" : agent.status === "needs_setup" ? "manual" : agent.status,
           detail: agent.detail || agent.note || "",
           pairing: agent.id === "hermes" ? "GalaxySSI Link QR" : "Connector managed",
+          invocation_profile: agent.invocation_profile || null,
           provider_profile: profiles.get(agent.id) || null
         }));
       }

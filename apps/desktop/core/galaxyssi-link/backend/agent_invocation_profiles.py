@@ -12,6 +12,7 @@ CODEX_REASONING_EFFORTS = ("low", "medium", "high", "xhigh")
 DEFAULT_CODEX_MODEL = "gpt-5.6-sol"
 RETIRED_CODEX_MODELS = frozenset({"gpt-5.3-codex-spark", "gpt-5.4", "gpt-5.4-mini"})
 CODEX_MODELS = (
+    ("gpt-6.3-astra", "GPT-6.3 Astra"),
     ("gpt-6.2-astra", "GPT-6.2 Astra"),
     ("gpt-6.2-sol", "GPT-6.2 Sol"),
     ("gpt-6.1-terra", "GPT-6.1 Terra"),
