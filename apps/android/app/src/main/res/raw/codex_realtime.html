@@ -7,6 +7,8 @@
 const send = (event, data = "") => GalaxyVoice.event(event, data);
 let pc, channel, mic, ctx, timer, disconnected, ended = false;
 const audio = document.querySelector("audio");
+const meeting = location.pathname === "/meeting";
+if (meeting) audio.muted = true;
 const captions = new Map();
 let lastSpeaker = "";
 function closeVoice() {
@@ -33,6 +35,13 @@ function receive(event) {
     let msg;
     try { msg = JSON.parse(event.data); } catch { return; }
     const type = msg?.type || "";
+    if (meeting && type !== "error") {
+        // Each v3 item is a fragment, not the rolling transcript used by voice chat.
+        if (type === "input_transcript.added" && typeof msg.item?.text === "string") {
+            send("caption", JSON.stringify([msg.item.text, msg.start_ms, msg.end_ms, msg.item.id]));
+        }
+        return;
+    }
     if (type === "input_transcript.added" || type === "output_transcript.added") {
         const speaker = type.startsWith("input") ? "input" : "output";
         const text = msg.item?.text;
@@ -77,6 +86,10 @@ async function voiceAnswer(sdp) {
 async function startVoice() {
     pc = new RTCPeerConnection();
     pc.ontrack = event => {
+        if (meeting) {
+            event.track.enabled = false;
+            return;
+        }
         audio.srcObject = new MediaStream([event.track]);
         audio.play().catch(fail);
     };
@@ -95,6 +108,7 @@ async function startVoice() {
     await pc.setLocalDescription(await pc.createOffer());
     if (ended) return;
     send("offer", pc.localDescription.sdp);
+    if (meeting) return;
     ctx = new AudioContext();
     const meter = ctx.createAnalyser();
     meter.fftSize = 512;

@@ -24,6 +24,7 @@ internal class CodexRealtimeCall(
     private val activity: MainActivity,
     private val panel: AgentVoicePanel,
     val conversation: String,
+    private val meeting: MeetingCaptionsDialog? = null,
     private val onEnd: () -> Unit
 ) {
     private var link: CodexVoiceLink? = null
@@ -72,7 +73,8 @@ internal class CodexRealtimeCall(
             allowFileAccess = false
             mediaPlaybackRequiresUserGesture = false
         }
-        view.webViewClient = object : CodexVoicePage() {
+        val url = if (meeting == null) CodexVoicePage.URL else CodexVoicePage.MEETING
+        view.webViewClient = object : CodexVoicePage(url) {
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                 if (request.isForMainFrame) view.post { finish(R.string.codex_voice_failed) }
             }
@@ -93,8 +95,8 @@ internal class CodexRealtimeCall(
         view.addJavascriptInterface(Bridge(), "GalaxyVoice")
         view.isFocusable = false
         view.importantForAccessibility = WebView.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        panel.addView(view, 1, 1)
-        view.loadUrl(CodexVoicePage.URL)
+        if (meeting != null) meeting.attachPeer(view) else panel.addView(view, 1, 1)
+        view.loadUrl(url)
     }
 
     private inner class Bridge {
@@ -102,17 +104,19 @@ internal class CodexRealtimeCall(
             activity.handler.post {
                 if (ended) return@post
                 when (name) {
-                    "offer" -> if (link?.offer(value) != true) finish(R.string.codex_voice_failed)
+                    "offer" -> if (link?.offer(value, meeting != null) != true) finish(R.string.codex_voice_failed)
                     "connected" -> if (!connected) {
                         connected = true
                         activity.handler.removeCallbacks(timeout)
                         activity.handler.postDelayed(heartbeat, 15_000)
                         panel.microphone.isEnabled = true
                         panel.status.setText(R.string.codex_voice_listening)
+                        meeting?.connected()
                     }
                     "level" -> if (connected && !muted)
                         panel.waveform.pushAmplitude(value.toIntOrNull()?.coerceIn(0, 32767) ?: 0)
-                    "input", "output" -> if (connected) panel.transcript.text = value
+                    "caption" -> if (connected && !muted) meeting?.caption(value)
+                    "input", "output" -> if (connected && meeting == null) panel.transcript.text = value
                     "speaking" -> if (!muted) panel.transcript.text = ""
                     "failed" -> finish(R.string.codex_voice_failed)
                 }
@@ -124,6 +128,8 @@ internal class CodexRealtimeCall(
         if (ended) return
         when (message.optString("op")) {
             "answer" -> {
+                if (meeting != null && message.optString("mode") != "meeting")
+                    return finish(R.string.meeting_update_desktop)
                 val answer = message.optString("sdp")
                 if (answer.length > 64000 || !answer.startsWith("v=0")) return finish(R.string.codex_voice_failed)
                 peer?.evaluateJavascript("voiceAnswer(" + JSONObject.quote(answer) + ")", null)
@@ -160,6 +166,7 @@ internal class CodexRealtimeCall(
             view.destroy()
         }
         peer = null
+        meeting?.disconnected(message)
         panel.setMuted(false)
         panel.microphone.isEnabled = true
         panel.waveform.reset()
@@ -171,11 +178,11 @@ internal class CodexRealtimeCall(
 }
 
 /** Serve only the packaged document; never let a navigation or subresource reach the network. */
-internal open class CodexVoicePage : WebViewClient() {
+internal open class CodexVoicePage(private val pageUrl: String = URL) : WebViewClient() {
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
 
     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse =
-        if (request.isForMainFrame && request.method == "GET" && request.url.toString() == URL) {
+        if (request.isForMainFrame && request.method == "GET" && request.url.toString() == pageUrl) {
             WebResourceResponse("text/html", "UTF-8", view.resources.openRawResource(R.raw.codex_realtime))
         } else {
             WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", emptyMap(), null)
@@ -184,5 +191,6 @@ internal open class CodexVoicePage : WebViewClient() {
     companion object {
         const val ORIGIN = "https://codex-voice.galaxyssi.invalid"
         const val URL = "$ORIGIN/call"
+        const val MEETING = "$ORIGIN/meeting"
     }
 }
