@@ -7,6 +7,7 @@ import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceError
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -63,7 +64,6 @@ internal class CodexRealtimeCall(
 
     @Suppress("SetJavaScriptEnabled")
     private fun createPeer() {
-        val page = activity.resources.openRawResource(R.raw.codex_realtime).bufferedReader().use { it.readText() }
         val view = WebView(activity)
         peer = view
         view.settings.apply {
@@ -72,10 +72,10 @@ internal class CodexRealtimeCall(
             allowFileAccess = false
             mediaPlaybackRequiresUserGesture = false
         }
-        view.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
-            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest) =
-                WebResourceResponse("text/plain", "UTF-8", null)
+        view.webViewClient = object : CodexVoicePage() {
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                if (request.isForMainFrame) view.post { finish(R.string.codex_voice_failed) }
+            }
             override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
                 finish(R.string.codex_voice_failed)
                 return true
@@ -83,7 +83,7 @@ internal class CodexRealtimeCall(
         }
         view.webChromeClient = object : WebChromeClient() {
             override fun onPermissionRequest(request: PermissionRequest) {
-                if (!ended && peer === view && request.origin.toString().trimEnd('/') == ORIGIN &&
+                if (!ended && peer === view && request.origin.toString().trimEnd('/') == CodexVoicePage.ORIGIN &&
                     request.resources.contentEquals(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) &&
                     activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
                     request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
@@ -94,7 +94,7 @@ internal class CodexRealtimeCall(
         view.isFocusable = false
         view.importantForAccessibility = WebView.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         panel.addView(view, 1, 1)
-        view.loadDataWithBaseURL("$ORIGIN/", page, "text/html", "UTF-8", null)
+        view.loadUrl(CodexVoicePage.URL)
     }
 
     private inner class Bridge {
@@ -168,5 +168,21 @@ internal class CodexRealtimeCall(
         if (message != 0) Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
     }
 
-    private companion object { const val ORIGIN = "https://codex-voice.galaxyssi.invalid" }
+}
+
+/** Serve only the packaged document; never let a navigation or subresource reach the network. */
+internal open class CodexVoicePage : WebViewClient() {
+    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
+
+    override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse =
+        if (request.isForMainFrame && request.method == "GET" && request.url.toString() == URL) {
+            WebResourceResponse("text/html", "UTF-8", view.resources.openRawResource(R.raw.codex_realtime))
+        } else {
+            WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", emptyMap(), null)
+        }
+
+    companion object {
+        const val ORIGIN = "https://codex-voice.galaxyssi.invalid"
+        const val URL = "$ORIGIN/call"
+    }
 }
