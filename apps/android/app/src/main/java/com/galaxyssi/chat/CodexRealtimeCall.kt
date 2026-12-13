@@ -12,7 +12,6 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
-import com.galaxyssi.chat.ui.AgentVoicePanel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -22,11 +21,12 @@ import org.json.JSONObject
 /** A foreground-only WebRTC peer. The embedded page is packaged locally and cannot navigate. */
 internal class CodexRealtimeCall(
     private val activity: MainActivity,
-    private val panel: AgentVoicePanel,
     val conversation: String,
-    private val meeting: MeetingCaptionsDialog? = null,
+    private val meeting: MeetingCaptionsDialog,
     private val onEnd: () -> Unit
 ) {
+    // A peer's audio policy must not change when the user selects a different scene.
+    private val chat = meeting.chat
     private var link: CodexVoiceLink? = null
     private var peer: WebView? = null
     private var lookup: Job? = null
@@ -43,10 +43,6 @@ internal class CodexRealtimeCall(
     }
 
     fun start() {
-        panel.status.setText(R.string.codex_voice_connecting)
-        panel.transcript.text = ""
-        panel.setMuted(false)
-        panel.microphone.isEnabled = false
         activity.handler.postDelayed(timeout, 45_000)
         lookup = activity.voiceAssistantScope.launch(Dispatchers.Main.immediate) {
             val target = withContext(Dispatchers.IO) {
@@ -73,7 +69,7 @@ internal class CodexRealtimeCall(
             allowFileAccess = false
             mediaPlaybackRequiresUserGesture = false
         }
-        val url = if (meeting == null) CodexVoicePage.URL else CodexVoicePage.MEETING
+        val url = if (chat) CodexVoicePage.URL else CodexVoicePage.MEETING
         view.webViewClient = object : CodexVoicePage(url) {
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                 if (request.isForMainFrame) view.post { finish(R.string.codex_voice_failed) }
@@ -95,7 +91,7 @@ internal class CodexRealtimeCall(
         view.addJavascriptInterface(Bridge(), "GalaxyVoice")
         view.isFocusable = false
         view.importantForAccessibility = WebView.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        if (meeting != null) meeting.attachPeer(view) else panel.addView(view, 1, 1)
+        meeting.attachPeer(view)
         view.loadUrl(url)
     }
 
@@ -104,20 +100,15 @@ internal class CodexRealtimeCall(
             activity.handler.post {
                 if (ended) return@post
                 when (name) {
-                    "offer" -> if (link?.offer(value, meeting != null) != true) finish(R.string.codex_voice_failed)
+                    "offer" -> if (link?.offer(value, !chat) != true) finish(R.string.codex_voice_failed)
                     "connected" -> if (!connected) {
                         connected = true
                         activity.handler.removeCallbacks(timeout)
                         activity.handler.postDelayed(heartbeat, 15_000)
-                        panel.microphone.isEnabled = true
-                        panel.status.setText(R.string.codex_voice_listening)
-                        meeting?.connected()
+                        meeting.connected()
                     }
-                    "level" -> if (connected && !muted)
-                        panel.waveform.pushAmplitude(value.toIntOrNull()?.coerceIn(0, 32767) ?: 0)
-                    "caption" -> if (connected && !muted) meeting?.caption(value)
-                    "input", "output" -> if (connected && meeting == null) panel.transcript.text = value
-                    "speaking" -> if (!muted) panel.transcript.text = ""
+                    "input", "output" -> if (connected && !muted && (chat || name == "input"))
+                        meeting.caption(value, reply = name == "output")
                     "failed" -> finish(R.string.codex_voice_failed)
                 }
             }
@@ -128,7 +119,7 @@ internal class CodexRealtimeCall(
         if (ended) return
         when (message.optString("op")) {
             "answer" -> {
-                if (meeting != null && message.optString("mode") != "meeting")
+                if (!chat && message.optString("mode") != "meeting")
                     return finish(R.string.meeting_update_desktop)
                 val answer = message.optString("sdp")
                 if (answer.length > 64000 || !answer.startsWith("v=0")) return finish(R.string.codex_voice_failed)
@@ -149,8 +140,6 @@ internal class CodexRealtimeCall(
         if (ended || !connected) return
         muted = !muted
         peer?.evaluateJavascript("muteVoice($muted)", null)
-        panel.setMuted(muted)
-        panel.status.setText(if (muted) R.string.voice_call_muted else R.string.codex_voice_listening)
     }
 
     fun finish(message: Int = 0) {
@@ -166,11 +155,7 @@ internal class CodexRealtimeCall(
             view.destroy()
         }
         peer = null
-        meeting?.disconnected(message)
-        panel.setMuted(false)
-        panel.microphone.isEnabled = true
-        panel.waveform.reset()
-        panel.transcript.text = ""
+        meeting.disconnected(message)
         onEnd()
         if (message != 0) Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
     }

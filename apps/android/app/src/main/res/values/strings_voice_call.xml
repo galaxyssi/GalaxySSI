@@ -1,11 +1,11 @@
 <resources>
-    <string name="codex_voice_connecting">Connecting to Codex…</string>
-    <string name="codex_voice_listening">Codex · Listening</string>
+    <string name="codex_voice_connecting">Connecting to GalaxySSI…</string>
+    <string name="codex_voice_listening">GalaxySSI · Listening</string>
     <string name="codex_voice_local">Start standard voice mode</string>
-    <string name="codex_voice_timeout">Codex voice timed out. Check your connection and update GalaxySSI Desktop.</string>
+    <string name="codex_voice_timeout">GalaxySSI voice timed out. Check your connection and update GalaxySSI Desktop.</string>
     <string name="codex_voice_offline">Connect a paired Desktop with Codex online and try again.</string>
-    <string name="codex_voice_failed">Codex voice could not connect. Check the network and Codex voice access.</string>
-    <string name="codex_voice_closed">Codex voice ended.</string>
+    <string name="codex_voice_failed">GalaxySSI voice could not connect. Check the network and voice access.</string>
+    <string name="codex_voice_closed">GalaxySSI voice ended.</string>
     <string name="codex_voice_busy">Another voice call is active. Try again shortly.</string>
     <string name="codex_voice_login">Sign in to Codex on your paired computer.</string>
     <string name="codex_voice_unsupported">Update Codex on your paired computer to use voice.</string>

@@ -36,6 +36,13 @@ class VoiceTests(unittest.TestCase):
         self.assertTrue(thread.args[1]["ephemeral"])
         self.assertEqual(thread.args[1]["sandbox"], "read-only")
         self.assertFalse(thread.args[1]["config"]["features.shell_tool"])
+        self.assertEqual(thread.args[1]["config"]["web_search"], "live")
+        self.assertEqual(thread.args[1]["config"]["mcp_servers"], {})
+        self.assertFalse(thread.args[1]["config"]["features.browser_use"])
+        self.assertEqual(thread.args[1]["environments"], [])
+        self.assertIn("live web search", thread.args[1]["developerInstructions"])
+        self.assertFalse(start.args[1]["clientManagedHandoffs"])
+        self.assertIn("delegate", start.args[1]["prompt"])
         self.assertEqual(start.args[0], "thread/realtime/start")
         self.assertEqual(start.args[1]["transport"], {"type":"webrtc", "sdp":OFFER})
         self.assertEqual(start.args[1]["version"], "v3")
@@ -51,6 +58,9 @@ class VoiceTests(unittest.TestCase):
         server._ensure_started = Mock()
         server._request = Mock(return_value={"thread": {"id": "meeting"}})
         server.negotiate(OFFER, "temporary", meeting=True)
+        thread = server._request.call_args_list[0].args[1]
+        self.assertEqual(thread["config"]["web_search"], "disabled")
+        self.assertNotIn("live web search", thread["developerInstructions"])
         options = server._request.call_args.args[1]
         self.assertTrue(options["clientManagedHandoffs"])
         self.assertFalse(options["delegationAckFiller"])

@@ -2,10 +2,16 @@ package com.galaxyssi.chat
 
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -29,7 +35,9 @@ internal class MeetingCaptionRows(private val host: MainActivity, private val tr
     private val muted = host.getColor(R.color.agent_model_picker_muted)
     private val ink = host.getColor(R.color.text_primary)
 
-    class Row(root: LinearLayout, val bar: View, val time: TextView, val sub: TextView, val main: TextView) :
+    private val localIdentity by lazy { GalaxySSICrypto.localIdentitySha256() }
+
+    class Row(root: LinearLayout, val bar: View, val avatar: ImageView, val time: TextView, val sub: TextView, val main: TextView) :
         RecyclerView.ViewHolder(root)
 
     override fun getItemCount() = transcript.lines.size
@@ -85,8 +93,18 @@ internal class MeetingCaptionRows(private val host: MainActivity, private val tr
             setPadding(host.dp(12), host.dp(10), host.dp(10), host.dp(12))
         }
         root.addView(body, -1, -2)
+        val avatar = ImageView(host).apply {
+            background = GradientDrawable().apply { cornerRadius = host.dp(6).toFloat() }
+            clipToOutline = true
+        }
+        val time = TextView(host).apply { textSize = 12f }
+        body.addView(LinearLayout(host).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(avatar, LinearLayout.LayoutParams(host.dp(22), host.dp(22)).apply { marginEnd = host.dp(7) })
+            addView(time)
+        }, -1, -2)
         fun line() = TextView(host).also { body.addView(it, -1, -2) }
-        return Row(root, bar, line().apply { textSize = 12f }, line().apply { setTextColor(muted) },
+        return Row(root, bar, avatar, time, line().apply { setTextColor(muted) },
             line().apply { setTextColor(ink); setLineSpacing(0f, 1.1f) })
     }
 
@@ -99,7 +117,25 @@ internal class MeetingCaptionRows(private val host: MainActivity, private val tr
         }
         holder.bar.setBackgroundColor(if (recent) accent else (muted and 0xffffff) or 0x40000000)
         holder.time.setTextColor(if (recent) accent else muted)
-        holder.time.text = caption.time + if (recent) " · " + host.getString(R.string.meeting_recent) else ""
+        val speaker = caption.speaker
+        val reply = speaker == host.getString(R.string.app_name)
+        if (holder.avatar.tag != speaker) {
+            holder.avatar.tag = speaker
+            holder.avatar.visibility = if (speaker.isEmpty()) View.GONE else View.VISIBLE
+            when {
+                speaker.isEmpty() -> holder.avatar.setImageDrawable(null)
+                reply -> holder.avatar.setImageResource(R.drawable.galaxyssi_mark)
+                else -> holder.avatar.setImageDrawable(GalaxySSIIdenticonDrawable(localIdentity))
+            }
+        }
+        holder.time.text = when {
+            speaker.isNotEmpty() -> SpannableString(caption.heading).apply {
+                setSpan(StyleSpan(Typeface.BOLD), 0, speaker.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                setSpan(ForegroundColorSpan(if (reply) accent else ink), 0, speaker.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            recent -> caption.time + " · " + host.getString(R.string.meeting_recent)
+            else -> caption.time
+        }
         val translated = caption.translation?.takeIf { mode != 0 && it.isNotBlank() && it != caption.original }
         holder.sub.visibility = if (mode == 1 && translated != null) View.VISIBLE else View.GONE
         holder.sub.textSize = maxOf(11f, size * 0.8f)
