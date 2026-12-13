@@ -1168,6 +1168,7 @@ internal fun MainActivity.isAgentApprovalStillWaiting(taskId: String): Boolean {
 }
 
 internal fun MainActivity.agentTranscriptRow(entry: AgentTranscriptEntry): View {
+    if (entry.isMeetingCaption) return meetingCaptionRow(entry)
     if (AgentReplyWaitingIndicatorPolicy.isIndicator(entry)) {
         return agentReplyWaitingTranscriptRow()
     }

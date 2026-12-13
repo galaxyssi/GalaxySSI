@@ -11,7 +11,16 @@ import androidx.recyclerview.widget.RecyclerView
 internal class MeetingCaptionRows(private val host: MainActivity, private val transcript: MeetingTranscript) :
     RecyclerView.Adapter<MeetingCaptionRows.Row>() {
     var mode = 1
-    var size = 24
+    companion object {
+        const val MIN_SIZE = 12
+        const val MAX_SIZE = 36
+    }
+    private val preferences = host.getSharedPreferences("galaxyssi_voice_conversation", 0)
+    var size = preferences.getInt("meeting_text_sp", 16).coerceIn(MIN_SIZE, MAX_SIZE)
+        set(value) {
+            field = value.coerceIn(MIN_SIZE, MAX_SIZE)
+            preferences.edit().putInt("meeting_text_sp", field).apply()
+        }
     private val accent = host.getColor(R.color.agent_model_picker_accent)
     private val muted = host.getColor(R.color.agent_model_picker_muted)
     private val ink = host.getColor(R.color.text_primary)
@@ -47,7 +56,7 @@ internal class MeetingCaptionRows(private val host: MainActivity, private val tr
         holder.time.text = caption.time + if (recent) " · " + host.getString(R.string.meeting_recent) else ""
         val translated = caption.translation?.takeIf { mode != 0 && it.isNotBlank() && it != caption.original }
         holder.sub.visibility = if (mode == 1 && translated != null) View.VISIBLE else View.GONE
-        holder.sub.textSize = size * 0.74f
+        holder.sub.textSize = maxOf(11f, size * 0.8f)
         holder.sub.text = caption.original
         holder.main.textSize = size.toFloat()
         holder.main.setTypeface(Typeface.DEFAULT, if (recent) Typeface.BOLD else Typeface.NORMAL)

@@ -27,7 +27,7 @@ object AgentTranscriptRenderPolicy {
             .filter { it.role == AgentTranscriptRole.ASSISTANT && it.dedupeKey.startsWith("delivery-failed:") }
             .groupBy(AgentTranscriptPresentationPolicy::processGroupKey)
         return entries.asSequence()
-            .filter { it.role == AgentTranscriptRole.PROCESS }
+            .filter { it.role == AgentTranscriptRole.PROCESS && !it.isMeetingCaption }
             .groupBy(AgentTranscriptPresentationPolicy::processGroupKey)
             .mapValues { (key, groupEntries) ->
                 val visibleNarration = groupEntries

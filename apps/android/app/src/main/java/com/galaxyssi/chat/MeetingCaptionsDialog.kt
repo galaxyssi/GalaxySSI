@@ -1,6 +1,5 @@
 package com.galaxyssi.chat
 
-import android.app.AlertDialog
 import android.app.Dialog
 import android.graphics.Color
 import android.graphics.Typeface
@@ -24,6 +23,7 @@ internal class MeetingCaptionsDialog(
     private val startCall: () -> Unit,
     private val muteCall: () -> Unit,
     private val stopCall: () -> Unit,
+    private val journal: MeetingAgentJournal?,
     private val onClose: () -> Unit
 ) : Dialog(host, android.R.style.Theme_Material_Light_NoActionBar) {
     private enum class State { READY, CONNECTING, LIVE, PAUSED, ENDED }
@@ -34,7 +34,8 @@ internal class MeetingCaptionsDialog(
     private var connectionStart = 0L
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val translator = AttentionMlKitTranslator()
-    private val transcript = MeetingTranscript()
+    private val transcript = journal?.transcript ?: MeetingTranscript()
+    private var closing = false
     private val rows = MeetingCaptionRows(host, transcript)
     private val pending = linkedSetOf<Int>()
     private var translateJob: Job? = null
@@ -105,11 +106,11 @@ internal class MeetingCaptionsDialog(
         val size = SeekBar(host).apply {
             visibility = View.GONE
             contentDescription = host.getString(R.string.meeting_size)
-            max = 18
-            progress = rows.size - 18
+            max = MeetingCaptionRows.MAX_SIZE - MeetingCaptionRows.MIN_SIZE
+            progress = rows.size - MeetingCaptionRows.MIN_SIZE
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(bar: SeekBar, value: Int, user: Boolean) {
-                    rows.size = 18 + value
+                    rows.size = MeetingCaptionRows.MIN_SIZE + value
                     redraw()
                 }
                 override fun onStartTrackingTouch(bar: SeekBar) {}
@@ -197,6 +198,7 @@ internal class MeetingCaptionsDialog(
     }
 
     private fun action() {
+        if (closing) return
         when {
             sourceIndex == 2 -> { sourceIndex = 1; render() }
             state == State.LIVE || state == State.PAUSED -> {
@@ -211,9 +213,11 @@ internal class MeetingCaptionsDialog(
                     return
                 }
                 val original = transcript.lines.joinToString("\n") { it.time + " " + it.original }
-                dismiss()
-                host.createAgentConversation()
-                host.prefillAgentGoal(host.getString(R.string.meeting_draft, original))
+                returnToAgent {
+                    if (host.agentGoalInput.text.isNullOrBlank() && host.agentInputAttachments.isEmpty()) {
+                        host.prefillAgentGoal(host.getString(R.string.meeting_draft, original))
+                    }
+                }
             }
             else -> startCall()
         }
@@ -258,7 +262,7 @@ internal class MeetingCaptionsDialog(
         hint.setText(if (hasHistory) R.string.meeting_resume else R.string.meeting_silent)
         hint.setTextColor(if (hasHistory) accent else muted)
         hint.minHeight = dp(48)
-        hint.setOnClickListener(if (hasHistory) View.OnClickListener { startCall() } else null)
+        hint.setOnClickListener(if (hasHistory) View.OnClickListener { if (!closing) startCall() } else null)
         hint.visibility = if (phone) View.GONE else View.VISIBLE
         primary.setText(when {
             phone -> R.string.meeting_switch
@@ -274,6 +278,8 @@ internal class MeetingCaptionsDialog(
         else primary.setCompoundDrawablesRelative(null, null, null, null)
         end.visibility = if (active) View.VISIBLE else View.GONE
     }
+
+    fun conversationChanged(id: String): Boolean = journal != null && id != journal.conversationId
 
     fun attachPeer(view: WebView) { root.addView(view, 1, 1) }
 
@@ -296,6 +302,11 @@ internal class MeetingCaptionsDialog(
         error = message
         state = State.ENDED
         window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (rows.itemCount > 0) {
+            debounce?.cancel()
+            enqueue(rows.itemCount - 1)
+            scope.launch { journal?.flush() }
+        }
         render()
     }
 
@@ -308,6 +319,8 @@ internal class MeetingCaptionsDialog(
         if (!transcript.append(data.optString(0), start, offset + data.optLong(2, start - offset),
                 data.optString(3).takeUnless { it == "null" }.orEmpty())) return
         if (count > 0) rows.notifyItemChanged(count - 1)
+        if (count > 0 && rows.itemCount > count) journal?.changed(count - 1)
+        journal?.changed(rows.itemCount - 1)
         if (rows.itemCount > count) {
             rows.notifyItemInserted(count)
             if (count == 0) render()
@@ -348,6 +361,7 @@ internal class MeetingCaptionsDialog(
                     if (line.original == text) {
                         pending.remove(i)
                         line.translation = translated
+                        journal?.changed(i)
                         rows.notifyItemChanged(i)
                         follow()
                     }
@@ -370,17 +384,28 @@ internal class MeetingCaptionsDialog(
         if (following && rows.itemCount > 0) list.scrollToPosition(rows.itemCount - 1)
     }
 
-    override fun onBackPressed() {
-        if (state != State.READY && state != State.ENDED) { stopCall(); return }
-        if (rows.itemCount == 0) { dismiss(); return }
-        AlertDialog.Builder(host).setTitle(R.string.meeting_leave).setMessage(R.string.meeting_discard)
-            .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(R.string.meeting_exit) { _, _ -> dismiss() }.show()
+    override fun onBackPressed() = returnToAgent()
+
+    private fun returnToAgent(after: () -> Unit = {}) {
+        if (closing) return
+        closing = true
+        if (state != State.READY && state != State.ENDED) stopCall()
+        scope.launch {
+            if (notice.text.isEmpty()) withTimeoutOrNull(900L) { translateJob?.join() }
+            if (journal?.flush() == false) {
+                closing = false
+                Toast.makeText(host, R.string.meeting_write_failed, Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            dismiss()
+            if (!host.isFinishing && !host.isDestroyed && !conversationChanged(host.agentRenderedConversationId)) after()
+        }
     }
 
     override fun dismiss() {
         if (!isShowing) return
         stopCall()
+        if (!closing && journal != null) CoroutineScope(Dispatchers.Main.immediate).launch { journal.flush() }
         scope.cancel()
         translator.close()
         super.dismiss()

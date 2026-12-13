@@ -205,8 +205,13 @@ internal class AgentTranscriptEntryDatabase(
         val db = writableDatabase
         db.beginTransaction()
         return try {
+            // Late translation must not move a caption past newer speech or chat messages.
+            val sequence = if (entry.isMeetingCaption) db.query(
+                TABLE_ENTRIES, arrayOf("sequence"), "entry_id = ? AND conversation_id = ?",
+                arrayOf(previousEntryId, entry.conversationId), null, null, null
+            ).use { if (it.moveToFirst()) it.getLong(0) else null } else null
             db.delete(TABLE_ENTRIES, "entry_id = ?", arrayOf(previousEntryId))
-            val inserted = insertEntry(db, entry) != -1L
+            val inserted = insertEntry(db, entry, sequence) != -1L
             if (inserted) {
                 db.setTransactionSuccessful()
                 decodeCache.remove(previousEntryId)
@@ -703,7 +708,7 @@ internal class AgentTranscriptEntryDatabase(
             if (cursor.moveToFirst()) cursor.getString(0).takeIf(String::isNotBlank) else null
         }
 
-    private fun insertEntry(db: SQLiteDatabase, entry: AgentTranscriptEntry): Long {
+    private fun insertEntry(db: SQLiteDatabase, entry: AgentTranscriptEntry, sequence: Long? = null): Long {
         val text = AgentLargeOutputPolicy.prepare(entry.text, includePreview = true)
         val richOutput = AgentLargeOutputPolicy.prepare(
             entry.richOutputJson,
@@ -720,6 +725,7 @@ internal class AgentTranscriptEntryDatabase(
             richOutputSha256 = richOutput.sha256
         )
         val values = ContentValues().apply {
+            if (sequence != null) put("sequence", sequence)
             put("entry_id", entry.id)
             put("conversation_id", entry.conversationId)
             put("turn_id", entry.turnId)

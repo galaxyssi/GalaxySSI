@@ -146,7 +146,7 @@ object AgentTranscriptPresentationPolicy {
             .map(AgentTranscriptEntry::turnId)
             .toSet()
         val normalizedEntries = retainedEntries.map { entry ->
-            if (entry.role != AgentTranscriptRole.PROCESS || entry.turnId in localUserTurnIds) return@map entry
+            if (entry.role != AgentTranscriptRole.PROCESS || entry.isMeetingCaption || entry.turnId in localUserTurnIds) return@map entry
             val inferredTurn = retainedEntries.asSequence()
                 .filter { candidate ->
                     candidate.role == AgentTranscriptRole.USER &&
@@ -164,7 +164,7 @@ object AgentTranscriptPresentationPolicy {
         }
         val representatives = linkedMapOf<String, AgentTranscriptEntry>()
         normalizedEntries.asSequence()
-            .filter { it.role == AgentTranscriptRole.PROCESS && it.collaborationJson.isBlank() }
+            .filter { it.role == AgentTranscriptRole.PROCESS && !it.isMeetingCaption && it.collaborationJson.isBlank() }
             .forEach { process ->
                 val key = processGroupKey(process)
                 val representativeId = processRepresentativeId(key)
@@ -176,7 +176,7 @@ object AgentTranscriptPresentationPolicy {
         val emitted = mutableSetOf<String>()
         return buildList {
             normalizedEntries.forEach { entry ->
-                if (entry.collaborationJson.isNotBlank()) {
+                if (entry.isMeetingCaption || entry.collaborationJson.isNotBlank()) {
                     add(entry)
                     return@forEach
                 }
@@ -377,7 +377,7 @@ object AgentTranscriptPresentationPolicy {
     }
 
     fun isInternalRuntimeHandoff(entry: AgentTranscriptEntry): Boolean {
-        if (entry.role != AgentTranscriptRole.PROCESS) return false
+        if (entry.role != AgentTranscriptRole.PROCESS || entry.isMeetingCaption) return false
         val text = entry.text.trim().lowercase()
         if ("local-agent-runtime" in text) return true
         if (!entry.dedupeKey.startsWith("pending:")) return false
@@ -414,6 +414,10 @@ data class AgentTranscriptEntry(
     val richOutputSha256: String = "",
     val collaborationJson: String = ""
 )
+
+// Display-only meeting notes must not become prompts, replies, or tool execution summaries.
+internal val AgentTranscriptEntry.isMeetingCaption: Boolean
+    get() = role == AgentTranscriptRole.PROCESS && dedupeKey.startsWith("meeting-caption:")
 
 data class AgentConversation(
     val id: String,
