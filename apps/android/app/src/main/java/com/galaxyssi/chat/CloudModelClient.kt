@@ -322,6 +322,7 @@ object CloudModelClient {
         val continuationRoute = AgentProviderContinuation.routeFingerprint(provider,
             contact.getString("cloud_endpoint"), contact.getString("cloud_model"), contact.getString("cloud_api_key"))
         val contextHandoff = AgentModelContextHandoffSession()
+        val responses = OpenAiResponses.forEndpoint(contact.getString("cloud_endpoint"))
         val disclosureSummarySession = AgentModelDisclosureSummarySession()
         return AgentModelAdapter { request ->
             if (request.cancellationToken.isCancellationRequested) {
@@ -402,7 +403,8 @@ object CloudModelClient {
                                 openAiHeaders(contact),
                                 body,
                                 request.cancellationToken,
-                                onTextServer.takeIf { toolCatalog.descriptors.isEmpty() }
+                                onTextServer.takeIf { toolCatalog.descriptors.isEmpty() },
+                                responses
                             )
                             AgentModelToolProvider.ANTHROPIC -> postJson(
                                 context,
@@ -624,6 +626,7 @@ object CloudModelClient {
         var usage = CloudModelUsage()
         var choice: JSONObject? = null
         var message: JSONObject? = null
+        val responses = OpenAiResponses.forEndpoint(contact.getString("cloud_endpoint"))
         val toolProgress = CloudWebToolLoopProgress()
         val evidenceResults = mutableListOf<Pair<String, String>>()
         while (true) {
@@ -631,7 +634,8 @@ object CloudModelClient {
                 context,
                 contact.getString("cloud_endpoint"),
                 openAiHeaders(contact),
-                body.put("messages", messages)
+                body.put("messages", messages),
+                responses = responses
             )
             json = JSONObject(text)
             usage += openAiUsage(json)
@@ -774,7 +778,8 @@ object CloudModelClient {
                 context,
                 contact.getString("cloud_endpoint"),
                 openAiHeaders(contact),
-                body.put("messages", messages)
+                body.put("messages", messages),
+                responses = responses
             )
             json = JSONObject(text)
             usage += openAiUsage(json)
@@ -796,7 +801,8 @@ object CloudModelClient {
                 context,
                 contact.getString("cloud_endpoint"),
                 openAiHeaders(contact),
-                body.put("messages", messages)
+                body.put("messages", messages),
+                responses = responses
             )
             json = JSONObject(text)
             usage += openAiUsage(json)
@@ -1831,14 +1837,15 @@ object CloudModelClient {
         headers: Map<String, String>,
         body: JSONObject,
         cancellationToken: AgentNativeToolCancellationToken = CloudBlockingRequestCancellation.token(),
-        onSuccessServer: ((String, String?) -> Unit)? = null
+        onSuccessServer: ((String, String?) -> Unit)? = null,
+        responses: OpenAiResponses? = OpenAiResponses.forEndpoint(url)
     ): String {
         val client = SharedCloudModelHttpClient.client.newBuilder()
             .readTimeout(60, TimeUnit.SECONDS)
             .build()
         val request = Request.Builder()
             .url(url)
-            .post(body.toString().toRequestBody(CLOUD_JSON_MEDIA_TYPE))
+            .post((responses?.request(body) ?: body).toString().toRequestBody(CLOUD_JSON_MEDIA_TYPE))
             .apply { headers.forEach { (key, value) -> header(key, value) } }
             .build()
         return client.newCall(request).executeCancellable(cancellationToken) { httpResponse ->
@@ -1878,7 +1885,7 @@ object CloudModelClient {
             }
             if (httpResponse.priorResponse == null)
                 onSuccessServer?.invoke(httpResponse.request.url.toString(), httpResponse.header("Server"))
-            response
+            responses?.completion(JSONObject(response))?.toString() ?: response
         }
     }
 

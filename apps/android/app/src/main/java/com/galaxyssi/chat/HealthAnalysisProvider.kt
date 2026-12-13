@@ -128,7 +128,8 @@ internal object HealthAnalysisProvider : HealthAnalysisGateway {
     }
 
     internal suspend fun execute(target: HealthAnalysisTarget, key: String, body: JSONObject, guard: () -> Unit): String {
-        val bytes = body.toString().toByteArray(Charsets.UTF_8)
+        val responses = OpenAiResponses.forEndpoint(target.endpoint)
+        val bytes = (responses?.request(body) ?: body).toString().toByteArray(Charsets.UTF_8)
         val size = bytes.size.toLong()
         var pending: ByteArray? = bytes
         val lock = Any()
@@ -165,7 +166,8 @@ internal object HealthAnalysisProvider : HealthAnalysisGateway {
                             if (!it.isSuccessful) throw HealthAnalysisNoModel()
                             val source = it.body?.source() ?: throw HealthAnalysisInvalidReply()
                             if (source.request(MAX_RESPONSE + 1)) throw HealthAnalysisInvalidReply()
-                            decode(target.style, JSONObject(source.readUtf8()))
+                            val json = JSONObject(source.readUtf8())
+                            decode(target.style, responses?.completion(json) ?: json)
                         } }
                         result.fold(continuation::resume, continuation::resumeWithException)
                     }

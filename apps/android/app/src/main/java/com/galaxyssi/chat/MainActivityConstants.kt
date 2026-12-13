@@ -304,6 +304,10 @@ internal val CONTACT_AUTOMATION = Contact("automation_center", "\u81ea\u52a8\u53
 internal val CONTACTS = listOf(CONTACT_HERMES, CONTACT_SYSTEM)
 internal val CHAT_CONTACTS = listOf(CONTACT_HERMES)
 internal val CLOUD_MODEL_PRESETS = listOf(
+    CloudModelPreset("OpenAI", "GPT-6.2 Astra", "gpt-6.2-astra", OpenAiResponses.ENDPOINT, "openai"),
+    CloudModelPreset("OpenAI", "GPT-6.2 Sol", "gpt-6.2-sol", OpenAiResponses.ENDPOINT, "openai"),
+    CloudModelPreset("OpenAI", "GPT-6.1 Terra", "gpt-6.1-terra", OpenAiResponses.ENDPOINT, "openai"),
+    CloudModelPreset("OpenAI", "GPT-6 Luna", "gpt-6-luna", OpenAiResponses.ENDPOINT, "openai"),
     CloudModelPreset("OpenAI", "GPT-5.6 Sol", "gpt-5.6-sol", "https://api.openai.com/v1/chat/completions", "openai"),
     CloudModelPreset("OpenAI", "GPT-5.5", "gpt-5.5", "https://api.openai.com/v1/chat/completions", "openai"),
     CloudModelPreset("OpenAI", "GPT-5.4 mini", "gpt-5.4-mini", "https://api.openai.com/v1/chat/completions", "openai"),

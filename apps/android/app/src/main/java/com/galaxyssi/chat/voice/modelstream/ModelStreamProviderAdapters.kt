@@ -1,5 +1,6 @@
 package com.galaxyssi.chat.voice.modelstream
 
+import com.galaxyssi.chat.OpenAiResponses
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -19,14 +20,16 @@ internal interface ModelStreamProviderAdapter {
 }
 
 internal object ModelStreamProviderAdapters {
-    fun create(provider: ModelStreamProvider): ModelStreamProviderAdapter = when (provider) {
-        ModelStreamProvider.OPENAI_COMPATIBLE -> OpenAiModelStreamAdapter()
+    fun create(provider: ModelStreamProvider, responses: OpenAiResponses? = null): ModelStreamProviderAdapter = when (provider) {
+        ModelStreamProvider.OPENAI_COMPATIBLE -> OpenAiModelStreamAdapter(responses)
         ModelStreamProvider.ANTHROPIC -> AnthropicModelStreamAdapter()
         ModelStreamProvider.GEMINI -> GeminiModelStreamAdapter()
     }
 }
 
-private class OpenAiModelStreamAdapter : ModelStreamProviderAdapter {
+private class OpenAiModelStreamAdapter(private val responses: OpenAiResponses?) : ModelStreamProviderAdapter {
+    private var sawText = false
+
     override fun parse(data: String, eventName: String?): ParsedModelStreamFrame {
         if (data.trim() == "[DONE]") return ParsedModelStreamFrame(terminal = true)
         val json = runCatching { JSONObject(data) }.getOrElse { error ->
@@ -37,10 +40,20 @@ private class OpenAiModelStreamAdapter : ModelStreamProviderAdapter {
         val type = json.optString("type", eventName.orEmpty())
         if (type == "error" || json.has("error")) return providerError(json)
         if (type == "response.output_text.delta") {
+            if (json.optString("delta").isNotEmpty()) sawText = true
             return ParsedModelStreamFrame(
                 textDeltas = listOf(json.optString("delta")),
                 providerSequence = json.optionalSequence()
             )
+        }
+        if (responses != null) {
+            // The terminal output contains complete function calls with call_id, unlike argument deltas.
+            return when (type) {
+                "response.completed" -> parseCompleteJson(json.getJSONObject("response").toString())
+                "response.failed", "response.incomplete" -> ParsedModelStreamFrame(
+                    error = ModelStreamError(type, "OpenAI response did not complete"))
+                else -> ParsedModelStreamFrame()
+            }
         }
         if (type == "response.function_call_arguments.delta") {
             return ParsedModelStreamFrame(
@@ -93,7 +106,10 @@ private class OpenAiModelStreamAdapter : ModelStreamProviderAdapter {
     }
 
     override fun parseCompleteJson(data: String): ParsedModelStreamFrame {
-        val json = runCatching { JSONObject(data) }.getOrElse { error ->
+        val json = runCatching {
+            val root = JSONObject(data)
+            responses?.completion(root) ?: root
+        }.getOrElse { error ->
             return ParsedModelStreamFrame(error = ModelStreamError("INVALID_RESPONSE_JSON", error.message.orEmpty()))
         }
         if (json.has("error")) return providerError(json)
@@ -119,7 +135,7 @@ private class OpenAiModelStreamAdapter : ModelStreamProviderAdapter {
             }
         }
         return ParsedModelStreamFrame(
-            textDeltas = listOfNotNull(text.takeIf(String::isNotBlank)),
+            textDeltas = if (sawText) emptyList() else listOfNotNull(text.takeIf(String::isNotBlank)),
             toolDeltas = tools,
             usage = json.optJSONObject("usage")?.openAiUsage(),
             finishReason = choice?.optString("finish_reason")?.takeIf(String::isNotBlank),
@@ -288,7 +304,8 @@ private fun JSONObject.optionalSequence(): Long? = when {
 private fun JSONObject.openAiUsage(): ModelUsage = ModelUsage(
     inputTokens = optLong("prompt_tokens", optLong("input_tokens", 0L)),
     outputTokens = optLong("completion_tokens", optLong("output_tokens", 0L)),
-    cachedInputTokens = optJSONObject("prompt_tokens_details")?.optLong("cached_tokens", 0L) ?: 0L
+    cachedInputTokens = (optJSONObject("prompt_tokens_details") ?: optJSONObject("input_tokens_details"))
+        ?.optLong("cached_tokens", 0L) ?: 0L
 )
 
 private fun JSONObject.anthropicUsage(): ModelUsage = ModelUsage(

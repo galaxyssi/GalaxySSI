@@ -172,6 +172,7 @@ object CloudConversationStreamEngine : CloudModelStreamClient {
             appendPlainConversationTurn(prepared, "user", CloudEvidenceCitations.instruction)
         }
         trialProfile?.apply(prepared.body)
+        val responses = OpenAiResponses.forEndpoint(prepared.endpoint)
         val globalSequence = AtomicLong(0L)
         val toolProgress = CloudWebToolLoopProgress()
         val research = CloudResearchLoop(CloudResearchLimits.from(contact))
@@ -289,9 +290,13 @@ object CloudConversationStreamEngine : CloudModelStreamClient {
                             connectTimeoutMillis = connectTimeoutMillis,
                             readTimeoutMillis = minOf(readTimeoutMillis, roundBudgetMillis)
                         ), useStreaming).copy(auditSink = auditSink)
-                    val roundRequest = if (onTeamReviewAnswer != null && roundNumber == 0L && restored.isEmpty())
+                    val advertised = if (onTeamReviewAnswer != null && roundNumber == 0L && restored.isEmpty())
                         PinnedCloudTeamOffer.advertise(ordinaryRequest) else ordinaryRequest
-                    reviewAdvertised = roundRequest !== ordinaryRequest
+                    reviewAdvertised = advertised !== ordinaryRequest
+                    val roundRequest = if (responses == null) advertised else advertised.copy(
+                        bodyJson = responses.request(JSONObject(advertised.bodyJson)).toString(),
+                        responses = responses
+                    )
                     Log.i("GalaxySSIWebLatency", "model_round request=$requestId round=$roundNumber stage=request " +
                         "prepare_ms=${(System.nanoTime() - roundStarted) / 1_000_000L} input_chars=${roundRequest.bodyJson.length}")
                     Log.i("GalaxySSIWebLatency", "model_payload request=$requestId round=$roundNumber " +

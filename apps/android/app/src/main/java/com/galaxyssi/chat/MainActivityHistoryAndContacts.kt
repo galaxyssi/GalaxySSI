@@ -1046,7 +1046,9 @@ internal fun MainActivity.showCloudModelSwitchPage(contact: Contact) {
     addSectionTitle(getString(R.string.cloud_section_model))
     val models = AppStore.cloudModels(this, contact.id)
     val modelRows = LinkedHashMap<String, JSONObject>()
-    modelsForProvider(provider).forEach { preset ->
+    val presets = if (provider == "OpenAI") CloudModelRequestRoutingPolicy.providerPresets(raw)
+        else modelsForProvider(provider)
+    presets.forEach { preset ->
         modelRows[preset.modelId] = JSONObject()
             .put("name", preset.name)
             .put("model_id", preset.modelId)

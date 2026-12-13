@@ -1,5 +1,6 @@
 package com.galaxyssi.chat.voice.modelstream
 
+import com.galaxyssi.chat.OpenAiResponses
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.onEach
@@ -27,6 +28,25 @@ class OkHttpCloudModelStreamClientTest {
     @After
     fun tearDown() {
         server.shutdown()
+    }
+
+    @Test
+    fun responsesStreamPublishesTextOnceAndUsesTheCompletedCallId() = runBlocking {
+        val body = """
+            data: {"type":"response.output_text.delta","delta":"Checking"}
+
+            data: {"type":"response.function_call_arguments.delta","item_id":"fc_2","delta":"{}"}
+
+            data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"Checking"}]},{"type":"function_call","id":"fc_2","call_id":"call_1","name":"lookup","arguments":"{}"}]}}
+        """.trimIndent() + "\n\n"
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setChunkedBody(body, 5))
+        val events = client().stream(request().copy(responses = OpenAiResponses.forEndpoint(OpenAiResponses.ENDPOINT))).toList()
+        assertEquals(listOf("Checking"), events.filterIsInstance<ModelStreamEvent.TextDelta>().map { it.text })
+        val call = events.filterIsInstance<ModelStreamEvent.ToolCallDelta>().single().payload
+        assertEquals("call_1", call.callId)
+        assertEquals("lookup", call.nameDelta)
+        assertEquals("{}", call.argumentsDelta)
+        assertTrue(events.last() is ModelStreamEvent.Completed)
     }
 
     @Test
