@@ -371,9 +371,21 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
             .setItems(arrayOf(activity.getString(R.string.meeting_chat), activity.getString(R.string.meeting_title))) { _, which ->
                 if (which == 0) startCodex()
                 else if (!session.active && foreground) {
-                    meeting = MeetingCaptionsDialog(activity, ::startCodex, { realtime?.toggleMute() }, { closeCodex() }) {
+                    val store = activity.agentTranscriptStore
+                    val id = store.activeConversation().id
+                    val journal = MeetingAgentJournal(store, id, activity.getString(R.string.meeting_title)) {
+                        activity.requestAgentTranscriptWindowRefresh(id)
+                    }
+                    meeting = MeetingCaptionsDialog(activity, ::startCodex, { realtime?.toggleMute() }, { closeCodex() }, journal) {
                         pendingCodex = null
                         meeting = null
+                        if (journal.transcript.lines.isNotEmpty() && activity.agentRenderedConversationId == id &&
+                            !activity.isFinishing && !activity.isDestroyed) {
+                            activity.agentTranscriptAutoFollow = true
+                            activity.refreshAgentConversationHeader()
+                            activity.requestAgentTranscriptWindowRefresh(id)
+                            activity.scrollAgentTranscriptToBottom()
+                        }
                         refreshWake()
                     }
                     refreshWake()
@@ -385,6 +397,7 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
     private fun startCodex() {
         if (!foreground || !hasAgentSurface() || realtime != null || session.active) return
         val conversation = activity.agentTranscriptStore.activeConversation().id
+        if (meeting?.conversationChanged(conversation) == true) return
         if (!activity.ensureRecordPermission()) {
             pendingCodex = conversation
             return

@@ -11,6 +11,101 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MeetingCaptionsDeviceTest {
+    @Test fun isolatedComposerShowsLiveCaptionsAndBackKeepsThemVisible() {
+        org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("isolatedMeetingUi") == "true")
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val host = inst.startActivitySync(Intent(inst.targetContext, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        lateinit var dialog: MeetingCaptionsDialog
+        var id = ""
+        fun awaitUi(description: String, check: () -> Boolean) {
+            repeat(100) {
+                var ready = false
+                inst.runOnMainSync { ready = check() }
+                if (ready) return
+                Thread.sleep(150)
+            }
+            fail(description)
+        }
+        try {
+            inst.waitForIdleSync()
+            inst.runOnMainSync {
+                host.showMainTab(PAGE_AGENT)
+                host.createAgentConversation()
+                id = host.agentTranscriptStore.activeConversation().id
+            }
+            awaitUi("Agent not ready") { host.agentRenderedConversationId == id }
+            inst.runOnMainSync {
+                val voice = requireNotNull(host.agentVoiceConversation)
+                voice.entry.performClick()
+                requireNotNull(voice.modePicker).listView.performItemClick(null, 1, 1L)
+                dialog = requireNotNull(voice.meeting)
+                dialog.connecting()
+                dialog.connected()
+                dialog.caption("""["第一段会议字幕",1000,1200,"first"]""")
+            }
+            awaitUi("Live Agent history missing") {
+                dialog.isShowing && host.renderedAgentTranscriptSourceEntries.any {
+                    it.isMeetingCaption && it.text.contains("第一段会议字幕")
+                }
+            }
+            inst.runOnMainSync {
+                dialog.caption("""["最后一段",4200,4500,"last"]""")
+                dialog.onBackPressed()
+            }
+            awaitUi("Final text missing from Agent page after back") {
+                !dialog.isShowing && host.agentOutputList.tree().filterIsInstance<TextView>().any {
+                    it.isShown && it.text.contains("第一段会议字幕") && it.text.contains("最后一段")
+                }
+            }
+            assertEquals(id, host.agentTranscriptStore.activeConversation().id)
+            assertEquals(1, host.agentTranscriptStore.page(id).entries.count { it.isMeetingCaption })
+        } finally {
+            inst.runOnMainSync { host.finish() }
+        }
+    }
+
+    @Test fun liveMeetingWritesToItsOwnConversationAndLateTranslationKeepsPosition() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val key = "meeting-test-" + java.util.UUID.randomUUID()
+        val store = AgentTranscriptStore(inst.targetContext, key)
+        val first = store.createConversation(privateMode = true)
+        val saved = java.util.concurrent.CountDownLatch(1)
+        val journal = MeetingAgentJournal(store, first.id, "Meeting captions") { saved.countDown() }
+        var other: String? = null
+        try {
+            inst.runOnMainSync {
+                repeat(7) { i ->
+                    journal.transcript.append("Source $i", i * 2000L, i * 2000L + 500, "id$i")
+                    journal.changed(i)
+                }
+            }
+            assertTrue("Live write before exit", saved.await(12, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals(2, store.page(first.id).entries.size)
+            val second = store.createConversation(key, privateMode = true)
+            other = second.id
+            kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.Main) {
+                journal.transcript.lines[0].translation = "译文"
+                journal.changed(0)
+                assertTrue(journal.flush())
+            }
+            val restored = AgentTranscriptStore(inst.targetContext, key)
+            val entries = restored.page(first.id).entries
+            assertEquals(2, entries.size)
+            assertTrue(entries.all { it.isMeetingCaption })
+            assertTrue(entries.first().text.contains("Source 0\n译文"))
+            assertTrue(entries.last().text.endsWith("Source 6"))
+            assertTrue(restored.page(second.id).entries.isEmpty())
+            val user = AgentTranscriptEntry("u", AgentTranscriptRole.USER, "Question", 1,
+                conversationId = first.id, turnId = "unrelated")
+            assertEquals(listOf(user) + entries,
+                AgentTranscriptPresentationPolicy.collapseProcessGroups(listOf(user) + entries))
+        } finally {
+            other?.let { store.deleteConversation(it) }
+            store.deleteConversation(first.id)
+        }
+    }
+
     private fun View.tree(): List<View> = listOf(this) + if (this is ViewGroup) {
         (0 until childCount).flatMap { getChildAt(it).tree() }
     } else emptyList()
@@ -19,6 +114,8 @@ class MeetingCaptionsDeviceTest {
         val inst = InstrumentationRegistry.getInstrumentation()
         val host = inst.startActivitySync(Intent(inst.targetContext, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        val preferences = host.getSharedPreferences("galaxyssi_voice_conversation", 0)
+        val originalSize = preferences.getInt("meeting_text_sp", -1)
         lateinit var dialog: MeetingCaptionsDialog
         lateinit var list: RecyclerView
         var toggles = 0
@@ -35,7 +132,7 @@ class MeetingCaptionsDeviceTest {
         try {
             onMain {
                 dialog = MeetingCaptionsDialog(host, { starts++; dialog.connecting() }, { toggles++ },
-                    { stops++; dialog.disconnected(0) }, {})
+                    { stops++; dialog.disconnected(0) }, null, {})
                 dialog.show()
                 assertEquals(0, starts)
                 tap(R.string.meeting_start)
@@ -61,11 +158,19 @@ class MeetingCaptionsDeviceTest {
                 tap(R.string.meeting_zh)
                 assertTrue(label(R.string.meeting_zh).isSelected)
                 assertTrue(control(R.string.meeting_size).performClick())
-                visible().filterIsInstance<SeekBar>().single().progress = 18
+                visible().filterIsInstance<SeekBar>().single().progress = 24
             }
             onMain {
                 val latest = visible().filterIsInstance<TextView>().first { it.text == "模拟会议第32段" }
                 assertTrue(latest.textSize >= 35 * host.resources.displayMetrics.scaledDensity)
+                visible().filterIsInstance<SeekBar>().single().progress = 0
+            }
+            onMain {
+                val latest = visible().filterIsInstance<TextView>().first { it.text == "模拟会议第32段" }
+                val expected = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP,
+                    12f, host.resources.displayMetrics)
+                assertEquals(expected, latest.textSize, 0.5f)
+                assertEquals(12, MeetingCaptionRows(host, MeetingTranscript()).size)
                 list.smoothScrollToPosition(0)
             }
             for (i in 0..60) {
@@ -88,7 +193,7 @@ class MeetingCaptionsDeviceTest {
                 dialog.connected()
                 dialog.caption("""["重连成功",100,200,"again"]""")
                 assertEquals(34, list.adapter!!.itemCount)
-                dialog.onBackPressed()
+                assertTrue(control(R.string.meeting_stop).performClick())
                 assertTrue(dialog.isShowing)
                 assertEquals(2, stops)
                 val composer = host.agentGoalInput
@@ -103,8 +208,13 @@ class MeetingCaptionsDeviceTest {
                 } finally {
                     if (empty) composer.setText("")
                 }
+                dialog.onBackPressed()
+                assertFalse(dialog.isShowing)
             }
         } finally {
+            preferences.edit().apply {
+                if (originalSize == -1) remove("meeting_text_sp") else putInt("meeting_text_sp", originalSize)
+            }.apply()
             inst.runOnMainSync { dialog.dismiss(); host.finish() }
         }
     }
@@ -140,7 +250,7 @@ class MeetingCaptionsDeviceTest {
         fun tap(res: Int) = assertTrue(shown().first { it.text == host.getString(res) }.performClick())
         try {
             inst.runOnMainSync {
-                dialog = MeetingCaptionsDialog(host, {}, {}, {}, {})
+                dialog = MeetingCaptionsDialog(host, {}, {}, {}, null, {})
                 dialog.show()
                 dialog.connecting()
                 dialog.connected()
@@ -154,8 +264,7 @@ class MeetingCaptionsDeviceTest {
             for (i in 1..100) {
                 Thread.sleep(150)
                 inst.runOnMainSync {
-                    translated = shown().count { it.text.any { c -> c in '一'..'龥' } && it.textSize >=
-                        23 * host.resources.displayMetrics.scaledDensity } >= 2
+                    translated = shown().any { it.text == "Hello everyone" } && shown().any { it.text == "Next meeting" }
                 }
                 if (translated) break
             }
