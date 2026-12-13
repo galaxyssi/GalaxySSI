@@ -264,7 +264,14 @@ class MeetingCaptionsDeviceTest {
             for (i in 1..100) {
                 Thread.sleep(150)
                 inst.runOnMainSync {
-                    translated = shown().any { it.text == "Hello everyone" } && shown().any { it.text == "Next meeting" }
+                    // Pending rows also display the original, but only translated rows show both lines.
+                    val list = dialog.window!!.decorView.tree().filterIsInstance<RecyclerView>()
+                        .single { it.adapter is MeetingCaptionRows }
+                    translated = listOf("Hello everyone", "Next meeting").withIndex().all { (i, original) ->
+                        val row = list.findViewHolderForAdapterPosition(i) as? MeetingCaptionRows.Row
+                        row != null && row.sub.isShown && row.sub.text.toString() == original &&
+                            row.main.isShown && row.main.text.any { it in '\u4e00'..'\u9fff' }
+                    }
                 }
                 if (translated) break
             }
