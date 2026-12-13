@@ -46,6 +46,21 @@ class VoiceTests(unittest.TestCase):
         self.assertEqual(server.signals.get_nowait()[1]["threadId"], "voice")
         self.assertTrue(server.signals.empty())
 
+    def test_meeting_turns_off_automatic_handoffs_and_confirms_mode(self):
+        server = VoiceServer("codex", {}, Mock())
+        server._ensure_started = Mock()
+        server._request = Mock(return_value={"thread": {"id": "meeting"}})
+        server.negotiate(OFFER, "temporary", meeting=True)
+        options = server._request.call_args.args[1]
+        self.assertTrue(options["clientManagedHandoffs"])
+        self.assertFalse(options["delegationAckFiller"])
+        self.server.signals.put(("sdp", {"sdp": "meeting-answer"}))
+        self.calls.receive("phone", "binding", {"op": "start", "mode": "meeting",
+                           "session_id": "5"*32, "sdp": OFFER},
+                           lambda msg: self.events.put(msg) or True, lambda: True)
+        self.assertEqual(self.events.get(timeout=3)["mode"], "meeting")
+        self.assertTrue(self.server.negotiate.call_args.kwargs["meeting"])
+
     def test_only_bound_owner_can_end_and_no_duplicate_or_late_restart(self):
         self.server.signals.put(("sdp", {"sdp": "answer"}))
         self.send()

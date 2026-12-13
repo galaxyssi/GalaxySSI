@@ -78,6 +78,7 @@ class AgentVoiceConversationDeviceTest {
                 assertFalse(voice.session.active)
                 try {
                     assertTrue(voice.entry.performClick())
+                    requireNotNull(voice.modePicker).listView.performItemClick(null, 0, 0L)
                     assertEquals(activity.getString(R.string.codex_voice_connecting), voice.panel.status.text)
                     assertEquals(View.VISIBLE, voice.panel.visibility)
                     assertEquals(View.GONE, activity.agentComposerRow.visibility)

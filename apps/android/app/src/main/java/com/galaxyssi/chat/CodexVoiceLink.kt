@@ -15,10 +15,10 @@ internal class CodexVoiceLink(
     private val id = UUID.randomUUID().toString().replace("-", "")
     private var offered = false
 
-    fun offer(sdp: String): Boolean {
+    fun offer(sdp: String, meeting: Boolean = false): Boolean {
         if (offered || !sdp.startsWith("v=0") || sdp.length > 32000 || !active.compareAndSet(null, this)) return false
         offered = true
-        send("start", sdp)
+        send("start", sdp, meeting)
         return true
     }
 
@@ -28,13 +28,14 @@ internal class CodexVoiceLink(
         if (active.compareAndSet(this, null)) send("stop")
     }
 
-    private fun send(op: String, sdp: String? = null) {
+    private fun send(op: String, sdp: String? = null, meeting: Boolean = false) {
         sender.execute {
             if (op != "stop" && active.get() !== this) return@execute
             val sent = runCatching {
                 val data = JSONObject().put("type", "codex_voice").put("session_id", id).put("op", op)
                     .put("client_route_id", route)
                 if (sdp != null) data.put("sdp", sdp)
+                if (meeting) data.put("mode", "meeting")
                 GalaxySSIMqttClient.publishDesktopControlPayload(desktop, data, durable = false,
                     clientRouteId = route, transient = true)
             }.getOrDefault(false)
