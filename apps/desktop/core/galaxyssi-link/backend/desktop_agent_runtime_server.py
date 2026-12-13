@@ -283,6 +283,11 @@ class AgentFaultDomainRegistry:
             domain["last_success_at"] = self._now_ms()
 
     def fail(self, agent_id: str, error: str) -> None:
+        from codex_desktop_runtime import model_rejected
+
+        if agent_id == "codex" and model_rejected(error):
+            self.release(agent_id)
+            return
         with self._lock:
             domain = self._domain_locked(agent_id)
             self._release_locked(domain)

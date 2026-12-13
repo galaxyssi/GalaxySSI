@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 from openai_cloud import post_cloud_json
+from codex_desktop_runtime import discover_cli, model_rejected
 from agent_config import (
     acp_runtime_config,
     cli_agent_runtime_config,
@@ -1761,7 +1762,12 @@ def _quick_agent_available(spec: AgentSpec) -> tuple[bool, str]:
 def _agent_runtime_snapshot(agent_id: str) -> dict:
     with _agent_runtime_lock:
         _ensure_agent_runtime_loaded_locked()
-        return dict(_agent_runtime.get(agent_id) or {})
+        runtime = dict(_agent_runtime.get(agent_id) or {})
+        # A rejected model is not a connector outage, including persisted failures
+        # from older builds. Allow the next request to use the updated CLI/config.
+        if agent_id == "codex" and runtime.get("status") == "unavailable" and model_rejected(runtime.get("detail")):
+            runtime.update(status="ready", unavailable_until=0)
+        return runtime
 
 
 def _agent_execution_started(agent_id: str) -> None:
@@ -1900,12 +1906,7 @@ def _find_codex_desktop_cli() -> str:
     configured = os.environ.get("GALAXYSSI_CODEX_CLI", "").strip()
     if configured and Path(configured).is_file():
         return configured
-    local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
-    if not local_app_data:
-        return ""
-    root = Path(local_app_data) / "OpenAI" / "Codex" / "bin"
-    candidates = list(root.glob("*/codex.exe")) if root.is_dir() else []
-    return str(max(candidates, key=lambda path: path.stat().st_mtime)) if candidates else ""
+    return discover_cli(os.environ.get("LOCALAPPDATA", "").strip())
 
 
 def _command_available(command: str) -> tuple[bool, str]:
