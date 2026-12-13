@@ -166,6 +166,7 @@ class AgentTask:
     resume_count: int = 0
     execution_generation: int = 1
     execution_checkpoint: dict = field(default_factory=dict)
+    reply_model: dict = field(default_factory=dict)
     request_snapshot: dict = field(default_factory=dict, repr=False)
     worker_execution_location: dict = field(default_factory=dict, repr=False)
     storage_revision: int = field(default=0, repr=False)
@@ -278,6 +279,7 @@ class AgentTask:
             "resume_count": self.resume_count,
             "execution_generation": self.execution_generation,
             "execution_checkpoint": dict(self.execution_checkpoint),
+            **({"reply_model": dict(self.reply_model)} if self.reply_model else {}),
             "takeover": dict(self.takeover),
             "process_id": self.process.pid if self.process is not None and self.process.poll() is None else 0,
             "execution_view": {
@@ -805,6 +807,7 @@ class AgentTaskManager:
             task.status = "accepted"
             task.resume_count += 1
             task.execution_generation += 1
+            task.reply_model = {}
             task.completed_at = 0
             task.result = ""
             task.error = ""
@@ -1119,6 +1122,14 @@ class AgentTaskManager:
                 once=True,
             )
         return task
+
+    def set_reply_model(self, expected: ExecutionKey, receipt: dict) -> None:
+        # The normal terminal update persists this with the answer, not in a separate write.
+        with self._lock:
+            task = self._tasks.get(expected.task)
+            if (task and self._matches_execution(task, expected) and task.status not in TERMINAL_STATES
+                    and not task.cancel_requested and not task.pause_requested):
+                task.reply_model = dict(receipt)
 
     def record_partial_result(
         self,
@@ -2396,6 +2407,7 @@ class AgentTaskManager:
                 task.status = "recovering"
                 task.attempt = previous_attempt if never_dispatched else previous_attempt + 1
                 task.execution_generation += 1
+                task.reply_model = {}
                 task.completed_at = 0
                 task.result = ""
                 task.error = ""
@@ -2573,6 +2585,7 @@ class AgentTaskManager:
                 int(row.get("execution_generation") or 1),
             ),
             execution_checkpoint=dict(row.get("execution_checkpoint") or {}),
+            reply_model=dict(row.get("reply_model") or {}),
             request_snapshot=dict(row.get("request_snapshot") or {}),
             worker_execution_location=dict(row.get("worker_execution_location") or {}),
             storage_revision=max(0, int(row.get("_storage_revision") or 0)),
