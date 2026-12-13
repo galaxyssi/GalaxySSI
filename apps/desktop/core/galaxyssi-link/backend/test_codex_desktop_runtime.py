@@ -32,6 +32,16 @@ class DesktopRuntimeTests(unittest.TestCase):
             os.environ["GALAXYSSI_CODEX_CLI"] = str(self.old)
             self.assertEqual(str(self.old), agent_gateway._find_codex_desktop_cli())
 
+    def test_refreshes_removed_package_without_restarting_desktop(self):
+        with patch.object(runtime, "_version", return_value=(1, 2, 3, True)):
+            self.assertEqual(str(self.package), agent_gateway._find_codex_desktop_cli())
+            replacement = self.package.with_name("updated.exe")
+            self.package.rename(replacement)
+            self.probe.return_value = replacement
+            for _ in range(2):
+                self.assertEqual(str(replacement), agent_gateway._find_codex_desktop_cli())
+            self.assertEqual(2, self.probe.call_count)
+
     def test_newer_standalone_cli_or_missing_store_package(self):
         with patch.object(runtime, "_run", side_effect=lambda args, timeout:
                           "codex-cli 0.177.1-alpha.3" if args[0] == str(self.package) else "codex-cli 0.177.1"):

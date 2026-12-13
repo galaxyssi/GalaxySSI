@@ -1906,7 +1906,13 @@ def _find_codex_desktop_cli() -> str:
     configured = os.environ.get("GALAXYSSI_CODEX_CLI", "").strip()
     if configured and Path(configured).is_file():
         return configured
-    return discover_cli(os.environ.get("LOCALAPPDATA", "").strip())
+    local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+    cli = discover_cli(local_app_data)
+    # Store updates can remove the versioned executable while Desktop stays open.
+    if cli and not Path(cli).is_file():
+        discover_cli.cache_clear()
+        cli = discover_cli(local_app_data)
+    return cli
 
 
 def _command_available(command: str) -> tuple[bool, str]:

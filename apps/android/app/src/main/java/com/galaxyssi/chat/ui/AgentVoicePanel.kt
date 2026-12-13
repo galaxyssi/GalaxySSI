@@ -85,6 +85,18 @@ internal class AgentVoicePanel(context: Context) : LinearLayout(context) {
         visibility = GONE
     }
 
+    fun setRealtime(active: Boolean) {
+        val heading = status.parent as LinearLayout
+        status.isLongClickable = !active
+        if (active && microphone.parent == null) {
+            heading.addView(microphone, heading.indexOfChild(hangup), LayoutParams(dp(48), dp(48)))
+            addView(waveform, 1, LayoutParams(-1, dp(28)))
+        } else if (!active) {
+            heading.removeView(microphone)
+            removeView(waveform)
+        }
+    }
+
     fun setMuted(muted: Boolean) {
         microphone.setImageResource(if (muted) R.drawable.ic_voice_call_mic_off else R.drawable.ic_voice_call_mic)
         microphone.imageTintList = ColorStateList.valueOf(context.getColor(

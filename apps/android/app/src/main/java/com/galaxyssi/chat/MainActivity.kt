@@ -1481,6 +1481,7 @@ open class MainActivity : Activity(), GalaxySSIMqttClient.Listener {
     }
 
     override fun onBackPressed() {
+        if (agentVoiceConversation?.closeCodex() == true) return
         if (navigateBackWithinApp()) {
             mainPageBackPressGate.reset()
             return

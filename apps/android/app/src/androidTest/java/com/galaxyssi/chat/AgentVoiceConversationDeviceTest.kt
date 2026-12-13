@@ -13,6 +13,11 @@ import android.provider.MediaStore
 import android.view.View
 import android.view.KeyEvent
 import android.view.InputDevice
+import android.webkit.PermissionRequest
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import com.galaxyssi.chat.voice.audio.PcmRecorderPhase
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
@@ -21,6 +26,76 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class AgentVoiceConversationDeviceTest {
+    @Test fun packagedCodexPageReachesAudioRequestWithoutGrantingCapture() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        assumeTrue(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+        val activity = instrumentation.startActivitySync(
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        ) as MainActivity
+        val requested = CountDownLatch(1)
+        lateinit var peer: WebView
+        try {
+            instrumentation.runOnMainSync {
+                peer = WebView(activity)
+                peer.settings.javaScriptEnabled = true
+                peer.webViewClient = CodexVoicePage()
+                peer.webChromeClient = object : WebChromeClient() {
+                    override fun onPermissionRequest(request: PermissionRequest) {
+                        val expected = request.origin.toString().trimEnd('/') == CodexVoicePage.ORIGIN &&
+                            request.resources.contentEquals(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+                        request.deny()
+                        if (expected) requested.countDown()
+                    }
+                }
+                activity.addContentView(peer, android.view.ViewGroup.LayoutParams(1, 1))
+                peer.loadUrl(CodexVoicePage.URL)
+            }
+            assertTrue("Voice document did not request audio", requested.await(12, TimeUnit.SECONDS))
+        } finally {
+            instrumentation.runOnMainSync {
+                (peer.parent as? android.view.ViewGroup)?.removeView(peer)
+                peer.destroy()
+                activity.finish()
+            }
+        }
+    }
+
+    @Test fun composerTapEntersCodexAndImmediateHangupRestoresTheSameConversation() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        assumeTrue(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+        val activity = instrumentation.startActivitySync(
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        ) as MainActivity
+        try {
+            instrumentation.waitForIdleSync()
+            instrumentation.runOnMainSync {
+                val voice = requireNotNull(activity.agentVoiceConversation)
+                activity.showMainTab(PAGE_AGENT)
+                val id = activity.agentTranscriptStore.activeConversation().id
+                val draft = activity.agentGoalInput.text.toString()
+                assertFalse(voice.session.active)
+                try {
+                    assertTrue(voice.entry.performClick())
+                    assertEquals(activity.getString(R.string.codex_voice_connecting), voice.panel.status.text)
+                    assertEquals(View.VISIBLE, voice.panel.visibility)
+                    assertEquals(View.GONE, activity.agentComposerRow.visibility)
+                    assertFalse("No second local speech recognizer", voice.session.active)
+                    assertTrue(voice.panel.hangup.performClick())
+                    assertEquals(View.GONE, voice.panel.visibility)
+                    assertEquals(View.VISIBLE, activity.agentComposerRow.visibility)
+                    assertEquals(id, activity.agentTranscriptStore.activeConversation().id)
+                    assertEquals(draft, activity.agentGoalInput.text.toString())
+                } finally {
+                    voice.closeCodex()
+                }
+            }
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+        }
+    }
+
     @Test fun emptyComposerShowsVoiceEntryAndDraftChangesRestoreIt() {
         withVoiceActivity { activity ->
             InstrumentationRegistry.getInstrumentation().runOnMainSync {

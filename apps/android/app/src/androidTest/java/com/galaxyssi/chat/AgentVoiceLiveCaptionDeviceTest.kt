@@ -174,7 +174,7 @@ class AgentVoiceLiveCaptionDeviceTest {
                 assertFalse("This regression specifically exercises the local Whisper route", screen.isHighAccuracyQnnSelected())
                 screen.showMainTab(PAGE_AGENT)
                 ownsCall = true
-                screen.agentVoiceConversation!!.entry.performClick()
+                screen.agentVoiceConversation!!.start()
             }
             await("An inline call acquires the real PCM microphone") {
                 screen.pcmVoiceSession != null &&

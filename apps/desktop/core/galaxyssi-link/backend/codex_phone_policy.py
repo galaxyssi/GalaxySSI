@@ -70,15 +70,19 @@ def is_private_report(conversation_id: str) -> bool:
 
 def thread_config(conversation_id: str, base: dict) -> dict:
     if is_private_report(conversation_id):
-        return {**base, "web_search": "disabled", "project_doc_max_bytes": 0, "mcp_servers": {},
-                **{f"features.{name}": False for name in ("shell_tool", "apps", "plugins", "memories",
-                                                         "browser_use", "browser_use_external", "computer_use",
-                                                         "in_app_browser", "multi_agent", "multi_agent_v2", "hooks",
-                                                         "image_generation", "skill_search", "view_image")},
-                "features.skip_host_skill_discovery": True}
+        return isolated_phone_config(base)
     if not is_phone_planner(conversation_id):
         return base
     return {**base, "features.shell_tool": False, "features.apps": False}
+
+
+def isolated_phone_config(base: dict) -> dict:
+    return {**base, "web_search": "disabled", "project_doc_max_bytes": 0, "mcp_servers": {},
+            **{f"features.{name}": False for name in ("shell_tool", "apps", "plugins", "memories",
+                                                     "browser_use", "browser_use_external", "computer_use",
+                                                     "in_app_browser", "multi_agent", "multi_agent_v2", "hooks",
+                                                     "image_generation", "skill_search", "view_image")},
+            "features.skip_host_skill_discovery": True}
 
 
 def thread_sandbox(conversation_id: str, desktop_sandbox: str) -> str:
