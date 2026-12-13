@@ -28,6 +28,59 @@ class FakeWebIntelligence:
 
 
 class CloudWebToolRoutingTests(unittest.TestCase):
+    def test_openai_responses_replays_encrypted_reasoning_and_correlates_web_result(self):
+        from openai_cloud import CHAT_URL, RESPONSES_URL
+
+        service = FakeWebIntelligence()
+        cfg = {"url": CHAT_URL, "model": "gpt-6.2-astra", "api_key": "fixture"}
+        output = [
+            {"type": "reasoning", "encrypted_content": "opaque", "summary": []},
+            {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "web_search",
+             "arguments": json.dumps({"query": "current technology report"})},
+        ]
+        responses = [
+            {"status": "completed", "output": output},
+            {"status": "completed", "output": [{"type": "message", "content": [
+                {"type": "output_text", "text": "Finished."}
+            ]}]},
+        ]
+        with (
+            patch.object(agent_gateway, "cloud_model_config", return_value=cfg),
+            patch.object(agent_gateway, "_post_json", side_effect=responses) as post,
+            patch.object(agent_gateway, "_desktop_cloud_web_service", return_value=service),
+            patch.object(agent_gateway, "desktop_tool_call_audit_store", return_value=ToolCallAuditStore(None)),
+        ):
+            self.assertEqual("Finished.", agent_gateway.ask_cloud_model("Current report?", raise_errors=True))
+        self.assertEqual(1, len(service.calls))
+        first, second = post.call_args_list
+        self.assertEqual(RESPONSES_URL, first.args[0])
+        self.assertEqual("https://api.openai.com/v1/models", agent_gateway._openai_models_url(first.args[0]))
+        self.assertFalse(first.args[1]["store"])
+        self.assertIn("web_search", [tool["name"] for tool in first.args[1]["tools"]])
+        items = second.args[1]["input"]
+        self.assertEqual(output, items[-3:-1])
+        self.assertEqual("call_1", items[-1]["call_id"])
+        self.assertEqual("function_call_output", items[-1]["type"])
+
+    def test_responses_images_and_summary_limits_and_incomplete_output(self):
+        from unittest.mock import Mock
+        from openai_cloud import RESPONSES_URL, post_cloud_json
+
+        payload = {"model": "gpt-6.2-sol", "temperature": 0, "max_tokens": 1500, "messages": [
+            {"role": "user", "content": [{"type": "text", "text": "test"},
+                                          {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}]}
+        ]}
+        post = Mock(return_value={"status": "incomplete", "output": []})
+        with self.assertRaises(RuntimeError):
+            post_cloud_json(post, RESPONSES_URL, payload)
+        body = post.call_args.args[1]
+        self.assertEqual(1500, body["max_output_tokens"])
+        self.assertNotIn("temperature", body)
+        self.assertEqual(["input_text", "input_image"], [p["type"] for p in body["input"][0]["content"]])
+        for url in ["https://example.org/v1/chat/completions", "https://openrouter.ai/api/v1/chat/completions"]:
+            post_cloud_json(post, url, payload)
+            post.assert_called_with(url, payload)
+
     def test_local_openai_model_selects_web_tool_and_synthesizes_result(self):
         service = FakeWebIntelligence()
         audit_store = ToolCallAuditStore(None)

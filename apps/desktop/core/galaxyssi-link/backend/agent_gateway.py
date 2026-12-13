@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
+from openai_cloud import post_cloud_json
 from agent_config import (
     acp_runtime_config,
     cli_agent_runtime_config,
@@ -1199,7 +1200,8 @@ def _refine_stateless_context_summary(
                 "temperature": 0.0,
                 "max_tokens": max_output_tokens,
             }
-            data = _post_json(
+            data = post_cloud_json(
+                _post_json,
                 url,
                 payload,
                 timeout=45,
@@ -1933,6 +1935,8 @@ def _openai_models_url(chat_url: str) -> str:
     path = parsed.path.rstrip("/")
     if path.endswith("/chat/completions"):
         path = path[: -len("/chat/completions")] + "/models"
+    elif path.endswith("/responses"):
+        path = path[: -len("/responses")] + "/models"
     elif not path.endswith("/models"):
         path = f"{path}/models" if path else "/models"
     return urllib.parse.urlunparse(parsed._replace(path=path, query="", params="", fragment=""))
@@ -3606,7 +3610,8 @@ def ask_cloud_model(
                     "role": "user",
                     "content": FINALIZE_WEB_RESEARCH_PROMPT,
                 })
-            data = _post_json(
+            data = post_cloud_json(
+                _post_json,
                 url,
                 request_payload,
                 timeout=timeout,
@@ -3736,7 +3741,8 @@ def ask_cloud_model(
             "model": model,
             "messages": conversation,
         }
-        data = _post_json(
+        data = post_cloud_json(
+            _post_json,
             url,
             final_payload,
             timeout=timeout,

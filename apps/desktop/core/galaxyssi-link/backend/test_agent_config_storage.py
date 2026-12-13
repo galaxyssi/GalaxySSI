@@ -9,6 +9,20 @@ import agent_config
 
 
 class AgentConfigStorageTest(unittest.TestCase):
+    def test_masked_cloud_key_only_follows_official_openai_endpoint_switches(self):
+        from openai_cloud import CHAT_URL, RESPONSES_URL
+
+        with tempfile.TemporaryDirectory() as directory, patch.dict(
+            os.environ, {"GALAXYSSI_STATE_DIR": directory, "GALAXYSSI_CONFIG_PATH": ""}
+        ):
+            saved = agent_config.save_config({"cloud_model": {"url": CHAT_URL, "api_key": "fixture"}})
+            saved["cloud_model"]["url"] = RESPONSES_URL
+            agent_config.save_config(saved)
+            self.assertEqual("fixture", agent_config.cloud_model_config()["api_key"])
+            saved["cloud_model"]["url"] = "https://example.org/v1/responses"
+            agent_config.save_config(saved)
+            self.assertEqual("", agent_config.cloud_model_config()["api_key"])
+
     def test_missing_current_config_uses_defaults_without_creating_state(self):
         with tempfile.TemporaryDirectory() as directory:
             state_dir = Path(directory) / "state"

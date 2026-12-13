@@ -480,7 +480,8 @@
             </div>
             <label><span data-i18n="Endpoint URL">Endpoint URL</span><input id="cloudEndpoint" type="url" inputmode="url" maxlength="500" spellcheck="false" placeholder="https://api.openai.com/v1/chat/completions"></label>
             <div class="cloud-settings-grid">
-              <label><span data-i18n="Model ID">Model ID</span><input id="cloudModelId" maxlength="160" spellcheck="false" placeholder="gpt-5.4-mini"></label>
+              <label id="cloudModelPicker"><span data-i18n="Model ID">Model ID</span><select id="cloudModelId"></select></label>
+              <label id="cloudCustomModelRow" hidden><span data-i18n="Custom model ID">Custom model ID</span><input id="cloudCustomModelId" maxlength="160" spellcheck="false" autocomplete="off"></label>
               <label><span data-i18n="API key">API key</span><input id="cloudApiKey" type="password" maxlength="500" autocomplete="off" spellcheck="false" placeholder="sk-..."></label>
             </div>
             <div class="cloud-settings-grid">

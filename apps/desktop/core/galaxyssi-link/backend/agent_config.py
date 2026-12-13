@@ -140,6 +140,14 @@ def save_config(incoming: dict[str, Any]) -> dict[str, Any]:
     _merge(updated, current)
     sanitized = _sanitize(incoming)
 
+    cloud = sanitized.get("cloud_model", {})
+    if "url" in cloud and cloud.get("api_key", MASK) == MASK:
+        from openai_cloud import CHAT_URL, RESPONSES_URL
+
+        previous_url = current["cloud_model"]["url"]
+        if cloud["url"] != previous_url and not {previous_url, cloud["url"]} <= {CHAT_URL, RESPONSES_URL}:
+            cloud["api_key"] = ""
+
     for section in ("local_model", "cloud_model"):
         if sanitized.get(section, {}).get("api_key") == MASK:
             sanitized[section]["api_key"] = current.get(section, {}).get("api_key", "")
