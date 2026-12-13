@@ -21,6 +21,41 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class AgentVoiceConversationDeviceTest {
+    @Test fun composerTapEntersCodexAndImmediateHangupRestoresTheSameConversation() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        assumeTrue(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+        val activity = instrumentation.startActivitySync(
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        ) as MainActivity
+        try {
+            instrumentation.waitForIdleSync()
+            instrumentation.runOnMainSync {
+                val voice = requireNotNull(activity.agentVoiceConversation)
+                activity.showMainTab(PAGE_AGENT)
+                val id = activity.agentTranscriptStore.activeConversation().id
+                val draft = activity.agentGoalInput.text.toString()
+                assertFalse(voice.session.active)
+                try {
+                    assertTrue(voice.entry.performClick())
+                    assertEquals(activity.getString(R.string.codex_voice_connecting), voice.panel.status.text)
+                    assertEquals(View.VISIBLE, voice.panel.visibility)
+                    assertEquals(View.GONE, activity.agentComposerRow.visibility)
+                    assertFalse("No second local speech recognizer", voice.session.active)
+                    assertTrue(voice.panel.hangup.performClick())
+                    assertEquals(View.GONE, voice.panel.visibility)
+                    assertEquals(View.VISIBLE, activity.agentComposerRow.visibility)
+                    assertEquals(id, activity.agentTranscriptStore.activeConversation().id)
+                    assertEquals(draft, activity.agentGoalInput.text.toString())
+                } finally {
+                    voice.closeCodex()
+                }
+            }
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+        }
+    }
+
     @Test fun emptyComposerShowsVoiceEntryAndDraftChangesRestoreIt() {
         withVoiceActivity { activity ->
             InstrumentationRegistry.getInstrumentation().runOnMainSync {

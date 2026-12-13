@@ -41,6 +41,7 @@ from agent_task_manager import (
     agent_task_manager,
 )
 from codex_app_server import CodexAppServer, CodexConversationBusyError
+from codex_realtime_voice import calls as codex_voice_calls
 import codex_experiment_registry as codex_experiments
 from research_quality import standard as research_quality_standard
 from research_trace import replay_receipts
@@ -1804,6 +1805,7 @@ def _stalled_subscription_acknowledgement(now: float) -> tuple[bool, float, int]
 def forget_paired_client_transport(client_route_id: str, mqttc=None) -> dict:
     """Close and erase transport state owned by a revoked phone."""
     route_id = str(client_route_id or "").strip()
+    codex_voice_calls.stop(route_id)
     paired_client = get_client(route_id, include_revoked=True)
     mqttc = mqttc or client
     if paired_client is not None and mqttc is not None:
@@ -3218,6 +3220,7 @@ def _publish_phone_payload(
         return observed(False, "recipient_not_authorized")
     channel = "control" if reply_payload.get("type") in {
         "delivery_ack", "agent_task_event", "pairing_revoked", "connector_status", "capability_manifest", "peer_attention",
+        "codex_voice_event",
         "agent_task_approval_result",
         ARTIFACT_RECEIPT_TYPE,
         INPUT_ATTACHMENT_RECEIPT_TYPE,
@@ -7597,6 +7600,24 @@ def _dispatch_application_payload(mqttc, paired_client, wire_payload, applicatio
         )
         return
 
+    if payload.get("type") == "codex_voice":
+        from pairing_access import AGENT_CHAT, has_scope
+        if payload.get("op") != "stop":
+            stamp = application_envelope.get("sent_at")
+            if not isinstance(stamp, int) or abs(time.time() * 1000 - stamp) > 60_000:
+                return
+        binding = _receipt_binding_for_client(paired_client)
+
+        def authorized():
+            peer = _wire_client(wire_payload)
+            return bool(peer and not peer.get("revoked_at") and has_scope(peer, AGENT_CHAT)
+                        and _receipt_binding_for_client(peer) == binding)
+
+        if authorized():
+            codex_voice_calls.receive(client_route_id, binding, payload, lambda event: authorized() and
+                _publish_phone_payload(mqttc, wire_payload, event, durable=False), authorized)
+        return
+
     if _route_remote_whisper_payload(
         mqttc,
         wire_payload,
@@ -10145,6 +10166,7 @@ def start_background():
 
 
 def stop():
+    codex_voice_calls.stop()
     global client, running, codex_app_server, presence_thread, outbound_retry_thread, codex_warm_thread, transport_probe_thread, mqtt_worker_thread, mqtt_supervisor_thread
     global inbound_route_accepting
     from agent_worker_client_api import stop_worker_controller

@@ -68,7 +68,7 @@ class AgentVoiceReleaseDefaultsDeviceTest {
                 assertFalse(VoiceFeatureFlags.isPcmCaptureEnabled(screen))
                 assertTrue("Never consume a user draft", screen.agentGoalInput.text.isNullOrBlank())
                 screen.showMainTab(PAGE_AGENT)
-                screen.agentVoiceConversation!!.entry.performClick()
+                screen.agentVoiceConversation!!.start()
             }
             await("An inline call acquires the real PCM microphone") { screen.pcmVoiceSession != null }
             val traceId = main { screen.recordingVoiceTraceId }

@@ -1,0 +1,113 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; media-src blob:">
+<audio autoplay playsinline></audio>
+<script>
+"use strict";
+const send = (event, data = "") => GalaxyVoice.event(event, data);
+let pc, channel, mic, ctx, timer, disconnected, ended = false;
+const audio = document.querySelector("audio");
+const captions = new Map();
+let lastSpeaker = "";
+function closeVoice() {
+    if (ended) return;
+    ended = true;
+    clearTimeout(disconnected);
+    clearInterval(timer);
+    mic?.getTracks().forEach(track => track.stop());
+    channel?.close();
+    pc?.close();
+    audio.srcObject = null;
+    ctx?.close();
+}
+function fail() {
+    if (ended) return;
+    closeVoice();
+    send("failed");
+}
+function muteVoice(muted) {
+    mic?.getAudioTracks().forEach(track => { track.enabled = !muted; });
+}
+function receive(event) {
+    if (ended) return;
+    let msg;
+    try { msg = JSON.parse(event.data); } catch { return; }
+    const type = msg?.type || "";
+    if (type === "input_transcript.added" || type === "output_transcript.added") {
+        const speaker = type.startsWith("input") ? "input" : "output";
+        const text = msg.item?.text;
+        if (typeof text !== "string" || !text) return;
+        if (speaker !== lastSpeaker) captions.delete(speaker);
+        lastSpeaker = speaker;
+        const line = ((captions.get(speaker) || "") + text).slice(-320);
+        captions.set(speaker, line);
+        send(speaker, line);
+    } else if (type === "input_audio_buffer.speech_started") {
+        send("speaking");
+    } else if (type === "error") {
+        fail();
+    } else if (type === "conversation.item.input_audio_transcription.completed") {
+        if (msg.transcript) send("input", msg.transcript.slice(-320));
+    } else if (/^response\.(output_)?audio_transcript\.(delta|done)$/.test(type)) {
+        const key = msg.item_id || msg.response_id || "";
+        const value = (msg.transcript || (captions.get(key) || "") + (msg.delta || "")).slice(-320);
+        if (value) send("output", value);
+        if (type.endsWith(".done")) captions.delete(key);
+        else {
+            if (captions.size > 8) captions.clear();
+            captions.set(key, value);
+        }
+    }
+}
+function checkConnection() {
+    if (ended) return;
+    if (pc.connectionState === "failed" || pc.connectionState === "closed") return fail();
+    if (pc.connectionState === "disconnected") {
+        disconnected ??= setTimeout(fail, 8000);
+    } else if (pc.connectionState === "connected" && channel.readyState === "open") {
+        clearTimeout(disconnected);
+        disconnected = undefined;
+        send("connected");
+    }
+}
+async function voiceAnswer(sdp) {
+    if (ended || !pc || pc.signalingState !== "have-local-offer") return;
+    try { await pc.setRemoteDescription({type:"answer", sdp}); } catch { fail(); }
+}
+async function startVoice() {
+    pc = new RTCPeerConnection();
+    pc.ontrack = event => {
+        audio.srcObject = new MediaStream([event.track]);
+        audio.play().catch(fail);
+    };
+    channel = pc.createDataChannel("oai-events");
+    channel.onmessage = receive;
+    channel.onopen = checkConnection;
+    channel.onclose = fail;
+    pc.onconnectionstatechange = checkConnection;
+    mic = await navigator.mediaDevices.getUserMedia({audio:{
+        echoCancellation:true, noiseSuppression:true, autoGainControl:true, channelCount:1
+    }});
+    if (ended) return mic.getTracks().forEach(track => track.stop());
+    const track = mic.getAudioTracks()[0];
+    track.onended = fail;
+    pc.addTrack(track, mic);
+    await pc.setLocalDescription(await pc.createOffer());
+    if (ended) return;
+    send("offer", pc.localDescription.sdp);
+    ctx = new AudioContext();
+    const meter = ctx.createAnalyser();
+    meter.fftSize = 512;
+    ctx.createMediaStreamSource(mic).connect(meter);
+    const samples = new Float32Array(meter.fftSize);
+    timer = setInterval(() => {
+        if (ended || !track.enabled || pc.connectionState !== "connected") return;
+        meter.getFloatTimeDomainData(samples);
+        let peak = 0;
+        for (const sample of samples) peak = Math.max(peak, Math.abs(sample));
+        send("level", String(Math.round(peak * 32767)));
+    }, 100);
+}
+window.addEventListener("pagehide", closeVoice);
+startVoice().catch(fail);
+</script>

@@ -52,6 +52,8 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
     private val preferences = activity.getSharedPreferences("galaxyssi_voice_conversation", 0)
     private var foreground = false
     private var pendingPermission = false
+    private var pendingCodex: String? = null
+    private var realtime: CodexRealtimeCall? = null
     private var pendingWakePermission = false
     private var speechRevision = 0L
     private var captureRevision = 0L
@@ -103,7 +105,7 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
         setPadding(activity.dp(14), activity.dp(12), activity.dp(14), activity.dp(12))
         contentDescription = activity.getString(R.string.voice_call_start)
         tooltipText = contentDescription
-        setOnClickListener { if (session.active) expand() else start() }
+        setOnClickListener { if (session.active) expand() else startCodex() }
         setOnLongClickListener { showSettings(); true }
     }
 
@@ -134,6 +136,7 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
             activity.enterAgentComposerTextMode()
         }
         panel.microphone.setOnClickListener {
+            realtime?.let { it.toggleMute(); return@setOnClickListener }
             resumeAfterVisualInput = false
             when {
                 !session.muted && activity.isVoiceCaptureActive() && !activity.voiceAssistantSpeaking -> pauseMicrophone()
@@ -289,6 +292,7 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
     fun onForeground(value: Boolean) {
         foreground = value
         if (!value) {
+            realtime?.finish()
             reminders.setActive(false)
             resumeAfterPageChange = session.active && !session.muted
             panel.transcript.text = ""
@@ -302,6 +306,9 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
             wakeArmed = false
             if (session.active) pauseMicrophone(preserveNews = newsPlayback.playing) else activity.releaseWakeWordEngine()
             communicationAudio.release()
+        } else if (pendingCodex != null &&
+            activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            resumeCodex()
         } else if (pendingStart != null) {
             val command = pendingStart.orEmpty()
             pendingStart = null
@@ -326,6 +333,7 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
     }
 
     fun onNavigationChanged() {
+        realtime?.let { if (!hasAgentSurface() || it.conversation != activity.agentTranscriptStore.activeConversation().id) it.finish() }
         if (session.active && activity.agentTranscriptStore.activeConversation().id != session.conversationId) end()
         if (externalSurface.get() == null) {
             val row = if (session.active && activity.chatPage.visibility == View.VISIBLE)
@@ -341,7 +349,54 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
         refreshWake()
     }
 
+    fun closeCodex(): Boolean {
+        val call = realtime ?: return false
+        call.finish()
+        return true
+    }
+
+    private fun resumeCodex() {
+        val requested = pendingCodex
+        pendingCodex = null
+        if (requested == activity.agentTranscriptStore.activeConversation().id) startCodex()
+    }
+
+    private fun startCodex() {
+        if (!foreground || !hasAgentSurface() || realtime != null || session.active) return
+        val conversation = activity.agentTranscriptStore.activeConversation().id
+        if (!activity.ensureRecordPermission()) {
+            pendingCodex = conversation
+            return
+        }
+        chineseWake.stop()
+        wakeArmed = false
+        activity.releaseWakeWordEngine()
+        activity.stopVoiceAssistant()
+        AgentRichPlaybackCoordinator.pauseAudioVideo()
+        stopReplySpeech()
+        if (!communicationAudio.acquire()) {
+            Toast.makeText(activity, R.string.voice_call_audio_route_unavailable, Toast.LENGTH_LONG).show()
+            refreshWake()
+            return
+        }
+        val call = CodexRealtimeCall(activity, panel, conversation) {
+            realtime = null
+            panel.setRealtime(false)
+            lastStatus = ""
+            communicationAudio.release()
+            render()
+            refreshWake()
+        }
+        realtime = call
+        panel.setRealtime(true)
+        activity.setAgentActionTrayExpanded(false)
+        activity.exitAgentComposerTextMode(hideKeyboard = true)
+        render()
+        call.start()
+    }
+
     fun start(wakeCommand: String = "") {
+        if (realtime != null || pendingCodex != null) return
         if (!visible()) return
         if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             pendingPermission = true
@@ -364,6 +419,13 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
     }
 
     fun onPermission(granted: Boolean): Boolean {
+        if (pendingCodex != null) {
+            if (!granted) {
+                pendingCodex = null
+                Toast.makeText(activity, R.string.voice_call_permission, Toast.LENGTH_LONG).show()
+            } else if (foreground) resumeCodex()
+            return true
+        }
         if (pendingWakePermission) {
             pendingWakePermission = false
             if (!granted) preferences.edit().putBoolean("foreground_wake", false).apply()
@@ -512,6 +574,8 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
     }
 
     fun end(preserveNews: Boolean = false) {
+        pendingCodex = null
+        if (closeCodex()) return
         AppVoiceControlBridge.discardVoiceDraft(activity)
         pendingStart = null
         resumeAfterPageChange = false
@@ -1057,7 +1121,7 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
 
     fun refreshWake() {
         val enabled = preferences.getBoolean("foreground_wake", false)
-        if (!enabled || !visible() || session.active ||
+        if (!enabled || !visible() || session.active || realtime != null || pendingCodex != null ||
             activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             chineseWake.stop()
             if (wakeArmed) activity.releaseWakeWordEngine()
@@ -1091,6 +1155,10 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
             setPadding(0, activity.dp(12), 0, activity.dp(12))
         }
         content.addView(label(R.string.voice_call_title, 18f))
+        content.addView(label(R.string.codex_voice_local).apply {
+            setTextColor(activity.getColor(R.color.agent_voice_transcript_dot))
+            setOnClickListener { dialog.dismiss(); start() }
+        })
         wakeToggle = Switch(activity).apply {
             setText(R.string.voice_call_wake)
             isChecked = preferences.getBoolean("foreground_wake", false)
@@ -1188,9 +1256,10 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
 
     private fun render() {
         updateReminders(activity.renderedAgentTranscriptSourceEntries.isEmpty())
-        panel.visibility = if (session.active && session.expanded) View.VISIBLE else View.GONE
-        activity.agentChatShortcuts.visibility = if (session.active && session.expanded) View.GONE else View.VISIBLE
-        activity.agentComposerRow.visibility = if (session.active && session.expanded) View.GONE else View.VISIBLE
+        val expanded = realtime != null || session.active && session.expanded
+        panel.visibility = if (expanded) View.VISIBLE else View.GONE
+        activity.agentChatShortcuts.visibility = if (expanded) View.GONE else View.VISIBLE
+        activity.agentComposerRow.visibility = if (expanded) View.GONE else View.VISIBLE
         activity.findViewById<View>(R.id.chatComposerRow).visibility =
             if (session.active && session.expanded && activity.chatPage.visibility == View.VISIBLE) View.GONE else View.VISIBLE
         panel.route.text = communicationAudio.label()
