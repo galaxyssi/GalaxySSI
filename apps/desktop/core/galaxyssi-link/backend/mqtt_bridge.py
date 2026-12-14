@@ -6910,6 +6910,13 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                     server.warm()
                     add_task_trace("codex_server_ready", f"pid={server.process.pid if server.process else 0}")
                 codex_runtime["server"] = server
+                planner_options = {}
+                if planner_session and not private_report and client_turn_id.startswith("rtvoice-"):
+                    from phone_planner_session import reviewed_voice_evidence
+                    evidence = reviewed_voice_evidence(content, attachments, client_route_id=client_route_id,
+                        conversation_id=client_conversation_id, task_id=task.task_id, turn_id=client_turn_id)
+                    if evidence:
+                        planner_options["planner_evidence"] = evidence
                 add_task_trace("codex_turn_submit_started", executable)
                 try:
                     started_run = server.start_task(
@@ -6922,6 +6929,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                         fresh_thread_image_paths=fresh_thread_image_paths,
                         fresh_thread_prompt=fresh_task_prompt,
                         **member_thread_options,
+                        **planner_options,
                         **({"member_recovery": True} if member_request and restart_queued_request else {}),
                         approval_policy=codex_approval_policy,
                         sandbox=codex_sandbox,

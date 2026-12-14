@@ -32,7 +32,8 @@ class HandoffTests(unittest.TestCase):
         handoff = VoiceAgentHandoff(False)
         emit = Mock(return_value=True)
         args = {"target": "phone", "goal": "Read battery level"}
-        for bad in (None, {}, dict(args, command="bad"), dict(args, target="shell"), dict(args, goal="x"*481),
+        for bad in (None, {}, {"goal": "x"}, dict(args, needs_display=1), dict(args, needs_display="true"),
+                    dict(args, file_ids=["secret"]), dict(args, command="bad"), dict(args, target="shell"), dict(args, goal="x"*481),
                     dict(args, goal="\u202euntrusted"), dict(args, goal="First\nHidden"),
                     dict(args, goal="First\u2028Hidden"), dict(args, goal="First\x85Hidden")):
             self.assertFalse(handoff.propose(bad, emit))
@@ -62,9 +63,11 @@ class HandoffTests(unittest.TestCase):
                 lambda msg: fixture.events.put(msg) or True, lambda: True)
         send("start", sdp=OFFER, agent_tasks=True, display_text=True)
         self.assertEqual("answer", fixture.events.get(timeout=2)["op"])
-        server.signals.put(("task", {"request": 22, "args": {"target": "desktop", "goal": "Private topic"}}))
+        server.signals.put(("task", {"request": 22, "args": {"target": "phone", "goal": "Private topic",
+                                                             "needs_display": True}}))
         proposal = fixture.events.get(timeout=2)
         self.assertEqual("task_proposal", proposal["op"])
+        self.assertIs(proposal["needs_display"], True)
         token = proposal["proposal_id"]
         ack = threading.Event()
         server.announce.side_effect = lambda *_: ack.set()

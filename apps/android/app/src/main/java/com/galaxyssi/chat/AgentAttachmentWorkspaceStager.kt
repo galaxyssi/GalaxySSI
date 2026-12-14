@@ -25,7 +25,16 @@ object AgentAttachmentWorkspaceStager {
         conversationId: String,
         turnId: String,
         attachments: List<AgentInputAttachment>
+    ): List<AgentStagedAttachment> = stageInputs(context, conversationId, turnId, attachments, null)
+
+    internal fun stageInputs(
+        context: Context,
+        conversationId: String,
+        turnId: String,
+        attachments: List<AgentInputAttachment>,
+        written: VoiceWrittenInput?
     ): List<AgentStagedAttachment> {
+        if (written != null) require(attachments.single { it.id == written.file.id } == written.file)
         require(turnId.matches(SAFE_ID)) { "Attachment turn ID is invalid" }
         val workspaceId = AgentWorkspaceScope.id(conversationId)
         return AgentWorkspaceScope.withLock(workspaceId) {
@@ -42,7 +51,8 @@ object AgentAttachmentWorkspaceStager {
                 val digest = MessageDigest.getInstance("SHA-256")
                 var size = 0L
                 try {
-                    val input = context.contentResolver.openInputStream(attachment.uri)
+                    val input = if (written != null && attachment == written.file) written.open()
+                        else context.contentResolver.openInputStream(attachment.uri)
                         ?: error("Attachment content is unavailable: ${attachment.displayName}")
                     input.buffered().use { source ->
                         temporary.outputStream().buffered().use { destination ->

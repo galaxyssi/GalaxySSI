@@ -479,6 +479,12 @@ internal class MeetingCaptionsDialog(
         }
     }
 
+    fun taskMaterials() = if (chat && state == State.LIVE && isShowing && !closing)
+        transcript.writtenChoices() else emptyList()
+
+    fun reviewedMaterial(selected: List<MeetingTranscript.Written>): String? =
+        if (chat && state == State.LIVE && isShowing && !closing) transcript.reviewedText(selected) else null
+
     fun displayText(text: String, visible: (() -> Unit)? = null) {
         if (state != State.LIVE || !chat || !isShowing || closing) return
         val count = rows.itemCount

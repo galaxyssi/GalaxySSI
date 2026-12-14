@@ -13,13 +13,16 @@ import sys
 import tempfile
 
 
-def instrument(adb, reply=None):
+def instrument(adb, reply=None, *, review=False):
     focus = subprocess.run([*adb, "shell", "dumpsys window | grep mCurrentFocus="],
                            stdout=subprocess.PIPE, check=True, timeout=30).stdout
     if not re.search(rb"mCurrentFocus=[^\n]*(?:com\.galaxyssi\.chat|com\.sec\.android\.app\.launcher)/", focus):
         raise RuntimeError("Return to GalaxySSI or the launcher before testing")
-    command = [*adb, "shell", "am", "instrument", "-w", "-r", "-e", "class",
-               "com.galaxyssi.chat.VoiceFileInteropDeviceTest#exchange"]
+    case = ("MeetingCaptionsDeviceTest#voiceExportRequiresCurrentReviewedTextAndTransfersOnlyThoseBytes"
+            if review else "VoiceFileInteropDeviceTest#exchange")
+    command = [*adb, "shell", "am", "instrument", "-w", "-r", "-e", "class", "com.galaxyssi.chat." + case]
+    if review:
+        command.extend(["-e", "emitVoiceReview", "true"])
     if reply:
         command.extend(["-e", "voiceFixture", base64.urlsafe_b64encode(json.dumps(reply).encode()).decode()])
     run = subprocess.run([*command, "com.galaxyssi.chat.test/androidx.test.runner.AndroidJUnitRunner"],
@@ -31,6 +34,25 @@ def instrument(adb, reply=None):
         if not match:
             raise RuntimeError("No Android fixture in instrumentation output")
         return json.loads(base64.b64decode(match[1], validate=True))
+
+
+def reviewed_list(adb):
+    from input_attachment_transfer import ingest_manifest, ingest_chunk
+    from phone_planner_session import reviewed_voice_evidence
+
+    packet = instrument(adb, review=True)
+    scope = dict(client_route_id="a" * 22, conversation_id="synthetic",
+                 task_id="synthetic-task", turn_id="rtvoice-review")
+    ingest_manifest(packet["manifest"], client_route_id=scope["client_route_id"])
+    receipt = ingest_chunk(packet["chunk"], client_route_id=scope["client_route_id"])
+    if not receipt or receipt.status != "stored":
+        raise RuntimeError("Desktop did not receive the full reviewed selection")
+    evidence = reviewed_voice_evidence(packet["goal"], [packet["descriptor"]], **scope)
+    expected = "\n\n".join("\n".join(f"{i}. 合成会议 | https://example.invalid/{i}"
+                                     for i in range(start, start + 25)) for start in range(1, 151, 25))
+    if not evidence or json.loads(evidence.splitlines()[1])["content"] != expected:
+        raise RuntimeError("Desktop did not compile exactly the six reviewed blocks")
+    print("Verified phone review -> Desktop planner: 150 selected entries, no speech or excluded text")
 
 
 def exchange(adb):
@@ -68,9 +90,11 @@ if __name__ == "__main__":
     parser.add_argument("--adb", default="adb")
     parser.add_argument("--serial", required=True)
     parser.add_argument("--port", type=int, default=5037)
+    parser.add_argument("--reviewed-list", action="store_true")
     args = parser.parse_args()
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "apps/desktop/core/galaxyssi-link/backend"))
     with tempfile.TemporaryDirectory() as root:
         os.environ["GALAXYSSI_WORKSPACE_ROOT"] = root
         os.environ["GALAXYSSI_STATE_DIR"] = str(Path(root) / "state")
-        exchange([args.adb, "-P", str(args.port), "-s", args.serial])
+        check = reviewed_list if args.reviewed_list else exchange
+        check([args.adb, "-P", str(args.port), "-s", args.serial])

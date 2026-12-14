@@ -387,6 +387,7 @@ class CodexAppServer:
         execution_policy: AgentExecutionPolicy | None = None,
         isolate_member: bool = False,
         member_recovery: bool = False,
+        planner_evidence: str = "",
     ) -> CodexRun:
         if self._experiment_boundary is not None:
             policy = execution_policy or execution_policy_for(prompt)
@@ -436,6 +437,8 @@ class CodexAppServer:
         phone_planner = clean_conversation_id.startswith("phone-planner-v1:") and (
             run.execution_policy.execution_mode.value == "plan_only"
         )
+        if planner_evidence and (not phone_planner or self._experiment_boundary is not None or isolate_member):
+            raise ValueError("Reviewed phone evidence requires an isolated phone planner")
         run.host_config_guard = None if fast_chat or phone_planner or private_report else self._begin_host_config_guard(run)
         run.member_isolated = isolate_member is True and clean_conversation_id.startswith("client:")
         if run.member_isolated:
@@ -522,6 +525,9 @@ class CodexAppServer:
                 with self._lock:
                     if not hasattr(self, "_planner_continuations"):
                         self._planner_continuations = PlannerContinuations()
+                # Keep file contents outside execution classification, task history and policy parsing.
+                # A stable prefix lets the thread receipt suppress repeated document uploads.
+                turn_prompt = planner_evidence + turn_prompt
                 original_prompt, original_images = turn_prompt, turn_images
                 turn_prompt, turn_images, planner_receipt = self._planner_continuations.prepare(
                     run.thread_id, turn_prompt, turn_images)
@@ -565,6 +571,7 @@ class CodexAppServer:
                 })
                 fallback_prompt = fresh_thread_prompt or prompt
                 fallback_prompt = with_handoff(fallback_prompt, self._research_store().handoff(self._research_scope(run)))
+                fallback_prompt = planner_evidence + fallback_prompt
                 response = self._start_turn_confirmed(
                     run,
                     run.thread_id,

@@ -451,6 +451,89 @@ class MeetingCaptionsDeviceTest {
             .put("goal", "First\u2028hidden").put("target", "phone")) == null)
     }
 
+    @Test fun voiceExportRequiresCurrentReviewedTextAndTransfersOnlyThoseBytes() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val host = inst.startActivitySync(Intent(inst.targetContext, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        lateinit var dialog: MeetingCaptionsDialog
+        lateinit var handoff: VoiceTaskHandoff
+        val blocks = (1..150).map { "$it. 合成会议 | https://example.invalid/$it" }
+            .chunked(25).map { it.joinToString("\n") }
+        var sent: VoiceWrittenInput? = null
+        val client = object : VoiceTaskClient {
+            override val label = "Synthetic desktop"
+            override val draft = emptyList<AgentInputAttachment>()
+            override fun current() = true
+            override fun taskStatus(token: String, status: String) = Unit
+            override fun submit(item: VoiceProposal, files: List<AgentInputAttachment>, written: VoiceWrittenInput?,
+                                cancelled: () -> Boolean, admitted: (String) -> Unit) {
+                check(item.needsDisplay && item.target == "phone" && files.isEmpty() && sent == null && !cancelled())
+                sent = requireNotNull(written)
+                admitted("synthetic")
+            }
+        }
+        val temp = java.io.File(host.cacheDir, "voice-review-" + java.util.UUID.randomUUID())
+        val context = object : android.content.ContextWrapper(inst.targetContext) {
+            override fun getApplicationContext(): android.content.Context = this
+            override fun getFilesDir() = temp
+        }
+        val scope = AgentAttachmentTransferScope("fixture:codex", "fixture", "a".repeat(22),
+            "synthetic", "synthetic-task", "rtvoice-review", 61L)
+        fun propose(id: String) = handoff.offer(org.json.JSONObject().put("proposal_id", id.repeat(32))
+            .put("goal", "将手机上这份150条会议清单导出PDF").put("target", "phone"))
+        try {
+            inst.runOnMainSync {
+                dialog = MeetingCaptionsDialog(host, { dialog.connecting(); dialog.connected() }, {}, {}, null) {}
+                dialog.open(MeetingScene.CHAT)
+                handoff = VoiceTaskHandoff(host, "synthetic", dialog, client)
+                dialog.caption("""["private speech",0,1,"id"]""")
+                propose("a")
+                check(handoff.review == null && sent == null)
+                blocks.forEach { dialog.displayText(it) }
+                dialog.displayText("private unselected text")
+                propose("b")
+            }
+            inst.waitForIdleSync()
+            inst.runOnMainSync {
+                val review = requireNotNull(handoff.review)
+                val views = review.window!!.decorView.tree()
+                val boxes = views.filterIsInstance<android.widget.CheckBox>()
+                check(boxes.size == 7 && boxes.none { it.isChecked })
+                val confirm = review.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
+                confirm.performClick()
+                check(review.isShowing && sent == null)
+                views.filterIsInstance<android.widget.Button>().single {
+                    it.text == host.getString(R.string.voice_material_all)
+                }.performClick()
+                check(boxes.all { it.isChecked })
+                boxes.last().performClick()
+                confirm.performClick()
+            }
+            val input = requireNotNull(sent)
+            val manifest = VoiceTaskFiles.stage(context, scope.conversationId, scope.turnId, listOf(input.file), input)
+            assertTrue(manifest.contains("voice-display.txt") && !manifest.contains("example.invalid"))
+            val prepared = AgentOutboundAttachmentTransferStore.prepare(context, scope,
+                AgentTurnAttachmentRegistry.get(scope.turnId),
+                AgentMediaDeliveryProfile(AgentMediaNetworkState.NORMAL, "normal", 100000, 16000, 64000, false)).single()
+            assertEquals(blocks.joinToString("\n\n"), prepared.openPlaintext().bufferedReader().use { it.readText() })
+            if (InstrumentationRegistry.getArguments().getString("emitVoiceReview") == "true") {
+                val goal = AgentVisualTurnPolicy.goalWithAttachmentEvidence("Export this list to PDF",
+                    listOf(input.file), manifest)
+                val fixture = org.json.JSONObject().put("manifest", prepared.manifestPayload(false))
+                    .put("chunk", prepared.chunkPayload(0)).put("descriptor", prepared.descriptor())
+                    .put("goal", AgentPlannerObservation.sanitize(goal, 8000))
+                inst.sendStatus(2, android.os.Bundle().apply {
+                    putString("voiceFixture", android.util.Base64.encodeToString(fixture.toString().toByteArray(),
+                        android.util.Base64.NO_WRAP))
+                })
+            }
+        } finally {
+            AgentTurnAttachmentRegistry.remove(scope.turnId)
+            temp.deleteRecursively()
+            inst.runOnMainSync { handoff.close(); dialog.dismiss(); host.finish() }
+        }
+    }
+
     @Test fun voiceTasksRequireConfirmationAndSurviveHangup() {
         val inst = InstrumentationRegistry.getInstrumentation()
         val host = inst.startActivitySync(Intent(inst.targetContext, MainActivity::class.java)
@@ -465,7 +548,9 @@ class MeetingCaptionsDeviceTest {
             var paired = true
             override fun current() = paired
             override fun taskStatus(token: String, status: String) { events.add(token.take(1) + ":" + status) }
-            override fun submit(item: VoiceProposal, files: List<AgentInputAttachment>, cancelled: () -> Boolean, admitted: (String) -> Unit) {
+            override fun submit(item: VoiceProposal, files: List<AgentInputAttachment>, written: VoiceWrittenInput?,
+                                cancelled: () -> Boolean, admitted: (String) -> Unit) {
+                assertTrue(written == null)
                 assertFalse(cancelled())
                 assertEquals(if (tasks.isEmpty()) listOf(second) else emptyList(), files)
                 assertEquals("desktop", item.target)
