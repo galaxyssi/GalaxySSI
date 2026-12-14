@@ -5,6 +5,9 @@
     <string name="voice_task_message">%1$s\n\n%2$s\n\n挂断后任务会在当前会话继续。需要额外授权时，请返回会话确认。</string>
     <string name="voice_task_busy">未能启动任务，请检查当前会话和电脑连接。</string>
     <string name="voice_task_reply">已有回复</string>
+    <string name="voice_task_share">随任务发送至 %1$s 的 Codex（可选）</string>
+    <string name="voice_task_file_failed">附件已更改或无法读取，任务未发送。请重新选择文件。</string>
+    <string name="voice_task_files">附件：%1$s</string>
     <string name="meeting_you">你</string>
     <string name="meeting_reply">语音回复</string>
     <string name="meeting_chat_stop">结束对话</string>

@@ -14,7 +14,10 @@ internal fun MobileNativeAgent.executeInitialPlanning(planningPlanner: AgentPlan
         memoriesProvider = {
             if (pinnedGroup || activeConversationContext.privateMode) emptyList() else memoryStore.recall(currentGoal)
         },
-        knowledgeProvider = { if (!pinnedGroup && healthScope == null) knowledgeStore.querySnapshot(currentGoal) else AgentKnowledgeQuerySnapshot() },
+        knowledgeProvider = {
+            if (!pinnedGroup && healthScope == null && !VoiceTaskRoute.owns(activeConversationTurnId))
+                knowledgeStore.querySnapshot(currentGoal) else AgentKnowledgeQuerySnapshot()
+        },
         settingsProvider = ::modelPlannerSettings,
         runtimeProvider = { planningRuntimeSnapshot().let { healthScope?.runtime(it) ?: it } }
     )

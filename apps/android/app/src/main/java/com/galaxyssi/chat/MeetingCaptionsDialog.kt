@@ -407,6 +407,7 @@ internal class MeetingCaptionsDialog(
 
     fun showTaskStatus(title: String, message: Int) {
         if (closing || !chat || state != State.LIVE) return
+        taskStatus.maxLines = if (message == R.string.voice_task_reply) 4 else 2
         taskStatus.text = host.getString(message) + " · " + host.getString(R.string.meeting_exit) + "\n" + title
         taskStatus.visibility = View.VISIBLE
     }
@@ -472,7 +473,7 @@ internal class MeetingCaptionsDialog(
         }
     }
 
-    fun displayText(text: String, visible: () -> Unit = {}) {
+    fun displayText(text: String, visible: (() -> Unit)? = null) {
         if (state != State.LIVE || !chat || !isShowing || closing) return
         val count = rows.itemCount
         val index = transcript.addWritten(text, SystemClock.elapsedRealtime() - firstStart,
@@ -488,14 +489,27 @@ internal class MeetingCaptionsDialog(
         }
         val layout = list.layoutManager as LinearLayoutManager
         if (following) layout.scrollToPositionWithOffset(index, 0)
+        val connection = connectionStart
+        val deadline = SystemClock.elapsedRealtime() + 8_000
         list.doOnPreDraw {
-            val row = layout.findViewByPosition(index) ?: return@doOnPreDraw
-            if (state == State.LIVE && chat && !closing && isShowing && list.hasWindowFocus() &&
-                row.isShown && row.bottom > 0 && row.top < list.height) {
-                if (row.height > list.height) following = false
-                visible()
+            // A proposal dialog or a scene transition may still own focus on the first frame.
+            // Recheck visibility without scrolling the user or acknowledging a different call.
+            scope.launch {
+                while (connection == connectionStart && state == State.LIVE && chat && !closing &&
+                    isShowing && SystemClock.elapsedRealtime() < deadline) {
+                    val row = layout.findViewByPosition(index)
+                    if (row != null && list.hasWindowFocus() && !list.hasPendingAdapterUpdates() &&
+                        row.isShown && row.getGlobalVisibleRect(android.graphics.Rect())) {
+                        if (row.height > list.height) following = false
+                        visible?.invoke()
+                        break
+                    }
+                    if (visible == null) break
+                    delay(120)
+                }
             }
         }
+        list.postInvalidateOnAnimation()
     }
 
     private fun enqueue(index: Int) {

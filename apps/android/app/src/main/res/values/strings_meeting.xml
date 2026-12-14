@@ -1,4 +1,7 @@
 <resources>
+    <string name="voice_task_share">Send to Codex on %1$s with this task (optional)</string>
+    <string name="voice_task_file_failed">The files changed or could not be read. Task not sent. Select the files again.</string>
+    <string name="voice_task_files">Files: %1$s</string>
     <string name="meeting_chat">Real-time conversation</string>
     <string name="voice_task_device">Choose a paired computer</string>
     <string name="voice_task_review">Send task to Agent?</string>

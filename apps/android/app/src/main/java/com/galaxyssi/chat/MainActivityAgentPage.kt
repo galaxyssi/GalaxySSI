@@ -1371,7 +1371,8 @@ internal fun MainActivity.submitAgentGoal(
         ?.let(agentTranscriptStore::conversation)
         ?: agentTranscriptStore.activeConversation()
     if (voiceRoute != null && (conversation.id != pendingVoiceConversationId || conversation.globalTopicKey.isNotBlank() ||
-            goalOverride == null || attachments.isNotEmpty() || healthCareSubmission != null || fileReadSource != null)) return
+            goalOverride == null || !VoiceTaskFiles.valid(voiceRoute.target, attachments, agentInputAttachments) ||
+            healthCareSubmission != null || fileReadSource != null)) return
     if (fileReadSource != null && (conversation.id != fileReadSource.chat || conversation.globalTopicKey.isNotBlank() ||
             attachments.singleOrNull()?.id != fileReadSource.item)) return
     conversationWindow.teamReview.invalidate()
@@ -1492,7 +1493,7 @@ internal fun MainActivity.submitAgentGoal(
         1 -> "[${attachments.first().displayName}]"
         else -> getString(R.string.agent_attachment_count, attachments.size)
     }
-    AgentTurnAttachmentRegistry.put(turnId, attachments)
+    if (voiceRoute == null) AgentTurnAttachmentRegistry.put(turnId, attachments)
     if (goalOverride == null) {
         agentGoalInput.setText("")
         agentInputAttachments.clear()
@@ -1500,7 +1501,7 @@ internal fun MainActivity.submitAgentGoal(
         agentGoalInput.clearFocus()
         getSystemService(InputMethodManager::class.java)
             .hideSoftInputFromWindow(agentGoalInput.windowToken, 0)
-    } else if (fileReadSource == null && attachmentsOverride != null && attachments.isNotEmpty()) {
+    } else if (voiceRoute == null && fileReadSource == null && attachmentsOverride != null && attachments.isNotEmpty()) {
         val consumedAttachmentIds = attachments.mapTo(hashSetOf(), AgentInputAttachment::id)
         if (agentInputAttachments.removeAll { it.id in consumedAttachmentIds }) {
             renderAgentInputAttachments()
@@ -1549,6 +1550,25 @@ internal fun MainActivity.submitAgentGoal(
             routePinnedDesktopFollowup(pinnedGroup, turnId, goal, isSubmissionCancelled)
             return@execute
         }
+        val voiceGoal = if (voiceRoute != null && attachments.isNotEmpty()) {
+            val manifest = runCatching {
+                VoiceTaskFiles.stage(applicationContext, conversation.id, turnId, attachments)
+            }.getOrElse {
+                AgentTurnAttachmentRegistry.remove(turnId)
+                AgentTurnMentionRegistry.remove(turnId)
+                agentTranscriptStore.upsert(AgentTranscriptRole.ASSISTANT, getString(R.string.voice_task_file_failed),
+                    dedupeKey = "delivery-failed:voice-$turnId", conversationId = conversation.id,
+                    turnId = turnId, taskId = turnId)
+                runOnUiThread {
+                    pendingAgentReplyIndicators.remove(turnId)
+                    agentVoiceConversation?.taskPhase(conversation.id, turnId, AgentPhase.FAILED)
+                    if (!isDestroyed && agentTranscriptStore.activeConversation().id == conversation.id)
+                        refreshAgentTranscriptWindow(conversation.id)
+                }
+                return@execute
+            }
+            AgentVisualTurnPolicy.goalWithAttachmentEvidence(goal, attachments, manifest)
+        } else goal
         val priorVisualReference = if (voiceRoute == null && attachments.isEmpty()) {
             cachedPriorVisualReference ?: AgentConversationVisualContext.latest(
                 agentTranscriptStore.context(
@@ -1570,9 +1590,11 @@ internal fun MainActivity.submitAgentGoal(
             if (isFinishing || isDestroyed) return@runOnUiThread
             if (isSubmissionCancelled()) return@runOnUiThread
             if (voiceRoute != null) {
-                // Only the reviewed goal, never prior captions, composer files or implicit screen context.
+                // Consume only reviewed files that are still in this conversation's draft.
+                if (attachments.isNotEmpty() && agentTranscriptStore.activeConversation().id == conversation.id &&
+                    agentInputAttachments.removeAll(attachments.toSet())) renderAgentInputAttachments()
                 executeConcurrentAgentGoal(
-                    goal, AgentConversationContext(conversation.id, "", emptyList(), privateMode = true, trackingPaused = true),
+                    voiceGoal, AgentConversationContext(conversation.id, "", emptyList(), privateMode = true, trackingPaused = true),
                     conversation.id, turnId, deterministicAction = voiceRoute.planner(submittedModel),
                     executionMode = mobileNativeAgent.safetySettings().taskExecutionMode, voiceRoute = voiceRoute
                 )

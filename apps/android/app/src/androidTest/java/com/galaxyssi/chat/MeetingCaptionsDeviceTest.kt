@@ -371,6 +371,67 @@ class MeetingCaptionsDeviceTest {
         }
     }
 
+    @Test fun writtenReceiptWaitsUntilReviewReleasesFocus() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val host = inst.startActivitySync(Intent(inst.targetContext, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        lateinit var dialog: MeetingCaptionsDialog
+        lateinit var review: android.app.AlertDialog
+        val visible = java.util.concurrent.CountDownLatch(1)
+        val finished = java.util.concurrent.CountDownLatch(1)
+        try {
+            inst.runOnMainSync {
+                dialog = MeetingCaptionsDialog(host, { dialog.connecting(); dialog.connected() }, {}, {}, null) {}
+                dialog.open(MeetingScene.CHAT)
+                review = android.app.AlertDialog.Builder(host).setTitle("Demo review").show()
+            }
+            inst.waitForIdleSync()
+            inst.runOnMainSync {
+                assertFalse(dialog.window!!.decorView.hasWindowFocus())
+                dialog.displayText("Synthetic list") { visible.countDown() }
+            }
+            assertFalse(visible.await(350, java.util.concurrent.TimeUnit.MILLISECONDS))
+            inst.runOnMainSync { review.dismiss() }
+            assertTrue(visible.await(3, java.util.concurrent.TimeUnit.SECONDS))
+            inst.runOnMainSync {
+                dialog.displayText("Not displayed") { finished.countDown() }
+                dialog.disconnected(0)
+            }
+            assertFalse(finished.await(350, java.util.concurrent.TimeUnit.MILLISECONDS))
+        } finally {
+            inst.runOnMainSync { review.dismiss(); dialog.dismiss(); host.finish() }
+        }
+    }
+
+    @Test fun voiceFileSnapshotDoesNotFollowSourceChanges() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val chat = "voice-file-test-" + java.util.UUID.randomUUID()
+        val workspace = java.io.File(context.filesDir, "agent-native-workspaces/" + AgentWorkspaceScope.id(chat))
+        assertFalse(workspace.exists())
+        val turn = VoiceTaskRoute("demo", "route", "desktop", "demo:codex").newTurn()
+        val source = java.io.File.createTempFile("synthetic", ".txt", context.cacheDir)
+        try {
+            source.writeText("abc")
+            val file = AgentInputAttachment("demo", android.net.Uri.fromFile(source), "test.txt", "text/plain", 3)
+            val selected = listOf(file)
+            assertTrue(VoiceTaskFiles.valid("desktop", selected, selected))
+            assertFalse(VoiceTaskFiles.valid("phone", selected, selected))
+            assertFalse(VoiceTaskFiles.valid("desktop", selected, selected + selected))
+            val manifest = VoiceTaskFiles.stage(context, chat, turn, selected)
+            assertTrue(manifest.contains("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"))
+            source.writeText("def")
+            val snapshot = AgentTurnAttachmentRegistry.get(turn).single()
+            assertEquals("abc", context.contentResolver.openInputStream(snapshot.uri)!!.bufferedReader().use { it.readText() })
+            val other = VoiceTaskRoute("demo", "route", "desktop", "demo:codex").newTurn()
+            assertTrue(runCatching { VoiceTaskFiles.stage(context, chat, other, listOf(file.copy(sizeBytes = 5))) }.isFailure)
+            assertTrue(AgentTurnAttachmentRegistry.get(other).isEmpty())
+        } finally {
+            AgentTurnAttachmentRegistry.remove(turn)
+            source.delete()
+            workspace.deleteRecursively()
+        }
+    }
+
     @Test fun voiceTasksPinPlannerAndRestrictTargets() {
         val route = VoiceTaskRoute("demo", "route", "desktop", "demo:codex")
         val phone = route.copy(target = "phone")
@@ -396,13 +457,17 @@ class MeetingCaptionsDeviceTest {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
         val events = mutableListOf<String>()
         val tasks = mutableListOf<() -> Boolean>()
+        val first = AgentInputAttachment("one", android.net.Uri.parse("content://synthetic/1"), "one.txt", "text/plain", 3)
+        val second = first.copy(id = "two", displayName = "two.txt", uri = android.net.Uri.parse("content://synthetic/2"))
         val client = object : VoiceTaskClient {
             override val label = "Demo desktop"
+            override var draft = listOf(first, second)
             var paired = true
             override fun current() = paired
             override fun taskStatus(token: String, status: String) { events.add(token.take(1) + ":" + status) }
-            override fun submit(item: VoiceProposal, cancelled: () -> Boolean, admitted: (String) -> Unit) {
+            override fun submit(item: VoiceProposal, files: List<AgentInputAttachment>, cancelled: () -> Boolean, admitted: (String) -> Unit) {
                 assertFalse(cancelled())
+                assertEquals(if (tasks.isEmpty()) listOf(second) else emptyList(), files)
                 assertEquals("desktop", item.target)
                 assertEquals("Demo task", item.goal)
                 tasks.add(cancelled)
@@ -445,6 +510,13 @@ class MeetingCaptionsDeviceTest {
                 handoff.pause(false)
                 propose("d")
             }
+            inst.waitForIdleSync()
+            inst.runOnMainSync {
+                val boxes = handoff.review!!.window!!.decorView.tree().filterIsInstance<android.widget.CheckBox>().toList()
+                assertEquals(2, boxes.size)
+                assertTrue(boxes.none { it.isChecked })
+                boxes.last().performClick()
+            }
             click(android.content.DialogInterface.BUTTON_POSITIVE)
             inst.runOnMainSync {
                 propose("d")
@@ -458,7 +530,23 @@ class MeetingCaptionsDeviceTest {
                 handoff.entries(listOf(answer.copy(conversationId = "other"), answer.copy(id = "agent-stream-preview-1")))
                 assertEquals("d:waiting", events.last())
                 handoff.entries(listOf(answer, answer))
+                assertTrue(dialog.window!!.decorView.tree().filterIsInstance<TextView>()
+                    .any { it.isShown && it.text.endsWith("Synthetic reply") })
+                val card = AgentRichContentCodec.encode(listOf(second.richBlock()))
+                handoff.entries(listOf(answer.copy(text = "", richOutputJson = card)))
+                assertTrue(dialog.window!!.decorView.tree().filterIsInstance<TextView>()
+                    .any { it.isShown && it.text.contains("two.txt") })
                 assertEquals(listOf("a:declined", "b:declined", "c:declined", "d:submitted", "d:waiting", "d:answered"), events)
+                propose("9")
+            }
+            inst.waitForIdleSync()
+            inst.runOnMainSync {
+                handoff.review!!.window!!.decorView.tree().filterIsInstance<android.widget.CheckBox>().first().performClick()
+                client.draft = listOf(first.copy(uri = second.uri))
+            }
+            click(android.content.DialogInterface.BUTTON_POSITIVE)
+            inst.runOnMainSync {
+                assertEquals("9:declined", events.last())
                 propose("e")
             }
             click(android.content.DialogInterface.BUTTON_POSITIVE)
