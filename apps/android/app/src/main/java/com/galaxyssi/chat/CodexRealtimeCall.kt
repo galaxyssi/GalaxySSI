@@ -109,6 +109,7 @@ internal class CodexRealtimeCall(
                     }
                     "input", "output" -> if (connected && !muted && (chat || name == "input"))
                         meeting.caption(value, reply = name == "output")
+                    "written" -> if (connected && !muted && chat) meeting.displayText(value)
                     "failed" -> finish(R.string.codex_voice_failed)
                 }
             }
@@ -118,6 +119,14 @@ internal class CodexRealtimeCall(
     private fun receive(message: JSONObject) {
         if (ended) return
         when (message.optString("op")) {
+            "display" -> if (connected && !muted && chat) {
+                val token = message.optString("display_id")
+                val text = message.opt("text") as? String ?: return
+                if (!token.matches(Regex("[0-9a-f]{32}"))) return
+                meeting.displayText(text) {
+                    if (!ended && !muted) link?.displayed(token)
+                }
+            }
             "answer" -> {
                 if (!chat && message.optString("mode") != "meeting")
                     return finish(R.string.meeting_update_desktop)

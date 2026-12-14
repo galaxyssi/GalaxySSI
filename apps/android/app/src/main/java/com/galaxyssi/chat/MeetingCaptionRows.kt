@@ -141,7 +141,9 @@ internal class MeetingCaptionRows(private val host: MainActivity, private val tr
         holder.sub.textSize = maxOf(11f, size * 0.8f)
         holder.sub.text = caption.original
         holder.main.textSize = size.toFloat()
-        holder.main.setTypeface(Typeface.DEFAULT, if (recent) Typeface.BOLD else Typeface.NORMAL)
+        holder.main.setTypeface(Typeface.DEFAULT, if (recent && !caption.written) Typeface.BOLD else Typeface.NORMAL)
+        holder.main.setTextIsSelectable(caption.written)
+        holder.main.setLineSpacing(if (caption.written) host.dp(4).toFloat() else 0f, 1.1f)
         holder.main.text = translated ?: caption.original
     }
 }

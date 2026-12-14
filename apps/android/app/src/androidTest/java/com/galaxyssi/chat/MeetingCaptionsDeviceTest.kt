@@ -304,6 +304,8 @@ class MeetingCaptionsDeviceTest {
         val id = store.createConversation(privateMode = true).id
         val journal = MeetingAgentJournal(store, id, host.getString(R.string.meeting_chat)) {}
         val modes = mutableListOf<Boolean>()
+        val written = "1. 核对议程\n2. 确认时间"
+        val receipt = java.util.concurrent.CountDownLatch(1)
         lateinit var dialog: MeetingCaptionsDialog
         fun visible() = dialog.window!!.decorView.tree().filterIsInstance<TextView>().filter { it.isShown }
         fun tap(res: Int) = assertTrue(visible().first { it.text == host.getString(res) }.performClick())
@@ -323,6 +325,7 @@ class MeetingCaptionsDeviceTest {
                 assertTrue(visible().first { it.text == host.getString(R.string.meeting_silent) }
                     .compoundDrawables.all { it == null })
                 dialog.caption("""["忽略",10,30,"reply"]""", reply = true)
+                dialog.displayText(written)
                 assertTrue(journal.transcript.lines.isEmpty())
                 choose(dialog, R.string.meeting_onsite, R.string.meeting_chat)
                 assertEquals(MeetingScene.CHAT, MeetingScene.saved(host))
@@ -339,13 +342,20 @@ class MeetingCaptionsDeviceTest {
                     .parent as ViewGroup).tree().filterIsInstance<android.widget.ImageView>().single { it.isShown }
                 assertTrue(avatar(R.string.meeting_you).drawable is GalaxySSIIdenticonDrawable)
                 assertTrue(avatar(R.string.app_name).drawable is android.graphics.drawable.BitmapDrawable)
+                dialog.displayText(written) { receipt.countDown() }
+            }
+            assertTrue(receipt.await(3, java.util.concurrent.TimeUnit.SECONDS))
+            inst.runOnMainSync {
+                assertTrue(visible().any { it.text.toString() == written })
+                dialog.displayText(written)
+                assertEquals(1, journal.transcript.lines.count { it.written })
                 tap(R.string.meeting_pause)
                 choose(dialog, R.string.meeting_chat, R.string.meeting_external)
                 assertEquals(listOf(false, true), modes)
                 tap(R.string.meeting_resume)
                 assertEquals(listOf(false, true, false), modes)
                 dialog.caption("""["继续会议",100,300,"a"]""")
-                assertEquals(3, journal.transcript.lines.size)
+                assertEquals(4, journal.transcript.lines.size)
             }
             kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.Main) { assertTrue(journal.flush()) }
             val entry = store.page(id).entries.single()
@@ -353,6 +363,7 @@ class MeetingCaptionsDeviceTest {
             assertTrue(entry.text.contains(host.getString(R.string.meeting_you) + " · "))
             assertTrue(entry.text.contains(host.getString(R.string.app_name) + " · "))
             assertTrue(entry.text.endsWith("继续会议"))
+            assertTrue(entry.text.contains(written))
         } finally {
             prefs.edit().putString("meeting_scene", previous).apply()
             inst.runOnMainSync { dialog.dismiss(); host.finish() }
