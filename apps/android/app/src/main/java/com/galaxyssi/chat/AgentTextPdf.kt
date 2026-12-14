@@ -30,7 +30,7 @@ internal object AgentTextPdf {
     private val url = Regex("""https?://[^\s<>"｜，。；、）]+""", RegexOption.IGNORE_CASE)
     private data class Link(val page: Int, val rect: PDRectangle, val target: String)
 
-    fun render(text: String, title: String, output: OutputStream) {
+    fun render(text: String, title: String, output: OutputStream, plain: Boolean = false) {
         val body = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 13f; color = Color.rgb(25, 43, 53) }
         val heading = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 15f; color = accent; isFakeBoldText = true }
         val name = TextUtils.ellipsize(title, heading, 344f, TextUtils.TruncateAt.END).toString()
@@ -47,6 +47,10 @@ internal object AgentTextPdf {
             val current = doc.startPage(PdfDocument.PageInfo.Builder(WIDTH, HEIGHT, ++number).create())
             page = current
             val canvas = current.canvas
+            if (plain) {
+                y = TOP
+                return
+            }
             canvas.drawText(name, PAD.toFloat(), 34f, heading)
             canvas.drawText(number.toString(), WIDTH - PAD - heading.measureText(number.toString()), 34f, heading)
             canvas.drawLine(24f, 47f, WIDTH - 24f, 47f, heading)

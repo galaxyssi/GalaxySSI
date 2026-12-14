@@ -53,6 +53,13 @@ class VoiceTaskProgressTest {
         }
     }
 
+    @Test fun publicSaveFailureIsNotAnnouncedAsDeliveryEvenWithAnAttachment() {
+        progress.localResult("failed", item, "Save the attachment again", false)
+        progress.localResult("saved", item.copy(token = "b"), "Saved and verified", true)
+        assertEquals(listOf("stopped", "answered"), progress.drain().map { it.notice })
+        assertTrue(progress.drain().isEmpty())
+    }
+
     @Test fun subsequentExecutionSupersedesWaitingAndHangupDropsHeldResults() {
         progress.phase("one", AgentPhase.WAITING_CONFIRMATION)
         progress.phase("one", AgentPhase.EXECUTING)

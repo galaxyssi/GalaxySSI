@@ -18,7 +18,8 @@ internal class VoiceWrittenInput(text: String) {
 
 /** File selection is local. The realtime model cannot supply file IDs or paths. */
 internal class VoiceTaskFiles(context: Context, message: String, destination: String, draft: List<AgentInputAttachment>,
-                             written: List<MeetingTranscript.Written> = emptyList(), required: Boolean = false) {
+                             written: List<MeetingTranscript.Written> = emptyList(), required: Boolean = false,
+                             localOnly: Boolean = false) {
     private val materials = written.map { entry ->
         entry to CheckBox(context).apply {
             text = entry.time + "   " + entry.text.replace(Regex("\\s+"), " ").take(80)
@@ -43,7 +44,7 @@ internal class VoiceTaskFiles(context: Context, message: String, destination: St
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad / 2, pad, pad / 2)
             addView(TextView(context).apply { text = message; textSize = 16f })
-            addView(TextView(context).apply {
+            if (!localOnly) addView(TextView(context).apply {
                 setPadding(0, pad, 0, pad / 2)
                 text = context.getString(R.string.voice_task_share, destination)
             })

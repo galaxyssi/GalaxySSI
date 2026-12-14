@@ -14,6 +14,11 @@ internal class VoiceTaskProgress(private val conversation: String) {
         latest = null
     }
 
+    fun localResult(turn: String, item: VoiceProposal, message: String, saved: Boolean) {
+        record(turn, Change(item.token, if (saved) R.string.voice_task_reply else R.string.agent_status_failed,
+            message, notice = if (saved) "answered" else "stopped"))
+    }
+
     private fun record(turn: String, change: Change) {
         pending.remove(turn)
         pending[turn] = change
@@ -73,6 +78,7 @@ internal class VoiceTaskProgress(private val conversation: String) {
         }
     }
 
+    val hasPending get() = pending.isNotEmpty()
     fun drain(): List<Change> = pending.values.toList().also { pending.clear() }
 
     fun clear() {

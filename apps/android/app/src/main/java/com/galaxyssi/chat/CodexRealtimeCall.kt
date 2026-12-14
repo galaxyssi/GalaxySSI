@@ -19,7 +19,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
-/** A foreground-only WebRTC peer. The embedded page is packaged locally and cannot navigate. */
+/** Chat keeps a user-visible microphone service; meeting capture remains foreground-only. */
 internal class CodexRealtimeCall(
     private val activity: MainActivity,
     val conversation: String,
@@ -34,6 +34,7 @@ internal class CodexRealtimeCall(
     private var ended = false
     private var connected = false
     private var muted = false
+    private var ownsService = false
     private var chooser: AlertDialog? = null
     private var handoff: VoiceTaskHandoff? = null
     private val timeout = Runnable { finish(R.string.codex_voice_timeout) }
@@ -46,6 +47,18 @@ internal class CodexRealtimeCall(
     }
 
     fun start() {
+        if (!chat) return startPeer()
+        ownsService = RealtimeVoiceService.acquire(activity, ::startPeer) {
+            finish()
+            meeting.dismiss()
+        }
+        if (!ownsService) finish(R.string.codex_voice_failed)
+    }
+
+    fun returned() = handoff?.returned()
+
+    private fun startPeer() {
+        if (ended) return
         activity.handler.postDelayed(timeout, 45_000)
         lookup = activity.voiceAssistantScope.launch(Dispatchers.Main.immediate) {
             val targets = withContext(Dispatchers.IO) {
@@ -189,6 +202,10 @@ internal class CodexRealtimeCall(
             view.destroy()
         }
         peer = null
+        if (ownsService) {
+            ownsService = false
+            RealtimeVoiceService.release(activity)
+        }
         meeting.disconnected(message)
         onEnd()
         if (message != 0) Toast.makeText(activity, message, Toast.LENGTH_LONG).show()

@@ -18,6 +18,52 @@ import java.util.UUID
 import org.junit.Test
 
 class VoicePdfDeviceTest {
+    @Test fun directPdfUsesTheChatAttachmentAndChecksPublishedBytes() {
+        org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("verifyDownloads") == "true")
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val chat = UUID.randomUUID().toString()
+        val body = "Sample-" + UUID.randomUUID()
+        val dir = File(app.filesDir, "agent-native-workspaces/" + AgentWorkspaceScope.id(chat))
+        check(dir.mkdirs())
+        val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        val resolver = app.contentResolver
+        fun saved(): List<Uri> = requireNotNull(resolver.query(collection, arrayOf(MediaStore.Downloads._ID),
+            "relative_path=? AND _display_name=? AND owner_package_name=?",
+            arrayOf("Download/GalaxySSI/", "$body.pdf", app.packageName), null)).use { cursor ->
+            buildList { while (cursor.moveToNext()) add(ContentUris.withAppendedId(collection, cursor.getLong(0))) }
+        }
+        check(saved().isEmpty())
+        try {
+            var source: File? = null
+            val result = VoicePdfDownload(body).save(app, chat, null) { rich ->
+                check(saved().isEmpty())
+                val card = AgentRichContentCodec.decode(rich).single()
+                val payload = requireNotNull(AgentRuntimeArtifactActionPayload.decode(
+                    card.actions.single { it.verb == "save_runtime_artifact" }.value))
+                source = AgentRuntimeArtifactUi.resolve(app, payload).getOrThrow()
+                true
+            }
+            check(result.downloaded)
+            val uri = saved().single()
+            val data = requireNotNull(resolver.openInputStream(uri)).use { it.readBytes() }
+            check(data.contentEquals(requireNotNull(source).readBytes()))
+            PdfRenderer(requireNotNull(resolver.openFileDescriptor(uri, "r"))).use { renderer ->
+                check(renderer.pageCount == 1)
+                renderer.openPage(0).use { page ->
+                    val image = Bitmap.createBitmap(page.width, page.height, Bitmap.Config.ARGB_8888)
+                    image.eraseColor(Color.WHITE)
+                    page.render(image, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    check((0 until 50).none { y -> (0 until image.width).any { x -> image.getPixel(x, y) != Color.WHITE } })
+                    check((64 until 100).any { y -> (24 until image.width).any { x -> image.getPixel(x, y) != Color.WHITE } })
+                    image.recycle()
+                }
+            }
+        } finally {
+            saved().forEach { resolver.delete(it, null, null) }
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun inlineRequiresOneUnchangedReviewedSnapshotAndCurrentCapability() {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val chat = UUID.randomUUID().toString()

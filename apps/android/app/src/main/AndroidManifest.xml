@@ -40,6 +40,7 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
@@ -107,6 +108,7 @@
             android:theme="@style/Theme.GalaxySSI.Main" />
         <activity
             android:name=".MainActivity"
+            android:configChanges="keyboard|keyboardHidden|navigation|touchscreen|orientation|screenSize|screenLayout"
             android:exported="true"
             android:launchMode="singleTop"
             android:theme="@style/Theme.GalaxySSI.Main"
@@ -137,6 +139,7 @@
         <activity android:name=".HealthCameraActivity" android:exported="false" android:theme="@style/Theme.GalaxySSI.Health" />
         <activity android:name=".AttentionNewsSearchActivity" android:exported="false" android:theme="@style/Theme.GalaxySSI.Main" android:windowSoftInputMode="adjustResize" />
         <service android:name=".VoiceNewsPlaybackService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
+        <service android:name=".RealtimeVoiceService" android:exported="false" android:foregroundServiceType="microphone|mediaPlayback" android:stopWithTask="true" />
         <service android:name=".HealthPhoneStepService" android:exported="false" android:foregroundServiceType="health" />
         <receiver android:name=".HealthCyclingReceiver" android:exported="false">
             <intent-filter>
