@@ -138,7 +138,8 @@ internal class CodexRealtimeCall(
     private fun receive(message: JSONObject) {
         if (ended) return
         when (message.optString("op")) {
-            "task_proposal" -> if (connected && !muted && chat) handoff?.offer(message)
+            // The handoff declines muted proposals so the Desktop need not wait for expiry.
+            "task_proposal" -> if (connected && chat) handoff?.offer(message)
             "display" -> if (connected && !muted && chat) {
                 val token = message.optString("display_id")
                 val text = message.opt("text") as? String ?: return
