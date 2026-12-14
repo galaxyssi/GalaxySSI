@@ -89,6 +89,32 @@ internal object PinnedDesktopTeam {
             contacts.matchingContactIds("codex").filter { contacts.contactById(it)?.optString("delivery_mode") == "pc_connector" }
                 .singleOrNull() ?: return Admission()
         }
+        return inspectContact(ctx, s, id, retryConfirmed)
+    }
+
+    // Only the caller's already authenticated peer is eligible. Resolve AUTO for the
+    // second review without changing the user's ordinary model preference.
+    fun inspectVoice(ctx: Context, chat: String, contact: String): Admission {
+        val selected = AgentModelSelectionSettings.selection(ctx, chat)
+        val profile = AppStoreAgentConnectorRegistry(ctx).availableTargets()
+            .singleOrNull { it.id == contact }?.invocationProfile ?: return Admission()
+        val preference = AgentModelSelectionSettings.configurationForTarget(ctx, chat, contact)
+        val resolved = voiceSelection(selected, contact, preference, profile) ?: return Admission()
+        return inspectContact(ctx, resolved, contact, false)
+    }
+
+    internal fun voiceSelection(selected: AgentModelSelection, contact: String, preference: AgentTargetConfiguration?,
+        profile: AgentInvocationProfile): AgentModelSelection? {
+        val resolved = if (selected.mode == AgentModelSelectionMode.MANUAL) {
+            if (!manualCodex(selected) || selected.targetId !in setOf("codex", contact)) return null
+            selected.copy(targetId = contact)
+        } else AgentModelSelection(AgentModelSelectionMode.MANUAL, contact,
+            preference?.modelId?.takeIf(String::isNotBlank) ?: profile.normalizedModelId(""),
+            reasoningEffort = preference?.reasoningEffort ?: AgentModelReasoningEffort.AUTO)
+        return resolved.takeIf { supports(it, profile) }
+    }
+
+    private fun inspectContact(ctx: Context, s: AgentModelSelection, id: String, retryConfirmed: Boolean): Admission {
         val raw = AppStore.contactById(ctx, id) ?: return Admission()
         if (raw.optString("id") != id || raw.optString("agent_id") != "codex" ||
             !AppStore.usesPcConnectorTunnel(ctx, id) || !AppStore.canCommunicateWith(ctx, id)) return Admission()

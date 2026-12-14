@@ -32,6 +32,26 @@ for phone-only proposals.
   channel uses a proposal ID and fixed states, not file contents or the
   returned text. A reply notice is not a claim of successful execution.
 
+## Continuing with a team
+
+For an Agent or Desktop proposal with no draft files, the phone can choose
+**Run as a team** instead of direct submission. This does not grant the voice
+model a team tool. Only the second local review can create the team. It names
+the call's paired Desktop, exact Codex model, effort, objective and permissions.
+Manual selections must match the peer. Automatic selection resolves an
+advertised model on that peer; missing capabilities, stale configuration,
+ineligible chats or a changed route fail without a fallback submission.
+
+The phone opens a separate two-member research run without the source transcript
+or draft. It reuses the normal collaboration supervisor, continuation and
+acceptance checks. The team stays in its own chat after hangup; tapping its
+live status returns to that chat. The voice observer reads only the hydrated
+projection for the admitted chat, team, supervisor run and turn. It ignores
+older or unrelated snapshots. A completed batch with more work is not goal
+completion. Only a successful run with host-verified `achieved` can show the
+verified label. The speech channel receives the existing generic notification,
+not team content.
+
 ## Foreground window review
 
 The Android tool `galaxyssi.desktop.window.review` is available to ordinary

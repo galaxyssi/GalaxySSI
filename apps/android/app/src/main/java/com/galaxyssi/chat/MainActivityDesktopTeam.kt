@@ -96,19 +96,27 @@ internal fun MainActivity.reviewDesktopTeam(source: AgentConversation, text: Str
     }
 }
 
-private fun MainActivity.launchConfirmedDesktopTeam(source: String, destination: Destination,
-    route: PinnedDesktopTeam.Route, objective: String, stillConfirmed: () -> Boolean, show: (String) -> Unit) {
-    check(stillConfirmed() && PinnedDesktopTeam.inspect(applicationContext, source).route == route)
+internal fun MainActivity.launchConfirmedDesktopTeam(source: String, destination: Destination,
+    route: PinnedDesktopTeam.Route, objective: String, stillConfirmed: () -> Boolean, show: (String) -> Unit,
+    voiceContact: String? = null, turn: String = UUID.randomUUID().toString()) {
+    val current = if (voiceContact == null) PinnedDesktopTeam.inspect(applicationContext, source)
+        else PinnedDesktopTeam.inspectVoice(applicationContext, source, voiceContact)
+    check(stillConfirmed() && current.route == route)
     val selection = AgentModelSelection(AgentModelSelectionMode.MANUAL, route.target, route.model,
         route.desktop, route.effort)
-    val turn = UUID.randomUUID().toString()
     val names = CollaborationGroupStore.names(this)
     fun create(id: String) = CollaborationGroupStore(this).create(PinnedDesktopTeam.newGroup(id, turn, route, names))
     var claimed: CollaborationGroup? = null
-    check(PinnedDesktopTeam.destination(applicationContext, agentTranscriptStore, source) {
-        check(destination == Destination.CURRENT_DRAFT && stillConfirmed())
-        claimed = create(source)
-    } == destination)
+    if (voiceContact == null) {
+        check(PinnedDesktopTeam.destination(applicationContext, agentTranscriptStore, source) {
+            check(destination == Destination.CURRENT_DRAFT && stillConfirmed())
+            claimed = create(source)
+        } == destination)
+    } else {
+        check(destination == Destination.SEPARATE && route.target == voiceContact &&
+            PinnedDesktopTeam.eligibleObjective(objective) &&
+            PinnedDesktopTeam.destination(applicationContext, agentTranscriptStore, source) != null)
+    }
     val group = claimed ?: run {
         check(destination == Destination.SEPARATE && stillConfirmed())
         create(agentTranscriptStore.createAgentConversation(getString(R.string.desktop_team_name), initialSelection = selection).id)
@@ -120,7 +128,7 @@ private fun MainActivity.launchConfirmedDesktopTeam(source: String, destination:
             "manual_target_locked" to "true", "manual_model_id" to route.model,
             "agent_model_id" to route.model, "agent_reasoning_effort" to route.effort.wireValue))
     }
-    AgentTurnReceipt.begin(this, id, turn, selection, voice = false)
+    AgentTurnReceipt.begin(this, id, turn, selection, voice = voiceContact != null)
     check(agentTranscriptStore.append(AgentTranscriptRole.USER, objective, "desktop-team:$turn",
         conversationId = id, turnId = turn, taskId = turn))
     agentTurnGoals[turn] = objective

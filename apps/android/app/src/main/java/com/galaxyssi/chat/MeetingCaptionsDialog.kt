@@ -405,8 +405,14 @@ internal class MeetingCaptionsDialog(
 
     fun conversationChanged(id: String): Boolean = journal != null && id != journal.conversationId
 
-    fun showTaskStatus(title: String, message: Int) {
+    fun showTaskStatus(title: String, message: Int, teamChat: String? = null) {
         if (closing || !chat || state != State.LIVE) return
+        taskStatus.setOnClickListener {
+            returnToAgent {
+                if (teamChat != null && host.agentTranscriptStore.conversation(teamChat)?.status == AgentConversationStatus.ACTIVE)
+                    host.openAgentConversation(teamChat)
+            }
+        }
         taskStatus.maxLines = if (message == R.string.voice_task_reply) 4 else 2
         taskStatus.text = host.getString(message) + " · " + host.getString(R.string.meeting_exit) + "\n" + title
         taskStatus.visibility = View.VISIBLE
