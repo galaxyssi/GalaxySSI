@@ -48,7 +48,7 @@ def reviewed_list(adb):
     if not receipt or receipt.status != "stored":
         raise RuntimeError("Desktop did not receive the full reviewed selection")
     evidence = reviewed_voice_evidence(packet["goal"], [packet["descriptor"]], **scope)
-    expected = "\n\n".join("\n".join(f"{i}. 合成会议 | https://example.invalid/{i}"
+    expected = "\n\n".join("\n".join(f"{i}. \u5408\u6210\u4f1a\u8bae | https://example.invalid/{i}"
                                      for i in range(start, start + 25)) for start in range(1, 151, 25))
     if not evidence or json.loads(evidence.splitlines()[1])["content"] != expected:
         raise RuntimeError("Desktop did not compile exactly the six reviewed blocks")
