@@ -313,39 +313,56 @@ class AgentWorkspaceFileTools(
     }
 
     /** Export a stable copy so later source edits cannot invalidate an already delivered file. */
-    fun exportArtifact(workspaceId: String, path: String): AgentWorkspaceFileResult<AgentNativeJsonObject> =
+    fun exportArtifact(workspaceId: String, path: String, pdfName: String? = null): AgentWorkspaceFileResult<AgentNativeJsonObject> =
         runOperation("export", workspaceId, path) {
             val root = workspaceRoot(workspaceId)
             val source = requireFile(resolvePath(root, path, allowRoot = false))
+            if (pdfName != null && (!pdfName.endsWith(".pdf", ignoreCase = true) ||
+                pdfName.length !in 5..120 || pdfName.toByteArray().size > 240 ||
+                pdfName.first() == '.' || pdfName != pdfName.trim() || pdfName.any {
+                    it.isISOControl() || it in "/\\:*?\"<>|" || it in '\u2028'..'\u202e' || it in '\u2066'..'\u2069'
+                })) invalidPath("pdf_name must be a plain PDF filename, not a path")
             val exportRoot = resolvePath(root, ".galaxyssi-artifacts", allowRoot = false)
             createDirectoriesSafely(root, exportRoot)
             val temporary = exportRoot.resolve(".${java.util.UUID.randomUUID()}.tmp")
             val digest = MessageDigest.getInstance("SHA-256")
             var size = 0L
             try {
-                Files.newInputStream(source, READ, NOFOLLOW_LINKS).use { input ->
-                    Files.newOutputStream(temporary, CREATE_NEW, WRITE).use { output ->
-                        val buffer = ByteArray(64 * 1024)
-                        while (true) {
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            size += count
-                            if (size > policy.maxHashBytes) limitExceeded("Export exceeds the bounded artifact size")
-                            digest.update(buffer, 0, count)
-                            output.write(buffer, 0, count)
+                Files.newOutputStream(temporary, CREATE_NEW, WRITE).use { output ->
+                    if (pdfName != null) {
+                        val text = decodeUtf8(readFileBounded(source, minOf(policy.maxTextReadBytes, 256L * 1024)))
+                        if (text.isBlank() || '\u0000' in text) unsupportedType("Expected non-empty plain UTF-8 text")
+                        AgentTextPdf.render(text, pdfName.dropLast(4), java.security.DigestOutputStream(output, digest))
+                        size = Files.size(temporary)
+                        if (size > policy.maxHashBytes) limitExceeded("PDF exceeds the bounded artifact size")
+                    } else {
+                        Files.newInputStream(source, READ, NOFOLLOW_LINKS).use { input ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                size += count
+                                if (size > policy.maxHashBytes) limitExceeded("Export exceeds the bounded artifact size")
+                                digest.update(buffer, 0, count)
+                                output.write(buffer, 0, count)
+                            }
                         }
                     }
                 }
                 val hash = digest.digest().joinToString("") { "%02x".format(it) }
                 val directory = exportRoot.resolve(hash)
                 createDirectoriesSafely(root, directory)
-                val exported = resolvePath(root, relativePath(root, directory.resolve(source.fileName)), allowRoot = false)
+                val fileName = pdfName ?: source.fileName.toString()
+                val exported = resolvePath(root, relativePath(root, directory.resolve(fileName)), allowRoot = false)
                 // Replacement is a complete atomic snapshot; never append to an existing delivery.
                 movePath(temporary, exported, replace = true)
+                val inspection = artifactInspector(exported.toFile(), hash, policy.maxZipUncompressedBytes)
+                if (pdfName != null && (inspection["status"] != "verified" || inspection["sha256"] != hash))
+                    throw IOException("Generated PDF could not be verified")
                 mapOf("workspace_id" to workspaceId, "artifacts" to listOf(mapOf(
-                    "relative_path" to relativePath(root, source), "host_path" to exported.toString(),
+                    "relative_path" to (pdfName ?: relativePath(root, source)), "host_path" to exported.toString(),
                     "size_bytes" to size, "sha256" to hash, "artifact_kind" to "file",
-                    "openability" to artifactInspector(exported.toFile(), hash, policy.maxZipUncompressedBytes)
+                    "openability" to inspection
                 )))
             } finally { Files.deleteIfExists(temporary) }
         }

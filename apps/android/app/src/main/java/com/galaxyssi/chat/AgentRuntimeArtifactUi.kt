@@ -302,12 +302,32 @@ internal class AgentRuntimeArtifactExporter(private val context: Context) {
         try {
             resolver.openOutputStream(uri, "w")?.use { output -> source.inputStream().buffered().use { it.copyTo(output) } }
                 ?: error("Download destination could not be opened")
-            resolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+            // Do not publish an incomplete copy, even if the provider accepted the write.
+            val digest = MessageDigest.getInstance("SHA-256")
+            val size = resolver.openInputStream(uri)?.use { input ->
+                val buffer = ByteArray(64 * 1024)
+                var count = 0L
+                while (true) {
+                    val length = input.read(buffer)
+                    if (length < 0) break
+                    digest.update(buffer, 0, length)
+                    count += length
+                }
+                count
+            }
+            check(size == payload.sizeBytes && digest.digest().joinToString("") { "%02x".format(it) } == payload.sha256)
+            check(resolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null) == 1)
         } catch (error: Throwable) {
-            resolver.delete(uri, null, null)
+            runCatching { resolver.delete(uri, null, null) }
             throw error
         }
-        "${Environment.DIRECTORY_DOWNLOADS}/GalaxySSI/${payload.displayName}"
+        // MediaStore may have chosen a different name to avoid replacing an existing download.
+        val name = runCatching {
+            resolver.query(uri, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)?.use {
+                if (it.moveToFirst()) it.getString(0) else null
+            }
+        }.getOrNull()
+        "${Environment.DIRECTORY_DOWNLOADS}/GalaxySSI/" + name.orEmpty()
     }
 
     fun copyToUri(source: File, destination: Uri): Result<Unit> = runCatching {

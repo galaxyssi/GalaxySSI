@@ -32,6 +32,14 @@ class AgentArtifactFreshnessTest {
         assertTrue(missing(export(), failure, export()).isEmpty())
     }
 
+    @Test fun failedPdfConversionInvalidatesPdfNotTheSource() {
+        val failed = action(AgentPhoneNativeToolCatalog.WORKSPACE_EXPORT,
+            JSONObject().put("path", path).put("pdf_name", "list.pdf"), status = AgentActionStatus.FAILED)
+        assertTrue(missing(export(), failed).isEmpty())
+        assertTrue(missing(export(exportPath = "list.pdf"), failed,
+            target = AgentArtifactRequirement("list.pdf", workspaceId = "scope-a")).single().contains("stale_or_failed"))
+    }
+
     @Test fun malformedAndIncompleteExportReceiptsInvalidatePreviousSuccess() {
         for (evidence in listOf("not-json", "{}", "{\"artifacts\":[]}")) {
             assertFalse(missing(export(), export().copy(evidence = evidence)).isEmpty())

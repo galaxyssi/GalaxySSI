@@ -292,9 +292,13 @@ object AgentPhoneNativeToolCatalog {
             risk = AgentNativeToolRisk.MEDIUM,
             consentId = WORKSPACE_WRITE_CONSENT,
             idempotency = AgentNativeToolIdempotency.IDEMPOTENT,
-            inputSchema = workspacePathInputSchema(),
+            inputSchema = objectSchema(
+                properties = workspacePathProperties() + ("pdf_name" to AgentNativeJsonSchema.string(minLength = 5, maxLength = 120)),
+                required = setOf("workspace_id", "path")
+            ),
             outputSchema = workspaceExportSchema(),
-            execute = { input -> tools.exportArtifact(input.string("workspace_id"), input.string("path")) },
+            execute = { input -> tools.exportArtifact(input.string("workspace_id"), input.string("path"),
+                input["pdf_name"] as? String) },
             encode = { it }
         ),
         workspaceDefinition(
