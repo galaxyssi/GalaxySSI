@@ -80,6 +80,16 @@ internal class MeetingCaptionsDialog(
     private val elapsed = Chronometer(host).apply { textSize = 12f; setTextColor(muted) }
     private val direction = label(13, muted)
     private val notice = label(14, muted)
+    private val taskStatus = label(14, ink).apply {
+        visibility = View.GONE
+        gravity = Gravity.CENTER_VERTICAL
+        minHeight = dp(48)
+        maxLines = 2
+        ellipsize = android.text.TextUtils.TruncateAt.END
+        setPadding(dp(12), dp(6), dp(12), dp(6))
+        background = round((accent and 0xffffff) or 0x19000000)
+        setOnClickListener { returnToAgent() }
+    }
     private val headline = label(21, ink, true)
     private val info = label(16, muted)
     private val empty = LinearLayout(host).apply {
@@ -239,6 +249,7 @@ internal class MeetingCaptionsDialog(
             addView(list, -1, -1)
             addView(ScrollView(host).apply { isFillViewport = true; addView(empty) }, -1, -1)
         }, LinearLayout.LayoutParams(-1, 0, 1f))
+        root.addView(taskStatus, -1, -2)
         rows.enablePinchZoom(list) { following }
         list.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrollStateChanged(view: RecyclerView, newState: Int) {
@@ -394,6 +405,12 @@ internal class MeetingCaptionsDialog(
 
     fun conversationChanged(id: String): Boolean = journal != null && id != journal.conversationId
 
+    fun showTaskStatus(title: String, message: Int) {
+        if (closing || !chat || state != State.LIVE) return
+        taskStatus.text = host.getString(message) + " · " + host.getString(R.string.meeting_exit) + "\n" + title
+        taskStatus.visibility = View.VISIBLE
+    }
+
     fun attachPeer(view: WebView) { root.addView(view, 1, 1) }
 
     fun connecting() {
@@ -415,6 +432,7 @@ internal class MeetingCaptionsDialog(
     }
 
     fun disconnected(message: Int) {
+        taskStatus.visibility = View.GONE
         elapsed.stop()
         resumeWithNewPeer = false
         transcript.boundary()

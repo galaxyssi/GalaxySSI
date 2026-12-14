@@ -1,6 +1,7 @@
 package com.galaxyssi.chat
 
 import android.Manifest
+import android.app.AlertDialog
 import android.content.pm.PackageManager
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
@@ -33,6 +34,8 @@ internal class CodexRealtimeCall(
     private var ended = false
     private var connected = false
     private var muted = false
+    private var chooser: AlertDialog? = null
+    private var handoff: VoiceTaskHandoff? = null
     private val timeout = Runnable { finish(R.string.codex_voice_timeout) }
     private val heartbeat = object : Runnable {
         override fun run() {
@@ -45,19 +48,35 @@ internal class CodexRealtimeCall(
     fun start() {
         activity.handler.postDelayed(timeout, 45_000)
         lookup = activity.voiceAssistantScope.launch(Dispatchers.Main.immediate) {
-            val target = withContext(Dispatchers.IO) {
+            val targets = withContext(Dispatchers.IO) {
                 runCatching {
-                    CodexVoiceLink.resolve(activity.applicationContext, conversation) { message ->
+                    CodexVoiceLink.candidates(activity.applicationContext, conversation) { message ->
                         activity.handler.post { receive(message) }
                     }
-                }.getOrNull()
+                }.getOrDefault(emptyList())
             }
             if (ended) return@launch
-            if (target == null) return@launch finish(R.string.codex_voice_offline)
-            link = target
-            runCatching { createPeer() }.onFailure { finish(R.string.codex_voice_failed) }
+            if (targets.isEmpty()) return@launch finish(R.string.codex_voice_offline)
+            if (targets.size == 1) return@launch connect(targets.single())
+            activity.handler.removeCallbacks(timeout)
+            chooser = AlertDialog.Builder(activity).setTitle(R.string.voice_task_device)
+                .setItems(targets.map { it.label }.toTypedArray()) { _, index -> connect(targets[index]) }
+                .setOnCancelListener { finish() }.show()
         }
     }
+
+    private fun connect(target: CodexVoiceLink) {
+        if (ended) return
+        activity.handler.removeCallbacks(timeout)
+        activity.handler.postDelayed(timeout, 45_000)
+        link = target
+        if (chat) handoff = VoiceTaskHandoff(activity, conversation, meeting,
+            PairedVoiceTaskClient(activity, conversation, target))
+        runCatching { createPeer() }.onFailure { finish(R.string.codex_voice_failed) }
+    }
+
+    fun taskPhase(turn: String, phase: AgentPhase) = handoff?.phase(turn, phase)
+    fun taskEntries(entries: List<AgentTranscriptEntry>) = handoff?.entries(entries)
 
     @Suppress("SetJavaScriptEnabled")
     private fun createPeer() {
@@ -119,6 +138,7 @@ internal class CodexRealtimeCall(
     private fun receive(message: JSONObject) {
         if (ended) return
         when (message.optString("op")) {
+            "task_proposal" -> if (connected && !muted && chat) handoff?.offer(message)
             "display" -> if (connected && !muted && chat) {
                 val token = message.optString("display_id")
                 val text = message.opt("text") as? String ?: return
@@ -148,6 +168,7 @@ internal class CodexRealtimeCall(
     fun toggleMute() {
         if (ended || !connected) return
         muted = !muted
+        handoff?.pause(muted)
         peer?.evaluateJavascript("muteVoice($muted)", null)
     }
 
@@ -157,6 +178,9 @@ internal class CodexRealtimeCall(
         activity.handler.removeCallbacks(timeout)
         activity.handler.removeCallbacks(heartbeat)
         lookup?.cancel()
+        chooser?.dismiss()
+        handoff?.close()
+        handoff = null
         link?.close()
         peer?.let { view ->
             (view.parent as? ViewGroup)?.removeView(view)

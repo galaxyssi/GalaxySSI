@@ -1068,7 +1068,12 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
             )) panel.transcript.text = text
     }
 
+    fun taskPhase(conversation: String, turn: String, phase: AgentPhase) {
+        realtime?.takeIf { it.conversation == conversation }?.taskPhase(turn, phase)
+    }
+
     fun onEntries(entries: List<AgentTranscriptEntry>) {
+        realtime?.taskEntries(entries)
         updateReminders(entries.isEmpty())
         if (newsPlayback.playing) return
         if (!session.active || session.muted || !visible() || bargeIn.collectingUtterance ||

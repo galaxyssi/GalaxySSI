@@ -371,6 +371,112 @@ class MeetingCaptionsDeviceTest {
         }
     }
 
+    @Test fun voiceTasksPinPlannerAndRestrictTargets() {
+        val route = VoiceTaskRoute("demo", "route", "desktop", "demo:codex")
+        val phone = route.copy(target = "phone")
+        val turn = route.newTurn()
+        assertTrue(VoiceTaskRoute.owns(turn))
+        assertFalse(VoiceTaskRoute.allowsPlanner(null, "demo", turn, "demo:codex"))
+        assertTrue(VoiceTaskRoute.allowsPlanner(null, "demo", "ordinary", "other"))
+        assertTrue(route.allowsTool(AgentDesktopRemoteNativeTools.SYSTEM_STATUS))
+        assertFalse(phone.allowsTool(AgentDesktopRemoteNativeTools.SYSTEM_STATUS))
+        assertFalse(route.allowsTool(AgentPhoneUiNativeTools.CAPTURE))
+        assertTrue(phone.allowsTool(AgentPhoneUiNativeTools.CAPTURE))
+        val provider = route.planner(AgentModelSelection(targetId = "other", modelId = "not-shared"))
+        assertEquals(listOf("demo:codex"), AgentConnectorFallbackAction.dispatchIds(provider))
+        assertEquals("true", provider.parameters["manual_target_locked"])
+        assertFalse(provider.parameters.containsKey("agent_model_id"))
+        assertTrue(VoiceProposal.parse(org.json.JSONObject().put("proposal_id", "c".repeat(32))
+            .put("goal", "First\u2028hidden").put("target", "phone")) == null)
+    }
+
+    @Test fun voiceTasksRequireConfirmationAndSurviveHangup() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val host = inst.startActivitySync(Intent(inst.targetContext, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        val events = mutableListOf<String>()
+        val tasks = mutableListOf<() -> Boolean>()
+        val client = object : VoiceTaskClient {
+            override val label = "Demo desktop"
+            var paired = true
+            override fun current() = paired
+            override fun taskStatus(token: String, status: String) { events.add(token.take(1) + ":" + status) }
+            override fun submit(item: VoiceProposal, cancelled: () -> Boolean, admitted: (String) -> Unit) {
+                assertFalse(cancelled())
+                assertEquals("desktop", item.target)
+                assertEquals("Demo task", item.goal)
+                tasks.add(cancelled)
+                admitted("test-" + tasks.size)
+            }
+        }
+        lateinit var dialog: MeetingCaptionsDialog
+        lateinit var handoff: VoiceTaskHandoff
+        fun propose(id: String) = handoff.offer(org.json.JSONObject().put("proposal_id", id.repeat(32))
+            .put("goal", "Demo task").put("target", "desktop"))
+        fun click(which: Int) {
+            inst.waitForIdleSync()
+            inst.runOnMainSync {
+                assertTrue(handoff.review!!.isShowing)
+                assertTrue(handoff.review!!.getButton(which).performClick())
+            }
+            inst.waitForIdleSync()
+        }
+        try {
+            inst.runOnMainSync {
+                dialog = MeetingCaptionsDialog(host, { dialog.connecting(); dialog.connected() }, {}, {}, null) {}
+                dialog.open(MeetingScene.CHAT)
+                handoff = VoiceTaskHandoff(host, "synthetic", dialog, client)
+                propose("a")
+            }
+            click(android.content.DialogInterface.BUTTON_NEGATIVE)
+            inst.runOnMainSync {
+                propose("a")
+                assertTrue(handoff.review == null)
+                propose("b")
+                client.paired = false
+            }
+            click(android.content.DialogInterface.BUTTON_POSITIVE)
+            inst.runOnMainSync {
+                assertTrue(tasks.isEmpty())
+                client.paired = true
+                handoff.pause(true)
+                propose("c")
+                assertTrue(handoff.review == null)
+                handoff.pause(false)
+                propose("d")
+            }
+            click(android.content.DialogInterface.BUTTON_POSITIVE)
+            inst.runOnMainSync {
+                propose("d")
+                assertTrue(handoff.review == null)
+                assertEquals(1, tasks.size)
+                assertTrue(dialog.window!!.decorView.tree().filterIsInstance<TextView>()
+                    .any { it.isShown && it.text.endsWith("Demo task") })
+                handoff.phase("test-1", AgentPhase.WAITING_CONFIRMATION)
+                val answer = AgentTranscriptEntry("final", AgentTranscriptRole.ASSISTANT,
+                    "Synthetic reply", 1L, conversationId = "synthetic", turnId = "test-1")
+                handoff.entries(listOf(answer.copy(conversationId = "other"), answer.copy(id = "agent-stream-preview-1")))
+                assertEquals("d:waiting", events.last())
+                handoff.entries(listOf(answer, answer))
+                assertEquals(listOf("a:declined", "b:declined", "c:declined", "d:submitted", "d:waiting", "d:answered"), events)
+                propose("e")
+            }
+            click(android.content.DialogInterface.BUTTON_POSITIVE)
+            inst.runOnMainSync {
+                propose("f")
+                handoff.close()
+                dialog.dismiss()
+                assertEquals(2, tasks.size)
+                assertTrue(tasks.none { it() })
+                assertTrue(handoff.review == null)
+                handoff.phase("test-2", AgentPhase.FAILED)
+                assertEquals(listOf("e:submitted", "f:declined"), events.takeLast(2))
+            }
+        } finally {
+            inst.runOnMainSync { dialog.dismiss(); host.finish() }
+        }
+    }
+
     @Test fun meetingVocabularyIsContextual() {
         assertEquals("Feedback from the pilot project.", MeetingTranscript.translationInput("Feedback from the pilot."))
         assertEquals("Flight crew and pilot", MeetingTranscript.translationInput("Flight crew and pilot"))

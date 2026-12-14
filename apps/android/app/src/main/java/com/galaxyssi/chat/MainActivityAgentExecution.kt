@@ -431,7 +431,8 @@ internal fun MainActivity.executeConcurrentAgentGoal(
     isSubmissionCancelled: () -> Boolean = { false },
     approvedHealthDiscussion: Boolean = false,
     isolatedFileRead: Boolean = false,
-    confirmedGroupMembers: List<AgentRequestedMember> = emptyList()
+    confirmedGroupMembers: List<AgentRequestedMember> = emptyList(),
+    voiceRoute: VoiceTaskRoute? = null
 ) {
     if (isSubmissionCancelled()) return
     require(!approvedHealthDiscussion || deterministicAction?.isSupervisedProjectConnector() == true)
@@ -516,7 +517,8 @@ internal fun MainActivity.executeConcurrentAgentGoal(
                 screenProvider = { if (PhoneAssistantTaskControl.isBound(turnId)) AndroidScreenPerceptionProvider(applicationContext).capture() else runtime.currentScreen },
                 actionExecutor = phoneExecutor
             ).let { registry ->
-                if (isolatedFileRead) registry.subset { it.id in setOf("galaxyssi.app.attachment_reading",
+                if (voiceRoute != null) registry.subset { voiceRoute.allowsTool(it.id) }
+                else if (isolatedFileRead) registry.subset { it.id in setOf("galaxyssi.app.attachment_reading",
                     "galaxyssi.tools.discover", "galaxyssi.tools.describe") }
                 else if (!PhoneAssistantTaskControl.isReadOnly(turnId)) registry
                 else registry.subset { tool ->
@@ -547,7 +549,7 @@ internal fun MainActivity.executeConcurrentAgentGoal(
             actionExecutor = phoneExecutor,
             sessionStore = SharedPreferencesAgentSessionStore(this@executeConcurrentAgentGoal, "task:$turnId"),
             nativeToolEventSink = AgentNativeToolEventSink(::recordNativeToolLifecycleEvent),
-            screenObservationOverride = if (approvedHealthDiscussion || isolatedFileRead) false else deterministicAction?.let { selectedAction ->
+            screenObservationOverride = if (approvedHealthDiscussion || isolatedFileRead || voiceRoute != null) false else deterministicAction?.let { selectedAction ->
                 AgentScreenObservationPolicy.requiresObservation(goal, selectedAction)
             },
             nativeToolRegistryProvider = { sharedNativeToolRegistry }
@@ -569,6 +571,7 @@ internal fun MainActivity.executeConcurrentAgentGoal(
                     }
                 )
                 while (state.pendingAction != null &&
+                    !(voiceRoute != null && state.phase == AgentPhase.WAITING_CONFIRMATION) &&
                     state.phase != AgentPhase.WAITING_RESPONSE
                 ) {
                     cancellationSource.throwIfCancellationRequested()

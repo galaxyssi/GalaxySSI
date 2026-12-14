@@ -38,7 +38,8 @@ internal object AgentTurnReceipt {
         }
     }
 
-    fun begin(c: Context, chat: String, turn: String, choice: AgentModelSelection, voice: Boolean = false) {
+    fun begin(c: Context, chat: String, turn: String, choice: AgentModelSelection, voice: Boolean = false,
+              voiceRoute: VoiceTaskRoute? = null) {
         val key = Key(chat, turn)
         val wall = System.currentTimeMillis()
         synchronized(live) {
@@ -47,6 +48,7 @@ internal object AgentTurnReceipt {
             live[key] = Live(SystemClock.elapsedRealtime(), voice)
         }
         change(c, chat, turn, create = true) { row ->
+            if (voiceRoute != null) row.put("voice_route", voiceRoute.toJson())
             if (!row.has("sent")) row.put("sent", wall).put("voice_input", voice).put("mode", choice.mode.name)
                 .put("request", id(choice.modelId)).put("effort", choice.reasoningEffort.wireValue)
         }

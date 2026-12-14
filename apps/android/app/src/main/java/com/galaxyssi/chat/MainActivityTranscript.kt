@@ -247,6 +247,8 @@ internal fun MainActivity.renderAgentState(
         taskId = state.sessionId,
         turnIdForTask = agentTranscriptStore::turnIdForTask
     )
+    if (transcriptTurnId.isNotBlank() && currentConversationId == conversationId)
+        agentVoiceConversation?.taskPhase(conversationId, transcriptTurnId, state.phase)
     val replyIndicatorRemoved = transcriptTurnId.isNotBlank() &&
         AgentReplyWaitingIndicatorPolicy.stopsFor(state.phase) &&
         pendingAgentReplyIndicators.remove(transcriptTurnId) != null

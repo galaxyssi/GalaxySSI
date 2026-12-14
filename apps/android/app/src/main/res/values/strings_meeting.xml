@@ -1,5 +1,10 @@
 <resources>
     <string name="meeting_chat">Real-time conversation</string>
+    <string name="voice_task_device">Choose a paired computer</string>
+    <string name="voice_task_review">Send task to Agent?</string>
+    <string name="voice_task_message">%1$s\n\n%2$s\n\nThis continues in your current chat after the call. Review any additional approvals there.</string>
+    <string name="voice_task_busy">Could not start this task. Check the current chat and paired computer.</string>
+    <string name="voice_task_reply">Reply available</string>
     <string name="meeting_you">You</string>
     <string name="meeting_reply">Voice replies</string>
     <string name="meeting_chat_stop">End conversation</string>

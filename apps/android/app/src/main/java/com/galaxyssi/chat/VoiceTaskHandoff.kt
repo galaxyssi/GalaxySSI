@@ -1,0 +1,240 @@
+package com.galaxyssi.chat
+
+import android.app.AlertDialog
+import android.app.KeyguardManager
+import android.content.Context
+import android.os.SystemClock
+import android.widget.Toast
+import java.util.UUID
+import org.json.JSONObject
+
+/** Saved with the turn receipt so a retried native operation cannot silently switch computers. */
+internal data class VoiceTaskRoute(val desktop: String, val route: String, val target: String, val contact: String) {
+    fun newTurn() = PREFIX + UUID.randomUUID()
+    fun toJson(): JSONObject = JSONObject().put("desktop", desktop).put("route", route).put("target", target)
+        .put("contact", contact)
+
+    fun planner(selection: AgentModelSelection) = AgentAction(
+        id = "voice-planner", kind = AgentActionKind.CALL_CONNECTOR, target = contact,
+        risk = AgentRisk.LOW, status = AgentActionStatus.PENDING_CONFIRMATION,
+        description = "Plan the approved task with the paired voice provider",
+        parameters = buildMap {
+            put("connector_id", contact)
+            put(AgentInvocationBinding.TARGET, contact)
+            put("manual_target_locked", "true")
+            put("auto_reroute_on_failure", "false")
+            if (selection.targetId == contact || selection.targetId == "codex") {
+                put("manual_model_id", selection.modelId)
+                put("agent_model_id", selection.modelId)
+                put("agent_reasoning_effort", selection.reasoningEffort.wireValue)
+            }
+        }, requiresConfirmation = false
+    )
+
+    fun allowsTool(id: String): Boolean {
+        if (id == "galaxyssi.tools.discover" || id == "galaxyssi.tools.describe") return true
+        return when (target) {
+            "desktop" -> id in AgentDesktopRemoteNativeTools.toolIds
+            "phone" -> !id.startsWith("galaxyssi.desktop.")
+            else -> target == "agent"
+        }
+    }
+
+    companion object {
+        private const val PREFIX = "rtvoice-"
+
+        fun owns(turn: String) = turn.startsWith(PREFIX)
+
+        fun allowsPlanner(context: Context?, chat: String, turn: String, contact: String): Boolean {
+            if (!owns(turn)) return true
+            if (context == null || contact.isBlank()) return false
+            return runCatching {
+                val binding = AgentTurnReceipt.fileRow(context, chat, turn).getJSONObject("voice_route")
+                val desktop = binding.getString("desktop")
+                val link = GalaxySSILinkProtocol.serverLink(context, desktop)
+                binding.getString("contact") == contact && AppStore.agentIdForContact(context, contact) == "codex" &&
+                    AppStore.desktopIdForContact(context, contact) == desktop && link?.paired == true &&
+                    link.routes.clientRouteId == binding.getString("route") &&
+                    GalaxySSILinkProtocol.isCryptographicallyReady(context, link)
+            }.getOrDefault(false)
+        }
+
+        fun desktop(context: Context, invocation: AgentNativeToolInvocationContext, requested: String): String {
+            if (!invocation.turnId.startsWith(PREFIX)) return requested
+            val binding = AgentTurnReceipt.fileRow(context, invocation.conversationId, invocation.turnId)
+                .getJSONObject("voice_route")
+            val desktop = binding.getString("desktop")
+            val route = binding.getString("route")
+            require(binding.getString("target") in setOf("agent", "desktop") &&
+                desktop.isNotBlank() && route.isNotBlank() && (requested.isBlank() || requested == desktop))
+            val selected = GalaxySSILinkProtocol.serverLink(context, desktop)
+            require(selected?.paired == true && selected.routes.clientRouteId == route &&
+                GalaxySSICrypto.hasDesktopSession(context, desktop))
+            return desktop
+        }
+    }
+}
+
+internal data class VoiceProposal(val token: String, val target: String, val goal: String) {
+    companion object {
+        fun parse(payload: JSONObject): VoiceProposal? {
+            val token = payload.opt("proposal_id") as? String ?: return null
+            val target = payload.opt("target") as? String ?: return null
+            val goal = payload.opt("goal") as? String ?: return null
+            if (!token.matches(Regex("[0-9a-f]{32}")) || target !in setOf("phone", "desktop", "agent") ||
+                goal.isBlank() || goal.length > 480 || goal.any {
+                    it.isISOControl() || it in '\u2028'..'\u202e' || it in '\u2066'..'\u2069'
+                }) return null
+            return VoiceProposal(token, target, goal.trim())
+        }
+    }
+}
+
+internal interface VoiceTaskClient {
+    val label: String
+    fun current(): Boolean
+    fun taskStatus(token: String, status: String)
+    fun submit(item: VoiceProposal, cancelled: () -> Boolean, admitted: (String) -> Unit)
+}
+
+internal class PairedVoiceTaskClient(
+    private val host: MainActivity,
+    private val conversation: String,
+    private val link: CodexVoiceLink
+) : VoiceTaskClient {
+    override val label get() = link.label
+    override fun current() = host.agentTranscriptStore.activeConversation().let {
+        it.id == conversation && it.globalTopicKey.isBlank()
+    } && link.paired(host)
+    override fun taskStatus(token: String, status: String) = link.taskStatus(token, status)
+    override fun submit(item: VoiceProposal, cancelled: () -> Boolean, admitted: (String) -> Unit) {
+        host.submitAgentGoal(
+            pendingVoiceConversationId = conversation, goalOverride = item.goal, attachmentsOverride = emptyList(),
+            voiceRoute = VoiceTaskRoute(link.desktop, link.route, item.target, link.contact),
+            isSubmissionCancelled = cancelled, onTurnCreated = admitted
+        )
+    }
+}
+
+/** Calls submitAgentGoal only after an explicit local decision. No caption text is ever executed. */
+internal class VoiceTaskHandoff(
+    private val host: MainActivity,
+    private val conversation: String,
+    private val meeting: MeetingCaptionsDialog,
+    private val link: VoiceTaskClient
+) {
+    private val seen = hashSetOf<String>()
+    private val accepted = mutableMapOf<String, VoiceProposal>()
+    var review: AlertDialog? = null
+        private set
+    private var pending: VoiceProposal? = null
+    private var paused = false
+    private var closed = false
+    private val expire = Runnable { dismissPending() }
+
+    private fun available(): Boolean = !closed && !paused && !host.isFinishing && !host.isDestroyed &&
+        !host.runtimePlaintextCleared && meeting.isShowing && meeting.chat &&
+        host.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false && link.current()
+
+    fun offer(payload: JSONObject) {
+        val item = VoiceProposal.parse(payload) ?: return
+        if (seen.size >= 512 || !seen.add(item.token)) return
+        if (!available() || pending != null) return link.taskStatus(item.token, "declined")
+        pending = item
+        val label = when (item.target) {
+            "phone" -> host.getString(R.string.agent_adapter_phone)
+            "desktop" -> link.label
+            else -> "Agent · " + link.label
+        }
+        review = AlertDialog.Builder(host).setTitle(R.string.voice_task_review)
+            .setMessage(host.getString(R.string.voice_task_message, label, item.goal))
+            .setNegativeButton(android.R.string.cancel) { _, _ -> dismissPending() }
+            .setOnCancelListener { dismissPending() }
+            .setPositiveButton(R.string.agent_inline_approval_confirm) { _, _ -> submit(item) }
+            .show()
+        host.handler.postDelayed(expire, 60_000)
+    }
+
+    private fun submit(item: VoiceProposal) {
+        if (pending != item || review == null) return
+        if (!available()) return dismissPending()
+        review = null
+        host.handler.removeCallbacks(expire)
+        host.handler.postDelayed(expire, 10_000)
+        val deadline = SystemClock.elapsedRealtime() + 10_000
+        // Release the dialog once admitted: hanging up must not cancel an independent Agent turn.
+        var guard: (() -> Boolean)? = { pending != item || SystemClock.elapsedRealtime() >= deadline || !available() }
+        link.submit(item,
+            cancelled = { guard?.invoke() == true },
+            admitted = { turn ->
+                guard = null
+                pending = null
+                host.handler.removeCallbacks(expire)
+                accepted[turn] = item
+                link.taskStatus(item.token, "submitted")
+                meeting.showTaskStatus(item.goal, R.string.agent_task_status_accepted)
+            }
+        )
+    }
+
+    private fun dismissPending() {
+        host.handler.removeCallbacks(expire)
+        val item = pending ?: return
+        pending = null
+        if (review == null && !closed && !paused)
+            Toast.makeText(host, R.string.voice_task_busy, Toast.LENGTH_SHORT).show()
+        review?.dismiss()
+        review = null
+        link.taskStatus(item.token, "declined")
+    }
+
+    fun phase(turn: String, phase: AgentPhase) {
+        val item = accepted[turn] ?: return
+        val label = when (phase) {
+            AgentPhase.OBSERVING -> R.string.agent_status_observing
+            AgentPhase.PLANNING -> R.string.agent_status_planning
+            AgentPhase.EXECUTING -> R.string.agent_status_executing
+            AgentPhase.VERIFYING -> R.string.agent_status_verifying
+            AgentPhase.WAITING_RESPONSE -> R.string.agent_status_waiting_response
+            AgentPhase.WAITING_CONFIRMATION -> R.string.agent_task_status_waiting_approval
+            AgentPhase.PAUSED -> R.string.agent_status_paused
+            AgentPhase.COMPLETED -> R.string.agent_task_status_completed
+            AgentPhase.CANCELLED -> R.string.agent_status_cancelled
+            AgentPhase.BLOCKED -> R.string.agent_status_blocked
+            AgentPhase.FAILED -> R.string.agent_status_failed
+        }
+        if (!paused) meeting.showTaskStatus(item.goal, label)
+        when (phase) {
+            AgentPhase.WAITING_CONFIRMATION -> if (!paused) link.taskStatus(item.token, "waiting")
+            AgentPhase.CANCELLED, AgentPhase.FAILED, AgentPhase.BLOCKED -> {
+                accepted.remove(turn)
+                if (!paused) link.taskStatus(item.token, "stopped")
+            }
+            else -> Unit
+        }
+    }
+
+    fun entries(entries: List<AgentTranscriptEntry>) {
+        if (accepted.isEmpty()) return
+        for (entry in entries) {
+            if (entry.turnId !in accepted || entry.conversationId != conversation ||
+                entry.id.startsWith("agent-stream-") || !AgentTurnReceipt.isReplyText(entry)) continue
+            val item = accepted.remove(entry.turnId) ?: continue
+            if (!paused) {
+                meeting.showTaskStatus(item.goal, R.string.voice_task_reply)
+                link.taskStatus(item.token, "answered")
+            }
+        }
+    }
+
+    fun pause(value: Boolean) {
+        paused = value
+        if (paused) dismissPending()
+    }
+
+    fun close() {
+        closed = true
+        dismissPending()
+        accepted.clear()
+    }
+}
