@@ -27,6 +27,12 @@
     <string name="voice_task_reply">Reply available</string>
     <string name="meeting_you">You</string>
     <string name="meeting_reply">Voice replies</string>
+    <string name="meeting_mic_off">Mic off</string>
+    <string name="meeting_mic_disable">Turn off microphone</string>
+    <string name="meeting_mic_enable">Turn on microphone</string>
+    <string name="meeting_sound_off">Replies muted</string>
+    <string name="meeting_sound_disable">Mute voice replies</string>
+    <string name="meeting_sound_enable">Unmute voice replies</string>
     <string name="meeting_chat_stop">End conversation</string>
     <string name="meeting_chat_notice">GalaxySSI replies by voice. Both sides of the conversation are saved in this chat.</string>
     <string name="meeting_title">Meeting captions</string>

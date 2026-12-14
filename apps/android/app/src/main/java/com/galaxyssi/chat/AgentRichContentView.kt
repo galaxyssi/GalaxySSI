@@ -1206,7 +1206,7 @@ class AgentRichContentView(
         setOnLongClickListener { true }
     }
 
-    private fun artifactBlock(block: AgentRichBlock): View {
+    internal fun artifactBlock(block: AgentRichBlock): View {
         val descriptor = AgentRichFormatRegistry.describe(block)
         val previewAction = block.actions.firstOrNull { it.verb == "preview_runtime_artifact" }
         val saveAction = block.actions.firstOrNull { it.verb == "save_runtime_artifact" }

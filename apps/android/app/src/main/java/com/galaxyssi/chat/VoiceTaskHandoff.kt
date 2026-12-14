@@ -149,7 +149,7 @@ internal class VoiceTaskHandoff(
                 val (_, progress) = iterator.next()
                 val snapshot = CollaborationCurrentStateStore.team(progress.run) ?: continue
                 val change = progress.update(snapshot) ?: continue
-                meeting.showTaskStatus(progress.item.goal, change.label, progress.chat)
+                meeting.showTaskStatus(progress.item.token, progress.item.goal, change.label, progress.chat)
                 change.notice?.let { link.taskStatus(progress.item.token, it) }
                 if (change.final) iterator.remove()
             }
@@ -185,7 +185,7 @@ internal class VoiceTaskHandoff(
         val choices = draft.filter { VoiceTaskFiles.valid(item.target, listOf(it), draft) }.take(10)
         val materials = if (pdf?.literal != null) emptyList() else meeting.taskMaterials()
         if (item.needsDisplay && materials.isEmpty()) {
-            meeting.showTaskStatus(item.goal, R.string.voice_material_missing)
+            meeting.showTaskStatus(item.token, item.goal, R.string.voice_material_missing)
             return dismissPending()
         }
         val files = if (choices.isEmpty() && materials.isEmpty()) null
@@ -280,7 +280,7 @@ internal class VoiceTaskHandoff(
         pending = null
         teams[turn] = VoiceTeamProgress(item, id, turn)
         link.taskStatus(item.token, "submitted")
-        meeting.showTaskStatus(item.goal, R.string.voice_team_started, id)
+        meeting.showTaskStatus(item.token, item.goal, R.string.voice_team_started, id)
         host.handler.removeCallbacks(refreshTeams)
         host.handler.post(refreshTeams)
     }
@@ -314,7 +314,7 @@ internal class VoiceTaskHandoff(
                 host.handler.removeCallbacks(expire)
                 progress.admit(turn, item)
                 link.taskStatus(item.token, "submitted")
-                meeting.showTaskStatus(item.goal, R.string.agent_task_status_accepted)
+                meeting.showTaskStatus(item.token, item.goal, R.string.agent_task_status_accepted)
             }
         )
     }
@@ -324,7 +324,7 @@ internal class VoiceTaskHandoff(
         val store = host.agentTranscriptStore
         val app = host.applicationContext
         link.taskStatus(item.token, "submitted")
-        meeting.showTaskStatus(item.goal, R.string.voice_pdf_saving)
+        meeting.showTaskStatus(item.token, item.goal, R.string.voice_pdf_saving)
         host.agentSubmissionExecutor.execute {
             var card = ""
             val result = runCatching {
@@ -343,7 +343,7 @@ internal class VoiceTaskHandoff(
             }.getOrDefault(false)
             host.runOnUiThread {
                 if (!closed) {
-                    progress.localResult(turn, item, message, recorded && result?.downloaded == true)
+                    progress.localResult(turn, item, message, recorded && result?.downloaded == true, card)
                     publishProgress()
                 }
                 if (!host.isDestroyed && !host.isFinishing && !host.runtimePlaintextCleared &&
@@ -378,12 +378,10 @@ internal class VoiceTaskHandoff(
 
     private fun publishProgress() {
         if (closed || paused || !meeting.isShowing || host.runtimePlaintextCleared || !progress.hasPending || !available()) return
-        val changes = progress.drain()
-        val latest = changes.lastOrNull() ?: return
-        val names = if (latest.files.isEmpty()) "" else host.getString(R.string.voice_task_files,
-            latest.files.joinToString(", ")).replace(Regex("\\s+"), " ")
-        meeting.showTaskStatus(listOf(names, latest.text).filter(String::isNotBlank).joinToString("\n"), latest.label)
-        for (change in changes) change.notice?.let { link.taskStatus(change.token, it) }
+        for (change in progress.drain()) {
+            meeting.showTaskStatus(change.token, change.text, change.label, attachments = change.attachments)
+            change.notice?.let { link.taskStatus(change.token, it) }
+        }
     }
 
     fun pause(value: Boolean) {

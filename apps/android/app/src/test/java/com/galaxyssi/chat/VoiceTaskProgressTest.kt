@@ -35,7 +35,7 @@ class VoiceTaskProgressTest {
         assertEquals(listOf("stopped", "answered"), changes.map { it.notice })
         assertEquals(listOf("b", item.token), changes.map { it.token })
         assertEquals("Ready", changes.last().text)
-        assertEquals(listOf("demo.pdf"), changes.last().files)
+        assertEquals(listOf("demo.pdf"), changes.last().attachments.map { it.title })
         progress.entries(listOf(answer, file))
         assertTrue(progress.drain().isEmpty())
     }
@@ -49,8 +49,24 @@ class VoiceTaskProgressTest {
             val update = progress.drain().single()
             assertNull(update.notice)
             assertEquals("Ready", update.text)
-            assertEquals(listOf("demo.pdf"), update.files)
+            assertEquals(listOf("demo.pdf"), update.attachments.map { it.title })
         }
+    }
+
+    @Test fun interleavedRepliesKeepParagraphsAndLateAttachmentsOnTheRightTurn() {
+        val long = "First\n" + "Second paragraph ".repeat(40) + "\nLast"
+        progress.entries(listOf(answer.copy(text = long)))
+        assertEquals(long, progress.drain().single().text)
+        progress.admit("two", item.copy(token = "second"))
+        progress.entries(listOf(answer.copy(turnId = "two"), file, file))
+        val updates = progress.drain()
+        assertEquals(listOf("second", item.token), updates.map { it.token })
+        assertEquals(listOf("answered", null), updates.map { it.notice })
+        assertTrue(updates.first().attachments.isEmpty())
+        assertEquals(long, updates.last().text)
+        assertEquals("demo.pdf", updates.last().attachments.single().title)
+        progress.localResult("saved", item, "Done", true, file.richOutputJson)
+        assertEquals("demo.pdf", progress.drain().single().attachments.single().title)
     }
 
     @Test fun publicSaveFailureIsNotAnnouncedAsDeliveryEvenWithAnAttachment() {
