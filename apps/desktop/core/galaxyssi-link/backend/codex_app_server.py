@@ -1189,14 +1189,24 @@ class CodexAppServer:
                 "kind": "research_checkpoint", "status": "completed", "title": "Research evidence saved",
                 "metadata": {"research_checkpoint": batch}})
 
-    def _save_research_trace(self, run: CodexRun, trace: dict) -> None:
+    def _save_research_batches(self, run: CodexRun, entries: list[dict]) -> None:
+        for offset in range(0, len(entries), 24):
+            self._save_research(run, entries[offset:offset + 24])
+
+    def _save_research_trace(self, run: CodexRun, trace: dict, *, include_passages=False) -> None:
         entries = [{"id": hashlib.sha256(str(query).encode()).hexdigest(), "kind": "query", "text": str(query)[:1024]}
                    for query in trace.get("queries", []) if isinstance(query, str)]
         entries += [{"id": hashlib.sha256(str(row.get("url", "")).encode()).hexdigest(), "kind": "source",
                      "text": str(row.get("title", ""))[:1600], "url": row.get("url", "")}
                     for row in trace.get("sources", []) if isinstance(row, dict)]
-        for offset in range(0, len(entries), 24):
-            self._save_research(run, entries[offset:offset + 24])
+        if include_passages:
+            for entry in trace.get("sources", []):
+                url = str(entry.get("url", ""))
+                excerpt = str(entry.get("excerpt", ""))[:1200]
+                if url and excerpt:
+                    entries.append({"id": hashlib.sha256(url.encode()).hexdigest(),
+                                    "kind": "finding", "text": excerpt, "url": url, "quote": excerpt})
+        self._save_research_batches(run, entries)
 
     def _request_research_checkpoint(self, run: CodexRun) -> None:
         if run.finished or run.compaction.started is not None:
@@ -2677,9 +2687,12 @@ class CodexAppServer:
                 run = self._runs.get(task_id)
                 if run is None or run.finished:
                     raise ValueError("Research task is no longer active")
-                if "entries" in arguments:
-                    self._save_research(run, arguments["entries"])
-                page = self._research_store().page(self._research_scope(run), arguments.get("after", 0), kind=arguments.get("kind"))
+                saved = self._save_research(run, arguments["entries"]) if "entries" in arguments else None
+                if saved is not None and "after" not in arguments and "kind" not in arguments:
+                    # Write-only calls must not re-read and re-inject the first page of evidence.
+                    page = {"contract": saved.get("contract"), "saved": len(saved["entries"])}
+                else:
+                    page = self._research_store().page(self._research_scope(run), arguments.get("after", 0), kind=arguments.get("kind"))
                 self._write_server_response(message.get("id"), {"success": True,
                     "contentItems": [{"type": "inputText", "text": json.dumps(page, ensure_ascii=False)}]})
                 return
@@ -2691,17 +2704,18 @@ class CodexAppServer:
                     audit = run.research_audit.submit(arguments if isinstance(arguments, Mapping) else {})
                 self._checkpoint_progress(run, "verify", research_audit=audit)
                 if audit.get("status") == "recorded":
-                    self._save_research(run, [{"id": "scope", "kind": "goal", "text": audit.get("scope", "")[:1600]}])
+                    entries = [{"id": "scope", "kind": "goal", "text": audit.get("scope", "")[:1600]}]
                     for claim in audit.get("claims", []):
                         refs = claim.get("evidence", [])
                         ref = next((row for row in refs if row.get("passage_observed")), refs[0] if refs else {})
-                        self._save_research(run, [{"id": claim["id"], "kind": "finding", "text": claim["statement"],
+                        entries.append({"id": claim["id"], "kind": "finding", "text": claim["statement"],
                             "url": ref.get("url", ""), "quote": ref.get("quote", ""),
-                            "status": "resolved" if claim.get("assessment") == "supported" else "uncertain"}])
+                            "status": "resolved" if claim.get("assessment") == "supported" else "uncertain"})
                     for gap in audit.get("coverage", []):
-                        self._save_research(run, [{"id": hashlib.sha256(gap["facet"].encode()).hexdigest(),
+                        entries.append({"id": hashlib.sha256(gap["facet"].encode()).hexdigest(),
                             "kind": "gap", "text": gap["facet"] + ": " + gap.get("gap", ""),
-                            "status": "open" if gap.get("gap") or not gap.get("query_observed") else "resolved"}])
+                            "status": "open" if gap.get("gap") or not gap.get("query_observed") else "resolved"})
+                    self._save_research_batches(run, entries)
                 self._write_server_response(message.get("id"), {"success": audit.get("status") == "recorded",
                     "contentItems": [{"type": "inputText", "text": json.dumps(audit, ensure_ascii=False)}]})
                 return
@@ -2771,13 +2785,7 @@ class CodexAppServer:
             if run is not None and not run.finished:
                 try:
                     self._save_research_trace(run, {"queries": [query] if query else [],
-                        "sources": evidence_pack.get("items", [])})
-                    for entry in evidence_pack.get("items", []):
-                        url = str(entry.get("url", ""))
-                        excerpt = str(entry.get("excerpt", ""))[:1200]
-                        if url and excerpt:
-                            self._save_research(run, [{"id": hashlib.sha256(url.encode()).hexdigest(),
-                                "kind": "finding", "text": excerpt, "url": url, "quote": excerpt}])
+                        "sources": evidence_pack.get("items", [])}, include_passages=True)
                 except Exception:
                     log.warning("Research passage checkpoint unavailable; original tool evidence is retained")
         if tool_name in {CODEX_DYNAMIC_SEARCH_TOOL, CODEX_DYNAMIC_FETCH_TOOL} and result.get("success"):

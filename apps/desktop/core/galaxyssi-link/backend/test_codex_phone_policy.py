@@ -3,6 +3,15 @@ from codex_phone_policy import PHONE_REASONING_POLICY, permits_host_tool, thread
 
 
 class PhonePolicyTests(unittest.TestCase):
+    def test_native_web_result_shape_and_search_budget_are_explicit(self):
+        policy = thread_policy("phone-planner-v1:goal", "")
+        self.assertIn("text(r)", policy)
+        self.assertIn("Do not assume r.content", policy)
+        self.assertIn("Batch independent", policy)
+        self.assertIn("Do not mirror every query", policy)
+        self.assertIn("without a separate research_checkpoint", policy)
+        self.assertNotIn("incrementally after each batch", policy)
+
     def test_phone_research_has_native_tools_without_desktop_mutation_contract(self):
         policy = thread_policy("phone-planner-v1:goal", "Desktop project policy")
         self.assertEqual(PHONE_REASONING_POLICY, policy)
