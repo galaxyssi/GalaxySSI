@@ -650,24 +650,16 @@ object GalaxySSIMqttClient {
                 val link = GalaxySSILinkProtocol.serverLink(context, desktopId)
                     ?: return disclosureFailed("No paired Desktop route is available")
                 outboundAttachments = runCatching {
-                    AgentOutboundAttachmentTransferStore.prepare(
-                        context = context,
-                        scope = AgentAttachmentTransferScope(
-                            contactId = contactId,
-                            desktopId = desktopId,
-                            clientRouteId = link.routes.clientRouteId,
-                            conversationId = resolvedConversationId,
-                            taskId = resolvedTaskId,
-                            turnId = resolvedTurnId,
-                            clientMessageId = clientMessageId
-                        ),
-                        attachments = attachments,
-                        mediaProfile = mediaProfile
-                    )
+                    val scope = AgentAttachmentTransferScope(contactId, desktopId, link.routes.clientRouteId,
+                        resolvedConversationId, resolvedTaskId, resolvedTurnId, clientMessageId)
+                    if (VoiceInlineInput.attach(payload, scope, attachments, connectorTaskMode, content, context.filesDir)) {
+                        recordPublishStage("reviewed_input_inline")
+                        emptyList()
+                    } else AgentOutboundAttachmentTransferStore.prepare(context, scope, attachments, mediaProfile)
                 }.onFailure {
                     Log.e(TAG, "Agent attachment transfer preparation failed", it)
                 }.getOrNull() ?: return disclosureFailed("Attachment transfer preparation failed")
-                payload.put(
+                if (outboundAttachments.isNotEmpty()) payload.put(
                     "attachments",
                     JSONArray(outboundAttachments.map(AgentPreparedOutboundAttachment::descriptor))
                 )
@@ -2386,6 +2378,9 @@ object GalaxySSIMqttClient {
             if (!result.accepted) {
                 Log.w(TAG, "Rejected Agent execution receipt: ${result.reason}")
             }
+        }
+        if (payload.optString("type") == "connector_status" && payload.optString("desktop_id") == sourceDesktopId) {
+            VoiceInlineInput.status(link.routes.clientRouteId, payload.opt("voice_inline_v1") == true)
         }
         if (payload.optString("type") == "capability_manifest") {
             GalaxySSILinkProtocol.updatePairingAccess(

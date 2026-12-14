@@ -45,6 +45,11 @@ class VoicePairedPdfDeviceTest {
         AgentTurnReceipt.begin(app, chat, turn, AgentModelSelection(), voice = true, voiceRoute = route)
         check(VoiceTaskRoute.allowsPlanner(app, chat, turn, link.contact))
         report("paired")
+        if (args.getString("require_inline") == "true") {
+            GalaxySSIMqttClient.refreshPinnedTeamPresence(app, link.desktop)
+            withTimeout(45_000L) { while (!VoiceInlineInput.supported(link.route)) delay(100) }
+            report("inline_negotiated")
+        }
 
         val codes = List(150) { UUID.randomUUID().toString().take(8) }
         val urls = codes.mapIndexed { i, code -> "https://example.invalid/${i + 1}/$code" }
