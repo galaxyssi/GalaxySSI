@@ -170,6 +170,29 @@ class MqttDesktopControlRoutingTests(unittest.TestCase):
         self.assertEqual(4, self.published[-1]["receipt_version"])
         self.assertTrue(self.published[-1]["signature"])
 
+    def test_window_title_and_preview_are_not_queued_for_later_delivery(self) -> None:
+        from unittest.mock import Mock
+        from desktop_window_review import Window, WINDOW_REVIEW
+
+        auth = self.authorize()
+        provider = Mock()
+        provider.foreground.return_value = Window(7, 9, "Synthetic", (0, 0, 480, 270))
+        provider.capture.return_value = self.manager._screenshot_provider()
+        self.manager._window_review.provider = provider
+        token = ""
+        for stage in ("identify", "preview"):
+            request = self.request(auth)
+            request.update(tool_id=WINDOW_REVIEW, input={"stage": stage, "window": token, "revision": ""})
+            self.assertTrue(mqtt_bridge._route_desktop_control_payload(
+                object(), self.client, self.envelope(), request, "control"))
+            receipt = self.published[-1]
+            self.assertEqual("succeeded", receipt["status"])
+            self.assertTrue(receipt["signature"])
+            self.assertIs(self.publish_durability[-1], False)
+            token = receipt["output"]["window"]
+        self.assertIn("screenshot", receipt["output"])
+        self.assertEqual([], self.input.calls)
+
     def test_low_rate_screen_frame_is_non_durable_and_omits_running_event(self) -> None:
         authorization = self.authorize()
         request = self.request(authorization)

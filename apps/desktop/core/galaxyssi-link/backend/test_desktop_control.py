@@ -303,8 +303,88 @@ class DesktopControlTests(unittest.TestCase):
         self.assertIn(SCREENSHOT, control_only)
         self.assertNotIn(FILE_SELECT, control_only)
         self.assertNotIn(TASK_PAUSE, control_only)
+        self.assertNotIn("desktop.window.review", control_only)
+        self.assertIn("desktop.window.review", with_task_control)
         self.assertIn(FILE_SELECT, with_external_files)
         self.assertIn(TASK_PAUSE, with_task_control)
+
+    def window_fixture(self):
+        from unittest.mock import Mock
+        from desktop_window_review import WINDOW_REVIEW, Window
+
+        provider = Mock()
+        provider.foreground.return_value = Window(10, 27, "Synthetic private title", (20, 30, 200, 180))
+        provider.capture.return_value = self.manager._screenshot_provider()
+        self.manager._window_review.provider = provider
+        auth = self.authorize()
+
+        def send(stage, window="", revision=""):
+            request = self.request(auth, WINDOW_REVIEW, {
+                "stage": stage, "window": window, "revision": revision,
+            })
+            result = self.manager.execute_request(request, self.client)
+            self.assertTrue(self.identity.verify(result))
+            return result
+
+        token = send("identify")["output"]["window"]
+        provider.capture.assert_not_called()
+        return provider, send, token
+
+    def test_window_review_one_use_signed_images_and_no_persistence(self):
+        provider, send, token = self.window_fixture()
+        preview = send("preview", token)
+        digest = hashlib.sha256(b"\xff\xd8\xff\xd9").hexdigest()
+        self.assertEqual(digest, preview["evidence_sha256"])
+        self.assertEqual(digest, preview["output"]["revision"])
+        provider.wheel.side_effect = lambda *_: provider.capture.return_value.update(image_base64="YWJjZA==")
+        after = send("scroll_down", token, digest)
+        self.assertTrue(after["output"]["frame_changed"])
+        self.assertEqual(hashlib.sha256(b"abcd").hexdigest(), after["evidence_sha256"])
+        self.assertEqual("failed", send("scroll_down", token, digest)["status"])
+        provider.wheel.assert_called_once_with(provider.foreground.return_value, -120)
+        state = self.decrypted_state_text()
+        for secret in ("Synthetic private title", "YWJjZA==", "/9j/2Q==", token):
+            self.assertNotIn(secret, state)
+
+    def test_window_review_no_change_is_reported(self):
+        provider, send, token = self.window_fixture()
+        digest = send("preview", token)["output"]["revision"]
+        result = send("scroll_up", token, digest)
+        self.assertFalse(result["output"]["frame_changed"])
+        provider.wheel.assert_called_once_with(provider.foreground.return_value, 120)
+
+    def test_window_review_rejects_changed_pixels_and_focus(self):
+        provider, send, token = self.window_fixture()
+        digest = send("preview", token)["output"]["revision"]
+        provider.capture.return_value.update(image_base64="YWJjZA==")
+        self.assertEqual("failed", send("scroll_down", token, digest)["status"])
+        other = send("identify")["output"]["window"]
+        provider.foreground.return_value = None
+        self.assertEqual("failed", send("preview", other)["status"])
+        provider.wheel.assert_not_called()
+
+    def test_window_review_rechecks_lock_and_expiration_before_scroll(self):
+        provider, send, token = self.window_fixture()
+        digest = send("preview", token)["output"]["revision"]
+        self.clock.value += 46
+        self.assertEqual("failed", send("scroll_up", token, digest)["status"])
+        token = send("identify")["output"]["window"]
+        digest = send("preview", token)["output"]["revision"]
+        provider.capture.side_effect = lambda *_: setattr(self.input, "locked", True) or provider.capture.return_value
+        self.assertEqual("failed", send("scroll_up", token, digest)["status"])
+        provider.wheel.assert_not_called()
+
+    def test_window_review_never_scrolls_without_preview_or_across_sessions(self):
+        from desktop_window_review import ReviewError
+        provider, send, token = self.window_fixture()
+        with self.assertRaises(ReviewError):
+            self.manager._window_review.execute("other", {
+                "stage": "preview", "window": token, "revision": ""
+            }, lambda: None)
+        for stage in ("scroll_up", "click", "type_text"):
+            self.assertEqual("failed", send(stage, token)["status"])
+        provider.wheel.assert_not_called()
+        provider.capture.assert_not_called()
 
     def test_locked_desktop_rejects_remote_actions_by_default(self):
         authorization = self.authorize()

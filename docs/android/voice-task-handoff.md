@@ -32,6 +32,35 @@ for phone-only proposals.
   channel uses a proposal ID and fixed states, not file contents or the
   returned text. A reply notice is not a claim of successful execution.
 
+## Foreground window review
+
+The Android tool `galaxyssi.desktop.window.review` is available to ordinary
+Agent turns and approved Agent/Desktop voice turns. It uses the signed
+`desktop_executor_request` channel, not a generic full-access tool call.
+The chat must be visible and unlocked. A phone-only turn cannot use it.
+Both desktop control and native tool scopes are required. An older PC
+without `desktop.window.review` is not eligible.
+
+1. The user selects a PC (voice turns remain pinned to their original PC).
+   The PC returns only a foreground title and an opaque session-bound token.
+2. The user permits a phone preview. Windows renders just that window;
+   no screen crop, global mouse movement, activation or display fallback.
+3. For a scroll, the user reviews that frame and approves one direction.
+   The PC checks authorization, expiry, foreground identity and a fresh JPEG
+   digest before sending one wheel message. A new frame is evidence of visual
+   change only. Losing the reply is not evidence that retrying is safe.
+4. A separate phone decision shares just the final image with the current
+   Agent turn and its model. Declining this does not undo an approved scroll.
+   Preview pixels are excluded from the durable Desktop audit and the
+   general phone remote-control screenshot cache. Approved attachments use
+   the ordinary private attachment store.
+
+Each preview step expires in 45 seconds on the PC; each phone decision or
+receipt wait is bounded to 30 seconds. These bounds do not limit the duration
+of the parent task. Changing foreground, resizing, or animated content can
+invalidate the preview. A window that does not render through PrintWindow
+or accept a wheel message is not supported; never substitute global input.
+
 ## Isolated checks
 
 Run from the checkout with matching debug and instrumentation APKs installed
@@ -49,6 +78,11 @@ them in a temporary workspace. Wrong route, conversation, turn, task and digest
 must fail. Desktop returns a transformed file with the production artifact
 encoder. Android checks its digest before acknowledging it. This does not
 test a public broker, a live model, microphone audio or real user documents.
+
+Run `test_desktop_control` for the authorization and signed-receipt path
+with a fake window provider. `WindowReviewDeviceTest` exercises the Android
+review state machine with synthetic images and simulated decisions; it
+does not drive the Windows desktop, the live broker or the model.
 
 Targeted methods in `MeetingCaptionsDeviceTest`:
 
