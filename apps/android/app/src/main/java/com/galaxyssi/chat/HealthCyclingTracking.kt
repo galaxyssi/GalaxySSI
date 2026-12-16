@@ -243,7 +243,7 @@ class HealthCyclingReceiver : BroadcastReceiver() {
                 event.activityType == DetectedActivity.IN_VEHICLE && enter -> HealthCyclingMotion.MOTOR
                 else -> null
             }
-            motion?.let { HealthCyclingSignal(it, event.elapsedRealTimeNanos / 1_000_000) }
+            motion?.let { HealthCyclingSignal(it, event.elapsedRealTimeNanos / 1_000_000, transition = true) }
         }
         HealthCyclingTracking.SAMPLE -> ActivityRecognitionResult.extractResult(intent)?.let { result ->
             HealthCyclingTracking.sampleDelivered()
@@ -252,7 +252,8 @@ class HealthCyclingReceiver : BroadcastReceiver() {
                 result.getActivityConfidence(DetectedActivity.WALKING), result.getActivityConfidence(DetectedActivity.RUNNING))
             val motor = result.getActivityConfidence(DetectedActivity.IN_VEHICLE)
             val still = result.getActivityConfidence(DetectedActivity.STILL)
-            cyclingMotion(bike, foot, motor, still)?.let { listOf(HealthCyclingSignal(it, result.elapsedRealtimeMillis)) }
+            val unknown = result.getActivityConfidence(DetectedActivity.UNKNOWN)
+            cyclingMotion(bike, foot, motor, still, unknown)?.let { listOf(HealthCyclingSignal(it, result.elapsedRealtimeMillis)) }
         }.orEmpty()
         else -> emptyList()
     }
