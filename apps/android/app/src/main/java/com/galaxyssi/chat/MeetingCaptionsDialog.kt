@@ -316,9 +316,10 @@ internal class MeetingCaptionsDialog(
             scene == MeetingScene.PHONE -> switchScene(MeetingScene.EXTERNAL)
             state == State.PAUSED && resumeWithNewPeer -> startCall()
             state == State.LIVE || state == State.PAUSED -> {
-                muteCall()
                 transcript.boundary()
                 state = if (state == State.LIVE) State.PAUSED else State.LIVE
+                // Resuming can synchronously deliver a task reply to the live status row.
+                muteCall()
                 render()
             }
             !chat && state == State.ENDED && rows.itemCount > 0 -> {

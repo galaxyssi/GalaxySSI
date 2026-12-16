@@ -139,7 +139,7 @@ internal class VoiceTaskHandoff(
     private val link: VoiceTaskClient
 ) {
     private val seen = hashSetOf<String>()
-    private val accepted = mutableMapOf<String, VoiceProposal>()
+    private val progress = VoiceTaskProgress(conversation)
     private val teams = mutableMapOf<String, VoiceTeamProgress>()
     private val refreshTeams = object : Runnable {
         override fun run() {
@@ -156,8 +156,6 @@ internal class VoiceTaskHandoff(
             if (teams.isNotEmpty()) host.handler.postDelayed(this, 1500)
         }
     }
-    private var lastReplyTurn = ""
-    private var lastFiles = emptyList<String>()
     var review: AlertDialog? = null
         private set
     private var pending: VoiceProposal? = null
@@ -306,9 +304,7 @@ internal class VoiceTaskHandoff(
                 guard = null
                 pending = null
                 host.handler.removeCallbacks(expire)
-                accepted[turn] = item
-                lastReplyTurn = ""
-                lastFiles = emptyList()
+                progress.admit(turn, item)
                 link.taskStatus(item.token, "submitted")
                 meeting.showTaskStatus(item.goal, R.string.agent_task_status_accepted)
             }
@@ -328,59 +324,31 @@ internal class VoiceTaskHandoff(
     }
 
     fun phase(turn: String, phase: AgentPhase) {
-        val item = accepted[turn] ?: return
-        val label = when (phase) {
-            AgentPhase.OBSERVING -> R.string.agent_status_observing
-            AgentPhase.PLANNING -> R.string.agent_status_planning
-            AgentPhase.EXECUTING -> R.string.agent_status_executing
-            AgentPhase.VERIFYING -> R.string.agent_status_verifying
-            AgentPhase.WAITING_RESPONSE -> R.string.agent_status_waiting_response
-            AgentPhase.WAITING_CONFIRMATION -> R.string.agent_task_status_waiting_approval
-            AgentPhase.PAUSED -> R.string.agent_status_paused
-            AgentPhase.COMPLETED -> R.string.agent_task_status_completed
-            AgentPhase.CANCELLED -> R.string.agent_status_cancelled
-            AgentPhase.BLOCKED -> R.string.agent_status_blocked
-            AgentPhase.FAILED -> R.string.agent_status_failed
-        }
-        if (!paused) meeting.showTaskStatus(item.goal, label)
-        when (phase) {
-            AgentPhase.WAITING_CONFIRMATION -> if (!paused) link.taskStatus(item.token, "waiting")
-            AgentPhase.CANCELLED, AgentPhase.FAILED, AgentPhase.BLOCKED -> {
-                accepted.remove(turn)
-                if (!paused) link.taskStatus(item.token, "stopped")
-            }
-            else -> Unit
-        }
+        progress.phase(turn, phase)
+        publishProgress()
     }
 
     fun entries(entries: List<AgentTranscriptEntry>) {
-        if (closed || accepted.isEmpty() && lastReplyTurn.isEmpty()) return
-        for (entry in entries) {
-            if (entry.turnId.isEmpty() || entry.turnId !in accepted && entry.turnId != lastReplyTurn ||
-                entry.conversationId != conversation || entry.role != AgentTranscriptRole.ASSISTANT ||
-                entry.id.startsWith("agent-stream-") || entry.dedupeKey.startsWith("delivery-failed:")) continue
-            val files = if (entry.richOutputJson.isBlank()) emptyList() else entry.contextArtifacts().map { it.name }
-            if (files.isEmpty() && !AgentTurnReceipt.isReplyText(entry)) continue
-            val item = accepted.remove(entry.turnId)
-            if (paused || item == null && (files.isEmpty() || lastFiles.containsAll(files))) continue
-            // A file card can arrive after the text. Update it without announcing the same reply twice.
-            if (lastReplyTurn != entry.turnId) lastFiles = emptyList()
-            lastReplyTurn = entry.turnId
-            lastFiles = (lastFiles + files).distinct().take(10)
-            val preview = entry.text.take(240).trim().replace(Regex("\\s+"), " ")
-            val names = if (lastFiles.isEmpty()) "" else host.getString(R.string.voice_task_files,
-                lastFiles.joinToString(", ")).replace(Regex("\\s+"), " ")
-            meeting.showTaskStatus(listOf(names, preview).filter(String::isNotBlank).joinToString("\n"),
-                R.string.voice_task_reply)
-            if (item != null) link.taskStatus(item.token, "answered")
-        }
+        progress.entries(entries)
+        publishProgress()
+    }
+
+    private fun publishProgress() {
+        if (closed || paused) return
+        val changes = progress.drain()
+        val latest = changes.lastOrNull() ?: return
+        if (!available()) return
+        val names = if (latest.files.isEmpty()) "" else host.getString(R.string.voice_task_files,
+            latest.files.joinToString(", ")).replace(Regex("\\s+"), " ")
+        meeting.showTaskStatus(listOf(names, latest.text).filter(String::isNotBlank).joinToString("\n"), latest.label)
+        for (change in changes) change.notice?.let { link.taskStatus(change.token, it) }
     }
 
     fun pause(value: Boolean) {
         paused = value
         host.handler.removeCallbacks(refreshTeams)
         if (!paused && teams.isNotEmpty()) host.handler.post(refreshTeams)
-        if (paused) dismissPending()
+        if (paused) dismissPending() else publishProgress()
     }
 
     fun close() {
@@ -388,6 +356,6 @@ internal class VoiceTaskHandoff(
         host.handler.removeCallbacks(refreshTeams)
         teams.clear()
         dismissPending()
-        accepted.clear()
+        progress.clear()
     }
 }

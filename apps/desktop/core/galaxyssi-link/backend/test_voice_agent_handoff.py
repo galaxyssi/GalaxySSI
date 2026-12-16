@@ -2,7 +2,7 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
-from codex_realtime_voice import VoiceServer
+from codex_realtime_voice import Call, VoiceServer
 import test_codex_realtime_voice as voice_fixture
 from test_codex_realtime_voice import OFFER
 from voice_agent_handoff import VoiceAgentHandoff
@@ -81,6 +81,20 @@ class HandoffTests(unittest.TestCase):
         self.assertTrue(fixture.done.wait(2))
         server.proposal_receipt.assert_called_once_with(22, True)
         server.announce.assert_called_once_with("A task reply is available in chat.")
+
+    def test_catch_up_consumes_all_tokens_without_stale_or_duplicate_speech(self):
+        call = Call("session", "phone", handoff=VoiceAgentHandoff(False))
+        for final in ("answered", "answered", "stopped"):
+            emit = Mock(return_value=True)
+            self.assertTrue(call.handoff.propose({"target": "phone", "goal": "Private goal"}, emit))
+            token = emit.call_args.kwargs["proposal_id"]
+            call.handoff.update(token, "submitted")
+            for status in ("waiting", final, "waiting"):
+                call.updates.put((token, status))
+        self.assertEqual("A task reply is available in chat. The task stopped. Check the chat for details.",
+                         call.progress_speech())
+        self.assertEqual({}, call.handoff.active)
+        self.assertEqual("", call.progress_speech())
 
     def test_speech_rpc_failure_does_not_end_peer(self):
         server = VoiceServer("codex", {}, Mock())

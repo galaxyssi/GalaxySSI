@@ -612,7 +612,8 @@ class MeetingCaptionsDeviceTest {
                 handoff.phase("test-1", AgentPhase.WAITING_CONFIRMATION)
                 val answer = AgentTranscriptEntry("final", AgentTranscriptRole.ASSISTANT,
                     "Synthetic reply", 1L, conversationId = "synthetic", turnId = "test-1")
-                handoff.entries(listOf(answer.copy(conversationId = "other"), answer.copy(id = "agent-stream-preview-1")))
+                handoff.entries(listOf(answer.copy(conversationId = "other"), answer.copy(id = "agent-stream-preview-1"),
+                    answer.copy(dedupeKey = "approval:step"), answer.copy(dedupeKey = "remote-approval:step")))
                 assertEquals("d:waiting", events.last())
                 handoff.entries(listOf(answer, answer))
                 assertTrue(dialog.window!!.decorView.tree().filterIsInstance<TextView>()
@@ -620,7 +621,7 @@ class MeetingCaptionsDeviceTest {
                 val card = AgentRichContentCodec.encode(listOf(second.richBlock()))
                 handoff.entries(listOf(answer.copy(text = "", richOutputJson = card)))
                 assertTrue(dialog.window!!.decorView.tree().filterIsInstance<TextView>()
-                    .any { it.isShown && it.text.contains("two.txt") })
+                    .any { it.isShown && it.text.contains("two.txt") && it.text.endsWith("Synthetic reply") })
                 assertEquals(listOf("a:declined", "b:declined", "c:declined", "d:submitted", "d:waiting", "d:answered"), events)
                 propose("9")
             }
@@ -636,6 +637,17 @@ class MeetingCaptionsDeviceTest {
             }
             click(android.content.DialogInterface.BUTTON_POSITIVE)
             inst.runOnMainSync {
+                handoff.pause(true)
+                handoff.phase("test-2", AgentPhase.WAITING_CONFIRMATION)
+                val reply = AgentTranscriptEntry("late", AgentTranscriptRole.ASSISTANT, "Late result", 2L,
+                    conversationId = "synthetic", turnId = "test-2")
+                handoff.entries(listOf(reply.copy(text = "", richOutputJson = AgentRichContentCodec.encode(listOf(first.richBlock())))))
+                handoff.entries(listOf(reply))
+                assertEquals("e:submitted", events.last())
+                handoff.pause(false)
+                handoff.entries(listOf(reply))
+                assertTrue(dialog.window!!.decorView.tree().filterIsInstance<TextView>()
+                    .any { it.isShown && it.text.contains("one.txt") && it.text.endsWith("Late result") })
                 propose("f")
                 handoff.close()
                 dialog.dismiss()
@@ -643,7 +655,7 @@ class MeetingCaptionsDeviceTest {
                 assertTrue(tasks.none { it() })
                 assertTrue(handoff.review == null)
                 handoff.phase("test-2", AgentPhase.FAILED)
-                assertEquals(listOf("e:submitted", "f:declined"), events.takeLast(2))
+                assertEquals(listOf("e:submitted", "e:answered", "f:declined"), events.takeLast(3))
             }
         } finally {
             inst.runOnMainSync { dialog.dismiss(); host.finish() }

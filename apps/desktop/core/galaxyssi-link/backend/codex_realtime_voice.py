@@ -206,6 +206,16 @@ class Call:
     stopped: threading.Event = field(default_factory=threading.Event)
     expires: float = field(default_factory=lambda: time.monotonic() + 60)
 
+    def progress_speech(self):
+        # Apply every transition in order, but never narrate superseded approvals on catch-up.
+        latest = {}
+        for _ in range(self.updates.qsize()):
+            token, status = self.updates.get_nowait()
+            speech = self.handoff.update(token, status)
+            if speech:
+                latest[token] = speech
+        return " ".join(dict.fromkeys(latest.values()))
+
 
 class VoiceCalls:
     def __init__(self, factory=new_server):
@@ -298,8 +308,8 @@ class VoiceCalls:
                         if call.handoff and not call.updates.empty():
                             if not authorized():
                                 return
-                            speech = call.handoff.update(*call.updates.get_nowait())
-                            if speech and not call.stopped.is_set():
+                            speech = call.progress_speech()
+                            if speech and not call.stopped.is_set() and authorized():
                                 server.announce(speech)
                         if pending:
                             if not authorized():
