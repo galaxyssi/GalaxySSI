@@ -18,3 +18,4 @@ python-docx>=1.2,<2
 python-pptx>=1.0.2,<2
 openpyxl>=3.1.5,<4
 XlsxWriter>=3.2,<4
+pypdf>=7.4.0,<8

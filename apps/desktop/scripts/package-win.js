@@ -167,7 +167,7 @@ function pythonCanImportBackendDeps(pythonExe) {
   try {
     execFileSync(
       pythonExe,
-      ["-c", "import fastapi, json5, multipart, uvicorn, sqlalchemy, websockets, paho.mqtt.client, qrcode, yaml, markdown_it, docx, pptx, openpyxl, xlsxwriter, faster_whisper; from crypto_runtime_check import check; check()"],
+      ["-c", "import fastapi, json5, multipart, uvicorn, sqlalchemy, websockets, paho.mqtt.client, qrcode, yaml, markdown_it, docx, pptx, openpyxl, xlsxwriter, faster_whisper, pypdf; from crypto_runtime_check import check; check(); assert (7, 4) <= tuple(map(int, pypdf.__version__.split('.')[:2])) < (8, 0)"],
       { cwd: backendSrc, stdio: "ignore", windowsHide: true }
     );
     return true;

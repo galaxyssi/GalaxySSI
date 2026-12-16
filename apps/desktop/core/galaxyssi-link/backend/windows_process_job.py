@@ -1,4 +1,4 @@
-"""Windows Job Object ownership; no resource limits or breakaway permission."""
+"""Windows Job Object ownership with an optional per-process memory ceiling."""
 from __future__ import annotations
 
 import ctypes
@@ -58,7 +58,7 @@ class ExtendedLimits(ctypes.Structure):
 
 
 class WindowsProcessJob:
-    def __init__(self):
+    def __init__(self, *, memory_limit=0):
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
         kernel.CreateJobObjectW.restype = wintypes.HANDLE
@@ -80,6 +80,9 @@ class WindowsProcessJob:
             raise OSError("Owned process job identity already exists")
         limits = ExtendedLimits()
         limits.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if memory_limit:
+            limits.BasicLimitInformation.LimitFlags |= 0x100  # JOB_OBJECT_LIMIT_PROCESS_MEMORY
+            limits.ProcessMemoryLimit = memory_limit
         if not kernel.SetInformationJobObject(self.handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
             error = ctypes.WinError(ctypes.get_last_error())
             self.close()

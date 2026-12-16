@@ -93,6 +93,10 @@ def _stable_id(prefix: str, value: str) -> str:
     return f"{prefix}:{digest}"
 
 
+def window_identity(handle: int, process_id: int) -> str:
+    return _stable_id("window", f"{handle:x}:{process_id}")
+
+
 class _WindowsRect(ctypes.Structure):
     _fields_ = [
         ("left", ctypes.c_long),
@@ -231,10 +235,7 @@ class WindowsDesktopSurfaceProvider:
                 ),
                 str(next((item for item in displays if item.get("primary")), {}).get("display_id") or ""),
             )
-            window_id = _stable_id(
-                "window",
-                f"{native_handle:x}:{int(process_id.value)}",
-            )
+            window_id = window_identity(native_handle, int(process_id.value))
             rows.append({
                 "window_id": window_id,
                 "title": title[:500],
@@ -265,6 +266,14 @@ class WindowsDesktopSurfaceProvider:
         with self._lock:
             self._window_handles = handles
         return rows[:MAX_WINDOWS]
+
+    def review_handle(self, window_id: str, process_id: int) -> int | None:
+        """Resolve only a member of the last local catalog; never export this handle."""
+        with self._lock:
+            handle = self._window_handles.get(window_id)
+        if handle and window_identity(handle, process_id) == window_id:
+            return handle
+        return None
 
     def activate_window(self, window_id: str) -> bool:
         self._require_windows()
