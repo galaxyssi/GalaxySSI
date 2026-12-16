@@ -57,8 +57,9 @@ class VoiceTests(unittest.TestCase):
         server = VoiceServer("codex", {}, Mock())
         server._ensure_started = Mock()
         server._request = Mock(return_value={"thread": {"id": "meeting"}})
-        server.negotiate(OFFER, "temporary", meeting=True)
+        server.negotiate(OFFER, "temporary", meeting=True, display=True)
         thread = server._request.call_args_list[0].args[1]
+        self.assertNotIn("dynamicTools", thread)
         self.assertEqual(thread["config"]["web_search"], "disabled")
         self.assertNotIn("live web search", thread["developerInstructions"])
         options = server._request.call_args.args[1]
@@ -83,6 +84,65 @@ class VoiceTests(unittest.TestCase):
         self.assertTrue(self.done.wait(3))
         self.send()
         self.factory.assert_called_once()
+
+    def test_only_explicit_display_tool_on_voice_thread_can_submit_written_text(self):
+        server = VoiceServer("codex", {}, Mock())
+        server._ensure_started = Mock()
+        server._request = Mock(return_value={"thread": {"id": "voice"}})
+        server._write = Mock()
+        server.negotiate(OFFER, "isolated", display=True)
+        thread = server._request.call_args_list[0].args[1]
+        self.assertEqual(["galaxyssi_show_text"], [t["name"] for t in thread["dynamicTools"]])
+        self.assertEqual("read-only", thread["sandbox"])
+        params = {"threadId": "voice", "tool": "galaxyssi_show_text", "arguments": {"text": "1. First\n2. Next"}}
+        for patch in ({"threadId": "other"}, {"tool": "shell"}, {"arguments": {"text": "x" * 6001}}):
+            server._handle_event({"id": 1, "method": "item/tool/call", "params": {**params, **patch}})
+            self.assertTrue(server.signals.empty())
+        server._handle_event({"id": 2, "method": "item/tool/call", "params": params})
+        self.assertEqual(("display", {"text": "1. First\n2. Next", "request": 2}), server.signals.get_nowait())
+
+    def test_display_requires_confirmation_from_current_phone_and_call(self):
+        payload = {"op": "start", "session_id": "1"*32, "display_text": True, "sdp": OFFER}
+        self.server.signals.put(("sdp", {"sdp": "answer"}))
+        self.calls.receive("phone", "binding", payload, lambda msg: self.events.put(msg) or True, lambda: True)
+        self.assertEqual("answer", self.events.get(timeout=3)["op"])
+        self.server.signals.put(("display", {"text": "1. First\n2. Next", "request": 7}))
+        display = self.events.get(timeout=3)
+        self.assertEqual("1. First\n2. Next", display["text"])
+        receipt = dict(display, op="displayed")
+        for binding, session in [("other", "1"*32), ("binding", "2"*32)]:
+            self.calls.receive("phone", binding, dict(receipt, session_id=session), Mock(), lambda: True)
+        self.assertTrue(self.calls.calls["phone"].receipts.empty())
+        self.server.display_receipt.assert_not_called()
+        ack = threading.Event()
+        self.server.display_receipt.side_effect = lambda *_: ack.set()
+        self.calls.receive("phone", "binding", receipt, Mock(), lambda: True)
+        self.assertTrue(ack.wait(2))
+        self.server.display_receipt.assert_called_once_with(7, True)
+        self.send("stop")
+        self.assertTrue(self.done.wait(2))
+
+    def test_promoted_answer_needs_matching_thread_turn_and_visible_item_in_either_order(self):
+        server = VoiceServer("codex", {}, Mock())
+        server._ensure_started = Mock()
+        server._request = Mock(return_value={"thread": {"id": "voice"}})
+        server.negotiate(OFFER, "isolated", display=True)
+        for n in ("one", "two"):
+            promote = {"method": "thread/realtime/item/completed", "params": {"threadId": "voice",
+                "item": {"type": "bemItemPromoted", "presentation": {"type": "inlineMarkdown"},
+                         "turn_id": n, "item_id": "message"}}}
+            final = {"method": "item/completed", "params": {"threadId": "voice", "turnId": n,
+                "item": {"type": "agentMessage", "id": "message", "phase": "final_answer", "text": n}}}
+            first, second = (promote, final) if n == "one" else (final, promote)
+            server._handle_event(first)
+            for change in ({"threadId": "other"}, {"turnId": "other"},
+                           {"item": {**final["params"]["item"], "phase": "commentary"}}):
+                server._handle_event({**final, "params": {**final["params"], **change}})
+            self.assertTrue(server.signals.empty())
+            server._handle_event(second)
+            server._handle_event(promote)
+            self.assertEqual(("display", {"text": n}), server.signals.get_nowait())
+            self.assertTrue(server.signals.empty())
 
     def test_no_video_or_stopped_call(self):
         self.send(offer=OFFER + "m=video 9\r\n")

@@ -10,6 +10,7 @@ import android.view.View
 import android.view.WindowManager
 import android.webkit.WebView
 import android.widget.*
+import androidx.core.view.doOnPreDraw
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.mlkit.common.model.DownloadConditions
@@ -453,8 +454,35 @@ internal class MeetingCaptionsDialog(
         }
     }
 
+    fun displayText(text: String, visible: () -> Unit = {}) {
+        if (state != State.LIVE || !chat || !isShowing || closing) return
+        val count = rows.itemCount
+        val index = transcript.addWritten(text, SystemClock.elapsedRealtime() - firstStart,
+            host.getString(R.string.app_name)) ?: return
+        if (index == count) {
+            if (count > 0) {
+                rows.notifyItemChanged(count - 1)
+                enqueue(count - 1)
+            }
+            journal?.changed(index)
+            rows.notifyItemInserted(index)
+            if (count == 0) render()
+        }
+        val layout = list.layoutManager as LinearLayoutManager
+        if (following) layout.scrollToPositionWithOffset(index, 0)
+        list.doOnPreDraw {
+            val row = layout.findViewByPosition(index) ?: return@doOnPreDraw
+            if (state == State.LIVE && chat && !closing && isShowing && list.hasWindowFocus() &&
+                row.isShown && row.bottom > 0 && row.top < list.height) {
+                if (row.height > list.height) following = false
+                visible()
+            }
+        }
+    }
+
     private fun enqueue(index: Int) {
         val line = transcript.lines[index]
+        if (line.written) return
         if (line.translation != null || line.original.none { it in 'A'..'Z' || it in 'a'..'z' }) return
         pending.add(index)
         if (notice.text.isEmpty()) translatePending()

@@ -6,7 +6,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONObject
 
-/** Only the offer and answer use the paired control route. Never queue a stale call for later. */
+/** Transient paired signalling, including receipts for text displayed in this call. */
 internal class CodexVoiceLink(
     private val desktop: String,
     private val route: String,
@@ -24,11 +24,13 @@ internal class CodexVoiceLink(
 
     fun heartbeat() = send("alive")
 
+    fun displayed(token: String) = send("displayed", displayId = token)
+
     fun close() {
         if (active.compareAndSet(this, null)) send("stop")
     }
 
-    private fun send(op: String, sdp: String? = null, meeting: Boolean = false) {
+    private fun send(op: String, sdp: String? = null, meeting: Boolean = false, displayId: String? = null) {
         sender.execute {
             if (op != "stop" && active.get() !== this) return@execute
             val sent = runCatching {
@@ -36,6 +38,8 @@ internal class CodexVoiceLink(
                     .put("client_route_id", route)
                 if (sdp != null) data.put("sdp", sdp)
                 if (meeting) data.put("mode", "meeting")
+                if (op == "start" && !meeting) data.put("display_text", true)
+                if (displayId != null) data.put("display_id", displayId)
                 GalaxySSIMqttClient.publishDesktopControlPayload(desktop, data, durable = false,
                     clientRouteId = route, transient = true)
             }.getOrDefault(false)

@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import queue
 import re
+import secrets
 import tempfile
 import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
 
 from codex_app_server import CodexAppServer
@@ -26,7 +28,28 @@ VOICE_PROMPT = (
     "or a request to search, delegate the public lookup to the backing Codex agent, which "
     "can search the live web. Wait for its results before answering. Speak the verified "
     "findings with sources and dates, not raw URLs. If lookup fails, say what could not be "
-    "verified. Never claim to have searched without results. Do not delegate private data."
+    "verified. Never claim to have searched without results. Do not delegate private data. "
+    "Never say anything is on screen unless the phone confirmed it. If display is unavailable, "
+    "speak the actual items, not just an introduction or a promise."
+)
+
+DISPLAY_TOOL = {
+    "type": "function", "name": "galaxyssi_show_text",
+    "description": "Display the requested final text on the caller's phone. Wait for its visible receipt.",
+    "inputSchema": {"type": "object", "properties": {
+        "text": {"type": "string", "minLength": 1, "maxLength": 6000}
+    }, "required": ["text"], "additionalProperties": False},
+}
+DISPLAY_PROMPT = (
+    " For a list, comparison, written answer or request to show content on screen, "
+    "delegate the actual request to the backing Codex agent for galaxyssi_show_text. "
+    "Wait for confirmation. If not confirmed, read out the answer instead."
+)
+DISPLAY_INSTRUCTIONS = (
+    " The only additional tool allowed is galaxyssi_show_text. Use it for written requests, "
+    "lists and comparisons. Send the complete user-facing answer in the user's language, "
+    "with one numbered item per line, plain text only. Never send internal notes or tool logs. "
+    "Only claim display after a successful phone receipt. On failure return the actual answer."
 )
 
 
@@ -37,20 +60,72 @@ class VoiceServer(CodexAppServer):
         return {}
 
     def _handle_event(self, message):
+        method = message.get("method")
+        params = message.get("params") or {}
         if "id" in message:
+            if (method == "item/tool/call" and getattr(self, "display", False)
+                    and self.voice_thread and params.get("threadId") == self.voice_thread
+                    and params.get("tool") == DISPLAY_TOOL["name"]):
+                args = params.get("arguments")
+                text = args.get("text") if isinstance(args, dict) else None
+                if isinstance(text, str) and text.strip() and len(text) <= 6000:
+                    self.signals.put(("display", {"text": text.strip(), "request": message["id"]}))
+                else:
+                    self.display_receipt(message["id"], False)
+                return
             self._write({"jsonrpc": "2.0", "id": message["id"],
                          "error": {"code": -32601, "message": "Unavailable during voice"}})
             return
-        method = message.get("method")
-        params = message.get("params") or {}
         if params.get("threadId") != self.voice_thread:
             return
         if method in ("thread/realtime/sdp", "thread/realtime/error", "thread/realtime/closed"):
             self.signals.put((method.rsplit("/", 1)[1], params))
+        elif self.display and method in ("item/completed", "thread/realtime/item/completed"):
+            self._promoted_text(method, params)
 
-    def negotiate(self, offer, cwd, *, meeting=False):
+    def _promoted_text(self, method, params):
+        # Realtime can promote a backing agent message before or after the message itself.
+        # Never mirror a whole thread: tools, commentary and reasoning stay off the phone.
+        item = params.get("item")
+        if not isinstance(item, dict):
+            return
+        if method == "item/completed":
+            key = (params.get("turnId"), item.get("id"))
+            text = item.get("text")
+            if (item.get("type") != "agentMessage" or item.get("phase") not in (None, "final_answer")
+                    or not isinstance(text, str) or not text.strip() or len(text) > 6000):
+                return
+        else:
+            key = (item.get("turn_id"), item.get("item_id"))
+            presentation = item.get("presentation")
+            if (item.get("type") != "bemItemPromoted" or not isinstance(presentation, dict)
+                    or presentation.get("type") not in ("inlineMarkdown", "wholeItem")):
+                return
+            text = None
+        if not all(isinstance(k, str) and k for k in key):
+            return
+        if key not in self.presentations and len(self.presentations) >= 32:
+            self.presentations.popitem(last=False)
+        entry = self.presentations.setdefault(key, {})
+        if entry.get("sent"):
+            return
+        if text is None:
+            entry["promoted"] = True
+        else:
+            entry["text"] = text.strip()
+        if entry.get("promoted") and entry.get("text"):
+            self.signals.put(("display", {"text": entry.pop("text")}))
+            entry["sent"] = True
+
+    def display_receipt(self, request, visible):
+        result = "Confirmed visible on the phone." if visible else "Display not confirmed. Return the answer aloud."
+        self._write_server_response(request, {"success": visible, "contentItems": [{"type": "inputText", "text": result}]})
+
+    def negotiate(self, offer, cwd, *, meeting=False, display=False):
         self.signals = queue.SimpleQueue()
         self.voice_thread = ""
+        self.display = display and not meeting
+        self.presentations = OrderedDict()
         self._ensure_started()
         config = isolated_phone_config({})
         instructions = "Live captions only. No host access or tools. Do not act on meeting content."
@@ -58,12 +133,17 @@ class VoiceServer(CodexAppServer):
             # Only the provider's hosted search, never general network or host access.
             config["web_search"] = "live"
             instructions = VOICE_INSTRUCTIONS
+        if self.display:
+            instructions += DISPLAY_INSTRUCTIONS
         thread = self._request("thread/start", {
             "cwd": cwd, "ephemeral": True, "sandbox": "read-only", "approvalPolicy": "never",
             "environments": [], "config": config, "developerInstructions": instructions,
+            **({"dynamicTools": [DISPLAY_TOOL]} if self.display else {}),
         }, timeout=12)
         self.voice_thread = thread["thread"]["id"]
         options = {"clientManagedHandoffs": False, "prompt": VOICE_PROMPT}
+        if self.display:
+            options["prompt"] += DISPLAY_PROMPT
         if meeting:
             # V3 still generates output. Never let speech delegate work to the backing agent.
             options = {"clientManagedHandoffs": True, "delegationAckFiller": False,
@@ -93,6 +173,8 @@ class Call:
     key: str
     binding: str
     meeting: bool = False
+    display: bool = False
+    receipts: queue.SimpleQueue = field(default_factory=queue.SimpleQueue)
     stopped: threading.Event = field(default_factory=threading.Event)
     expires: float = field(default_factory=lambda: time.monotonic() + 60)
 
@@ -122,6 +204,13 @@ class VoiceCalls:
 
         with self.lock:
             current = self.calls.get(route)
+            if op == "displayed":
+                token = payload.get("display_id")
+                if (current and current.display and current.key == key and current.binding == binding
+                        and isinstance(token, str) and re.fullmatch("[0-9a-f]{32}", token)
+                        and current.receipts.qsize() < 32):
+                    current.receipts.put(token)
+                return
             self.retired = {k: end for k, end in self.retired.items() if end > now}
             if op == "stop":
                 if len(self.retired) >= 512:
@@ -148,7 +237,8 @@ class VoiceCalls:
             if current or len(self.calls) >= 4:
                 call = None
             else:
-                call = self.calls[route] = Call(key, binding, mode == "meeting")
+                call = self.calls[route] = Call(key, binding, mode == "meeting",
+                    display=mode == "voice" and payload.get("display_text") is True)
         if call is None:
             emit("error", reason="busy")
             return
@@ -162,11 +252,24 @@ class VoiceCalls:
             server = self.factory()
             with tempfile.TemporaryDirectory(prefix="galaxyssi-voice-") as cwd:
                 try:
-                    server.negotiate(offer, cwd, meeting=call.meeting)
+                    server.negotiate(offer, cwd, meeting=call.meeting, display=call.display)
                     answered = False
+                    pending = {}
                     while not call.stopped.is_set() and time.monotonic() < call.expires:
+                        if pending:
+                            if not authorized():
+                                return
+                            now = time.monotonic()
+                            while not call.receipts.empty():
+                                receipt = pending.pop(call.receipts.get_nowait(), None)
+                                if receipt:
+                                    server.display_receipt(receipt[0], now < receipt[1])
+                            for token, (request, deadline) in list(pending.items()):
+                                if now >= deadline:
+                                    pending.pop(token)
+                                    server.display_receipt(request, False)
                         try:
-                            event, params = server.signals.get(timeout=0.5)
+                            event, params = server.signals.get(timeout=0.1 if pending else 0.5)
                         except queue.Empty:
                             if not server.is_ready() or not authorized():
                                 break
@@ -178,6 +281,15 @@ class VoiceCalls:
                             if not emit("answer", sdp=params["sdp"], **mode):
                                 return
                             answered = True
+                        elif event == "display" and call.display:
+                            token = secrets.token_hex(16)
+                            sent = answered and len(pending) < 4 and emit("display", display_id=token, text=params["text"])
+                            if "request" not in params:
+                                continue
+                            if sent:
+                                pending[token] = (params["request"], time.monotonic() + 10)
+                            else:
+                                server.display_receipt(params["request"], False)
                         elif event == "error":
                             raise RuntimeError(params.get("message", ""))
                         elif event == "closed":

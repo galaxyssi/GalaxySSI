@@ -4,17 +4,32 @@ import java.util.Locale
 
 internal class MeetingTranscript {
     class Line(val time: String, var original: String, var end: Long, val speaker: String = "",
-               var translation: String? = null) {
+               var translation: String? = null, val written: Boolean = false) {
         val heading get() = if (speaker.isBlank()) time else "$speaker · $time"
     }
     val lines = ArrayList<Line>()
     private val seen = linkedSetOf<String>()
     private var separate = true
+    private var lastWritten = -1
 
     fun boundary() { separate = true }
     fun newConnection() {
         boundary()
         seen.clear()
+        lastWritten = -1
+    }
+
+    /** A complete display item must never merge into a spoken fragment or be translated in place. */
+    fun addWritten(raw: String, start: Long, speaker: String): Int? {
+        if (raw.length !in 1..6000 || raw.isBlank()) return null
+        val text = raw.replace("\r\n", "\n").trim()
+        if (lastWritten >= 0 && lines[lastWritten].original == text &&
+            start - lines[lastWritten].end in 0L..10000L) return lastWritten
+        val time = String.format(Locale.ROOT, "%02d:%02d", start / 60000, start / 1000 % 60)
+        lines.add(Line(time, text, start, speaker, written = true))
+        lastWritten = lines.lastIndex
+        boundary()
+        return lastWritten
     }
 
     companion object {

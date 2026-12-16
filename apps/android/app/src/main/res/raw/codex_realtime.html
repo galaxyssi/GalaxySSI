@@ -10,6 +10,14 @@ const audio = document.querySelector("audio");
 const meeting = location.pathname === "/meeting";
 if (meeting) audio.muted = true;
 const streamed = new Set();
+const written = new Map();
+function displayText(key, text) {
+    if (meeting || typeof text !== "string" || !text.trim() || text.length > 6000) return;
+    if (written.get(key) === text) return;
+    if (written.size >= 16) written.delete(written.keys().next().value);
+    written.set(key, text);
+    send("written", text);
+}
 function closeVoice() {
     if (ended) return;
     ended = true;
@@ -44,6 +52,18 @@ function receive(event) {
         fail();
     } else if (type === "conversation.item.input_audio_transcription.completed") {
         fragment("input", msg.transcript, msg.item_id);
+    } else if (!meeting && /^response\.(output_)?text\.done$/.test(type)) {
+        displayText(msg.item_id || msg.response_id, msg.text);
+    } else if (!meeting && (type === "response.output_item.done" || type === "response.done")) {
+        const items = type === "response.done" ? msg.response?.output : [msg.item];
+        if (!Array.isArray(items) || msg.response?.status === "cancelled") return;
+        for (const item of items) {
+            if (item?.type !== "message" || item.role !== "assistant" || !Array.isArray(item.content)) continue;
+            for (const part of item.content) {
+                if (part?.type === "output_text" || part?.type === "text")
+                    displayText(item.id || msg.response_id, part.text);
+            }
+        }
     } else if (!meeting && /^response\.(output_)?audio_transcript\.(delta|done)$/.test(type)) {
         const key = msg.item_id || msg.response_id || "";
         if (type.endsWith(".done")) {
