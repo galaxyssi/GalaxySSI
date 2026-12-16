@@ -735,7 +735,9 @@ class AgentSupervisedProjectPromptTest {
         assertTrue(planning.length <= 24_000)
         assertTrue(continuation.length <= 24_000)
         val ordinary = AgentSupervisedProjectLoop.planningPrompt(request("hello"))
-        assertTrue(ordinary.substringBefore(toolsHeader).length <= 5_800)
+        val ordinaryLength = ordinary.substringBefore(toolsHeader).length
+        assertTrue("Ordinary contract expanded to $ordinaryLength characters", ordinaryLength <= 5_800)
+        assertTrue(ordinary.substringBefore(toolsHeader).contains("pdf_name='list.pdf'"))
         assertFalse(ordinary.contains("Git: use"))
     }
 

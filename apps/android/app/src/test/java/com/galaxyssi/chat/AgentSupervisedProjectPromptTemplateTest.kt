@@ -280,6 +280,8 @@ class AgentSupervisedProjectPromptTemplateTest {
             val prompt = AgentSupervisedProjectPromptTemplate.render(context(), continuation, 240)
             assertTrue(prompt.contains("plan write/patch -> export in one response using depends_on"))
             assertTrue(prompt.contains("A failed write must block export"))
+            assertTrue(prompt.contains("pdf_name='list.pdf'"))
+            assertTrue(prompt.contains("not proof of public download"))
             assertTrue(prompt.contains("Do not batch an edit whose parameters still depend on interpreting unread content"))
             assertTrue(prompt.contains("openability.details.text_complete=true"))
             assertTrue(prompt.contains("Review it against the user's requirements in the next model decision"))

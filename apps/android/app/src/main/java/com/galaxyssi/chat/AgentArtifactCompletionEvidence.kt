@@ -72,7 +72,8 @@ internal object AgentArtifactCompletionEvidence {
         }
 
         fun isExportFor(path: String): Boolean = artifact(path) != null ||
-            tool == AgentPhoneNativeToolCatalog.WORKSPACE_EXPORT && input?.optString("path") == path ||
+            tool == AgentPhoneNativeToolCatalog.WORKSPACE_EXPORT &&
+                (input?.opt("pdf_name") as? String ?: input?.optString("path")) == path ||
             tool == AgentOnDeviceRuntimeTools.EXECUTE && input?.optJSONArray("artifact_paths")?.let { paths ->
                 (0 until paths.length()).any { paths.optString(it) == path }
             } == true

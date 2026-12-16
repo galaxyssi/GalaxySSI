@@ -9,6 +9,21 @@ import java.io.File
 
 class AgentWorkspaceArtifactExportTest {
     @get:Rule val temporary = TemporaryFolder()
+
+    @Test fun pdfExportRejectsInvalidSourcesAndUnsafeNamesBeforeRendering() {
+        val tools = tools()
+        tools.writeText("test", "source.txt", "text")
+        for (name in listOf("../x.pdf", "a/b.pdf", "plain.txt", ".pdf", "abc\u202efdp.pdf", "A\\B.pdf")) {
+            val result = tools.exportArtifact("test", "source.txt", name) as AgentWorkspaceFileResult.Failure
+            assertEquals(AgentWorkspaceFileErrorCode.INVALID_PATH, result.error.code)
+        }
+        tools.write("test", "bytes", byteArrayOf(0xc3.toByte(), 0x28))
+        for (source in listOf("bytes", "../outside", "missing")) {
+            assertTrue(tools.exportArtifact("test", source, "result.pdf") is AgentWorkspaceFileResult.Failure)
+        }
+        assertFalse(temporary.root.walkTopDown().any { it.name.endsWith(".tmp") || it.name.endsWith(".pdf") })
+    }
+
     private fun tools(policy: AgentWorkspaceFilePolicy = AgentWorkspaceFilePolicy()) =
         AgentWorkspaceFileTools(temporary.newFolder().toPath(), policy)
 
