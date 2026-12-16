@@ -92,9 +92,10 @@ internal data class VoiceProposal(val token: String, val target: String, val goa
 
 internal interface VoiceTaskClient {
     val label: String
+    val draft: List<AgentInputAttachment>
     fun current(): Boolean
     fun taskStatus(token: String, status: String)
-    fun submit(item: VoiceProposal, cancelled: () -> Boolean, admitted: (String) -> Unit)
+    fun submit(item: VoiceProposal, files: List<AgentInputAttachment>, cancelled: () -> Boolean, admitted: (String) -> Unit)
 }
 
 internal class PairedVoiceTaskClient(
@@ -103,13 +104,14 @@ internal class PairedVoiceTaskClient(
     private val link: CodexVoiceLink
 ) : VoiceTaskClient {
     override val label get() = link.label
+    override val draft get() = host.agentInputAttachments.toList()
     override fun current() = host.agentTranscriptStore.activeConversation().let {
         it.id == conversation && it.globalTopicKey.isBlank()
     } && link.paired(host)
     override fun taskStatus(token: String, status: String) = link.taskStatus(token, status)
-    override fun submit(item: VoiceProposal, cancelled: () -> Boolean, admitted: (String) -> Unit) {
+    override fun submit(item: VoiceProposal, files: List<AgentInputAttachment>, cancelled: () -> Boolean, admitted: (String) -> Unit) {
         host.submitAgentGoal(
-            pendingVoiceConversationId = conversation, goalOverride = item.goal, attachmentsOverride = emptyList(),
+            pendingVoiceConversationId = conversation, goalOverride = item.goal, attachmentsOverride = files,
             voiceRoute = VoiceTaskRoute(link.desktop, link.route, item.target, link.contact),
             isSubmissionCancelled = cancelled, onTurnCreated = admitted
         )
@@ -125,6 +127,8 @@ internal class VoiceTaskHandoff(
 ) {
     private val seen = hashSetOf<String>()
     private val accepted = mutableMapOf<String, VoiceProposal>()
+    private var lastReplyTurn = ""
+    private var lastFiles = emptyList<String>()
     var review: AlertDialog? = null
         private set
     private var pending: VoiceProposal? = null
@@ -146,31 +150,41 @@ internal class VoiceTaskHandoff(
             "desktop" -> link.label
             else -> "Agent · " + link.label
         }
+        val message = host.getString(R.string.voice_task_message, label, item.goal)
+        val draft = if (item.target == "phone") emptyList() else link.draft
+        val choices = draft.filter { VoiceTaskFiles.valid(item.target, listOf(it), draft) }.take(10)
+        val files = if (choices.isEmpty()) null else VoiceTaskFiles(host, message, link.label, choices)
         review = AlertDialog.Builder(host).setTitle(R.string.voice_task_review)
-            .setMessage(host.getString(R.string.voice_task_message, label, item.goal))
+            .apply { if (files == null) setMessage(message) else setView(files.view) }
             .setNegativeButton(android.R.string.cancel) { _, _ -> dismissPending() }
             .setOnCancelListener { dismissPending() }
-            .setPositiveButton(R.string.agent_inline_approval_confirm) { _, _ -> submit(item) }
+            .setPositiveButton(R.string.agent_inline_approval_confirm) { _, _ -> submit(item, files?.selected().orEmpty()) }
             .show()
         host.handler.postDelayed(expire, 60_000)
     }
 
-    private fun submit(item: VoiceProposal) {
+    private fun submit(item: VoiceProposal, files: List<AgentInputAttachment>) {
         if (pending != item || review == null) return
         if (!available()) return dismissPending()
+        if (!VoiceTaskFiles.valid(item.target, files, link.draft)) {
+            Toast.makeText(host, R.string.voice_task_file_failed, Toast.LENGTH_LONG).show()
+            return dismissPending()
+        }
         review = null
         host.handler.removeCallbacks(expire)
         host.handler.postDelayed(expire, 10_000)
         val deadline = SystemClock.elapsedRealtime() + 10_000
         // Release the dialog once admitted: hanging up must not cancel an independent Agent turn.
         var guard: (() -> Boolean)? = { pending != item || SystemClock.elapsedRealtime() >= deadline || !available() }
-        link.submit(item,
+        link.submit(item, files,
             cancelled = { guard?.invoke() == true },
             admitted = { turn ->
                 guard = null
                 pending = null
                 host.handler.removeCallbacks(expire)
                 accepted[turn] = item
+                lastReplyTurn = ""
+                lastFiles = emptyList()
                 link.taskStatus(item.token, "submitted")
                 meeting.showTaskStatus(item.goal, R.string.agent_task_status_accepted)
             }
@@ -215,15 +229,25 @@ internal class VoiceTaskHandoff(
     }
 
     fun entries(entries: List<AgentTranscriptEntry>) {
-        if (accepted.isEmpty()) return
+        if (closed || accepted.isEmpty() && lastReplyTurn.isEmpty()) return
         for (entry in entries) {
-            if (entry.turnId !in accepted || entry.conversationId != conversation ||
-                entry.id.startsWith("agent-stream-") || !AgentTurnReceipt.isReplyText(entry)) continue
-            val item = accepted.remove(entry.turnId) ?: continue
-            if (!paused) {
-                meeting.showTaskStatus(item.goal, R.string.voice_task_reply)
-                link.taskStatus(item.token, "answered")
-            }
+            if (entry.turnId.isEmpty() || entry.turnId !in accepted && entry.turnId != lastReplyTurn ||
+                entry.conversationId != conversation || entry.role != AgentTranscriptRole.ASSISTANT ||
+                entry.id.startsWith("agent-stream-") || entry.dedupeKey.startsWith("delivery-failed:")) continue
+            val files = if (entry.richOutputJson.isBlank()) emptyList() else entry.contextArtifacts().map { it.name }
+            if (files.isEmpty() && !AgentTurnReceipt.isReplyText(entry)) continue
+            val item = accepted.remove(entry.turnId)
+            if (paused || item == null && (files.isEmpty() || lastFiles.containsAll(files))) continue
+            // A file card can arrive after the text. Update it without announcing the same reply twice.
+            if (lastReplyTurn != entry.turnId) lastFiles = emptyList()
+            lastReplyTurn = entry.turnId
+            lastFiles = (lastFiles + files).distinct().take(10)
+            val preview = entry.text.take(240).trim().replace(Regex("\\s+"), " ")
+            val names = if (lastFiles.isEmpty()) "" else host.getString(R.string.voice_task_files,
+                lastFiles.joinToString(", ")).replace(Regex("\\s+"), " ")
+            meeting.showTaskStatus(listOf(names, preview).filter(String::isNotBlank).joinToString("\n"),
+                R.string.voice_task_reply)
+            if (item != null) link.taskStatus(item.token, "answered")
         }
     }
 
