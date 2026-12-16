@@ -5182,8 +5182,10 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
         )
 
     progress_event_gate = _TaskProgressEventGate()
+    research_preview_turn = None
 
     def publish_event(task: dict) -> None:
+        nonlocal research_preview_turn
         execution = managed_task_id["execution"]
         if execution is not None and not execution.accepts(task):
             return
@@ -5227,6 +5229,21 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                 return
         if not progress_event_gate.should_publish(task):
             return
+        if (structured_connector_response and status == "running" and not task.get("partial_result")
+                and not member_request and not read_only_screen_analysis and not has_attachments
+                and not mobile_context.attachments and agent_output_delta_enabled()):
+            from agent_answer_preview import research_answer_preview
+            turn = (task.get("turn_id"), task.get("execution_generation"))
+            preview = research_answer_preview(task, preferred_response_language,
+                                              replacing_preview=research_preview_turn == turn)
+            if preview:
+                research_preview_turn = turn
+                # Ephemeral Android projection only. Do not persist it as model output
+                # or feed it to the planner, terminal validation or recovery path.
+                seq = task["status_seq"]
+                task = {**task, "_supervised_answer_preview": True, "partial_result": {
+                    "event_id": f"research-preview:{task['task_id']}:{seq}",
+                    "text": preview, "sequence": seq}}
         _enqueue_task_event(mqttc, wire_payload, task, task_trace_snapshot())
 
     def model_failure_decision(

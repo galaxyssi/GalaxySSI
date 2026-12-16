@@ -83,9 +83,89 @@ class HealthCyclingLedgerTest {
         val stopped = ledger.event(ENTER, 0).event(PEDALLING, 100).event(EXIT, 120).event(STILL, 125)
         assertTrue(stopped.riding(290_000))
         assertFalse(stopped.riding(305_000))
-        val confirmed = stopped.event(STILL, 365)
+        var confirmed = stopped
+        for (time in 155L..305L step 30) confirmed = confirmed.event(STILL, time)
         assertNull(confirmed.start)
         assertEquals(2 * minute, confirmed.today(wall, zone))
+    }
+
+    @Test fun oneStationarySampleWaitsForEvidenceInsteadOfClosingTheRide() {
+        val interrupted = ledger.event(ENTER, 0).event(PEDALLING, 100).event(STILL, 120)
+        assertFalse(interrupted.riding(301_000))
+        assertTrue(interrupted.awaitingSignal(301_000))
+        val resumed = interrupted.event(PEDALLING, 360)
+        assertTrue(resumed.riding(360_000))
+        assertEquals(6 * minute, resumed.today(wall, zone))
+        assertTrue(resumed.start!!.transitionOpen)
+    }
+
+    @Test fun sparseStationarySamplesAreNotEvidenceOfContinuousParking() {
+        val uncertain = ledger.event(ENTER, 0).event(PEDALLING, 100)
+            .event(STILL, 120).event(STILL, 400)
+        assertNotNull(uncertain.start)
+        val resumed = uncertain.event(PEDALLING, 420)
+        assertEquals(7 * minute, resumed.today(wall, zone))
+        assertTrue(resumed.riding(420_000))
+    }
+
+    @Test fun moderateBicycleConfidenceSustainsTwoAndAHalfHoursWithoutCreatingRides() {
+        assertEquals(LIKELY_PEDALLING, cyclingMotion(50, 8, 5, 10, 20))
+        assertNull(cyclingMotion(50, 8, 5, 10, 65))
+        assertNull(cyclingMotion(50, 45, 5, 10, 20))
+        val weakOnly = ledger.event(LIKELY_PEDALLING, 20).event(LIKELY_PEDALLING, 40)
+        assertNull(weakOnly.start)
+        assertNull(weakOnly.possibleStart)
+        var active = ledger.event(ENTER, 0)
+        for (time in 20L..9000L step 20) {
+            active = active.event(if (time % 600 == 0L) PEDALLING else LIKELY_PEDALLING, time)
+        }
+        assertTrue(active.riding(9_000_000))
+        assertEquals(150 * minute, active.today(wall, zone))
+        val ended = active.event(MOTOR, 9001).event(MOTOR, 9030)
+        assertNull(ended.start)
+        assertEquals(150 * minute + 1000, ended.today(wall, zone))
+    }
+
+    @Test fun weakSamplesCannotFillAnOutageOrExtendBeyondTheSessionLimit() {
+        val active = ledger.event(ENTER, 0).event(PEDALLING, 1500)
+        val uncertain = active.event(LIKELY_PEDALLING, 7200)
+        assertEquals(active, uncertain)
+        assertEquals(25 * minute, uncertain.today(wall, zone))
+        val expired = active.event(LIKELY_PEDALLING, 13 * 3600)
+        assertFalse(expired.riding(13 * 3600_000L))
+        assertEquals(25 * minute, expired.today(wall, zone))
+    }
+
+    @Test fun walkingAndVehicleTransitionsConfirmTheEndOfAnOpenOsRideAfterDelayedDelivery() {
+        val active = ledger.event(ENTER, 0).event(PEDALLING, 1500)
+        for ((motion, confirmation) in listOf(FOOT to 50L, MOTOR to 30L)) {
+            val delayed = active.observe(HealthCyclingSignal(motion, 9000_000, transition = true),
+                9100_000, wall + 9100_000, zone)
+            assertNotNull(delayed.start)
+            val confirmed = delayed.observe(HealthCyclingSignal(motion, (9000 + confirmation) * 1000),
+                9100_000, wall + 9100_000, zone)
+            assertNull(confirmed.start)
+            assertEquals(150 * minute, confirmed.today(wall, zone))
+        }
+    }
+
+    @Test fun lateWalkingSampleIsNotAnOsIntervalAndCannotInventMissingTime() {
+        val active = ledger.event(ENTER, 0).event(PEDALLING, 1500)
+        val ended = active.event(FOOT, 9000).event(FOOT, 9050)
+        assertEquals(25 * minute, ended.today(wall, zone))
+        val sampleOnly = ledger.event(PEDALLING, 0).event(PEDALLING, 20)
+        val lateTransition = sampleOnly.observe(HealthCyclingSignal(FOOT, 9000_000, transition = true),
+            9000_000, wall + 9000_000, zone)
+        assertEquals(20_000L, lateTransition.today(wall, zone))
+    }
+
+    @Test fun ambiguousOrMissingSamplesAreNotReportedAsAConfirmedStop() {
+        val samples = ledger.event(PEDALLING, 0).event(PEDALLING, 20)
+        assertFalse(samples.riding(600_000))
+        assertTrue(samples.awaitingSignal(600_000))
+        assertEquals(20_000L, samples.today(wall, zone))
+        val ended = samples.event(FOOT, 30).event(FOOT, 80)
+        assertFalse(ended.awaitingSignal(600_000))
     }
 
     @Test fun sampleOnlyRideDoesNotBridgeAnUnobservedGap() {
