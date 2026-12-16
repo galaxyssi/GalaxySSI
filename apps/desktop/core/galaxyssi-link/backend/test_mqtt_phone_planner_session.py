@@ -24,7 +24,7 @@ class MqttPhonePlannerSessionTests(unittest.TestCase):
         self.enterContext(patch.object(agent_conversation_sessions, "_sessions", sessions))
         self.enterContext(patch.object(mqtt_bridge, "_codex_server", return_value=server))
         self.enqueue = self.enterContext(patch.object(mqtt_bridge, "_enqueue_task_event"))
-        self.enterContext(patch.object(mqtt_bridge, "_publish_or_queue_task_result"))
+        self.publish = self.enterContext(patch.object(mqtt_bridge, "_publish_or_queue_task_result"))
         self.enterContext(patch.object(mqtt_bridge.threading, "Thread", _ImmediateThread))
         self.enterContext(patch("agent_gateway._find_codex_desktop_cli", return_value="codex"))
         self.enterContext(patch("task_workspace.task_workspace", return_value=Path(temporary)))
@@ -41,6 +41,78 @@ class MqttPhonePlannerSessionTests(unittest.TestCase):
                 "attachments": files or [], **fields}, trace=[], content=content, msg_type="text")
         with mqtt_bridge.codex_task_callbacks_lock:
             mqtt_bridge.codex_task_callbacks.pop(task, None)
+
+    @patch.object(mqtt_bridge, "get_client", return_value={"paired": True})
+    @patch.object(mqtt_bridge, "has_full_executor", return_value=True)
+    def test_direct_voice_submits_only_the_instruction_to_a_separate_codex_run(self, _grant, _client):
+        for number, goal in enumerate(("Summarize today's mail", "Compare the two latest approved drafts",
+                                      "  把已发送的邮件内容转发回来\n" + "保留段落\t" * 180 + "  ",
+                                      "在邮件中查找“先给方案”，把原话发回来"), 1):
+            self.start_step(number, turn=f"rtvoice-direct-{number}", content=goal, connector_task_mode="")
+            self.assertEqual(number, len(self.server.start_calls), self.manager.current.error)
+            args, options = self.server.start_calls[-1]
+            self.assertEqual(goal, args[1])
+            self.assertEqual(f"voice-executor-v1:phone-step-{number}", options["conversation_id"])
+            self.assertEqual("on-request", options["approval_policy"])
+            self.assertNotIn("planner_evidence", options)
+        self.assertFalse(self.server.steers)
+
+    def test_voice_result_replay_preserves_body_beyond_the_rich_preview(self):
+        text = "  first\n" + "段落\n" * 18000 + "end  \n"
+        self.assertEqual((text, None), mqtt_bridge._voice_reply(text, [], "fixture"))
+        task = dict(agent_id="codex", client_turn_id="rtvoice-direct-1", task_id="fixture",
+                    client_conversation_id="chat", status="completed", result=text)
+        with patch.object(mqtt_bridge, "mobile_connector_agents", return_value=[]):
+            result = mqtt_bridge._build_republished_task_result(task, "client-1")
+        self.assertEqual(text, result["content"])
+
+    def test_direct_voice_recovery_passes_the_exact_prompt(self):
+        goal = "  first line\n第二行\t\n"
+        task = dict(agent_id="codex", client_turn_id="rtvoice-direct-1", task_id="fixture",
+                    client_route_id="client-1", client_conversation_id="chat", prompt=goal)
+        with patch.object(mqtt_bridge, "_start_remote_agent_task") as start, \
+                patch.object(self.manager, "recovery_request", return_value={}, create=True), \
+                patch("agent_request_snapshot.restore_request_options", return_value={}):
+            mqtt_bridge._resume_recovered_remote_task(None, task)
+        self.assertEqual(goal, start.call_args.args[2]["content"])
+        self.assertEqual(goal, start.call_args.args[4])
+
+    @patch.object(mqtt_bridge, "get_client", return_value={"paired": True})
+    @patch.object(mqtt_bridge, "has_full_executor", return_value=True)
+    def test_direct_voice_start_error_is_a_terminal_reply_not_just_a_progress_event(self, _grant, _client):
+        error = "Invalid request: dynamic tools must use either canonical or legacy format consistently"
+        with patch.object(self.server, "start_task", side_effect=RuntimeError(error)) as start:
+            self.start_step(1, turn="rtvoice-direct-1", connector_task_mode="", content="查询今日消息")
+        start.assert_called_once()
+        self.publish.assert_called_once()
+        payload = self.publish.call_args.args[2]
+        self.assertEqual("failed", payload["task_status"])
+        self.assertFalse(payload["success"])
+        self.assertEqual("phone-step-1", payload["task_id"])
+        self.assertIn("任务未启动", payload["content"])
+        self.assertEqual(payload["content"], payload["result"])
+        self.assertNotIn("查询今日消息", payload["content"])
+
+    @patch.object(mqtt_bridge, "get_client", return_value={"paired": True})
+    @patch.object(mqtt_bridge, "has_full_executor", return_value=True)
+    def test_direct_voice_start_exception_details_are_not_spoken_or_retried(self, _grant, _client):
+        for n, exc in enumerate((TimeoutError("private fixture"), RuntimeError("private fixture")), 1):
+            with patch.object(self.server, "start_task", side_effect=exc) as start:
+                self.start_step(n, turn=f"rtvoice-direct-{n}", connector_task_mode="", content="Check today's summary")
+            start.assert_called_once()
+            self.assertEqual(n, self.publish.call_count)
+            payload = self.publish.call_args.args[2]
+            self.assertEqual("failed", payload["task_status"])
+            self.assertIn("not submitted again", payload["content"])
+            self.assertNotIn("private fixture", payload["error"])
+
+    @patch.object(mqtt_bridge, "get_client", return_value={"paired": True})
+    def test_direct_voice_cannot_fall_back_to_planning_or_run_without_a_grant(self, _client):
+        for number, (grant, mode) in enumerate(((True, "phone_supervised_project_plan_v1"), (False, "")), 1):
+            with patch.object(mqtt_bridge, "has_full_executor", return_value=grant):
+                self.start_step(number, turn=f"rtvoice-direct-{number}", connector_task_mode=mode)
+            self.assertFalse(self.server.start_calls)
+            self.assertFalse(self.server.steers)
 
     def test_reviewed_voice_material_is_bound_to_transfer_and_not_in_the_task_goal(self):
         import input_attachment_transfer as transfer
@@ -81,11 +153,10 @@ class MqttPhonePlannerSessionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 reviewed_voice_evidence(goal, [descriptor], **scope)
 
-    def inline_case(self, data):
+    def inline_case(self, data, turn="rtvoice-test"):
         from input_attachment_transfer import transfer_id_for
         from link_protocol import new_route_id
         route = new_route_id()
-        turn = "rtvoice-test"
         digest = hashlib.sha256(data).hexdigest()
         task = "phone-step-1"
         transfer = transfer_id_for(route, "conversation-1", task, turn, "chosen", digest)
@@ -95,6 +166,30 @@ class MqttPhonePlannerSessionTests(unittest.TestCase):
                     content="Read the entire voice-display.txt input\n"
                             f"Phone input: inputs/{turn}/voice-display.txt | bytes={len(data)} | sha256={digest}",
                     voice_input_b64=base64.b64encode(data).decode("ascii"))
+
+    @patch.object(mqtt_bridge, "get_client", return_value={"paired": True})
+    @patch.object(mqtt_bridge, "has_full_executor", return_value=True)
+    def test_result_question_uses_only_verified_inline_selection(self, executor, _client):
+        import input_attachment_transfer as transfer
+        case = self.inline_case(b"Only this line", turn="rtvoice-answer-test")
+        with tempfile.TemporaryDirectory() as root, patch.object(transfer, "task_workspace", return_value=Path(root)):
+            self.start_step(1, **case)
+            self.assertEqual(1, len(self.server.start_calls), self.manager.current.error)
+            args, options = self.server.start_calls[0]
+            self.assertTrue(options["conversation_id"].startswith("phone-planner-v1:answer:"))
+            self.assertIn("Only this line", options["planner_evidence"])
+            self.assertNotIn("Only this line", args[1])
+            self.assertFalse(self.server.steers)
+
+    @patch.object(mqtt_bridge, "get_client", return_value={"paired": True})
+    def test_result_question_never_falls_back_to_regular_task(self, _client):
+        case = self.inline_case(b"Only this line", turn="rtvoice-answer-test")
+        for grant, change in [(True, {"connector_task_mode": ""}), (True, {"files": []}), (False, {})]:
+            with self.subTest(change=change), patch.object(mqtt_bridge, "has_full_executor", return_value=grant):
+                self.manager.current = None
+                self.start_step(1, **{**case, **change})
+                self.assertEqual("failed", self.manager.current.status)
+                self.assertFalse(self.server.start_calls)
 
     @patch.object(mqtt_bridge, "get_client", return_value={"paired": True})
     def test_inline_selection_runs_only_after_durable_scoped_verification(self, _client):

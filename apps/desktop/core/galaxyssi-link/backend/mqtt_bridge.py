@@ -127,6 +127,7 @@ from pairing_access import (
     RESTRICTED,
     apply_restricted_agent_boundary,
     client_grant,
+    grant_binding,
     has_full_executor,
     has_scope,
 )
@@ -319,10 +320,15 @@ TOOL_CALL_REQUEST_TYPE = "tool_call_request"
 TOOL_CALL_RESULT_TYPE = "tool_call_result"
 TOOL_CALL_CANCEL_TYPE = "tool_call_cancel"
 DESKTOP_TOOL_CALL_REQUEST_TYPE = "desktop_tool_call_request"
+DESKTOP_TOOL_RECEIPT_REQUEST_TYPE = "desktop_tool_receipt_request"
 DESKTOP_TOOL_CALL_RESULT_TYPE = "desktop_tool_call_result"
+DESKTOP_TOOL_PROGRESS_TYPE = "desktop_tool_call_progress"
 DESKTOP_TOOL_CALL_CANCEL_TYPE = "desktop_tool_call_cancel"
 DESKTOP_TOOL_CANCEL_ACK_TYPE = "desktop_tool_cancel_ack"
 DESKTOP_TOOL_REQUEST_SLOTS = threading.BoundedSemaphore(8)
+PROJECT_READBACK_SLOTS = threading.BoundedSemaphore(2)
+_desktop_flights_lock = threading.Lock()
+_desktop_flights: set[tuple[str, str]] = set()
 DESKTOP_EXECUTOR_REQUEST_TYPE = "desktop_executor_request"
 DESKTOP_EXECUTOR_EVENT_TYPE = "desktop_executor_event"
 DESKTOP_ACTION_RECEIPT_TYPE = "desktop_action_receipt"
@@ -935,14 +941,82 @@ def _desktop_tool_failure(
     }
 
 
+def _desktop_task_scope(paired_client, application_envelope, payload):
+    conversation = _phone_tool_identifier("conversation_id", application_envelope.get("conversation_id"))
+    if payload.get("conversation_id") and payload["conversation_id"] != conversation:
+        raise PhoneToolSessionRoutingError("Desktop tool conversation does not match Link envelope")
+    owner = [
+        _phone_tool_identifier("client_route_id", paired_client.get("client_route_id")),
+        str(paired_client.get("signal_name") or ""),
+        conversation, _phone_tool_identifier("task_id", payload.get("task_id")),
+    ]
+    return hashlib.sha256(json.dumps(owner, separators=(",", ":")).encode()).hexdigest()
+
+
+def _desktop_receipt_proof(owner, scope, call, binding):
+    from desktop_native_tools import canonical_input_sha256
+    return canonical_input_sha256(["link-receipt-v1", owner, scope, call, binding])
+
+
+def _recover_desktop_tool_receipt(mqttc, paired_client, envelope, payload):
+    """A missing observation is not an execution failure. Never enqueue another tool call."""
+    from desktop_native_tools import desktop_native_tool_registry
+
+    allowed = {"type", "call_id", "task_id", "conversation_id", "desktop_id", "binding",
+               "message_id", "source_message_id"}
+    binding = payload.get("binding")
+    if (set(payload) - allowed or payload.get("desktop_id") != desktop_id()
+            or not isinstance(binding, str) or not re.fullmatch("[0-9a-f]{64}", binding)
+            or not all(isinstance(payload.get(k), str) and payload[k] for k in ("call_id", "task_id", "conversation_id"))
+            or paired_client.get("revoked") or paired_client.get("revoked_at")
+            or not has_scope(paired_client, DESKTOP_NATIVE_TOOLS)):
+        return
+    try:
+        scope = _desktop_task_scope(paired_client, envelope, payload)
+        call = _phone_tool_identifier("call_id", payload["call_id"])
+        owner = _receipt_binding_for_client(paired_client)
+        if payload["task_id"].startswith("rtvoice-project-"):
+            if not has_full_executor(paired_client):
+                return
+            owner += ":" + grant_binding(paired_client)
+        proof = _desktop_receipt_proof(owner, scope, call, binding)
+        found = desktop_native_tool_registry().lookup_link_receipt(proof, scope, call)
+        if found is None:
+            return
+        digest, result = found
+        wire = {"_client_route_id": paired_client["client_route_id"], "scheme": "signal"}
+        _publish_phone_payload(mqttc, wire, {
+            "type": DESKTOP_TOOL_CALL_RESULT_TYPE, "call_id": call, "invocation_id": call,
+            "task_id": payload["task_id"], "conversation_id": payload["conversation_id"],
+            "source_message_id": str(envelope.get("message_id") or ""),
+            "request_sha256": digest, "desktop_id": desktop_id(), "desktop_name": desktop_name(),
+            "result": result, "sender": "system", "time": time.time(),
+        }, durable=False, tool_recipient=paired_client)
+    except Exception as error:
+        # This optional probe must not settle the original waiter or consume its durable reply.
+        log.warning("Desktop receipt lookup unavailable (%s)", type(error).__name__)
+
+
 def _execute_desktop_tool_request(
     mqttc,
     wire_payload: dict,
     application_envelope: dict,
     payload: dict,
     paired_client: dict,
+    *,
+    routed_ns: int | None = None,
+    received_ns: int | None = None,
 ) -> dict:
+    if routed_ns is None:
+        routed_ns = timing_now_ns()
+    started_ns = None
     from desktop_native_tools import (
+        CONNECTED_INBOX,
+        MAIL_DOCUMENTS,
+        SCHEDULED_INBOX,
+        VOICE_PROJECT,
+        HOST_FILE_COMPARE,
+        HOST_FILE_RETURN,
         TOOL_VERSION,
         canonical_input_sha256,
         desktop_native_tool_registry,
@@ -957,15 +1031,15 @@ def _execute_desktop_tool_request(
         "conversation_id",
         payload.get("conversation_id") or application_envelope.get("conversation_id"),
     )
-    if conversation_id != str(application_envelope.get("conversation_id") or ""):
-        raise PhoneToolSessionRoutingError("Desktop tool conversation does not match Link envelope")
+    scope = _desktop_task_scope(paired_client, application_envelope, payload)
     arguments = payload.get("arguments")
     if not isinstance(arguments, dict):
         raise PhoneToolSessionRoutingError("Desktop tool arguments must be an object")
+    request_digest = canonical_input_sha256(arguments)
     confirmation = payload.get("confirmation")
     if isinstance(confirmation, dict):
         received_digest = str(confirmation.get("arguments_sha256") or "")
-        if received_digest != canonical_input_sha256(arguments):
+        if received_digest != request_digest:
             raise PhoneToolSessionRoutingError("Desktop tool confirmation does not match transmitted arguments")
         confirmation = dict(confirmation)
     payload_workspace_id = str(payload.get("workspace_id") or "").strip()
@@ -981,36 +1055,197 @@ def _execute_desktop_tool_request(
         arguments = {**arguments, "workspace_id": scoped_workspace_id}
     if isinstance(confirmation, dict):
         confirmation["arguments_sha256"] = canonical_input_sha256(arguments)
-    result = desktop_native_tool_registry().invoke(
-        str(payload.get("tool_id") or ""),
-        arguments,
-        {
-            "tool_version": str(payload.get("tool_version") or TOOL_VERSION),
-            "invocation_id": invocation_id,
-            "task_id": task_id,
-            "conversation_id": conversation_id,
-            "client_route_id": str(
-                paired_client.get("client_route_id") or ""
-            ),
-            "repository_id": str(payload.get("repository_id") or ""),
-            "collaboration_task_id": str(
-                payload.get("collaboration_task_id") or task_id
-            ),
-            "collaboration_channel_ids": (
-                list(payload.get("collaboration_channel_ids") or [])
-                if isinstance(payload.get("collaboration_channel_ids"), list)
-                else []
-            ),
-            "idempotency_key": str(payload.get("idempotency_key") or ""),
-            "confirmation": confirmation,
-            "caller_id": str(paired_client.get("signal_name") or "galaxyssi.phone"),
-            "agent_id": str(
-                payload.get("agent_id")
-                or paired_client.get("signal_name")
-                or "galaxyssi.phone"
-            ),
-        },
-    )
+
+    documents_key = confirmation.get("project_documents_v1") if isinstance(confirmation, dict) else None
+
+    def owner_active():
+        current = _wire_client(wire_payload)
+        return bool(current and not current.get("revoked") and not current.get("revoked_at")
+                    and has_scope(current, DESKTOP_NATIVE_TOOLS)
+                    and ((tool_id != VOICE_PROJECT and documents_key is None) or
+                         (has_full_executor(current) and grant_binding(current) == grant_binding(paired_client)))
+                    and _receipt_binding_for_client(current) == _receipt_binding_for_client(paired_client))
+
+    def resolve_documents():
+        from voice_project_bindings import VoiceOwner, projects
+
+        if not (owner_active() and has_full_executor(paired_client)):
+            return None
+        peer = VoiceOwner(paired_client["client_route_id"],
+                          _receipt_binding_for_client(paired_client) + ":" + grant_binding(paired_client),
+                          hashlib.sha256(conversation_id.encode()).hexdigest())
+        return projects().document_access(peer, documents_key)
+
+    def read_inbox(args, cancelled):
+        from desktop_connected_mail import MailUnavailable
+
+        def stopped():
+            if cancelled():
+                return True
+            if not owner_active():
+                raise MailUnavailable("mail_pair_changed", "Desktop pairing changed during inbox lookup.")
+            return False
+
+        with codex_task_callbacks_lock:
+            server = codex_app_server
+        if server is None:
+            raise MailUnavailable("mail_service_unavailable", "Start the connected Codex service on Desktop.")
+        return server.read_connected_inbox(args, stopped)
+
+    def send_document(document, cancelled):
+        from artifact_delivery import artifact_chunk_payloads
+
+        binding = _receipt_binding_for_client(paired_client)
+        common = {"client_route_id": paired_client["client_route_id"], "conversation_id": conversation_id,
+                  "desktop_id": desktop_id(), "turn_id": task_id}
+        for chunk in artifact_chunk_payloads(document, common=common):
+            if cancelled():
+                return False
+            try:
+                if not _publish_phone_payload(mqttc, wire_payload, chunk, document_recipient=binding):
+                    return False
+            except Exception:
+                log.warning("Reviewed document delivery unconfirmed")
+                return False
+        return True
+
+    tool_id = str(payload.get("tool_id") or "")
+    started = threading.Event()
+    finished = threading.Event()
+    progress_lock = threading.Lock()
+    reported = ""
+    project_wait = ""
+    wait_revision = 0
+    reported_wait = 0
+    project_pulse = 0
+
+    def progress(*, heartbeat=False):
+        nonlocal reported, reported_wait, project_pulse
+        with progress_lock:
+            stage = "executing" if started.is_set() else "project_waiting" if project_wait else "received"
+            if finished.is_set() or (not heartbeat and reported == stage and reported_wait == wait_revision):
+                return
+            reported = stage
+            reported_wait = wait_revision
+            extra = {"project_wait_v1": project_wait, "wait_revision": wait_revision} if stage == "project_waiting" else {}
+            if tool_id == VOICE_PROJECT:
+                project_pulse += 1
+                extra["project_pulse_v1"] = project_pulse
+        try:
+            _publish_phone_payload(mqttc, wire_payload, {
+                "type": DESKTOP_TOOL_PROGRESS_TYPE, "call_id": call_id, "invocation_id": invocation_id,
+                "task_id": task_id, "conversation_id": conversation_id, "desktop_id": desktop_id(),
+                "tool_id": tool_id, "sender": "system", "time": time.time(),
+                "request_sha256": request_digest,
+                "stage": stage,
+                **extra,
+            }, durable=False, tool_recipient=paired_client)
+        except Exception:
+            log.debug("Desktop progress unavailable; execution unaffected")
+
+    def handler_started():
+        nonlocal started_ns
+        started_ns = timing_now_ns()
+        # A slow admission may have consumed the initial pulse before the handler ran.
+        # Do not publish on the executor thread or delay the actual action.
+        with progress_lock:
+            started.set()
+            if reported not in ("received", "project_waiting") or finished.is_set():
+                return
+        try:
+            threading.Thread(target=progress, name="desktop-tool-started", daemon=True).start()
+        except RuntimeError:
+            log.debug("Desktop start progress unavailable; execution unaffected")
+
+    context = {
+        "tool_version": str(payload.get("tool_version") or TOOL_VERSION),
+        "link_task_scope": scope,
+        **({"resolve_documents": resolve_documents} if documents_key is not None else {}),
+        **({"dispatch_until_ms": payload["dispatch_until_ms"], "owner_active": owner_active}
+           if "dispatch_until_ms" in payload else {}),
+        **({"send_document": send_document} if tool_id == HOST_FILE_RETURN else {}),
+        **({"read_inbox": read_inbox} if tool_id in (CONNECTED_INBOX, MAIL_DOCUMENTS, SCHEDULED_INBOX) else {}),
+        **({"owner_active": owner_active} if tool_id in (HOST_FILE_COMPARE, MAIL_DOCUMENTS, SCHEDULED_INBOX) else {}),
+        "invocation_id": invocation_id,
+        "task_id": task_id,
+        "conversation_id": conversation_id,
+        "client_route_id": str(
+            paired_client.get("client_route_id") or ""
+        ),
+        "repository_id": str(payload.get("repository_id") or ""),
+        "collaboration_task_id": str(
+            payload.get("collaboration_task_id") or task_id
+        ),
+        "collaboration_channel_ids": (
+            list(payload.get("collaboration_channel_ids") or [])
+            if isinstance(payload.get("collaboration_channel_ids"), list)
+            else []
+        ),
+        "idempotency_key": str(payload.get("idempotency_key") or ""),
+        "confirmation": confirmation,
+        "caller_id": str(paired_client.get("signal_name") or "galaxyssi.phone"),
+        "agent_id": str(
+            payload.get("agent_id")
+            or paired_client.get("signal_name")
+            or "galaxyssi.phone"
+        ),
+    }
+    if paired_client.get("link_secret"):
+        context["receipt_owner"] = _receipt_binding_for_client(paired_client)
+        if tool_id == VOICE_PROJECT:
+            context["receipt_owner"] += ":" + grant_binding(paired_client)
+    if (payload.get("receipt_lookup_v1") is True and call_id == invocation_id
+            and tool_id not in (CONNECTED_INBOX, MAIL_DOCUMENTS, SCHEDULED_INBOX)):
+        owner = context.get("receipt_owner")
+        if not owner:
+            raise PhoneToolSessionRoutingError("Missing receipt owner")
+        binding = canonical_input_sha256([call_id, tool_id, context["tool_version"],
+                                          request_digest, context["idempotency_key"].strip()])
+        context["receipt_lookup"] = (_desktop_receipt_proof(owner, scope, call_id, binding), request_digest)
+    # A slow progress channel must not delay the action or replay it on failure.
+    pulse = None
+    if payload.get("progress_v1") is True:
+        context["on_desktop_started"] = handler_started
+        try:
+            pulse = threading.Timer(0.6, progress)
+            pulse.daemon = True
+            pulse.start()
+        except RuntimeError:
+            # Progress is best effort even if no timer thread is available.
+            pulse = None
+            log.debug("Desktop progress timer unavailable")
+    if tool_id == VOICE_PROJECT and payload.get("progress_v1") is True:
+        def waiting_for_project(reason):
+            nonlocal project_wait, wait_revision
+            with progress_lock:
+                if finished.is_set() or started.is_set() or reason == project_wait:
+                    return
+                project_wait = reason
+                wait_revision += 1
+            try:
+                threading.Thread(target=progress, name="project-queued", daemon=True).start()
+            except RuntimeError:
+                pass
+
+        context["project_waiting"] = waiting_for_project
+
+        def project_liveness():
+            while not finished.wait(20):
+                if not owner_active():
+                    return
+                progress(heartbeat=True)
+
+        try:
+            threading.Thread(target=project_liveness, name="project-progress", daemon=True).start()
+        except RuntimeError:
+            log.debug("Project heartbeat unavailable; execution unaffected")
+    try:
+        result = desktop_native_tool_registry().invoke(tool_id, arguments, context)
+    finally:
+        result_ns = timing_now_ns()
+        finished.set()
+        if pulse:
+            pulse.cancel()
     response = {
         "type": DESKTOP_TOOL_CALL_RESULT_TYPE,
         "call_id": call_id,
@@ -1018,13 +1253,26 @@ def _execute_desktop_tool_request(
         "task_id": task_id,
         "conversation_id": conversation_id,
         "source_message_id": str(payload.get("message_id") or application_envelope.get("message_id") or ""),
+        "request_sha256": request_digest,
         "desktop_id": desktop_id(),
         "desktop_name": desktop_name(),
         "result": result,
         "sender": "system",
         "time": time.time(),
     }
-    _publish_phone_payload(mqttc, wire_payload, response)
+    if payload.get("progress_v1") is True and payload.get("timing_v1") is True:
+        # A cached reply measures this lookup only. No handler timestamp means no new execution observed.
+        timing = {"service_ms": (result_ns - routed_ns) // 1_000_000}
+        if type(received_ns) is int and 0 < received_ns <= routed_ns:
+            timing["ingress_ms"] = (routed_ns - received_ns) // 1_000_000
+        if started_ns is not None:
+            timing["admission_ms"] = (started_ns - routed_ns) // 1_000_000
+        response["timing_v1"] = timing
+    # A failed delivery does not turn a completed action into an invalid request.
+    try:
+        _publish_phone_payload(mqttc, wire_payload, response, tool_recipient=paired_client)
+    except Exception:
+        log.warning("Desktop tool receipt delivery unconfirmed")
     return response
 
 
@@ -1034,15 +1282,39 @@ def _route_desktop_tool_payload(
     application_envelope: dict,
     payload: dict,
     channel: str,
+    *,
+    received_ns: int | None = None,
 ) -> bool:
     message_type = str(payload.get("type") or "")
-    if message_type not in {DESKTOP_TOOL_CALL_REQUEST_TYPE, DESKTOP_TOOL_CALL_CANCEL_TYPE}:
+    if message_type not in {DESKTOP_TOOL_CALL_REQUEST_TYPE, DESKTOP_TOOL_CALL_CANCEL_TYPE,
+                            DESKTOP_TOOL_RECEIPT_REQUEST_TYPE}:
         return False
+    routed_ns = timing_now_ns()
     if application_envelope.get("target_id") != desktop_id():
         log.warning("Desktop tool request rejected: target does not match this Desktop")
         return True
     if channel != "control":
         log.warning("Desktop tool request rejected on non-control channel=%s", channel)
+        return True
+    if message_type == DESKTOP_TOOL_RECEIPT_REQUEST_TYPE:
+        if str(payload.get("task_id", "")).startswith("rtvoice-project-"):
+            # Only a project cache miss can require a fresh thread/read. Don't block the MQTT receiver.
+            if not has_full_executor(paired_client) or not PROJECT_READBACK_SLOTS.acquire(blocking=False):
+                return True
+
+            def readback(peer, request, lookup):
+                try:
+                    _recover_desktop_tool_receipt(mqttc, peer, request, lookup)
+                finally:
+                    PROJECT_READBACK_SLOTS.release()
+
+            try:
+                threading.Thread(target=readback, name="voice-project-receipt", daemon=True,
+                                 args=(dict(paired_client), dict(application_envelope), dict(payload))).start()
+            except RuntimeError:
+                PROJECT_READBACK_SLOTS.release()
+        else:
+            _recover_desktop_tool_receipt(mqttc, dict(paired_client), application_envelope, payload)
         return True
     if not has_scope(paired_client, DESKTOP_NATIVE_TOOLS):
         result = _desktop_tool_failure(
@@ -1074,24 +1346,55 @@ def _route_desktop_tool_payload(
     if message_type == DESKTOP_TOOL_CALL_CANCEL_TYPE:
         from desktop_native_tools import desktop_native_tool_registry
 
-        cancelled = desktop_native_tool_registry().cancel(invocation_id)
-        _publish_phone_payload(mqttc, {**payload, **{"_client_route_id": paired_client["client_route_id"]}}, {
+        try:
+            scope = _desktop_task_scope(paired_client, application_envelope, payload)
+            invocation_id = _phone_tool_identifier("invocation_id", payload.get("invocation_id") or payload.get("call_id"))
+        except PhoneToolSessionRoutingError:
+            log.warning("Desktop tool cancellation rejected: missing or mismatched task identity")
+            return True
+        signalled = desktop_native_tool_registry().cancel_link(scope, invocation_id)
+        # This is only a receipt for the control message. The original invocation owns its outcome.
+        _publish_phone_payload(mqttc, {"_client_route_id": paired_client["client_route_id"], "scheme": "signal"}, {
             "type": DESKTOP_TOOL_CANCEL_ACK_TYPE,
+            "task_id": payload["task_id"],
+            "conversation_id": application_envelope["conversation_id"],
             "call_id": call_id,
             "invocation_id": invocation_id,
-            "cancelled": cancelled,
+            "cancelled": False,
+            "stage": "cancel_received",
+            "stop_signal_sent": signalled,
             "desktop_id": desktop_id(),
             "sender": "system",
             "time": time.time(),
-        })
+        }, tool_recipient=paired_client)
         return True
 
+    # A worker can outlive a pairing refresh. Keep the original identity fields.
+    paired_client = dict(paired_client)
     wire_payload = {
         "_client_route_id": paired_client["client_route_id"],
         "scheme": "signal",
     }
 
+    try:
+        flight = (_desktop_task_scope(paired_client, application_envelope, payload),
+                  _phone_tool_identifier("invocation_id", payload.get("invocation_id") or payload.get("call_id")))
+    except PhoneToolSessionRoutingError:
+        # The normal validator below returns a structured rejection.
+        flight = None
+    if flight:
+        with _desktop_flights_lock:
+            if flight in _desktop_flights:
+                return True
+            _desktop_flights.add(flight)
+
+    def release_flight() -> None:
+        if flight:
+            with _desktop_flights_lock:
+                _desktop_flights.discard(flight)
+
     if not DESKTOP_TOOL_REQUEST_SLOTS.acquire(blocking=False):
+        release_flight()
         result = _desktop_tool_failure(
             call_id,
             invocation_id,
@@ -1117,7 +1420,8 @@ def _route_desktop_tool_payload(
     def execute() -> None:
         try:
             _execute_desktop_tool_request(
-                mqttc, wire_payload, application_envelope, dict(payload), paired_client
+                mqttc, wire_payload, application_envelope, dict(payload), paired_client,
+                routed_ns=routed_ns, received_ns=received_ns
             )
         except Exception as exc:
             log.warning("Desktop tool request rejected call=%s: %s", call_id, exc)
@@ -1138,9 +1442,15 @@ def _route_desktop_tool_payload(
                 "time": time.time(),
             })
         finally:
+            release_flight()
             DESKTOP_TOOL_REQUEST_SLOTS.release()
 
-    threading.Thread(target=execute, name=f"desktop-tool-{call_id[:24]}", daemon=True).start()
+    try:
+        threading.Thread(target=execute, name=f"desktop-tool-{call_id[:24]}", daemon=True).start()
+    except Exception:
+        release_flight()
+        DESKTOP_TOOL_REQUEST_SLOTS.release()
+        raise
     return True
 
 
@@ -1343,9 +1653,14 @@ def _route_desktop_control_payload(
         and isinstance(payload.get("input"), dict)
         and payload["input"].get("stream_frame") is True
     )
-    # A reviewed foreground title or frame must never be queued for offline delivery.
+    # A reviewed title or frame must never be queued or retargeted after re-pairing.
     from desktop_window_review import WINDOW_REVIEW
-    durable_reply = not stream_frame and payload.get("tool_id") != WINDOW_REVIEW
+    review = payload.get("tool_id") == WINDOW_REVIEW
+    durable_reply = not stream_frame and not review
+    window_binding = _receipt_binding_for_client(paired_client) if review else ""
+
+    def window_owner_active():
+        return _window_recipient_matches(_wire_client(wire_payload), window_binding)
     if not has_scope(paired_client, DESKTOP_CONTROL):
         receipt = _desktop_control_failure_receipt(
             payload,
@@ -1391,6 +1706,7 @@ def _route_desktop_control_payload(
                     payload,
                     paired_client,
                     on_running=publish_running,
+                    **({"window_owner_active": window_owner_active} if review else {}),
                 )
             except DesktopControlError as exc:
                 receipt = _desktop_control_failure_receipt(
@@ -1406,7 +1722,8 @@ def _route_desktop_control_payload(
                 "sender": "system",
                 "time": time.time(),
             })
-            _publish_phone_payload(mqttc, wire_payload, receipt, durable=durable_reply)
+            _publish_phone_payload(mqttc, wire_payload, receipt, durable=durable_reply,
+                **({"window_recipient": window_binding} if review and receipt.get("status") == "succeeded" else {}))
             try:
                 from desktop_run_control import TASK_CONTROL_TOOLS
 
@@ -2098,6 +2415,46 @@ def _codex_collaboration_exchange(broker, task_id, arguments, active, *, authori
     return broker.query(snapshot, arguments, publish, active=active)
 
 
+def _voice_execution_active(task, route, binding, turn):
+    if (task is None or task.agent_id != "codex" or task.client_route_id != route
+            or not turn.startswith("rtvoice-direct-") or task.client_turn_id != turn
+            or task.storage_fenced or task.cancel_requested or task.pause_requested
+            or task.task_disposition == "stop_requested" or task.status in TERMINAL_STATES):
+        return False
+    current = get_client(route)
+    return bool(binding and has_full_executor(current) and _receipt_binding_for_client(current) == binding)
+
+
+def _codex_voice_revision(route, binding, turn, task_id, control, text, live):
+    server = codex_app_server
+    task = agent_task_manager.get(task_id)
+
+    def active():
+        return (server is codex_app_server and live()
+                and _voice_execution_active(task, route, binding, turn))
+
+    if server is None or not active():
+        return False
+    return server.steer_task(task_id, text, voice_control_id=control, voice_active=active) is not None
+
+
+def _codex_voice_question(task_id, call_id, question, same_turn):
+    task = agent_task_manager.get(task_id)
+    if (task is None or task.agent_id != "codex" or not task.client_turn_id.startswith("rtvoice-direct-")):
+        return None
+    route = task.client_route_id
+    peer = get_client(route)
+    if not has_full_executor(peer):
+        return None
+    binding = _receipt_binding_for_client(peer)
+    turn = task.client_turn_id
+
+    def active():
+        return same_turn() and _voice_execution_active(task, route, binding, turn)
+
+    return codex_voice_calls.ask(route, binding, task.client_turn_id, task_id, call_id, question, active)
+
+
 def _codex_server(executable: str, env: dict, experiment=None) -> CodexAppServer:
     if experiment is not None:
         return experiment.get_server(executable, env, _dispatch_codex_event, CodexAppServer)
@@ -2107,6 +2464,7 @@ def _codex_server(executable: str, env: dict, experiment=None) -> CodexAppServer
         if codex_app_server is None or codex_app_server.executable != executable:
             previous = codex_app_server
             codex_app_server = CodexAppServer(executable, env, _dispatch_codex_event,
+                voice_question=_codex_voice_question,
                 member_binding=_codex_member_binding, member_authorize=_codex_authorize_member,
                 collaboration_recall=_codex_collaboration_recall, collaboration_publish=_codex_collaboration_publish,
                 collaboration_file=_codex_collaboration_file, collaboration_test=_codex_collaboration_test)
@@ -3187,6 +3545,12 @@ def clean_audio_reply(reply: str) -> str:
     return "\n\n".join(parts).strip()
 
 
+def _window_recipient_matches(client, binding):
+    return bool(client and binding and not client.get("revoked") and not client.get("revoked_at")
+                and has_scope(client, DESKTOP_CONTROL) and has_scope(client, DESKTOP_NATIVE_TOOLS)
+                and _receipt_binding_for_client(client) == binding)
+
+
 def _publish_phone_payload(
     mqttc,
     wire_payload: dict,
@@ -3196,6 +3560,10 @@ def _publish_phone_payload(
     observe=None,
     expected_receipt_binding: str = "",
     recall_recipient: str = "",
+    document_recipient: str = "",
+    tool_recipient: dict | None = None,
+    window_recipient: str = "",
+    quota_recipient: str = "",
 ) -> bool:
     def observed(accepted, reason="unknown"):
         if observe is not None:
@@ -3227,7 +3595,7 @@ def _publish_phone_payload(
         ARTIFACT_RECEIPT_TYPE,
         INPUT_ATTACHMENT_RECEIPT_TYPE,
         INPUT_ATTACHMENT_REQUEST_TYPE,
-        DESKTOP_TOOL_CALL_RESULT_TYPE, DESKTOP_TOOL_CANCEL_ACK_TYPE,
+        DESKTOP_TOOL_CALL_RESULT_TYPE, DESKTOP_TOOL_CANCEL_ACK_TYPE, DESKTOP_TOOL_PROGRESS_TYPE,
         DESKTOP_EXECUTOR_EVENT_TYPE, DESKTOP_ACTION_RECEIPT_TYPE,
         DESKTOP_CONTROL_AUTHORIZATIONS_TYPE, DESKTOP_CONTROL_AUTHORIZATION_CHANGED_TYPE,
         EVOLUTION_TASK_EVENT_TYPE, EVOLUTION_TASK_SNAPSHOT_TYPE,
@@ -3240,6 +3608,40 @@ def _publish_phone_payload(
     from mqtt_query_delivery import needs_durable_outbox
     reliable = needs_durable_outbox(reply_payload.get("type")) if durable is None else bool(durable)
     with phone_publish_lock:
+        if reply_payload.get("type") == "codex_voice_event" and reply_payload.get("op") == "limits":
+            from pairing_access import AGENT_CHAT
+            paired_client = _wire_client(wire_payload)
+            if (reliable or not quota_recipient or not paired_client or paired_client.get("revoked")
+                    or paired_client.get("revoked_at") or not has_scope(paired_client, AGENT_CHAT)
+                    or not has_scope(paired_client, DESKTOP_NATIVE_TOOLS)
+                    or _receipt_binding_for_client(paired_client) != quota_recipient):
+                return observed(False, "quota_pair_changed")
+        if window_recipient:
+            from desktop_window_review import WINDOW_REVIEW
+            if (reliable or reply_payload.get("type") != DESKTOP_ACTION_RECEIPT_TYPE
+                    or reply_payload.get("tool_id") != WINDOW_REVIEW):
+                raise ValueError("Window binding requires a transient window review receipt")
+            paired_client = _wire_client(wire_payload)
+            if not _window_recipient_matches(paired_client, window_recipient):
+                return observed(False, "window_pair_changed")
+        expected_owner = document_recipient
+        if tool_recipient is not None:
+            if reply_payload.get("type") not in {
+                DESKTOP_TOOL_CALL_RESULT_TYPE, DESKTOP_TOOL_PROGRESS_TYPE, DESKTOP_TOOL_CANCEL_ACK_TYPE
+            }:
+                raise ValueError("Tool binding requires a tool result or progress event")
+            expected_owner = _receipt_binding_for_client(tool_recipient)
+        if document_recipient and (reply_payload.get("type") != "artifact_chunk" or not reliable):
+            raise ValueError("Document binding requires a durable file chunk")
+        if expected_owner:
+            paired_client = _wire_client(wire_payload)
+            if (not paired_client or paired_client.get("revoked") or paired_client.get("revoked_at")
+                    or not has_scope(paired_client, DESKTOP_NATIVE_TOOLS)
+                    or (tool_recipient is not None and str(reply_payload.get("task_id", "")).startswith("rtvoice-project-")
+                        and (not has_full_executor(paired_client) or grant_binding(paired_client) != grant_binding(tool_recipient)))
+                    or _receipt_binding_for_client(paired_client) != expected_owner):
+                return observed(False, "document_pair_changed" if document_recipient else "tool_pair_changed")
+            reply_payload["client_route_id"] = paired_client["client_route_id"]
         if recall_recipient:
             from collaboration_recall_bridge import REQUEST
             if reply_payload.get("type") != REQUEST or reliable:
@@ -4281,6 +4683,17 @@ def flush_pending_task_events(mqttc) -> None:
             log.warning(f"Agent task event replay deferred task_id={task_id}: {exc}")
 
 
+def _voice_reply(raw_result, output_files, task_id):
+    # The text is already Codex's final answer. Building a rich document from it
+    # would truncate long replies and could interpret quoted markup as an attachment.
+    if not output_files:
+        return raw_result, None
+    from rich_output import build_rich_output
+    _, artifacts = build_rich_output("", output_files, task_id, inline_artifacts=False,
+                                     artifact_selection_content=raw_result)
+    return raw_result, artifacts
+
+
 def _publish_or_queue_task_result(mqttc, wire_payload: dict, payload: dict, *, replay: bool = False) -> bool:
     task_id = str(payload.get("task_id") or "")
     client_route_id = str(wire_payload.get("_client_route_id") or "")
@@ -4315,6 +4728,8 @@ def _publish_or_queue_task_result(mqttc, wire_payload: dict, payload: dict, *, r
 
     from agent_reply_timing import measure as measure_reply
     receipt = measure_reply(task_id, "archive", lambda: archive.put(persisted_payload))
+    if turn_id.startswith("rtvoice-direct-"):
+        codex_voice_calls.remember_reply(persisted_payload)
     if receipt is not None:
         persisted_payload["result_recovery"] = receipt
     pending = measure_reply(task_id, "outbox", lambda: queue_task_result(
@@ -4491,8 +4906,10 @@ def _current_request_needs_returned_image(prompt: str) -> bool:
 def _resume_recovered_remote_task(mqttc, task: dict) -> None:
     task_id = str(task.get("task_id") or "").strip()
     route_id = str(task.get("client_route_id") or "").strip()
-    prompt = str(task.get("prompt") or "").strip()
-    if not task_id or not route_id or not prompt:
+    prompt = str(task.get("prompt") or "")
+    if not _client_task_turn_id(task).startswith("rtvoice-direct-"):
+        prompt = prompt.strip()
+    if not task_id or not route_id or not prompt.strip():
         raise ValueError("Recovered task is missing its task, route, or prompt identity")
     from task_workspace import task_workspace
     from agent_request_snapshot import restore_request_options
@@ -4585,7 +5002,27 @@ def _missing_returned_image_message(content: str) -> str:
     )
 
 
-def _interrupt_agent_runtime(task, on_event=None) -> None:
+def _withdraw_pending_voice_task(payload, route, contact, source):
+    """A control delivery can overtake a task waiting for attachment transfer."""
+    identity = _remote_task_identity(payload, route)
+    if (not identity or not identity["turn_id"].startswith("rtvoice-direct-")
+            or not source.isdecimal() or not contact or not has_full_executor(get_client(route))):
+        return None
+    try:
+        uuid.UUID(identity["task_id"])
+        uuid.UUID(identity["turn_id"].removeprefix("rtvoice-direct-"))
+    except ValueError:
+        return None
+    # The same durable unique key arbitrates concurrent creation and redelivery.
+    return agent_task_manager.withdraw_before_dispatch(
+        agent_id="codex", contact_id=contact, source_message_id=source, task_id=identity["task_id"],
+        conversation_id=_scoped_agent_conversation_id(route, identity["conversation_id"]),
+        client_conversation_id=identity["conversation_id"], client_route_id=route,
+        client_turn_id=identity["turn_id"],
+    )
+
+
+def _interrupt_agent_runtime(task, on_event=None, *, generation: int | None = None) -> None:
     """Stop the provider runtime and invalidate the durable task once."""
 
     if task is None:
@@ -4593,6 +5030,22 @@ def _interrupt_agent_runtime(task, on_event=None) -> None:
     task_id = str(getattr(task, "task_id", "") or "").strip()
     agent_id = str(getattr(task, "agent_id", "") or "").strip()
     if not task_id:
+        return
+    if agent_id == "codex" and str(getattr(task, "client_turn_id", "")).startswith("rtvoice-direct-"):
+        pending = agent_task_manager.request_voice_stop(task_id, on_event=on_event, generation=generation)
+        if pending is not None and pending.status not in TERMINAL_STATES and codex_app_server is not None:
+            try:
+                if generation is None:
+                    codex_app_server.interrupt(task_id)
+                else:
+                    expected = pending.thread_id, pending.turn_id
+                    if pending.execution_generation == generation and all(expected):
+                        codex_app_server.interrupt(task_id, expected_turn=expected)
+            except Exception as exc:
+                log.warning("Voice interrupt not confirmed task_id=%s: %s", task_id, type(exc).__name__)
+        return
+    if getattr(task, "status", "") in TERMINAL_STATES:
+        agent_task_manager.cancel(task_id, on_event=on_event)
         return
     experiment_owned, experiment_server = codex_experiments.active_server(task_id)
     runtime = experiment_server if experiment_owned else codex_app_server
@@ -4642,10 +5095,13 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
         )
     requested_task_id = task_identity["task_id"]
     client_turn_id = task_identity["turn_id"]
+    direct_voice = client_turn_id.startswith("rtvoice-direct-")
+    result_question = client_turn_id.startswith("rtvoice-answer-")
     paired_client = get_client(client_route_id)
     full_desktop_executor = has_full_executor(paired_client)
     client_conversation_id = task_identity["conversation_id"]
-    from codex_phone_policy import HEALTH_REPORT_PREFIX, PRIVATE_REPORT_PREFIX
+    from codex_phone_policy import HEALTH_REPORT_PREFIX, PRIVATE_REPORT_PREFIX, PUBLIC_SCHEDULE_PREFIX, VOICE_EXECUTOR_PREFIX
+    voice_schedule = client_conversation_id.startswith("proactive:voice:")
     private_report = client_conversation_id.startswith(HEALTH_REPORT_PREFIX)
     if private_report:
         images = payload.get("attachments")
@@ -4734,14 +5190,16 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
         classify_active_turn,
         superseding_prompt,
     )
-    mobile_context = embedded_mobile_context(content)
+    # A live relay carries a literal instruction, not a phone planner envelope.
+    # Quoted headers and phrases like "plan only" belong to Codex, not this bridge.
+    mobile_context = embedded_mobile_context("" if direct_voice else content)
     if private_report and (mobile_context.attachments or mobile_context.messages or mobile_context.reference_summary
                            or _agent_instance_id(payload)):
         raise ValueError("Private health report recognition cannot include historical context")
-    current_user_request = current_request(content)
+    current_user_request = content if direct_voice else current_request(content)
     raw_execution_policy_prompt = payload.get("execution_policy_prompt")
     execution_policy_prompt = current_user_request
-    if isinstance(raw_execution_policy_prompt, str):
+    if not direct_voice and isinstance(raw_execution_policy_prompt, str):
         execution_policy_prompt = (
             current_request(raw_execution_policy_prompt[:24_000])
             or current_user_request
@@ -4769,13 +5227,13 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
         for item in attachments if isinstance(attachments, list)
     )
     has_image_input = has_image_attachment or has_context_image_attachment
-    image_artifact_required = has_image_input and _current_request_needs_returned_image(content)
+    image_artifact_required = not direct_voice and has_image_input and _current_request_needs_returned_image(content)
     has_attachments = bool(attachments) if isinstance(attachments, list) else False
     connector_task_mode = normalize_connector_task_mode(payload.get("connector_task_mode"))
     structured_connector_response = is_structured_connector_task_mode(connector_task_mode)
     active_conversation_task = None
     read_only_screen_analysis = payload.get("request_kind") == "screen_analysis"
-    if not pinned_model and not member_request and payload.get("_recovered_task") is not True and not read_only_screen_analysis:
+    if not (direct_voice or voice_schedule or pinned_model or member_request or read_only_screen_analysis) and payload.get("_recovered_task") is not True:
         active_conversation_task = agent_task_manager.active_for_conversation(
             backend_conversation_id,
             agent_id=agent_id,
@@ -4783,7 +5241,8 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
             exclude_task_id=requested_task_id,
         )
         # Isolated assignments are not targets for another message's steer/interrupt policy.
-        if getattr(active_conversation_task, "request_snapshot", {}).get(recall_marker):
+        if (getattr(active_conversation_task, "request_snapshot", {}).get(recall_marker)
+                or str(getattr(active_conversation_task, "client_turn_id", "")).startswith("rtvoice-direct-")):
             active_conversation_task = None
     active_turn_decision = classify_active_turn(
         current_user_request,
@@ -4819,7 +5278,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
     )
 
     execution_policy = execution_policy_for(
-        execution_policy_prompt,
+        "" if direct_voice else execution_policy_prompt,
         requested_result_contract=payload.get("result_contract", ""),
         request_kind=payload.get("request_kind", ""),
         attachments=(
@@ -4863,22 +5322,49 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
         policy=execution_policy.public(),
     )
     plan_only = execution_policy.execution_mode == AgentExecutionMode.PLAN_ONLY
-    if member_request and not private_report and not structured_connector_response and not plan_only:
+    if direct_voice and (
+        wire_payload.get("scheme") != "signal" or not full_desktop_executor
+        or agent_id != "codex" or contact_agent != "codex" or not client_conversation_id
+        or member_request or _agent_instance_id(payload) or private_report or voice_schedule
+        or structured_connector_response or read_only_screen_analysis or plan_only
+        or mobile_context.attachments or mobile_context.messages or mobile_context.reference_summary
+        or mobile_context.summary or mobile_context.global_context
+    ):
+        admission_error = "Voice execution requires the authorized paired Codex in execution mode without added history."
+    if result_question and (
+        not plan_only or not structured_connector_response or connector_task_mode != "phone_supervised_project_plan_v1"
+        or agent_id != "codex" or not full_desktop_executor or wire_payload.get("scheme") != "signal"
+        or private_report or read_only_screen_analysis or member_request or _agent_instance_id(payload)
+        or not client_conversation_id or not backend_conversation_id or not client_route_id
+        or mobile_context.attachments or mobile_context.messages or mobile_context.reference_summary
+        or "voice_input_b64" not in payload or len(attachments) != 1 or has_image_input
+    ):
+        admission_error = "Result questions require one reviewed excerpt and the paired Codex text planner."
+    if voice_schedule and (
+        agent_id != "codex" or contact_agent != "codex" or not full_desktop_executor or private_report
+        or result_question or has_attachments or read_only_screen_analysis or plan_only or structured_connector_response
+        or payload.get("voice_input_b64") or mobile_context.attachments or mobile_context.messages
+        or mobile_context.summary or mobile_context.global_context or mobile_context.reference_summary
+    ):
+        admission_error = "Scheduled public research requires the original Codex computer and a standalone prompt."
+    if member_request and not voice_schedule and not private_report and not structured_connector_response and not plan_only:
         recovery_snapshot[recall_marker] = member_request
     else:
         member_request = None
     from codex_experiment_boundary import ExperimentBoundaryError, reject as reject_experiment
     try:
-        codex_experiment = codex_experiments.admit(
+        codex_experiment = None if direct_voice else codex_experiments.admit(
             route=client_route_id, conversation=client_conversation_id,
             backend_conversation=backend_conversation_id, task_id=requested_task_id,
             model=selected_agent_model, effort=execution_policy.reasoning_effort.value,
             agent_id=agent_id, attachments=attachments or mobile_context.attachments,
             snapshot=getattr(existing_task, "request_snapshot", {}) if existing_task is not None else None,
-            read_only=plan_only or read_only_screen_analysis, full_executor=full_desktop_executor,
+            read_only=plan_only or read_only_screen_analysis or voice_schedule, full_executor=full_desktop_executor,
             scope_hint=str(payload.get("codex_experiment_admission") or ""),
         )
         if codex_experiment is not None:
+            if result_question or voice_schedule:
+                reject_experiment("result_question_requires_isolation")
             if not structured_connector_response or read_only_screen_analysis:
                 reject_experiment("structured_text_mode_required")
             recovery_snapshot[codex_experiments.MARKER] = codex_experiment.marker
@@ -4915,7 +5401,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
         return
     from video_generation_policy import video_creation_requested
     programmatic_video_requested = (
-        not pinned_model and not plan_only and not structured_connector_response and not read_only_screen_analysis
+        not direct_voice and not voice_schedule and not pinned_model and not plan_only and not structured_connector_response and not read_only_screen_analysis
         and video_creation_requested(current_user_request)
     )
     fast_chat_delivery = (
@@ -4931,10 +5417,10 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
         effective_content = content
         image_artifact_required = False
     codex_security = remote_agent_security_policy(
-        plan_only=plan_only or read_only_screen_analysis
+        plan_only=plan_only or read_only_screen_analysis or voice_schedule
     )
-    codex_approval_policy = codex_security.approval_policy
-    codex_sandbox = codex_security.sandbox
+    codex_approval_policy = "on-request" if direct_voice else codex_security.approval_policy
+    codex_sandbox = "workspace-write" if direct_voice else codex_security.sandbox
     image_artifact_repair_attempts = 0
     image_artifact_repair_lock = threading.Lock()
     artifact_repair_attempts = 0
@@ -5540,7 +6026,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
         if outcome is not None:
             _drop_queued_task_progress(str(task.get("task_id") or ""))
             _publish_or_queue_task_result(mqttc, wire_payload, outcome)
-            if private_report:
+            if private_report or result_question or voice_schedule:
                 from task_workspace import cleanup_task_workspace
                 cleanup_task_workspace(str(task.get("task_id") or ""), missing_ok=True)
             return
@@ -5563,7 +6049,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
         research_publication = research_summary(raw_result) is not None
         from remote_reply_images import PreparedReplyImages, prepare_reply_images
         remote_images = PreparedReplyImages(raw_result)
-        if not plan_only and not structured_connector_response and not read_only_screen_analysis and not research_publication:
+        if not direct_voice and not voice_schedule and not plan_only and not structured_connector_response and not read_only_screen_analysis and not research_publication:
             remote_images = prepare_reply_images(task_id, raw_result, scope={
                 "task_id": task_id, "client_route_id": client_route_id,
                 "conversation_id": task.get("client_conversation_id") or client_conversation_id,
@@ -5578,8 +6064,14 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                 return
         hidden_inputs: list[str] = []
         hidden_artifact_paths: list[str] = []
-        generated_output_files = task_artifacts(task_id)
-        referenced_output_paths = referenced_task_artifact_paths(raw_result)
+        if direct_voice:
+            # Codex chooses deliverables. Never auto-package its working directory or
+            # fetch URLs in a reply, including when the task was classified as chat.
+            from task_workspace import voice_output_files
+            generated_output_files = voice_output_files(task.get("output_files") or []) if task.get("status") == "completed" else []
+        else:
+            generated_output_files = [] if result_question or voice_schedule else task_artifacts(task_id)
+        referenced_output_paths = [] if direct_voice or result_question or voice_schedule else referenced_task_artifact_paths(raw_result)
         deliver_task_artifacts = should_deliver_task_artifacts(
             fast_chat_delivery=fast_chat_delivery,
             plan_only=plan_only,
@@ -5594,7 +6086,12 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                 f"generated={len(generated_output_files)} referenced={len(referenced_output_paths)}",
                 once=True,
             )
-        if artifact_fast_path:
+        if direct_voice:
+            finalization = ArtifactFinalization(
+                output_files=tuple(generated_output_files),
+                verification={"status": "not_required", "reason": "voice_executor"},
+            )
+        elif artifact_fast_path:
             finalization = ArtifactFinalization(
                 output_files=(),
                 verification={"status": "not_required", "reason": "chat"},
@@ -5646,12 +6143,14 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
         # Only a failure notice is sent until explicit delivery retry succeeds.
         if preparation_error is not None:
             deliverable_output_files = output_files
-        retain_on_desktop = research_publication or bool(
+        retain_on_desktop = not (result_question or voice_schedule) and (research_publication or bool(
             not artifact_fast_path
             and full_desktop_executor
             and _requests_desktop_artifact_retention(current_user_request)
-        )
-        if structured_connector_response or research_publication or private_report:
+        ))
+        if direct_voice:
+            reply, rich_output = _voice_reply(raw_result, deliverable_output_files, task_id)
+        elif structured_connector_response or research_publication or private_report or voice_schedule:
             reply = raw_result.strip()
             rich_output = None
         else:
@@ -5836,6 +6335,8 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
         not structured_connector_response
         and not pinned_model
         and clarification.mode == AgentClarificationMode.ASK_LOCALLY
+        and not direct_voice
+        and not voice_schedule
         and payload.get("_recovered_task") is not True
     ):
         clarification_reply = clarification_question(
@@ -5884,7 +6385,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
         add_task_trace("desktop_task_created", created.task_id)
         return
 
-    if (agent_id == "codex" and not pinned_model and full_desktop_executor and active_conversation_task is None
+    if (agent_id == "codex" and not direct_voice and not voice_schedule and not pinned_model and full_desktop_executor and active_conversation_task is None
             and not programmatic_video_requested and not image_artifact_required
             and not structured_connector_response and payload.get("_recovered_task") is not True):
         from agent_worker_app_admission import dispatch_app_request
@@ -5907,12 +6408,14 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
             model=selected_agent_model or "gpt-5.6-sol",
         ) if plan_only and not read_only_screen_analysis and codex_experiment is None else ""
         codex_run_conversation_id = (
-            PRIVATE_REPORT_PREFIX + requested_task_id if private_report
+            VOICE_EXECUTOR_PREFIX + requested_task_id if direct_voice
+            else PUBLIC_SCHEDULE_PREFIX + requested_task_id if voice_schedule
+            else PRIVATE_REPORT_PREFIX + requested_task_id if private_report
             else codex_conversation_id if codex_experiment is not None
             else planner_session if planner_session
             else "" if plan_only or read_only_screen_analysis else codex_conversation_id
         )
-        parallel_codex_task = codex_experiment is None and (plan_only or read_only_screen_analysis or bool(member_request))
+        parallel_codex_task = codex_experiment is None and (direct_voice or plan_only or read_only_screen_analysis or bool(member_request) or voice_schedule)
         member_thread_options = {"isolate_member": True} if member_request else {}
         if payload.get("_recovered_task") is True:
             active_conversation_task = None
@@ -6289,7 +6792,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                 thread_id = str(event.get("thread_id") or "")
                 if thread_id:
                     sessions.put("codex", codex_conversation_id, thread_id)
-            if event_status == "completed" and str(event_result or "").strip() and codex_experiment is None and not private_report:
+            if event_status == "completed" and str(event_result or "").strip() and codex_experiment is None and not (direct_voice or private_report or result_question or voice_schedule):
                 parsed_recovery = parse_model_recovery(
                     str(event_result),
                     mobile_context.attachments,
@@ -6460,7 +6963,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                             else "One required detail could not be recovered automatically. Provide it to continue."
                         )
                     )
-            if event_status == "completed" and str(event_result or "").strip() and codex_experiment is None and not private_report:
+            if event_status == "completed" and str(event_result or "").strip() and codex_experiment is None and not (direct_voice or private_report or result_question or voice_schedule):
                 from task_workspace import (
                     import_referenced_task_artifacts,
                     referenced_relative_artifact_paths,
@@ -6487,6 +6990,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
             if (
                 event_status == "completed"
                 and codex_experiment is None
+                and not direct_voice
                 and execution_policy.requires_artifact
                 and not image_artifact_required
             ):
@@ -6536,7 +7040,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                         event_status = "failed"
                         event_result = _missing_returned_image_message(content)
                         event["error"] = "Requested image artifact was not generated"
-            if event_status == "completed" and not structured_connector_response and not private_report:
+            if event_status == "completed" and not structured_connector_response and not (direct_voice or private_report or voice_schedule):
                 from task_workspace import task_artifacts
 
                 generated_artifacts = task_artifacts(task_id)
@@ -6615,7 +7119,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
             publish_result(snapshot)
 
         def bind_codex_stall_recovery(server: CodexAppServer) -> None:
-            if private_report:
+            if direct_voice or private_report or result_question or voice_schedule:
                 return
             agent_task_manager.register_external_recovery(
                 task.task_id,
@@ -6699,7 +7203,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                     codex_runtime["server"] = server
                     codex_runtime["workspace"] = workspace
                     codex_runtime["image_paths"] = list(recovered_image_paths)
-                    server.recover_task(
+                    recovered_run = server.recover_task(
                         task_id=task.task_id,
                         thread_id=task.thread_id,
                         turn_id=task.turn_id,
@@ -6714,6 +7218,12 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                         model=selected_agent_model or "gpt-5.6-sol",
                         image_paths=recovered_image_paths,
                     )
+                    if (direct_voice and task.task_disposition == "stop_requested"
+                            and task.execution_generation == codex_execution_generation):
+                        try:
+                            server.interrupt(task.task_id, expected_turn=(recovered_run.thread_id, recovered_run.turn_id))
+                        except Exception as exc:
+                            log.warning("Recovered voice interrupt unconfirmed: %s", type(exc).__name__)
                     bind_codex_stall_recovery(server)
                     add_task_trace("codex_turn_reconnected", task.turn_id)
                     return
@@ -6726,7 +7236,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                 sessions = agent_conversation_sessions()
                 session_binding = (
                     None
-                    if pinned_model or member_request or plan_only or read_only_screen_analysis or codex_experiment is not None
+                    if direct_voice or pinned_model or member_request or plan_only or read_only_screen_analysis or codex_experiment is not None or voice_schedule
                     else sessions.get("codex", codex_conversation_id)
                 )
                 restored_context_paths: list[Path] = []
@@ -6744,7 +7254,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                         and str(candidate.get("agent_id") or "") == "codex"
                         and str(candidate.get("conversation_id") or "") == codex_conversation_id
                     ]
-                    if not member_request and not private_report and codex_experiment is None and (not fast_chat_delivery or mobile_context.attachments)
+                    if not member_request and not (direct_voice or private_report or result_question or voice_schedule) and codex_experiment is None and (not fast_chat_delivery or mobile_context.attachments)
                     else []
                 )
                 prior_sources: list[Path] = []
@@ -6845,15 +7355,19 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                 if restored_context_note and not structured_connector_response:
                     task_prompt += restored_context_note
                 fresh_task_prompt = full_turn
+                if voice_schedule:
+                    task_prompt = fresh_task_prompt = content
                 if private_report:
                     # The file is already staged above; the model receives only the schema prompt and one image.
                     task_prompt = fresh_task_prompt = content
-                if (not fast_chat_delivery or read_only_screen_analysis) and not structured_connector_response and not private_report:
+                if direct_voice:
+                    task_prompt = fresh_task_prompt = content_with_attachments(task.task_id, content) if has_attachments else content
+                elif (not fast_chat_delivery or read_only_screen_analysis) and not structured_connector_response and not (private_report or voice_schedule):
                     task_prompt += f"\n\n{execution_contract(execution_policy)}"
                     fresh_task_prompt += f"\n\n{execution_contract(execution_policy)}"
                 input_paths = (
                     []
-                    if fast_chat_delivery
+                    if fast_chat_delivery or voice_schedule
                     else [
                         path for path in sorted((workspace / "downloads" / "input").glob("*"))
                         if path.is_file()
@@ -6910,7 +7424,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                         current_step="Preparing task",
                     )
                 fast_result = None
-                if not pinned_model and not plan_only and not read_only_screen_analysis and input_paths:
+                if not direct_voice and not pinned_model and not plan_only and not read_only_screen_analysis and input_paths:
                     add_task_trace("desktop_file_tool_checked", f"inputs={len(input_paths)}")
                     try:
                         fast_result = try_execute_explicit_file_task(
@@ -6947,6 +7461,22 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                         conversation_id=client_conversation_id, task_id=task.task_id, turn_id=client_turn_id)
                     if evidence:
                         planner_options["planner_evidence"] = evidence
+                if result_question:
+                    from codex_phone_policy import is_result_question
+                    if not is_result_question(codex_run_conversation_id) or not planner_options.get("planner_evidence"):
+                        raise ValueError("Cannot verify the selected result or isolate this question")
+                if direct_voice:
+                    if (task.cancel_requested or task.pause_requested or task.status in TERMINAL_STATES
+                            or task.task_disposition == "stop_requested"):
+                        with codex_task_callbacks_lock:
+                            if codex_task_callbacks.get(task.task_id) is app_event:
+                                codex_task_callbacks.pop(task.task_id)
+                        if task.task_disposition == "stop_requested":
+                            codex_mutations.update(task.task_id, "cancelled", on_event=publish_event,
+                                                   task_disposition="withdrawn_before_dispatch")
+                        return
+                    if not has_full_executor(get_client(client_route_id)):
+                        raise RuntimeError("The paired device no longer has permission to run this task.")
                 add_task_trace("codex_turn_submit_started", executable)
                 try:
                     started_run = server.start_task(
@@ -6965,10 +7495,17 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                         sandbox=codex_sandbox,
                         execution_policy=execution_policy,
                     )
+                    if (direct_voice and task.execution_generation == codex_execution_generation
+                            and (task.cancel_requested or task.task_disposition == "stop_requested")):
+                        try:
+                            server.interrupt(task.task_id, expected_turn=(started_run.thread_id, started_run.turn_id))
+                        except Exception as exc:
+                            log.warning("Starting voice interrupt unconfirmed: %s", type(exc).__name__)
+                        return
                     if not pinned_model and not parallel_codex_task and codex_experiment is None:
                         sessions.put("codex", codex_conversation_id, started_run.thread_id)
                 except CodexConversationBusyError as busy:
-                    if pinned_model or member_request or codex_experiment is not None or planner_session:
+                    if direct_voice or voice_schedule or pinned_model or member_request or codex_experiment is not None or planner_session:
                         raise  # Never fork or steer a different goal when its scoped thread is busy.
                     busy_task = agent_task_manager.get(busy.active_task_id)
                     busy_decision = (
@@ -7028,13 +7565,35 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                 if pinned_model:
                     error = f"Pinned Codex model {pinned_model} unavailable: {error}"[:500]
                 add_task_trace("codex_runtime_failed", error, meaningful_progress=True)
-                codex_mutations.update(
+                if direct_voice:
+                    chinese = any("\u4e00" <= c <= "\u9fff" for c in content)
+                    if "dynamic tools must use either canonical or legacy format" in error:
+                        error = ("电脑已收到任务，但 Codex 拒绝了工具配置，任务未启动。请更新 GalaxySSI Desktop。"
+                                 if chinese else "The computer received the task, but Codex rejected the tool configuration. "
+                                 "The task did not start. Update GalaxySSI Desktop.")
+                    elif isinstance(exc, TimeoutError) or "voice turn" in error:
+                        error = ("电脑已收到任务，但无法核实 Codex 是否已启动。没有重复提交。"
+                                 if chinese else "The computer received the task, but could not verify Codex started it. "
+                                 "It was not submitted again.")
+                    elif "paired device no longer has permission" in error:
+                        error = ("电脑已收到任务，但此手机已没有执行权限。请检查电脑端的配对授权。"
+                                 if chinese else "The computer received the task, but the phone no longer has "
+                                 "execution permission. Check the paired device on Desktop.")
+                    else:
+                        # Provider exceptions may contain paths, tool arguments or account details.
+                        error = ("电脑已收到任务，但启动 Codex 时出错。未能核实执行结果，没有重复提交。"
+                                 if chinese else "The computer received the task, but Codex startup failed. "
+                                 "Execution is unverified. The request was not submitted again.")
+                failed = codex_mutations.update(
                     task.task_id, "failed", on_event=publish_event,
-                    current_step="", result="", error=error,
+                    current_step="", result=error if direct_voice else "", error=error,
                 )
                 with codex_task_callbacks_lock:
-                    codex_task_callbacks.pop(task.task_id, None)
-                if private_report:
+                    if codex_task_callbacks.get(task.task_id) is app_event:
+                        codex_task_callbacks.pop(task.task_id)
+                if direct_voice and failed is not None and failed.status == "failed":
+                    publish_recovery_result(codex_mutations.snapshot() or {})
+                if private_report or result_question or voice_schedule:
                     from task_workspace import cleanup_task_workspace
                     cleanup_task_workspace(task.task_id, missing_ok=True)
 
@@ -7507,6 +8066,7 @@ def _deliver_stored_application(mqttc, paired_client, wire_payload, envelope, pa
 
     route = str(paired_client["client_route_id"])
     message_id = str(envelope["message_id"])
+    claim_started_ns = timing_now_ns()
     with dispatch.DispatchGuard(route, message_id) as guard:
         claim = dispatch.begin(guard, envelope, admission_token=admission_token)
         if claim.state != "run":
@@ -7522,6 +8082,7 @@ def _deliver_stored_application(mqttc, paired_client, wire_payload, envelope, pa
                                         delivery_frame=delivery_frame, chunk_transfer=chunk_transfer,
                                         paired_client=paired_client)
             return
+        claimed_ns = timing_now_ns()
         handler_started = False
         try:
             from blob_input_bridge import persist_before_ack
@@ -7537,15 +8098,22 @@ def _deliver_stored_application(mqttc, paired_client, wire_payload, envelope, pa
                 from mqtt_delivery_envelope import content_hash
                 bind_ciphertext(route, ciphertext_digest, message_id, receipt_hash=content_hash(wire_payload))
             identity = _remote_task_identity(payload, route)
-            if timings and identity is not None and not claim.recovered:
+            stored_ns = timing_now_ns()
+            trace_request = timings and identity is not None and not claim.recovered
+            if trace_request:
                 from agent_latency import record_task
                 for stage, at_ns in timings:
                     record_task(identity["task_id"], stage, at_ns=at_ns, once=True)
-                record_task(identity["task_id"], "desktop_request_decrypted", once=True)
-            observe(payload, timings, "stored", timing_now_ns())
+                record_task(identity["task_id"], "desktop_inbox_claim_started", at_ns=claim_started_ns, once=True)
+                record_task(identity["task_id"], "desktop_inbox_claimed", at_ns=claimed_ns, once=True)
+                record_task(identity["task_id"], "desktop_request_decrypted", at_ns=stored_ns, once=True)
+            observe(payload, timings, "stored", stored_ns)
             _ack_stored_application(mqttc, wire_payload, envelope, payload, trace, delivery_frame=delivery_frame,
                                     chunk_transfer=chunk_transfer, paired_client=paired_client)
-            observe(payload, timings, "dispatch", timing_now_ns())
+            dispatch_ns = timing_now_ns()
+            if trace_request:
+                record_task(identity["task_id"], "desktop_application_dispatch", at_ns=dispatch_ns, once=True)
+            observe(payload, timings, "dispatch", dispatch_ns)
             handler_started = True
             if control_type == "delivery_ack":
                 acknowledged_id = acknowledged_transport_message_id(payload, envelope)
@@ -7560,7 +8128,12 @@ def _deliver_stored_application(mqttc, paired_client, wire_payload, envelope, pa
                         flush_outbound_messages(mqttc)
                 complete_message(route, message_id, "RX_STORED", {"status": "RX_STORED", "receipt_required": False})
             else:
-                _dispatch_application_payload(mqttc, paired_client, wire_payload, envelope, payload, trace)
+                # Do not accept a clock from the envelope, another process lifetime or a partial transfer.
+                tool_timing = {}
+                if (control_type == DESKTOP_TOOL_CALL_REQUEST_TYPE and payload.get("timing_v1") is True
+                        and timings and not claim.recovered and chunk_transfer is None):
+                    tool_timing["received_ns"] = dict(timings).get("desktop_request_received")
+                _dispatch_application_payload(mqttc, paired_client, wire_payload, envelope, payload, trace, **tool_timing)
         except Exception as exc:
             observe(payload, timings, "failed", timing_now_ns())
             dispatch.finish(guard, claim, error=exc,
@@ -7620,7 +8193,8 @@ def flush_pending_inbound_messages(mqttc) -> int:
     return admitted
 
 
-def _dispatch_application_payload(mqttc, paired_client, wire_payload, application_envelope, payload, trace):
+def _dispatch_application_payload(mqttc, paired_client, wire_payload, application_envelope, payload, trace,
+                                  *, received_ns=None):
     client_route_id = str(paired_client["client_route_id"])
     channel = "control"
     from agent_worker_mqtt import route_worker_payload
@@ -7653,9 +8227,30 @@ def _dispatch_application_payload(mqttc, paired_client, wire_payload, applicatio
             return bool(peer and not peer.get("revoked_at") and has_scope(peer, AGENT_CHAT)
                         and _receipt_binding_for_client(peer) == binding)
 
+        if authorized() and payload.get("op") == "limits":
+            if not all(isinstance(payload.get(k), str) and re.fullmatch("[0-9a-f]{32}", payload[k])
+                       for k in ("request_id", "session_id")):
+                return
+
+            def quota_authorized():
+                peer = _wire_client(wire_payload)
+                return bool(peer and not peer.get("revoked") and not peer.get("revoked_at")
+                            and has_scope(peer, AGENT_CHAT) and has_scope(peer, DESKTOP_NATIVE_TOOLS)
+                            and _receipt_binding_for_client(peer) == binding)
+
+            if quota_authorized():
+                codex_voice_calls.request_limits(client_route_id, binding, payload,
+                    lambda event: _publish_phone_payload(mqttc, wire_payload, event, durable=False,
+                                                         quota_recipient=binding), quota_authorized)
+            else:
+                _publish_phone_payload(mqttc, wire_payload, {"type": "codex_voice_event",
+                    "op": "limits_denied", "session_id": payload.get("session_id"),
+                    "request_id": payload.get("request_id")}, durable=False)
+            return
         if authorized():
             codex_voice_calls.receive(client_route_id, binding, payload, lambda event: authorized() and
-                _publish_phone_payload(mqttc, wire_payload, event, durable=False), authorized)
+                _publish_phone_payload(mqttc, wire_payload, event, durable=False), authorized,
+                revise=_codex_voice_revision)
         return
 
     if _route_remote_whisper_payload(
@@ -7842,6 +8437,7 @@ def _dispatch_application_payload(mqttc, paired_client, wire_payload, applicatio
         application_envelope,
         payload,
         channel,
+        received_ns=received_ns,
     ):
         return
 
@@ -7901,6 +8497,7 @@ def _dispatch_application_payload(mqttc, paired_client, wire_payload, applicatio
             client_route_id,
             include_capability_manifest=_capability_manifest_requested(payload),
             include_blob_configuration=payload.get("request_blob_configuration") is True,
+            include_native_tools=payload.get("request_native_tools_v1") is True,
         )
         return
 
@@ -7969,6 +8566,8 @@ def _dispatch_application_payload(mqttc, paired_client, wire_payload, applicatio
         return
 
     if msg_type == "agent_task_cancel":
+        from signal_receive_dispatch import voice_stop_generation
+        generation = voice_stop_generation(payload)
         task_id = str(payload.get("task_id") or "").strip()
         conversation_id = str(payload.get("conversation_id") or "").strip()
         turn_id = str(payload.get("turn_id") or "").strip()
@@ -7979,8 +8578,14 @@ def _dispatch_application_payload(mqttc, paired_client, wire_payload, applicatio
             turn_id=turn_id,
         )
         source_message_id = str(payload.get("source_message_id") or "")
+        versioned = turn_id.startswith("rtvoice-direct-") and "execution_generation" in payload
+        if (existing_task is None and turn_id.startswith("rtvoice-direct-") and (not versioned or generation == 1)
+                and wire_payload.get("scheme") == "signal" and agent_id == "codex"):
+            existing_task = _withdraw_pending_voice_task(payload, client_route_id, str(contact_id), source_message_id)
         task_matches = (
             str(payload.get("client_route_id") or "").strip() == client_route_id
+            and (not versioned or (generation is not None and wire_payload.get("scheme") == "signal"
+                 and agent_id == "codex" and getattr(existing_task, "agent_id", None) == "codex"))
             and _task_control_matches(
                 existing_task,
                 client_route_id=client_route_id,
@@ -7995,6 +8600,7 @@ def _dispatch_application_payload(mqttc, paired_client, wire_payload, applicatio
         if task_matches:
             _interrupt_agent_runtime(
                 existing_task,
+                generation=generation,
                 on_event=lambda event: _publish_or_queue_task_event(
                     mqttc,
                     wire_payload,
@@ -8508,6 +9114,7 @@ def mobile_connector_agents(
             from agent_execution_harness import PINNED_TEAM_CODEX_CAPABILITY
             from codex_phone_policy import HEALTH_REPORT_FEATURE
             entry[HEALTH_REPORT_FEATURE] = True
+            entry["voice_public_schedule_v1"] = True
             capabilities = [*capabilities, PINNED_TEAM_CODEX_CAPABILITY]
             entry["capabilities"] = [PINNED_TEAM_CODEX_CAPABILITY]
         if detailed:
@@ -8570,6 +9177,7 @@ def capability_manifest(client_route_id: str = "") -> dict:
     if not full_executor:
         native_manifest = {
             **native_manifest,
+            "receipt_lookup_v1": False,
             "tools": [],
             "access_restriction": {
                 "code": "desktop_executor_scope_required",
@@ -8718,6 +9326,7 @@ def _schedule_requested_connector_state(
     *,
     include_capability_manifest: bool,
     include_blob_configuration: bool = False,
+    include_native_tools: bool = False,
 ) -> bool:
     if not CONNECTOR_STATUS_SYNC_SLOTS.acquire(blocking=False):
         log.warning("Connector status refresh skipped because all sync slots are busy")
@@ -8725,19 +9334,21 @@ def _schedule_requested_connector_state(
 
     def run() -> None:
         try:
+            # Return the small, scoped tool index before relay setup and full provider probes.
+            status = publish_connector_status(
+                mqttc,
+                reason="client_connected",
+                client_route_id=client_route_id,
+                include_native_tools=include_native_tools,
+            )
+            if not status.get("ok"):
+                log.warning("Requested connector status publish failed: %s", status)
             if include_blob_configuration:
                 from blob_configuration import publish_configuration
                 try:
                     publish_configuration(sys.modules[__name__], mqttc, client_route_id)
                 except Exception as error:
                     log.warning("Blob configuration deferred class=%s", type(error).__name__)
-            status = publish_connector_status(
-                mqttc,
-                reason="client_connected",
-                client_route_id=client_route_id,
-            )
-            if not status.get("ok"):
-                log.warning("Requested connector status publish failed: %s", status)
             if include_capability_manifest:
                 publish_capability_manifest(mqttc, client_route_id)
         finally:
@@ -9263,7 +9874,25 @@ def _due_connector_status_publications(now: float | None = None) -> list[tuple[s
     return due
 
 
-def publish_connector_status(mqttc=None, reason: str = "status_update", client_route_id: str = "") -> dict:
+def _native_tool_index(target: dict) -> dict:
+    from desktop_native_tools import CONTRACT_VERSION, TOOL_VERSION, desktop_native_tool_registry
+
+    ids = []
+    if has_full_executor(target):
+        specs = desktop_native_tool_registry().specs.values()
+        ids = sorted(spec.tool_id for spec in specs if spec.availability()[0] == "available")
+    return {
+        "client_route_id": target["client_route_id"],
+        "contract_version": CONTRACT_VERSION,
+        "tool_version": TOOL_VERSION,
+        "receipt_lookup_v1": has_full_executor(target),
+        "generated_at": int(time.time() * 1000),
+        "ids": ids,
+    }
+
+
+def publish_connector_status(mqttc=None, reason: str = "status_update", client_route_id: str = "",
+                             *, include_native_tools: bool = False) -> dict:
     if not is_paired() and os.environ.get("GALAXYSSI_ALLOW_UNPAIRED_MQTT") != "1":
         return api_error("phone_not_paired", "Phone is not paired", reason=reason, params={"reason": reason})
     mqttc = mqttc or client
@@ -9282,6 +9911,7 @@ def publish_connector_status(mqttc=None, reason: str = "status_update", client_r
         "reason": reason,
         "capability_manifest_version": CAPABILITY_MANIFEST_VERSION,
         "voice_inline_v1": True,
+        "result_questions_v1": True,
         "delivery_trace": _desktop_trace(_trace_event("desktop_connector_status", reason)),
         "time": time.time(),
     }
@@ -9293,13 +9923,16 @@ def publish_connector_status(mqttc=None, reason: str = "status_update", client_r
                 target["client_route_id"],
                 detailed=False,
             )
+            status = {**payload, "connector_agents": agents}
+            if include_native_tools and client_route_id and target["client_route_id"] == client_route_id:
+                try:
+                    status["native_tools_v1"] = _native_tool_index(target)
+                except Exception as error:
+                    log.warning("Native tool index deferred class=%s", type(error).__name__)
             info = _publish_to_registered_client(
                 mqttc,
                 target,
-                {
-                    **payload,
-                    "connector_agents": agents,
-                },
+                status,
                 "control",
                 durable=False,
             )
@@ -9756,7 +10389,9 @@ def _build_republished_task_result(task: dict, route_id: str) -> dict:
     ]
     from task_workspace import select_reply_artifacts
     output_files = select_reply_artifacts(raw_result, list(task.get("output_files") or []), task_id)
-    if research_summary(raw_result) is not None:
+    if _client_task_turn_id(task).startswith("rtvoice-direct-") and agent_id == "codex":
+        reply, rich_output = _voice_reply(raw_result, output_files, task_id)
+    elif research_summary(raw_result) is not None:
         reply, rich_output = raw_result.strip(), None
     else:
         cleaned_reply = sanitize_assistant_response(raw_result, hidden_inputs)
@@ -9835,8 +10470,9 @@ def republish_agent_task_result(task_id: str) -> dict:
     from research_delivery import research_summary
     public_task = task.public()
     raw_result = str(public_task.get("result") or "")
+    direct_voice = _client_task_turn_id(public_task).startswith("rtvoice-direct-")
     remote_images = PreparedReplyImages(raw_result)
-    if research_summary(raw_result) is None:
+    if not direct_voice and research_summary(raw_result) is None:
         remote_images = prepare_reply_images(public_task["task_id"], raw_result, scope={
             "task_id": public_task["task_id"], "client_route_id": route_id,
             "conversation_id": public_task.get("client_conversation_id") or public_task.get("conversation_id"),
@@ -9852,7 +10488,10 @@ def republish_agent_task_result(task_id: str) -> dict:
         return api_error("agent_task_result_changed", task_id=public_task["task_id"])
     public_task["result"] = remote_images.content
     public_task["output_files"] = remote_images.include_files(public_task.get("output_files") or [])
-    if public_task.get("agent_id") == "codex" and public_task.get("thread_id") and public_task.get("turn_id"):
+    if direct_voice:
+        from task_workspace import voice_output_files
+        public_task["output_files"] = voice_output_files(public_task["output_files"])
+    elif public_task.get("agent_id") == "codex" and public_task.get("thread_id") and public_task.get("turn_id"):
         from codex_generated_images import verified_images
         native_images = verified_images(public_task["task_id"], public_task["thread_id"], public_task["turn_id"])
         by_path = {item["relative_path"]: item for item in public_task["output_files"]}
@@ -9863,14 +10502,19 @@ def republish_agent_task_result(task_id: str) -> dict:
 
     public_task["output_files"] = select_reply_artifacts(
         public_task["result"], public_task["output_files"], task.task_id,
-        discover_unlisted=bool(public_task["output_files"]),
+        discover_unlisted=not direct_voice and bool(public_task["output_files"]),
     )
     artifacts = prepare_artifacts(task.task_id, public_task["output_files"])
-    register_artifact_batch(
-        artifacts,
-        client_route_id=route_id,
-        retain_on_desktop=research_summary(public_task["result"]) is not None,
-    )
+    if direct_voice:
+        from artifact_delivery import matches_registered_delivery
+        if not matches_registered_delivery(task.task_id, route_id, artifacts):
+            return api_error("agent_task_result_changed", task_id=task.task_id)
+    else:
+        register_artifact_batch(
+            artifacts,
+            client_route_id=route_id,
+            retain_on_desktop=research_summary(public_task["result"]) is not None,
+        )
     payload = _build_republished_task_result(public_task, route_id)
     wire_payload = {"scheme": "signal", "_client_route_id": route_id}
     if _publish_or_queue_task_result(client, wire_payload, payload, replay=True):

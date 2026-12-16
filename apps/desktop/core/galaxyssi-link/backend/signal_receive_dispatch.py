@@ -26,13 +26,26 @@ REPLAYABLE_TYPES = frozenset({
 })
 
 
+def voice_stop_generation(payload: dict) -> int | None:
+    generation = payload.get("execution_generation")
+    if (payload.get("type") == "agent_task_cancel" and payload.get("agent_id") == "codex"
+            and type(generation) is int and 1 <= generation <= 2**53 - 1
+            and all(isinstance(payload.get(key), str) and payload[key].strip() for key in
+                    ("client_route_id", "conversation_id", "task_id", "turn_id", "contact_id"))
+            and payload["turn_id"].startswith("rtvoice-direct-")
+            and str(payload.get("source_message_id") or "").isdecimal()):
+        return generation
+    return None
+
+
 def retry_safe(envelope: dict) -> bool:
     payload = envelope.get("payload") or {}
     kind = str(payload.get("type") or "text")
     if kind in REPLAYABLE_TYPES:
         return True
-    # Cancel replay additionally needs an execution-generation fence; until that
-    # exists, an interrupted cancel must not stop a subsequently resumed run.
+    # Only the generation-fenced voice control can safely survive a handler crash.
+    if kind == "agent_task_cancel":
+        return voice_stop_generation(payload) is not None
     # The existing task manager checks stable identity before creating any run.
     return (kind in {"text", "image", "file_notify", "audio", "voice"}
             and payload.get("audio_mode") != "transcribe_only"

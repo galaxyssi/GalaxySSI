@@ -81,6 +81,8 @@ class MqttDesktopControlRoutingTests(unittest.TestCase):
         self.client = {
             "client_route_id": "client-route-a",
             "identity_fingerprint": "a" * 64,
+            "local_identity_fingerprint": "b" * 64,
+            "link_secret": "isolated-window-test",
             "signal_name": "galaxyssi:phone-a",
             "display_name": "Phone A",
             "platform": "android",
@@ -89,12 +91,15 @@ class MqttDesktopControlRoutingTests(unittest.TestCase):
         self.published: list[dict] = []
         self.publish_durability: list[bool | None] = []
 
-        def capture_publish(_mqtt, _wire, payload, *, durable=None):
+        def capture_publish(_mqtt, _wire, payload, *, durable=None, window_recipient=""):
+            if payload.get("tool_id") == "desktop.window.review" and payload.get("status") == "succeeded":
+                self.assertEqual(mqtt_bridge._receipt_binding_for_client(self.client), window_recipient)
             self.published.append(dict(payload))
             self.publish_durability.append(durable)
             return True
 
         self.patches = [
+            patch.object(mqtt_bridge, "_wire_client", return_value=self.client),
             patch.object(desktop_control, "desktop_control_manager", return_value=self.manager),
             patch.object(mqtt_bridge, "desktop_id", return_value="desktop-test"),
             patch.object(mqtt_bridge, "desktop_name", return_value="Test Desktop"),
@@ -192,6 +197,20 @@ class MqttDesktopControlRoutingTests(unittest.TestCase):
             token = receipt["output"]["window"]
         self.assertIn("screenshot", receipt["output"])
         self.assertEqual([], self.input.calls)
+
+    def test_window_request_rechecks_pair_before_touching_a_title(self) -> None:
+        from unittest.mock import Mock
+        from desktop_window_review import WINDOW_REVIEW
+
+        auth = self.authorize()
+        provider = self.manager._window_review.provider = Mock()
+        request = self.request(auth)
+        request.update(tool_id=WINDOW_REVIEW, input={"stage": "identify", "window": "", "revision": ""})
+        with patch.object(mqtt_bridge, "_wire_client", return_value=dict(self.client, link_secret="repaired")):
+            self.assertTrue(mqtt_bridge._route_desktop_control_payload(
+                object(), self.client, self.envelope(), request, "control"))
+        provider.foreground.assert_not_called()
+        self.assertEqual("failed", self.published[-1]["status"])
 
     def test_low_rate_screen_frame_is_non_durable_and_omits_running_event(self) -> None:
         authorization = self.authorize()

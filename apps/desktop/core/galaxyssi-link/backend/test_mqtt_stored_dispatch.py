@@ -72,6 +72,30 @@ class MqttStoredDispatchTest(unittest.TestCase):
         with closing(sqlite3.connect(self.path)) as db:
             return db.execute("SELECT dispatch_state,dispatch_attempts FROM inbound_messages").fetchone()
 
+    def test_inbox_latency_measures_local_receipt_work_before_business_only_once(self):
+        from agent_latency import AgentLatencyTracer, summarize
+        points = []
+        tracer = AgentLatencyTracer(points)
+        clock = [1_000_000_000]
+        def publish(*args):
+            self.assertEqual("desktop_request_decrypted", points[-1].stage)
+            clock[0] += 37_000_000
+            return True
+        self.publish.side_effect = publish
+        self.handle.side_effect = lambda *args: self.assertEqual("desktop_application_dispatch", points[-1].stage)
+        with patch("agent_latency.tracer", return_value=tracer), patch.object(
+                bridge, "timing_now_ns", side_effect=lambda: clock[0]):
+            self.send()
+            self.send()
+        self.handle.assert_called_once()
+        self.assertEqual(1, sum(p.stage == "desktop_application_dispatch" for p in points))
+        self.assertNotIn("hello", repr(points))
+        metrics = summarize(points)["metrics"]
+        self.assertEqual(37, metrics["desktop_receipt_handling_ms"]["p50_ms"])
+        self.assertEqual(1, metrics["desktop_inbox_claim_ms"]["count"])
+        self.assertIsNone(metrics["desktop_dispatch_to_task_ms"]["p50_ms"])
+        self.assertIsNone(metrics["desktop_peer_receipt_ms"]["p50_ms"])
+
     def test_ack_means_durable_receive_before_business_not_task_completion(self):
         def publish(_mqtt, _wire, receipt):
             self.assertEqual(self.envelope, dispatch.load_envelope("pair", self.mid))
