@@ -438,7 +438,8 @@ private object DesktopToolTransport {
         val arguments = LinkedHashMap(invocation.input)
         val requestedDesktop = arguments.remove("desktop_id")?.toString().orEmpty()
         val desktopId = runCatching {
-            DesktopToolCapabilityStore.selectDesktop(context, requestedDesktop, invocation.descriptor.id)
+            val target = VoiceTaskRoute.desktop(context, invocation.context, requestedDesktop)
+            DesktopToolCapabilityStore.selectDesktop(context, target, invocation.descriptor.id)
         }.getOrElse {
             return AgentNativeToolExecutionResult.failure("desktop_tool_unavailable", it.message.orEmpty(), retryable = true)
         }

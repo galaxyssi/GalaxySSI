@@ -6,6 +6,17 @@ import org.json.JSONArray
 import java.io.ByteArrayOutputStream
 
 internal object GalaxySSIMqttAttachmentEncoder {
+    fun linkHistory(encoded: JSONArray?, attachments: List<AgentInputAttachment>) {
+        if (encoded == null) return
+        val references = attachments.filter { it.isHistoricalReference }.associateBy { it.id }
+        for (index in 0 until encoded.length()) {
+            val item = encoded.optJSONObject(index) ?: continue
+            references[item.optString("id")]?.let { reference ->
+                item.put("historical_source_turn_id", reference.historicalSourceTurnId)
+            }
+        }
+    }
+
     fun encodeInline(
         context: Context,
         attachments: List<AgentInputAttachment>,

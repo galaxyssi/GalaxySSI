@@ -1344,7 +1344,8 @@ internal fun MainActivity.submitAgentGoal(
     onTurnCreated: ((String) -> Unit)? = null,
     isSubmissionCancelled: () -> Boolean = { false },
     healthCareSubmission: HealthCareDiscussionPreview? = null,
-    fileReadSource: AgentFileKey? = null
+    fileReadSource: AgentFileKey? = null,
+    voiceRoute: VoiceTaskRoute? = null
 ) {
     if (isSubmissionCancelled()) return
     val submissionStartedAt = SystemClock.elapsedRealtime()
@@ -1369,6 +1370,8 @@ internal fun MainActivity.submitAgentGoal(
         .takeIf(String::isNotBlank)
         ?.let(agentTranscriptStore::conversation)
         ?: agentTranscriptStore.activeConversation()
+    if (voiceRoute != null && (conversation.id != pendingVoiceConversationId || conversation.globalTopicKey.isNotBlank() ||
+            goalOverride == null || attachments.isNotEmpty() || healthCareSubmission != null || fileReadSource != null)) return
     if (fileReadSource != null && (conversation.id != fileReadSource.chat || conversation.globalTopicKey.isNotBlank() ||
             attachments.singleOrNull()?.id != fileReadSource.item)) return
     conversationWindow.teamReview.invalidate()
@@ -1387,7 +1390,7 @@ internal fun MainActivity.submitAgentGoal(
         if (goalOverride != null || (agentTranscriptStore.activeConversation().id == conversation.id &&
             agentGoalInput.text?.toString()?.trim() == goal)) {
             submitAgentGoal(voiceTraceId, pendingVoiceDedupeKey, pendingVoiceConversationId, goalOverride,
-                attachmentsOverride, displayGoalOverride, onTurnCreated, isSubmissionCancelled, healthCareSubmission, fileReadSource)
+                attachmentsOverride, displayGoalOverride, onTurnCreated, isSubmissionCancelled, healthCareSubmission, fileReadSource, voiceRoute)
         }
     }) return
     val pinnedGroup = CollaborationGroupStore.cached(conversation.id)?.takeIf { it.confirmedDesktopTurn.isNotBlank() }
@@ -1426,12 +1429,13 @@ internal fun MainActivity.submitAgentGoal(
         Toast.makeText(this, getString(R.string.collaboration_dispatch_limit, 12), Toast.LENGTH_LONG).show()
         return
     }
-    val turnId = healthCareSubmission?.grant?.turnId ?: UUID.randomUUID().toString()
+    if (voiceRoute != null && (pinnedGroup != null || requestedMembers.isNotEmpty())) return
+    val turnId = healthCareSubmission?.grant?.turnId ?: voiceRoute?.newTurn() ?: UUID.randomUUID().toString()
     if (healthCareSubmission != null && (healthCareSubmission.grant.conversationId != conversation.id ||
             healthCareSubmission.question != goal)) return
     val submittedModel = AgentModelSelectionSettings.selection(this, conversation.id)
     AgentTurnReceipt.begin(this, conversation.id, turnId, submittedModel,
-        voice = voiceTraceId.isNotBlank())
+        voice = voiceTraceId.isNotBlank() || voiceRoute != null, voiceRoute = voiceRoute)
     onAgentTurnSubmitted(conversation.id, turnId, goal, attachments)
     if (fileReadSource != null) AgentTurnReceipt.bindFileRead(this, fileReadSource, turnId)
     onTurnCreated?.invoke(turnId)
@@ -1440,13 +1444,13 @@ internal fun MainActivity.submitAgentGoal(
     agentVoiceConversation?.onTurnSubmitted(voiceTraceId, turnId, displayGoal)
     AppVoiceControlBridge.bindTurn(voiceTraceId, conversation.id, turnId)
     AgentTurnMentionRegistry.put(turnId, requestedMembers)
-    val preparedContext = if (initialAgentHydrationPending || fileReadSource != null || pinnedGroup != null) {
+    val preparedContext = if (initialAgentHydrationPending || fileReadSource != null || pinnedGroup != null || voiceRoute != null) {
         null
     } else {
         agentTranscriptStore.preparedContext(conversation.id)
     }
     preparedContext?.let { prepared -> agentContextBeforeTurn[turnId] = prepared }
-    val cachedPriorVisualReference = if (pinnedGroup == null && attachments.isEmpty()) {
+    val cachedPriorVisualReference = if (pinnedGroup == null && voiceRoute == null && attachments.isEmpty()) {
         AgentConversationVisualContext.latest(preparedContext)
             ?: agentTranscriptWindow.takeIf { it.conversationId == conversation.id }?.let { window ->
                 AgentConversationVisualContext.latest(window.entries)
@@ -1545,7 +1549,7 @@ internal fun MainActivity.submitAgentGoal(
             routePinnedDesktopFollowup(pinnedGroup, turnId, goal, isSubmissionCancelled)
             return@execute
         }
-        val priorVisualReference = if (attachments.isEmpty()) {
+        val priorVisualReference = if (voiceRoute == null && attachments.isEmpty()) {
             cachedPriorVisualReference ?: AgentConversationVisualContext.latest(
                 agentTranscriptStore.context(
                     conversationId = conversation.id,
@@ -1565,6 +1569,16 @@ internal fun MainActivity.submitAgentGoal(
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
             if (isSubmissionCancelled()) return@runOnUiThread
+            if (voiceRoute != null) {
+                // Only the reviewed goal, never prior captions, composer files or implicit screen context.
+                executeConcurrentAgentGoal(
+                    goal, AgentConversationContext(conversation.id, "", emptyList(), privateMode = true, trackingPaused = true),
+                    conversation.id, turnId, deterministicAction = voiceRoute.planner(submittedModel),
+                    executionMode = mobileNativeAgent.safetySettings().taskExecutionMode, voiceRoute = voiceRoute
+                )
+                refreshAgentTranscriptWindow(conversation.id)
+                return@runOnUiThread
+            }
             if (fileReadSource != null) {
                 agentContextBeforeTurn.remove(turnId)
                 stageAgentGoalAttachments(goal, baseGoal, conversation, turnId, attachments,

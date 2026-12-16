@@ -107,7 +107,8 @@ internal fun MobileNativeAgent.submitGoal(
 
 internal fun MobileNativeAgent.executeSubmittedGoal(): AgentUiState {
     val planningStartedAt = SystemClock.elapsedRealtime()
-    if ((planner as? AgentSelectedNativeActionPlanner)?.pinnedDesktopGroup == true) {
+    if (VoiceTaskRoute.owns(activeConversationTurnId) ||
+        (planner as? AgentSelectedNativeActionPlanner)?.pinnedDesktopGroup == true) {
         currentScreen = ScreenContext(foregroundApp = "", pageTitle = "")
         return beginInitialPlanning(planningStartedAt)
     }
