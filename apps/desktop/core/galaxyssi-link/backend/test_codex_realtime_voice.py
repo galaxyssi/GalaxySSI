@@ -113,6 +113,25 @@ class VoiceTests(unittest.TestCase):
         self.assertFalse(result["success"])
         self.assertTrue(results.empty())
 
+    def test_status_after_rejected_handoff_does_not_invent_a_closed_review(self):
+        token, _, send, results = self._desktop_proposal()
+        send("task_progress", status="declined", proposal_id=token, progress_id="2"*32)
+        self.assertEqual("task_progress_ack", self.events.get(timeout=3)["op"])
+        self.assertFalse(results.get(timeout=3)[1]["success"])
+        self.server.controls_enabled = True
+        self.server.control_receipt.side_effect = lambda *args: VoiceServer.control_receipt(self.server, *args)
+        self.server.signals.put(("control", {"request": 2, "call_id": "followup", "turn_id": "later",
+                                             "args": {"operation": "status"}}))
+        probe = self.events.get(timeout=3)
+        self.assertEqual(("task_control", token), (probe["op"], probe["proposal_id"]))
+        send("task_control_receipt", control_id=probe["control_id"], state="not_approved")
+        req, result = results.get(timeout=3)
+        self.assertEqual(2, req)
+        text = result["contentItems"][0]["text"].lower()
+        self.assertNotIn("review closed", text)
+        self.assertIn("not submitted", text)
+        self.assertTrue(self.events.empty())
+
     def test_missing_receipt_is_unknown_and_never_republishes_the_task(self):
         token, _, send, results = self._desktop_proposal()
         req, result = results.get(timeout=12)

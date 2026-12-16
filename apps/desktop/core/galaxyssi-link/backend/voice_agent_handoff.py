@@ -229,7 +229,9 @@ CONTROL_RESULTS = {
     "ambiguous": "Multiple tasks. Ask which one; do not guess.",
     "queued": "Queued for delivery, not yet sent.",
     "review": "Sent to the phone; Agent acceptance not yet confirmed. Do not resubmit.",
-    "not_approved": "The phone review closed without approval. Do not propose again automatically.",
+    # Android also reports this for route loss and unsupported peers, without opening a review.
+    "not_approved": "The request was not submitted by the phone. Cause unknown. "
+                    "Do not assume user refusal or a permission issue. Do not resubmit automatically.",
     "restricted": "The phone reported that this pairing lacks desktop execution access.",
     "scheduled": "The phone saved a schedule. No execution or delivery has been confirmed.",
     "team_created": "The phone created a team. Task execution not yet confirmed.",
