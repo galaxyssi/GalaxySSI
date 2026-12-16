@@ -75,8 +75,13 @@ internal data class VoiceTaskRoute(val desktop: String, val route: String, val t
     }
 }
 
-internal data class VoiceProposal(val token: String, val target: String, val goal: String) {
+internal data class VoiceProposal(val token: String, val target: String, val goal: String,
+                                 val needsDisplay: Boolean = false) {
     companion object {
+        // Older paired Desktops only send a goal. Never authorize sharing based on a text match.
+        private val export = Regex("导出|下载|保存|转成|生成|\\b(export|save|download|convert)\\b", RegexOption.IGNORE_CASE)
+        private val here = Regex("刚才|这份|这个列表|清单|上屏|屏幕上|上面的|\\b(this list|on screen|you showed|displayed)\\b",
+            RegexOption.IGNORE_CASE)
         fun parse(payload: JSONObject): VoiceProposal? {
             val token = payload.opt("proposal_id") as? String ?: return null
             val target = payload.opt("target") as? String ?: return null
@@ -85,7 +90,10 @@ internal data class VoiceProposal(val token: String, val target: String, val goa
                 goal.isBlank() || goal.length > 480 || goal.any {
                     it.isISOControl() || it in '\u2028'..'\u202e' || it in '\u2066'..'\u2069'
                 }) return null
-            return VoiceProposal(token, target, goal.trim())
+            if (payload.has("needs_display") && payload.opt("needs_display") !is Boolean) return null
+            val needsDisplay = payload.optBoolean("needs_display") ||
+                !payload.has("needs_display") && export.containsMatchIn(goal) && here.containsMatchIn(goal)
+            return VoiceProposal(token, target, goal.trim(), needsDisplay)
         }
     }
 }
@@ -96,7 +104,8 @@ internal interface VoiceTaskClient {
     val draft: List<AgentInputAttachment>
     fun current(): Boolean
     fun taskStatus(token: String, status: String)
-    fun submit(item: VoiceProposal, files: List<AgentInputAttachment>, cancelled: () -> Boolean, admitted: (String) -> Unit)
+    fun submit(item: VoiceProposal, files: List<AgentInputAttachment>, written: VoiceWrittenInput?,
+               cancelled: () -> Boolean, admitted: (String) -> Unit)
 }
 
 internal class PairedVoiceTaskClient(
@@ -111,10 +120,12 @@ internal class PairedVoiceTaskClient(
         it.id == conversation && it.globalTopicKey.isBlank()
     } && link.paired(host)
     override fun taskStatus(token: String, status: String) = link.taskStatus(token, status)
-    override fun submit(item: VoiceProposal, files: List<AgentInputAttachment>, cancelled: () -> Boolean, admitted: (String) -> Unit) {
+    override fun submit(item: VoiceProposal, files: List<AgentInputAttachment>, written: VoiceWrittenInput?,
+                        cancelled: () -> Boolean, admitted: (String) -> Unit) {
         host.submitAgentGoal(
             pendingVoiceConversationId = conversation, goalOverride = item.goal, attachmentsOverride = files,
             voiceRoute = VoiceTaskRoute(link.desktop, link.route, item.target, link.contact),
+            voiceWritten = written,
             isSubmissionCancelled = cancelled, onTurnCreated = admitted
         )
     }
@@ -172,18 +183,42 @@ internal class VoiceTaskHandoff(
         val message = host.getString(R.string.voice_task_message, label, item.goal)
         val draft = if (item.target == "phone") emptyList() else link.draft
         val choices = draft.filter { VoiceTaskFiles.valid(item.target, listOf(it), draft) }.take(10)
-        val files = if (choices.isEmpty()) null else VoiceTaskFiles(host, message, link.label, choices)
+        val materials = meeting.taskMaterials()
+        if (item.needsDisplay && materials.isEmpty()) {
+            meeting.showTaskStatus(item.goal, R.string.voice_material_missing)
+            return dismissPending()
+        }
+        val files = if (choices.isEmpty() && materials.isEmpty()) null
+            else VoiceTaskFiles(host, message, link.label, choices, materials, item.needsDisplay)
         val contact = link.teamContact
         review = AlertDialog.Builder(host).setTitle(R.string.voice_task_review)
             .apply { if (files == null) setMessage(message) else setView(files.view) }
             .apply {
-                if (contact != null && item.target != "phone" && draft.isEmpty())
+                if (contact != null && item.target != "phone" && draft.isEmpty() && !item.needsDisplay)
                     setNeutralButton(R.string.voice_team_review) { _, _ -> reviewTeam(item, contact) }
             }
             .setNegativeButton(android.R.string.cancel) { _, _ -> dismissPending() }
             .setOnCancelListener { dismissPending() }
-            .setPositiveButton(R.string.agent_inline_approval_confirm) { _, _ -> submit(item, files?.selected().orEmpty()) }
+            .setPositiveButton(R.string.agent_inline_approval_confirm, null)
             .show()
+        val dialog = requireNotNull(review)
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val selected = files?.selectedText().orEmpty()
+            val draftFiles = files?.selected().orEmpty()
+            if (item.needsDisplay && selected.isEmpty()) {
+                Toast.makeText(host, R.string.voice_material_required, Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            if (selected.isNotEmpty() && draftFiles.size >= 10) {
+                Toast.makeText(host, R.string.voice_material_limit, Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            dialog.dismiss()
+            submit(item, draftFiles, selected)
+        }
+        if (files != null) files.onMaterialChange { hasText ->
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.isEnabled = !hasText
+        }
         host.handler.postDelayed(expire, 60_000)
     }
 
@@ -250,10 +285,12 @@ internal class VoiceTaskHandoff(
         host.handler.post(refreshTeams)
     }
 
-    private fun submit(item: VoiceProposal, files: List<AgentInputAttachment>) {
+    private fun submit(item: VoiceProposal, files: List<AgentInputAttachment>, selected: List<MeetingTranscript.Written>) {
         if (pending != item || review == null) return
         if (!available()) return dismissPending()
-        if (!VoiceTaskFiles.valid(item.target, files, link.draft)) {
+        val text = meeting.reviewedMaterial(selected)
+        if ((item.needsDisplay || selected.isNotEmpty()) && text == null ||
+            !VoiceTaskFiles.valid(item.target, files, link.draft)) {
             Toast.makeText(host, R.string.voice_task_file_failed, Toast.LENGTH_LONG).show()
             return dismissPending()
         }
@@ -263,7 +300,7 @@ internal class VoiceTaskHandoff(
         val deadline = SystemClock.elapsedRealtime() + 10_000
         // Release the dialog once admitted: hanging up must not cancel an independent Agent turn.
         var guard: (() -> Boolean)? = { pending != item || SystemClock.elapsedRealtime() >= deadline || !available() }
-        link.submit(item, files,
+        link.submit(item, files, text?.let(::VoiceWrittenInput),
             cancelled = { guard?.invoke() == true },
             admitted = { turn ->
                 guard = null

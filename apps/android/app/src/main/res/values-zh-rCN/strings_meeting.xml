@@ -1,4 +1,12 @@
 <resources>
+    <string name="voice_material">本次对话的上屏文字（可选）</string>
+    <string name="voice_material_required">请选择任务所需的上屏文字，包括相关来源。</string>
+    <string name="voice_material_missing">没有可用原文，请先让 GalaxySSI 显示内容再委派。</string>
+    <string name="voice_material_limit">上屏文字已占用一个附件名额，最多再选 9 个文件。</string>
+    <string name="voice_material_all">全选上屏文字</string>
+    <string name="voice_material_clear">取消全选</string>
+    <string name="voice_material_preview">查看全文</string>
+    <string name="voice_material_collapse">收起全文</string>
     <string name="meeting_chat">实时对话</string>
     <string name="voice_task_device">选择已配对的电脑</string>
     <string name="voice_task_review">交给 Agent 执行？</string>

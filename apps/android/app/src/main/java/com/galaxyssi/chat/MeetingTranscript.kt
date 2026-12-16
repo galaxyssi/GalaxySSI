@@ -11,11 +11,25 @@ internal class MeetingTranscript {
     private val seen = linkedSetOf<String>()
     private var separate = true
     private var lastWritten = -1
+    private val currentWritten = ArrayList<Written>()
+    // Identity, not matching text, binds review to this connection and this exact row.
+    class Written(val time: String, val text: String)
+
+    fun writtenChoices(): List<Written> = currentWritten.toList()
+
+    fun reviewedText(selected: List<Written>): String? {
+        if (selected.isEmpty()) return null
+        val allowed = selected.toHashSet()
+        val ordered = currentWritten.filter { it in allowed }
+        if (ordered.size != selected.size) return null
+        return ordered.joinToString("\n\n") { it.text }
+    }
 
     fun boundary() { separate = true }
     fun newConnection() {
         boundary()
         seen.clear()
+        currentWritten.clear()
         lastWritten = -1
     }
 
@@ -27,6 +41,7 @@ internal class MeetingTranscript {
             start - lines[lastWritten].end in 0L..10000L) return lastWritten
         val time = String.format(Locale.ROOT, "%02d:%02d", start / 60000, start / 1000 % 60)
         lines.add(Line(time, text, start, speaker, written = true))
+        currentWritten.add(Written(time, text))
         lastWritten = lines.lastIndex
         boundary()
         return lastWritten

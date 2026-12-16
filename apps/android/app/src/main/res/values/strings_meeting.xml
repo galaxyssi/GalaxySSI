@@ -1,4 +1,12 @@
 <resources>
+    <string name="voice_material">Displayed text from this call (optional)</string>
+    <string name="voice_material_required">Select the displayed text needed for this task, including relevant sources.</string>
+    <string name="voice_material_missing">No source text available. Ask GalaxySSI to display it first.</string>
+    <string name="voice_material_limit">Displayed text uses one attachment slot. Select up to 9 more files.</string>
+    <string name="voice_material_all">Select all displayed text</string>
+    <string name="voice_material_clear">Deselect all</string>
+    <string name="voice_material_preview">Read full text</string>
+    <string name="voice_material_collapse">Collapse</string>
     <string name="voice_task_share">Send to Codex on %1$s with this task (optional)</string>
     <string name="voice_task_file_failed">The files changed or could not be read. Task not sent. Select the files again.</string>
     <string name="voice_task_files">Files: %1$s</string>

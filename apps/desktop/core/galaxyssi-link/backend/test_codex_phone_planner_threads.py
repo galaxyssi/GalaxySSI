@@ -137,6 +137,25 @@ class PhonePlannerThreadTests(unittest.TestCase):
         self.start(2, scope="phone-planner-v1:other", images=False)
         self.assertNotIn("Private previous finding", self.turns()[-1]["input"][0]["text"])
 
+    def test_reviewed_material_delivered_once_then_restored_on_thread_loss(self):
+        policy = replace(execution_policy_for("Plan a file export"), execution_mode=AgentExecutionMode.PLAN_ONLY)
+        material = "reviewed source data\n" + json.dumps({"content": "example.invalid/" * 260}) + "\n"
+        def submit(number, scope="phone-planner-v1:voice"):
+            return self.server.start_task(f"voice-{number}", self.prefix + f"Current: {number}", self.directory,
+                conversation_id=scope, execution_policy=policy, planner_evidence=material, sandbox="read-only")
+        submit(1).finished = True
+        submit(2).finished = True
+        self.fail_turn = True
+        submit(3).finished = True
+        turns = [params["input"][0]["text"] for params in self.turns()]
+        self.assertIn(material, turns[0])
+        self.assertNotIn("example.invalid", turns[1])
+        self.assertIn("Current: 2", turns[1])
+        self.assertIn(material, turns[-1])
+        self.assertIn("Current: 3", turns[-1])
+        with self.assertRaises(ValueError):
+            submit(4, "normal-chat")
+
     def test_same_goal_reuses_thread_and_submits_only_new_evidence(self):
         first = self.start(1)
         first.finished = True

@@ -130,6 +130,10 @@
       "reason": "Multilingual knowledge metadata"
     },
     {
+      "path": "apps/android/app/src/main/java/com/galaxyssi/chat/VoiceTaskHandoff.kt",
+      "reason": "Multilingual intent matching for export of reviewed voice material"
+    },
+    {
       "path": "apps/desktop/core/galaxyssi-link/backend/codex_app_server.py",
       "reason": "Multilingual Agent protocol parsing"
     },

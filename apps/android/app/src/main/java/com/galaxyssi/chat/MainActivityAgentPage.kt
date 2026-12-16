@@ -1345,7 +1345,8 @@ internal fun MainActivity.submitAgentGoal(
     isSubmissionCancelled: () -> Boolean = { false },
     healthCareSubmission: HealthCareDiscussionPreview? = null,
     fileReadSource: AgentFileKey? = null,
-    voiceRoute: VoiceTaskRoute? = null
+    voiceRoute: VoiceTaskRoute? = null,
+    voiceWritten: VoiceWrittenInput? = null
 ) {
     if (isSubmissionCancelled()) return
     val submissionStartedAt = SystemClock.elapsedRealtime()
@@ -1357,11 +1358,13 @@ internal fun MainActivity.submitAgentGoal(
     } else {
         emptyList()
     }
-    val attachments = AgentVoiceAttachmentSubmissionPolicy.select(
+    val draftAttachments = AgentVoiceAttachmentSubmissionPolicy.select(
         goalOverride = goalOverride,
         composerAttachments = agentInputAttachments,
         attachmentSnapshot = attachmentsOverride
     )
+    if (voiceWritten != null && (voiceRoute == null || draftAttachments.size >= 10)) return
+    val attachments = if (voiceWritten == null) draftAttachments else draftAttachments + voiceWritten.file
     if (goal.isBlank() && attachments.isEmpty()) {
         Toast.makeText(this, getString(R.string.agent_empty_goal), Toast.LENGTH_SHORT).show()
         return
@@ -1371,7 +1374,7 @@ internal fun MainActivity.submitAgentGoal(
         ?.let(agentTranscriptStore::conversation)
         ?: agentTranscriptStore.activeConversation()
     if (voiceRoute != null && (conversation.id != pendingVoiceConversationId || conversation.globalTopicKey.isNotBlank() ||
-            goalOverride == null || !VoiceTaskFiles.valid(voiceRoute.target, attachments, agentInputAttachments) ||
+            goalOverride == null || !VoiceTaskFiles.valid(voiceRoute.target, draftAttachments, agentInputAttachments) ||
             healthCareSubmission != null || fileReadSource != null)) return
     if (fileReadSource != null && (conversation.id != fileReadSource.chat || conversation.globalTopicKey.isNotBlank() ||
             attachments.singleOrNull()?.id != fileReadSource.item)) return
@@ -1391,7 +1394,8 @@ internal fun MainActivity.submitAgentGoal(
         if (goalOverride != null || (agentTranscriptStore.activeConversation().id == conversation.id &&
             agentGoalInput.text?.toString()?.trim() == goal)) {
             submitAgentGoal(voiceTraceId, pendingVoiceDedupeKey, pendingVoiceConversationId, goalOverride,
-                attachmentsOverride, displayGoalOverride, onTurnCreated, isSubmissionCancelled, healthCareSubmission, fileReadSource, voiceRoute)
+                attachmentsOverride, displayGoalOverride, onTurnCreated, isSubmissionCancelled, healthCareSubmission, fileReadSource,
+                voiceRoute, voiceWritten)
         }
     }) return
     val pinnedGroup = CollaborationGroupStore.cached(conversation.id)?.takeIf { it.confirmedDesktopTurn.isNotBlank() }
@@ -1552,7 +1556,7 @@ internal fun MainActivity.submitAgentGoal(
         }
         val voiceGoal = if (voiceRoute != null && attachments.isNotEmpty()) {
             val manifest = runCatching {
-                VoiceTaskFiles.stage(applicationContext, conversation.id, turnId, attachments)
+                VoiceTaskFiles.stage(applicationContext, conversation.id, turnId, attachments, voiceWritten)
             }.getOrElse {
                 AgentTurnAttachmentRegistry.remove(turnId)
                 AgentTurnMentionRegistry.remove(turnId)
