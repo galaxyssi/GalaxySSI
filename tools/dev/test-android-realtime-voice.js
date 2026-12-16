@@ -3,72 +3,1011 @@ const path = require("node:path");
 const test = require("node:test");
 const { chromium } = require("playwright");
 
+test("late computer replies add complete, ordered assistant context without requesting another response", () => {
+  const html = require("node:fs").readFileSync(path.resolve(__dirname,
+    "../../apps/android/app/src/main/res/raw/codex_realtime.html"), "utf8");
+  const events = [], frames = [], pending = new Map(), clock = new Map();
+  const scope = {
+    ended:false, meeting:false, localSpeech:true, serverSpeech:true,
+    GalaxyVoice:{takeDesktopReply(id) { const value = pending.get(id); pending.delete(id); return value; }},
+    channel:{readyState:"open", bufferedAmount:0, send(json) { frames.push(JSON.parse(json)); }},
+    send:(name, data)=>events.push([name, data]), fail:()=>assert.fail("context rejection must not hang up"),
+    setTimeout(fn) { clock.set(fn, fn); return fn; }, clearTimeout(id) { clock.delete(id); },
+  };
+  require("node:vm").runInNewContext(
+    html.slice(html.indexOf("const contextItems"), html.indexOf("function checkConnection(")), scope);
+  const first = "1".repeat(32), second = "2".repeat(32);
+  const input = JSON.stringify({task:"第一条指令\n", reply:"中文🙂".repeat(3800) + "\n最后一项是 657。"});
+  pending.set(first, input);
+  scope.rememberDesktopReply(first);
+  scope.rememberDesktopReply(first);
+  const a = frames.slice();
+  assert.ok(a.length > 1);
+  assert.equal(a.map(f=>f.item.content[0].text.split("\n").slice(1).join("\n")).join(""), input);
+  for (const frame of a) {
+    assert.equal(frame.type, "conversation.item.create");
+    assert.equal(frame.item.role, "assistant");
+    assert.equal(frame.item.content[0].type, "output_text");
+    assert.ok(Buffer.byteLength(JSON.stringify(frame)) < 16384);
+    scope.receive({data:JSON.stringify({type:"conversation.item.added",item:frame.item})});
+    scope.receive({data:JSON.stringify({type:"output_transcript.added",item:frame.item})});
+  }
+  assert.deepEqual(events, []);
+  assert.equal(clock.size, 0);
+  pending.set(second, "next");
+  scope.rememberDesktopReply(second);
+  scope.receive({data:JSON.stringify({type:"error",error:{event_id:frames.at(-1).event_id}})});
+  assert.deepEqual(events, [["reply_context_failed",second]]);
+  assert.equal(clock.size, 0);
+  scope.ended = true;
+  scope.rememberDesktopReply("3".repeat(32));
+  assert.equal(frames.length, a.length + 1);
+});
+
+test("backpressure preserves result order; a missing receipt never triggers redispatch or leaks to meetings", () => {
+  const html = require("node:fs").readFileSync(path.resolve(__dirname,
+    "../../apps/android/app/src/main/res/raw/codex_realtime.html"), "utf8");
+  const frames = [], events = [], pending = new Map(), timers = new Map();
+  const scope = {
+    ended:false, meeting:false,
+    GalaxyVoice:{takeDesktopReply(id) { const body = pending.get(id); pending.delete(id); return body; }},
+    channel:{readyState:"open", bufferedAmount:100000, send(frame) { frames.push(JSON.parse(frame)); }},
+    send:(name, id)=>events.push([name, id]),
+    setTimeout(fn, ms) { timers.set(fn, ms); return fn; }, clearTimeout(fn) { timers.delete(fn); },
+  };
+  require("node:vm").runInNewContext(
+    html.slice(html.indexOf("const contextItems"), html.indexOf("function checkConnection(")), scope);
+  const first = "a".repeat(32), second = "b".repeat(32);
+  function tick(ms) {
+    const [fn] = Array.from(timers).find(([,delay])=>delay === ms);
+    timers.delete(fn);
+    fn();
+  }
+  for (const id of [first, second]) {
+    pending.set(id, JSON.stringify({task_id:id, reply:"x".repeat(2200)}));
+    scope.rememberDesktopReply(id);
+  }
+  assert.equal(frames.length, 0);
+  scope.channel.bufferedAmount = 0;
+  tick(30);
+  assert.deepEqual(frames.map(f=>f.item.content[0].text.split(" ")[1]), [first,first,second,second]);
+  for (const frame of frames.slice(2).reverse())
+    scope.receive({data:JSON.stringify({type:"conversation.item.done",item:frame.item})});
+  tick(15000);
+  assert.deepEqual(events, [["reply_context_failed",first]]);
+  scope.receive({data:JSON.stringify({type:"conversation.item.created",item:frames[0].item})});
+  assert.equal(events.length, 1);
+  assert.equal(timers.size, 0);
+  scope.meeting = true;
+  pending.set(first, "unrelated");
+  scope.rememberDesktopReply(first);
+  assert.equal(pending.size, 1);
+  assert.equal(frames.length, 4);
+});
+
+async function serveVoice(page) {
+  const base = "https://codex-voice.galaxyssi.invalid";
+  const root = path.resolve(__dirname, "../../apps/android/app/src/main");
+  await page.route("**/*", route => {
+    const { origin, pathname } = new URL(route.request().url());
+    if (origin !== base) return route.abort();
+    if (["/call", "/meeting"].includes(pathname)) return route.fulfill({
+      path: path.join(root, "res/raw/codex_realtime.html"), contentType: "text/html",
+    });
+    if (!pathname.startsWith("/voice_aec/")) return route.abort();
+    return route.fulfill({path:path.join(root,"assets",pathname),
+      contentType:pathname.endsWith(".wasm") ? "application/wasm" : "text/javascript"});
+  });
+}
+
+test("an assistant overlap yields the same private readout; only the final source can arm a reply", async () => {
+  const html = require("node:fs").readFileSync(path.resolve(__dirname,
+    "../../apps/android/app/src/main/res/raw/codex_realtime.html"), "utf8");
+  const events = [], sources = [], timers = new Map();
+  let next = 0, now = 0;
+  const scope = {
+    context: {
+      currentTime:0, decodeAudioData:async () => ({duration:6}),
+      createBufferSource() {
+        const source = {
+          connect() {}, disconnect() {}, stop() { this.stopped = true; },
+          start(_, offset) { this.offset = offset; }
+        };
+        sources.push(source);
+        return source;
+      }
+    },
+    playback:{gain:{value:0.45}}, replyGate:null, quietAfter:0, performance:{now:() => now},
+    serverSpeech:false, localSpeech:false, remoteSpeech:false, ended:false, meeting:false,
+    resultTimer:null, resultAudio:null, send:(event, id) => events.push([event, id]),
+    fetch:async () => ({ok:true, arrayBuffer:async () => new ArrayBuffer(8)}),
+    setTimeout(fn, ms) { timers.set(++next, {fn, ms}); return next; },
+    clearTimeout(key) { timers.delete(key); }
+  };
+  require("node:vm").runInNewContext(
+    html.slice(html.indexOf("function endResult"), html.indexOf("function displayText")), scope);
+  const step = () => {
+    const key = scope.resultTimer, timer = timers.get(key);
+    timers.delete(key);
+    now += timer.ms;
+    timer.fn();
+  };
+  const id = "1".repeat(32);
+  await scope.readResult(id);
+  const lateEnded = sources[0].onended;
+  scope.context.currentTime = 2;
+  scope.remoteSpeech = true;
+  scope.activityChanged();
+  assert.equal(sources[0].stopped, true);
+  step();
+  assert.equal(sources.length, 1);
+  scope.remoteSpeech = false;
+  scope.activityChanged();
+  for (let i = 0; i < 12 && sources.length === 1; i++) step();
+  assert.equal(sources[1].buffer, sources[0].buffer);
+  assert.ok(sources[1].offset > 1.8 && sources[1].offset <= 2);
+  lateEnded();
+  assert.deepEqual(events, [["readout_yielded", id], ["readout_resumed", id]]);
+  sources[1].onended();
+  assert.equal(events.length, 3);
+  assert.deepEqual(events[2], ["readout_done", id]);
+  assert.equal(timers.size, 0);
+
+  for (const field of ["localSpeech", "serverSpeech"]) {
+    now += 2000;
+    scope.localSpeech = scope.serverSpeech = scope.remoteSpeech = false;
+    const key = field === "localSpeech" ? "2".repeat(32) : "3".repeat(32);
+    await scope.readResult(key);
+    scope.remoteSpeech = true;
+    scope.activityChanged();
+    scope[field] = true;
+    scope.activityChanged();
+    assert.deepEqual(events.at(-1), ["readout_interrupted", key]);
+    assert.equal(scope.resultAudio, undefined);
+    assert.equal(timers.size, 0);
+  }
+});
+
+test("barge-in only attenuates the remote reply, leaving user gain and encoder live", () => {
+  const html = require("node:fs").readFileSync(path.resolve(__dirname,
+    "../../apps/android/app/src/main/res/raw/codex_realtime.html"), "utf8");
+  let next = 0;
+  const timers = new Map(), levels = [];
+  const scope = {
+    context: {currentTime: 0}, ended: false, paused: false, remoteSpeech: true, localSpeech: true,
+    serverSpeech: false, interruptedReply: false, duckTimer: undefined, releaseTimer: undefined,
+    replyGate: {gain:{cancelScheduledValues() {}, setTargetAtTime(level) { levels.push(level); }}},
+    playback: {gain:{value:0.42}}, sender: {track:{enabled:true}},
+    setTimeout(fn) { timers.set(++next, fn); return next; }, clearTimeout(id) { timers.delete(id); }
+  };
+  require("node:vm").runInNewContext(
+    html.slice(html.indexOf("function setReplyLevel"), html.indexOf("function activityChanged")), scope);
+  scope.updateInterruption();
+  scope.localSpeech = false;
+  scope.updateInterruption();
+  assert.equal(timers.size, 0);
+  assert.deepEqual(levels, [1]);
+  scope.localSpeech = true;
+  scope.updateInterruption();
+  timers.get(next)();
+  assert.equal(levels.at(-1), 0.28);
+  scope.serverSpeech = true;
+  scope.updateInterruption();
+  assert.equal(levels.at(-1), 0);
+  scope.localSpeech = false;
+  scope.updateInterruption();
+  assert.equal(levels.at(-1), 0);
+  scope.remoteSpeech = false;
+  scope.updateInterruption();
+  assert.equal(levels.at(-1), 1);
+  assert.equal(timers.size, 0);
+  assert.equal(scope.playback.gain.value, 0.42);
+  assert.equal(scope.sender.track.enabled, true);
+});
+
+test("a missing VAD stop only releases the matching playback gate, never an approval", () => {
+  const html = require("node:fs").readFileSync(path.resolve(__dirname,
+    "../../apps/android/app/src/main/res/raw/codex_realtime.html"), "utf8");
+  const events = [];
+  const scope = {send: name => events.push(name), performance: {now: () => 0},
+    paused:false, localSpeech:true, remoteSpeech:false, serverSpeech:false,
+    playback:{gain:{value:1}}, meeting:false, ended:false, resultAudio:null, activityChanged() {}};
+  require("node:vm").runInNewContext(
+    html.slice(html.indexOf("let nearStart"), html.indexOf("function endResult")) +
+    html.slice(html.indexOf("const metered ="), html.indexOf("function checkConnection(")), scope);
+  const emit = (event, item_id) => scope.receive({data: JSON.stringify({type: "input_audio_buffer." + event, item_id})});
+  emit("speech_started", "old");
+  emit("speech_started", "new");
+  emit("speech_stopped", "old");
+  emit("committed", "old");
+  assert.equal(scope.serverSpeech, true);
+  emit("committed", "new");
+  assert.equal(scope.serverSpeech, false);
+  assert.equal(scope.localSpeech, true);
+  emit("speech_started", "final");
+  scope.receive({data: JSON.stringify({type: "conversation.item.input_audio_transcription.completed",
+    item_id: "final", transcript: "hello"})});
+  assert.equal(scope.serverSpeech, false);
+  assert.equal(events.includes("mail_answer"), false);
+});
+
+test("late cleanup cannot stop another task or disarm its question", () => {
+  const html = require("node:fs").readFileSync(path.resolve(__dirname,
+    "../../apps/android/app/src/main/res/raw/codex_realtime.html"), "utf8");
+  const first = "1".repeat(32), next = "2".repeat(32);
+  const events = [];
+  const scope = {send: (...args) => events.push(args), performance: {now: () => 0},
+    paused:false, meeting:false, ended:false, resultAudio:{id:next}, resultTimer:1, clearTimeout() {}};
+  const context = require("node:vm").createContext(scope);
+  require("node:vm").runInContext(html.slice(html.indexOf("let nearStart"),
+    html.indexOf("function setReplyLevel")), context);
+  scope.endResult("interrupted", first);
+  assert.equal(scope.resultAudio.id, next);
+  assert.equal(events.length, 0);
+  scope.endResult("done", next);
+  assert.deepEqual(events, [["readout_done", next]]);
+  assert.equal(scope.armMailAnswer(next), true);
+  scope.armMailAnswer("", first);
+  assert.equal(require("node:vm").runInContext("mailAnswer.id", context), next);
+  scope.armMailAnswer("", next);
+  assert.equal(require("node:vm").runInContext("mailAnswer", context), null);
+  scope.paused = true;
+  assert.equal(scope.armMailAnswer(first), false);
+});
+
+test("mail consent needs fresh near-end input after the question; no delegation or prefix approval", () => {
+  const html = require("node:fs").readFileSync(path.resolve(__dirname,
+    "../../apps/android/app/src/main/res/raw/codex_realtime.html"), "utf8");
+  let now = 0, timer;
+  const events = [];
+  const scope = {send: (name, value) => events.push([name, value]), performance: {now: () => now},
+    setTimeout: fn => { timer = fn; return 1; }, clearTimeout: () => { timer = undefined; },
+    paused:false, localSpeech:false, remoteSpeech:false, serverSpeech:false,
+    playback:{gain:{value:1}}, meeting:false, ended:false, resultAudio:null, activityChanged() {}};
+  require("node:vm").runInNewContext(
+    html.slice(html.indexOf("let nearStart"), html.indexOf("function endResult")) +
+    html.slice(html.indexOf("const metered ="), html.indexOf("function checkConnection(")), scope);
+  const caption = (id, text, role = "input") => scope.receive({data: JSON.stringify({
+    type: role + "_transcript.added", item: {id, text}
+  })});
+  const speak = () => {
+    now += 100;
+    scope.localSpeech = true;
+    scope.observeNearEnd();
+    now += 450;
+    scope.localSpeech = false;
+    scope.observeNearEnd();
+  };
+  const votes = () => events.filter(([name]) => name === "mail_answer").map(([, raw]) => JSON.parse(raw));
+  const key = "a".repeat(32);
+  const commit = item_id => scope.receive({data: JSON.stringify({type:"input_audio_buffer.committed", item_id})});
+  const final = (item_id, transcript) => scope.receive({data: JSON.stringify({
+    type:"conversation.item.input_audio_transcription.completed", item_id, transcript
+  })});
+  commit("late-prior");
+  caption("old", "同意查询");
+  speak();
+  scope.armMailAnswer(key);
+  caption("before", "同意查询");
+  scope.remoteSpeech = true;
+  speak();
+  scope.remoteSpeech = false;
+  caption("echo", "同意查询");
+  assert.equal(timer, undefined);
+  speak();
+  caption("old", "同意查询");
+  caption("late-prior", "同意查询");
+  caption("assistant", "同意查询", "output");
+  assert.equal(timer, undefined);
+  commit("fresh");
+  caption("unrelated", "同意查询");
+  assert.equal(timer, undefined);
+  caption("fresh", "同意查询");
+  scope.serverSpeech = true;
+  timer();
+  assert.deepEqual(votes(), []);
+  scope.serverSpeech = false;
+  timer();
+  assert.deepEqual(votes(), [], "neither the audio commit nor the apparent pause approves a prefix");
+  caption("fresh", "，等等，先别查");
+  final("fresh", "同意查询，等等，先别查");
+  timer();
+  assert.deepEqual(votes(), [[key, "同意查询，等等，先别查"]]);
+  caption("later", "同意查询");
+  timer();
+  assert.equal(votes().length, 1);
+  scope.armMailAnswer("b".repeat(32));
+  speak();
+  caption("cancel", "同意查询");
+  const late = timer;
+  scope.armMailAnswer("");
+  late();
+  assert.equal(votes().length, 1);
+  scope.armMailAnswer("c".repeat(32));
+  speak();
+  commit("yes");
+  scope.receive({data: JSON.stringify({type:"conversation.item.input_audio_transcription.completed",
+    item_id:"yes", transcript:"同意查询。"})});
+  timer();
+  assert.deepEqual(votes()[1], ["c".repeat(32), "同意查询。"]);
+  // A recognizer can emit the first syllable before the local speech window qualifies.
+  // That prefix alone is never permission. Only a later complete, matching item can count.
+  const quick = "d".repeat(32);
+  scope.armMailAnswer(quick);
+  now += 20;
+  scope.localSpeech = true;
+  scope.observeNearEnd();
+  now += 50;
+  caption("quick", "同");
+  assert.equal(timer, undefined);
+  now += 330;
+  scope.localSpeech = false;
+  scope.observeNearEnd();
+  commit("quick");
+  scope.receive({data: JSON.stringify({type:"conversation.item.input_audio_transcription.completed",
+    item_id:"quick", transcript:"同意查询。"})});
+  assert.equal(typeof timer, "function");
+  timer();
+  assert.deepEqual(votes()[2], [quick, "同意查询。"]);
+  scope.armMailAnswer("e".repeat(32));
+  speak();
+  caption("quick", "同意查询");
+  assert.equal(timer, undefined);
+  // A sub-threshold sound cannot borrow a later utterance's speech evidence.
+  scope.armMailAnswer("f".repeat(32));
+  now += 25;
+  scope.localSpeech = true;
+  scope.observeNearEnd();
+  caption("noise", "同");
+  now += 50;
+  scope.localSpeech = false;
+  scope.observeNearEnd();
+  speak();
+  commit("noise");
+  scope.receive({data: JSON.stringify({type:"conversation.item.input_audio_transcription.completed",
+    item_id:"noise", transcript:"同意查询。"})});
+  assert.equal(timer, undefined);
+  assert.equal(votes().length, 3);
+  // A commit from an earlier item must not claim the next question.
+  scope.armMailAnswer("1".repeat(32));
+  commit("late-prior");
+  speak();
+  commit("fresh-late");
+  caption("fresh-late", "同意查询");
+  const firstCandidate = timer;
+  caption("fresh-late", "，不要查了");
+  firstCandidate();
+  assert.equal(votes().length, 3);
+  final("fresh-late", "同意查询，不要查了");
+  timer();
+  assert.equal(votes()[3][1], "同意查询，不要查了");
+  // Don't accept an earlier prefix while near-end follow-up speech is still awaiting ASR.
+  scope.armMailAnswer("2".repeat(32));
+  speak();
+  caption("revoked", "同意查询");
+  speak();
+  timer();
+  assert.equal(votes()[4][1], "");
+  scope.armMailAnswer("3".repeat(32));
+  speak();
+  caption("too-long", "同意查询" + " ".repeat(100) + "不查了");
+  timer();
+  assert.equal(votes()[5][1], "");
+  scope.armMailAnswer("4".repeat(32));
+  const boundary = suffix => scope.receive({data: JSON.stringify({
+    type:"input_audio_buffer.speech_" + suffix, item_id:"delayed-commit"
+  })});
+  boundary("started");
+  speak();
+  caption("delayed-commit", "同意查询");
+  boundary("stopped");
+  timer();
+  assert.equal(votes().length, 6);
+  commit("delayed-commit");
+  timer();
+  assert.equal(votes().length, 6, "a committed audio buffer may still have a provisional transcript");
+  final("delayed-commit", "同意查询");
+  timer();
+  assert.deepEqual(votes()[6], ["4".repeat(32), "同意查询"]);
+  // The same listener handles a result excerpt. A provisional whole-reply
+  // caption must not override the final line choice or become another task.
+  const excerpt = "5".repeat(32);
+  scope.armMailAnswer(excerpt);
+  speak();
+  commit("excerpt");
+  caption("excerpt", "whole reply");
+  const stale = timer;
+  timer();
+  assert.equal(votes().length, 7);
+  final("excerpt", "line two");
+  stale();
+  timer();
+  assert.deepEqual(votes().slice(7), [[excerpt, "line two"]]);
+  scope.armMailAnswer("6".repeat(32));
+  speak();
+  final("excerpt", "whole reply");
+  assert.equal(votes().length, 8);
+  assert.equal(timer, undefined, "an old final cannot select text for the next task");
+  assert.equal(events.filter(([name]) => name === "spoken_input").length, 0);
+});
+
+test("handoff needs local post-AEC speech and an input transcript, never output alone", () => {
+  const html = require("node:fs").readFileSync(path.resolve(__dirname,
+    "../../apps/android/app/src/main/res/raw/codex_realtime.html"), "utf8");
+  let now = 0;
+  const events = [];
+  const scope = { send: name => events.push(name), performance: {now: () => now}, paused: false,
+    localSpeech: false, remoteSpeech: true, serverSpeech: false, playback: {gain:{value:1}}, meeting:false,
+    ended:false, resultAudio:null, activityChanged() {} };
+  require("node:vm").runInNewContext(
+    html.slice(html.indexOf("let nearStart"), html.indexOf("function endResult")) +
+    html.slice(html.indexOf("const metered ="), html.indexOf("function checkConnection(")), scope);
+  const caption = (role = "input", id = "abc") => scope.receive({ data: JSON.stringify({
+    type: role + "_transcript.added", item: {id, text:"hello"}
+  })});
+  const admitted = () => events.filter(name => name === "spoken_input").length;
+  scope.localSpeech = true;
+  scope.observeNearEnd();
+  now += 600;
+  caption();
+  assert.equal(admitted(), 0);
+  scope.remoteSpeech = false;
+  scope.observeNearEnd();
+  now += 400;
+  scope.localSpeech = false;
+  scope.observeNearEnd();
+  caption("output");
+  assert.equal(admitted(), 0);
+  caption(); // Delayed duplicate of the earlier item observed during playout.
+  assert.equal(admitted(), 0);
+  caption("input", "fresh");
+  caption("input", "fresh");
+  assert.equal(admitted(), 1);
+  scope.resultAudio = {source:{}};
+  scope.localSpeech = true;
+  scope.observeNearEnd();
+  now += 500;
+  caption();
+  assert.equal(admitted(), 1);
+  scope.resultAudio = null;
+  scope.observeNearEnd();
+  now += 200;
+  scope.localSpeech = false;
+  scope.observeNearEnd();
+  now += 9000;
+  caption();
+  assert.equal(admitted(), 1);
+  assert.equal(events.filter(name => name === "input").length, 6);
+});
+
+test("a native caption without a final marker unlocks only ordinary handoff after local speech ends", () => {
+  const html = require("node:fs").readFileSync(path.resolve(__dirname,
+    "../../apps/android/app/src/main/res/raw/codex_realtime.html"), "utf8");
+  let now = 0;
+  const evidence = [];
+  const scope = { send: (name, value) => {
+    if (name === "spoken_input") evidence.push([name, undefined]);
+    if (["project_final", "desktop_caption"].includes(name)) evidence.push([name, value]);
+  }, performance: { now: () => now }, paused: false, localSpeech: false, remoteSpeech: false, serverSpeech: false,
+    playback: { gain: { value: 1 } }, meeting: false, ended: false, resultAudio: null, activityChanged() {} };
+  require("node:vm").runInNewContext(
+    html.slice(html.indexOf("let nearStart"), html.indexOf("function endResult")) +
+    html.slice(html.indexOf("const metered ="), html.indexOf("function checkConnection(")), scope);
+  const say = on => {
+    scope.localSpeech = on;
+    scope.observeNearEnd();
+    now += 450;
+  };
+  const emit = (type, id, status, text = "Ask the computer to check today's mail") => scope.receive({ data: JSON.stringify({
+    type, item: { id, status, text }
+  }) });
+  const commit = item_id => scope.receive({ data: JSON.stringify({ type: "input_audio_buffer.committed", item_id }) });
+  const native = "input_transcript.added";
+  const proof = [["spoken_input", undefined], ["desktop_caption", "Ask the computer to check today's mail"]];
+  emit(native, "old");
+  scope.remoteSpeech = true;
+  say(true);
+  say(false);
+  emit(native, "echo");
+  assert.deepEqual(evidence, []);
+  scope.remoteSpeech = false;
+  say(true);
+  emit(native, "old");
+  emit("output_transcript.added", "not-the-caller");
+  emit(native, "first");
+  assert.deepEqual(evidence, proof.slice(0, 1));
+  say(false);
+  emit(native, "first");
+  emit(native, "first");
+  assert.deepEqual(evidence.splice(0), proof);
+  // A missing native item ID cannot authorize a project, answer, correction, or stop.
+  for (const status of [undefined, "completed"]) {
+    say(true);
+    say(false);
+    emit(native, undefined, status);
+    emit(native, undefined, status);
+    assert.deepEqual(evidence.splice(0), proof);
+  }
+  say(true);
+  say(false);
+  now += 8200;
+  emit(native, "expired");
+  assert.deepEqual(evidence, []);
+  // The first matching caption is timely, but the user keeps speaking for another 12 seconds.
+  say(true);
+  emit(native, "long", undefined, "发送");
+  now += 12000;
+  emit(native, "long", undefined, "到电脑，整理今天的消息");
+  assert.deepEqual(evidence.splice(0), proof.slice(0, 1));
+  say(false);
+  assert.deepEqual(evidence.splice(0), [["desktop_caption", "发送到电脑，整理今天的消息"]]);
+  // A later fragment updates the same evidence, not the utterance timestamp or the claim count.
+  for (const id of ["split", undefined]) {
+    say(true);
+    say(false);
+    emit(native, id, undefined, "发送");
+    emit(native, id, undefined, "发送到电脑，查一下今天的邮件");
+    assert.deepEqual(evidence.splice(0), [...proof.slice(0, 1), ["desktop_caption", "发送"],
+      ["desktop_caption", "发送到电脑，查一下今天的邮件"]]);
+  }
+  say(true);
+  emit(native, "commit-first", "in_progress");
+  commit("commit-first");
+  assert.deepEqual(evidence.splice(0), proof.slice(0, 1));
+  say(false);
+  assert.deepEqual(evidence.splice(0), proof.slice(1));
+  say(true);
+  say(false);
+  emit(native, "commit-late", "in_progress");
+  commit("commit-first");
+  assert.deepEqual(evidence.splice(0), proof.slice(0, 1));
+  commit("commit-late");
+  commit("commit-late");
+  assert.deepEqual(evidence.splice(0), proof.slice(1));
+  say(true);
+  emit(native, "very-long");
+  now += 45001;
+  say(false);
+  assert.deepEqual(evidence.splice(0), proof.slice(0, 1));
+  say(true);
+  say(false);
+  emit(native, "partial", "in_progress");
+  assert.deepEqual(evidence.splice(0), proof.slice(0, 1));
+  scope.paused = true;
+  emit(native, "partial");
+  assert.deepEqual(evidence, []);
+});
+
+test("a later turn can wait for its own caption without reusing the first task or an orphaned VAD id", () => {
+  const html = require("node:fs").readFileSync(path.resolve(__dirname,
+    "../../apps/android/app/src/main/res/raw/codex_realtime.html"), "utf8");
+  let now = 0;
+  const events = [];
+  const scope = { send: (name, value) => events.push([name, value]), performance: {now: () => now},
+    paused: false, meeting: false, ended: false, localSpeech: false, remoteSpeech: false, serverSpeech: false,
+    resultAudio: null, playback: {gain: {value: 1}}, activityChanged() {} };
+  require("node:vm").runInNewContext(
+    html.slice(html.indexOf("let nearStart"), html.indexOf("function endResult")) +
+    html.slice(html.indexOf("const metered ="), html.indexOf("function checkConnection(")), scope);
+  const receive = event => scope.receive({ data: JSON.stringify(event) });
+  const hear = (id, text) => receive({type: "input_transcript.added", item: {id, text}});
+  const speak = (on, ms) => { now += ms; scope.localSpeech = on; scope.observeNearEnd(); };
+  const markers = name => events.filter(([kind]) => kind === name).map(([, id]) => id);
+  speak(true, 100);
+  speak(false, 600);
+  hear("first", "Check today's messages");
+  receive({type: "input_audio_buffer.committed", item_id: "no-caption"});
+  speak(true, 105000);
+  speak(false, 2200);
+  const second = markers("input_pending").at(-1);
+  assert.ok(second && second !== markers("spoken_input")[0]);
+  hear("first", "Check today's messages");
+  receive({type: "output_transcript.added", item: {id: "out", text: "I'll do it."}});
+  assert.equal(markers("spoken_input").length, 1);
+  now += 1200;
+  hear("second", "Return that text here");
+  hear("second", "Return that text here");
+  assert.equal(markers("spoken_input").length, 2);
+  assert.equal(markers("spoken_input")[1], second);
+  assert.deepEqual(markers("desktop_caption"), ["Check today's messages", "Return that text here"]);
+  speak(true, 90000);
+  speak(false, 800);
+  now += 8100;
+  hear("late", "Too late");
+  assert.equal(markers("spoken_input").length, 2);
+  speak(true, 100);
+  speak(false, 550);
+  hear("late", "Too late");
+  assert.equal(markers("spoken_input").length, 2);
+});
+
+test("project admission needs fresh local speech and a final ASR for the same item", () => {
+  const html = require("node:fs").readFileSync(path.resolve(__dirname,
+    "../../apps/android/app/src/main/res/raw/codex_realtime.html"), "utf8");
+  let now = 0;
+  const intents = [];
+  const scope = { send: (name, value) => { if (name === "project_final") intents.push(value); },
+    performance: { now: () => now }, paused: false, localSpeech: false, remoteSpeech: false, serverSpeech: false,
+    playback: { gain: { value: 1 } }, meeting: false, ended: false, resultAudio: null, activityChanged() {} };
+  require("node:vm").runInNewContext(
+    html.slice(html.indexOf("let nearStart"), html.indexOf("function endResult")) +
+    html.slice(html.indexOf("const metered ="), html.indexOf("function checkConnection(")), scope);
+  const emit = (type, item_id, transcript) =>
+    scope.receive({data:JSON.stringify({type, item_id, transcript, item:{id:item_id, text:transcript}})});
+  const final = "conversation.item.input_audio_transcription.completed";
+  const goal = "Continue the fix and run tests";
+  emit(final, "old", goal);
+  scope.localSpeech = true;
+  scope.observeNearEnd();
+  emit("input_audio_buffer.speech_started", "fresh");
+  now = 500;
+  scope.localSpeech = false;
+  scope.observeNearEnd();
+  emit("input_audio_buffer.committed", "fresh");
+  emit("input_transcript.added", "fresh", "Continue");
+  emit("output_transcript.added", "assistant", goal);
+  emit(final, "old", goal);
+  assert.deepEqual(intents, []);
+  emit(final, "fresh", goal);
+  emit(final, "fresh", goal);
+  assert.deepEqual(intents, [goal]);
+});
+
+test("voice metering separates ASR, ignores duplicate IDs and sends only reported counts", () => {
+  const source = require("node:fs").readFileSync(path.resolve(__dirname,
+    "../../apps/android/app/src/main/res/raw/codex_realtime.html"), "utf8");
+  const samples = [];
+  const scope = { send: (event, value) => { if (event === "meter") samples.push(JSON.parse(value)); },
+    ended: false, meeting: true };
+  require("node:vm").runInNewContext(source.slice(source.indexOf("const metered ="),
+    source.indexOf("function checkConnection(")), scope);
+  for (let i = 0; i < 2; i++) {
+    scope.receive({ data: JSON.stringify({ type: "response.done", response: {
+      id: "private", status: "cancelled", usage: { input_tokens: 17, output_tokens: 6,
+        input_token_details: { audio_tokens: 10, text_tokens: 7, cached_tokens: 12 },
+        output_token_details: { audio_tokens: 6, text_tokens: 0 } }
+    } }) });
+    scope.receive({ data: JSON.stringify({ type: "conversation.item.input_audio_transcription.completed",
+      item_id: "private", content_index: 2, transcript: "not usage", usage: { type: "duration", seconds: 1.21 } }) });
+  }
+  assert.deepEqual(samples, [[false, 10, 6, 7, 0, 17, 6, null], [true, null, null, null, null, null, null, 1210]]);
+});
+
+test("microphone loss keeps the same processed sender through delayed recovery and respects mute", async () => {
+  const html = require("node:fs").readFileSync(path.resolve(__dirname,
+    "../../apps/android/app/src/main/res/raw/codex_realtime.html"), "utf8");
+  const delays = [], events = [], bound = [];
+  const old = {readyState:"ended", muted:true}, replacement = {readyState:"live", muted:false};
+  const stream = track => ({ getAudioTracks: () => [track], getTracks: () => [track] });
+  const sender = {track:{name:"aec"}};
+  let attempts = 0;
+  const scope = {
+    ended:false, meeting:false, replacing:false, inputLost:false, paused:false, sender, mic:stream(old),
+    armMailAnswer() {}, rememberInput() {}, serverUtterance:null, send:name => events.push(name),
+    fail() { events.push("failed"); },
+    setTimeout(fn, ms) { delays.push(ms); queueMicrotask(fn); }, clearTimeout() {},
+    bindMic(next) { bound.push(next.getAudioTracks()[0]); },
+    async capture() {
+      if (++attempts <= 6) throw Object.assign(Error(), {name:"NotFoundError"});
+      return stream(replacement);
+    },
+  };
+  require("node:vm").runInNewContext(
+    html.slice(html.indexOf("function setInputLost"), html.indexOf("const metered =")), scope);
+  scope.paused = true;
+  scope.checkMicrophone();
+  assert.deepEqual(events, ["capture_lost"]);
+  assert.equal(attempts, 0);
+  scope.paused = false;
+  await scope.replaceMicrophone();
+  assert.deepEqual(delays, [350, 1200, 2500, 5000, 15000, 15000]);
+  assert.deepEqual(bound, [replacement]);
+  assert.deepEqual(events, ["capture_lost", "capture_restored"]);
+  assert.equal(scope.sender.track.name, "aec");
+  replacement.muted = true;
+  replacement.onmute();
+  assert.equal(attempts, 7);
+  replacement.muted = false;
+  replacement.onunmute();
+  assert.deepEqual(events.slice(-2), ["capture_lost", "capture_restored"]);
+});
+
+test("WebView uses an independent AEC3 track and keeps meetings isolated", async (t) => {
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROMIUM_EXECUTABLE || undefined,
+    args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--mute-audio", "--autoplay-policy=no-user-gesture-required"],
+  });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(10000);
+  const base = "https://codex-voice.galaxyssi.invalid";
+  await serveVoice(page);
+  await page.addInitScript(() => {
+    window.events = [];
+    window.modes = [];
+    window.GalaxyVoice = { event: name => events.push(name) };
+    const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = options => {
+      const mode = options.audio.echoCancellation;
+      modes.push(mode);
+      if (mode?.exact) return Promise.reject(new DOMException("not supported", "OverconstrainedError"));
+      return open(options);
+    };
+  });
+  await page.goto(base + "/call");
+  await page.waitForFunction(() => events.includes("offer"));
+  const trial = require("node:fs").readFileSync(path.resolve(__dirname,
+    "../../apps/android/app/src/androidTest/assets/voice-trial.js"), "utf8");
+  assert.equal(await page.evaluate(() => typeof window.voiceTrial), "undefined");
+  await page.evaluate(() => { window.originalTrack = sender.track; });
+  for (let run = 0; run < 2; run++) {
+    assert.equal(await page.evaluate(trial), true);
+    await page.waitForFunction(() => window.voiceTrial?.ready);
+    const result = await page.evaluate(async () => {
+      const beep = context.createOscillator();
+      beep.connect(playback);
+      beep.start();
+      beep.stop(context.currentTime + 0.2);
+      for (const type of ["input_audio_buffer.committed", "input_transcript.added",
+        "conversation.item.input_audio_transcription.completed", "conversation.item.input_audio_transcription.completed",
+        "response.created", "secret"]) {
+        channel.dispatchEvent(new MessageEvent("message", {
+          data: JSON.stringify({type, transcript:"secret", item_id:"secret"})
+        }));
+      }
+      await new Promise(resolve => setTimeout(resolve, 500));
+      return window.voiceTrial.stop();
+    });
+    assert.ok(result.complete);
+    const names = result.records.map(row => row[1]);
+    for (const name of ["playback_on", "playback_off", "server_audio_commit", "input_caption",
+      "input_final", "reply_created", "end"])
+      assert.ok(names.includes(name), name);
+    assert.equal(JSON.stringify(result).includes("secret"), false);
+    assert.equal(names.filter(name => name === "input_pair").length, 1);
+    assert.ok(await page.evaluate(() => !window.voiceTrial && sender.track === originalTrack &&
+      sender.track.readyState === "live"));
+  }
+  await page.evaluate(() => {
+    window.encoderTrack = sender.track;
+    const track = mic.getAudioTracks()[0];
+    track.stop();
+    track.dispatchEvent(new Event("ended"));
+  });
+  await page.waitForFunction(() => events.filter(e => e === "captured").length === 2 &&
+    sender.track.readyState === "live");
+  assert.deepEqual(await page.evaluate(() => modes), [false, false]);
+  assert.ok(await page.evaluate(() => sender.track === encoderTrack && sender.track !== mic.getAudioTracks()[0]));
+  await page.evaluate(() => closeVoice());
+  await page.goto(base + "/meeting");
+  await page.waitForFunction(() => events.includes("offer"));
+  assert.equal(await page.evaluate(trial), false);
+  assert.deepEqual(await page.evaluate(() => modes), [true]);
+  assert.ok(await page.evaluate(() => !events.includes("captured") && audio.muted));
+});
+
+test("a corrupt offline AEC never opens a raw chat microphone or issues an offer", async t => {
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROMIUM_EXECUTABLE || undefined,
+    args: ["--autoplay-policy=no-user-gesture-required"],
+  });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await serveVoice(page);
+  await page.route("**/*.wasm", route => route.fulfill({contentType:"application/wasm", body:"bad"}));
+  await page.addInitScript(() => {
+    window.events = [];
+    window.GalaxyVoice = { event: name => events.push(name) };
+    navigator.mediaDevices.getUserMedia = () => {
+      events.push("mic");
+      return Promise.reject(new Error("unexpected capture"));
+    };
+  });
+  await page.goto("https://codex-voice.galaxyssi.invalid/call");
+  await page.waitForFunction(() => events.includes("failed"));
+  assert.deepEqual(await page.evaluate(() => events), ["failed"]);
+  assert.ok(await page.evaluate(() => pc.connectionState === "closed" && !sender));
+});
+
+test("result audio waits for silence, uses chat gain and can be interrupted or replayed", async t => {
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROMIUM_EXECUTABLE || undefined,
+    args: ["--autoplay-policy=no-user-gesture-required", "--mute-audio"],
+  });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(12000);
+  await serveVoice(page);
+  const wav = Buffer.alloc(44 + 32000);
+  wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8);
+  wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(16000, 24); wav.writeUInt32LE(32000, 28);
+  wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
+  wav.write("data", 36); wav.writeUInt32LE(32000, 40);
+  for (let i = 0; i < 16000; i++) wav.writeInt16LE(6000 * Math.sin(i * 0.2), 44 + i * 2);
+  await page.route("**/readout/*", route => route.fulfill({body:wav, contentType:"audio/wav"}));
+  await page.addInitScript(() => {
+    window.events = [];
+    window.GalaxyVoice = { event: (name, id) => events.push([name, id]) };
+    navigator.mediaDevices.getUserMedia = async () => context.createMediaStreamDestination().stream;
+  });
+  await page.goto("https://codex-voice.galaxyssi.invalid/call");
+  await page.waitForFunction(() => events.some(([event]) => event === "offer"));
+  await page.evaluate(async () => {
+    window.speech = state => receive({data:JSON.stringify({type:"input_audio_buffer.speech_" + state})});
+    window.measure = context.createAnalyser();
+    playback.connect(measure);
+    muteVoice(false, false, 20);
+    speech("started");
+    await readResult("a".repeat(32));
+  });
+  assert.ok(await page.evaluate(() => !!resultAudio && !resultAudio.source && sender.track.enabled));
+  await page.evaluate(() => speech("stopped"));
+  await page.waitForFunction(() => {
+    const data = new Float32Array(measure.fftSize);
+    measure.getFloatTimeDomainData(data);
+    const peak = Math.max(...data);
+    return resultAudio?.source && peak > 0.01 && peak < 0.05;
+  });
+  await page.evaluate(() => speech("started"));
+  assert.ok(await page.evaluate(() => !resultAudio && mic.getAudioTracks()[0].enabled && sender.track.enabled));
+  await page.evaluate(async () => {
+    speech("stopped");
+    await readResult("b".repeat(32));
+  });
+  await page.waitForFunction(() => events.some(([name]) => name === "readout_done"));
+  const localUtterance = () => page.evaluate(() => {
+    const voice = context.createOscillator();
+    const volume = context.createGain();
+    voice.type = "sawtooth";
+    voice.frequency.value = 160;
+    voice.frequency.linearRampToValueAtTime(320, context.currentTime + 0.4);
+    volume.gain.value = 0.14;
+    voice.connect(volume);
+    volume.connect(canceller, 0, 0);
+    voice.start();
+    voice.stop(context.currentTime + 0.4);
+  });
+  // Arm only on the playback acknowledgement. The page gets WAV bytes and a nonce, not mail filters.
+  await page.evaluate(() => armMailAnswer("f".repeat(32)));
+  await localUtterance();
+  await page.waitForFunction(() => nearEnded !== null && !localSpeech);
+  await page.evaluate(() => receive({data:JSON.stringify({
+    type:"conversation.item.input_audio_transcription.completed", item_id:"synthetic-answer", transcript:"同意查询。"
+  })}));
+  await page.waitForFunction(() => events.some(([name]) => name === "mail_answer"));
+  assert.deepEqual(await page.evaluate(() => events.filter(([name]) => name === "mail_answer")
+    .map(([, data]) => JSON.parse(data))), [["f".repeat(32), "同意查询。"]]);
+  assert.equal(await page.evaluate(() => document.body.innerText.trim()), "");
+  assert.ok(await page.evaluate(() => !events.some(([name]) => ["written", "output", "spoken_input"].includes(name))));
+  await page.evaluate(() => armMailAnswer(""));
+  // Trigger the worklet's near-end VAD directly. No server event or transcript.
+  await page.evaluate(() => readResult("d".repeat(32)));
+  await page.waitForFunction(() => !!resultAudio?.source);
+  await localUtterance();
+  await page.waitForFunction(() => events.some(([name, id]) => name === "readout_interrupted" && id === "d".repeat(32)));
+  assert.ok(await page.evaluate(() => mic.getAudioTracks()[0].enabled && sender.track.enabled));
+  await page.evaluate(async () => {
+    muteVoice(false, true);
+    await readResult("c".repeat(32));
+    closeVoice();
+  });
+  assert.deepEqual(await page.evaluate(() => events.filter(([name]) => name.startsWith("readout_"))), [
+    ["readout_interrupted", "a".repeat(32)], ["readout_done", "b".repeat(32)],
+    ["readout_interrupted", "d".repeat(32)],
+    ["readout_interrupted", "c".repeat(32)],
+  ]);
+});
+
 test("Android chat replaces an ended microphone on the existing WebRTC connection", async (t) => {
   const browser = await chromium.launch({
     executablePath: process.env.CHROMIUM_EXECUTABLE || undefined,
-    args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--mute-audio"],
+    args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--mute-audio", "--autoplay-policy=no-user-gesture-required"],
   });
   t.after(() => browser.close());
   const page = await browser.newPage();
   page.setDefaultTimeout(10000);
   const url = "https://codex-voice.galaxyssi.invalid/call";
-  const html = path.resolve(__dirname, "../../apps/android/app/src/main/res/raw/codex_realtime.html");
-  await page.route("**/*", route => route.request().url() === url
-    ? route.fulfill({ path: html, contentType: "text/html" }) : route.abort());
+  await serveVoice(page);
   await page.addInitScript(() => {
     window.events = [];
+    window.captureModes = [];
+    navigator.mediaDevices.getUserMedia = async options => {
+      captureModes.push(options.audio.echoCancellation);
+      // A deterministic input distinct from the 440 Hz remote reference.
+      const input = new AudioContext({sampleRate:48000});
+      const tone = input.createOscillator();
+      tone.frequency.value = 733;
+      const stream = input.createMediaStreamDestination();
+      tone.connect(stream);
+      tone.start();
+      await input.resume();
+      return stream.stream;
+    };
     window.GalaxyVoice = { event: name => events.push(name) };
   });
   await page.goto(url);
   await page.waitForFunction(() => events.includes("offer") && pc.iceGatheringState === "complete");
   await page.evaluate(async () => {
     window.remote = new RTCPeerConnection();
+    window.sink = new Audio();
+    remote.ontrack = e => {
+      sink.srcObject = new MediaStream([e.track]);
+      sink.play();
+    };
     remote.ondatachannel = e => { window.echo = e.channel; };
     await remote.setRemoteDescription(pc.localDescription);
+    window.source = new AudioContext();
+    const tone = source.createOscillator();
+    const stream = source.createMediaStreamDestination();
+    tone.connect(stream);
+    tone.start();
+    remote.addTrack(stream.stream.getAudioTracks()[0], stream.stream);
     await remote.setLocalDescription(await remote.createAnswer());
     window.waitForAudio = async total => {
+      let baseline;
       for (let i = 0; i < 100; i++) {
         const stats = await remote.getStats();
-        const count = Array.from(stats.values()).filter(s => s.type === "inbound-rtp")
-          .reduce((n, s) => n + s.packetsReceived, 0);
-        if (count >= total) return count;
+        const rx = Array.from(stats.values()).find(s => s.type === "inbound-rtp" && s.kind === "audio");
+        if (rx) {
+          baseline ??= rx.totalAudioEnergy;
+          if (rx.packetsReceived >= total && rx.totalAudioEnergy > baseline) return rx.packetsReceived;
+        }
         await new Promise(resolve => setTimeout(resolve, 80));
       }
-      throw Error("Missing inbound RTP after changing microphone");
+      throw Error("Missing non-silent inbound audio: " + JSON.stringify({
+        baseline, state:context.state, events, enabled:sender.track.enabled,
+        rx:Array.from((await remote.getStats()).values()).filter(s => s.type==="inbound-rtp")
+          .map(s => [s.packetsReceived,s.totalAudioEnergy,s.totalSamplesDuration]),
+      }));
     };
     // MediaStreamTrack.stop() alone does not fire the hardware-removal event.
     window.unplug = () => {
-      const track = sender.track;
+      const track = mic.getAudioTracks()[0];
       track.stop();
       track.dispatchEvent(new Event("ended"));
       return track;
     };
   });
   await page.waitForFunction(() => remote.iceGatheringState === "complete");
-  await page.evaluate(() => voiceAnswer(remote.localDescription.sdp));
+  await page.evaluate(() => {
+    muteVoice(false, false, 10);
+    return voiceAnswer(remote.localDescription.sdp);
+  });
   await page.waitForFunction(() => events.includes("connected") && !!window.echo);
+  assert.equal(await page.evaluate(() => captureModes[0]), false);
+  await page.waitForFunction(() => audio.srcObject?.active && !audio.paused);
+  assert.equal(await page.evaluate(() => playback.gain.value), Math.fround(0.1));
+  for (const percent of [50, 30, 10, 5, 0, 5, 10, 30, 50, 100]) {
+    assert.deepEqual(await page.evaluate(level => {
+      muteVoice(false, level === 0, level);
+      return [Math.round(playback.gain.value * 100)/100, playback.gain.value === 0, sender.track.enabled, audio.srcObject.active];
+    }, percent), [percent / 100, percent === 0, true, true]);
+  }
   const before = await page.evaluate(async () => {
     window.firstPeer = pc;
     const count = await waitForAudio(12);
     window.firstTrack = unplug();
     return count;
   });
-  await page.waitForFunction(() => sender.track !== firstTrack && sender.track.readyState === "live");
+  await page.waitForFunction(() => mic.getAudioTracks()[0] !== firstTrack && sender.track.readyState === "live");
+  assert.equal(await page.evaluate(() => captureModes.length), 2);
+  assert.equal(await page.evaluate(() => events.filter(e => e === "captured").length), 2);
   const after = await page.evaluate(n => waitForAudio(n + 24), before);
   for (const [micOff, quiet] of [[false, true], [true, true], [true, false], [false, false]]) {
     assert.deepEqual(await page.evaluate(([input, output]) => {
       muteVoice(input, output);
-      return [sender.track.enabled, audio.muted];
+      return [sender.track.enabled, playback.gain.value === 0];
     }, [micOff, quiet]), [!micOff, quiet]);
   }
   await page.evaluate(() => {
     muteVoice(true, true);
     window.secondTrack = unplug();
   });
-  assert.ok(await page.evaluate(() => sender.track === secondTrack && !sender.track.enabled));
+  assert.ok(await page.evaluate(() => mic.getAudioTracks()[0] === secondTrack && !sender.track.enabled));
   await page.evaluate(() => muteVoice(false, true));
-  await page.waitForFunction(() => sender.track !== secondTrack && sender.track.enabled);
-  assert.ok(await page.evaluate(() => audio.muted));
+  await page.waitForFunction(() => mic.getAudioTracks()[0] !== secondTrack && sender.track.enabled);
+  assert.ok(await page.evaluate(() => playback.gain.value === 0));
   await page.evaluate(n => waitForAudio(n + 24), after);
   await page.evaluate(() => muteVoice(true, false));
   await page.evaluate(() => echo.send(JSON.stringify({
@@ -81,6 +1020,8 @@ test("Android chat replaces an ended microphone on the existing WebRTC connectio
     const track = sender.track;
     closeVoice();
     remote.close();
+    sink.srcObject = null;
+    source.close();
     return track.readyState === "ended" && pc.connectionState === "closed";
   }));
 });

@@ -21,14 +21,15 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.tasks.await
 
-internal class AttentionMlKitTranslator : AttentionTitleTranslator {
+internal class AttentionMlKitTranslator(private val toEnglish: Boolean = false) : AttentionTitleTranslator {
     private var client: Translator? = null
 
     override suspend fun isReady(): Boolean = RemoteModelManager.getInstance().isModelDownloaded(model()).await()
 
     override suspend fun translate(title: String): String {
         val translator = client ?: Translation.getClient(TranslatorOptions.Builder()
-            .setSourceLanguage(TranslateLanguage.ENGLISH).setTargetLanguage(TranslateLanguage.CHINESE).build())
+            .setSourceLanguage(if (toEnglish) TranslateLanguage.CHINESE else TranslateLanguage.ENGLISH)
+            .setTargetLanguage(if (toEnglish) TranslateLanguage.ENGLISH else TranslateLanguage.CHINESE).build())
             .also { client = it }
         return translator.translate(title).await()
     }
