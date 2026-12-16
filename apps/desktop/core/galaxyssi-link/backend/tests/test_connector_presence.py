@@ -9,6 +9,70 @@ import mqtt_bridge
 
 
 class ConnectorPresenceTest(unittest.TestCase):
+    def test_native_index_mirrors_available_ids_without_descriptions_or_grants(self):
+        from desktop_native_tools import _specs, TOOL_VERSION
+        from pairing_access import grant_for_executor
+        target = {"client_route_id": "client", "access": grant_for_executor(True)}
+        specs = {spec.tool_id: spec for spec in _specs()}
+        with patch("desktop_native_tools.desktop_native_tool_registry") as registry:
+            registry.return_value.specs = specs
+            index = mqtt_bridge._native_tool_index(target)
+            self.assertEqual(sorted(spec.tool_id for spec in specs.values()
+                                    if spec.public()["availability"]["status"] == "available"), index["ids"])
+            self.assertEqual(TOOL_VERSION, index["tool_version"])
+            self.assertEqual({"client_route_id", "contract_version", "tool_version", "generated_at", "ids",
+                              "receipt_lookup_v1"}, set(index))
+            self.assertIs(index["receipt_lookup_v1"], True)
+            self.assertLess(len(json.dumps(index)), 2048)
+            registry.reset_mock()
+            target["access"] = grant_for_executor(False)
+            restricted = mqtt_bridge._native_tool_index(target)
+            self.assertEqual([], restricted["ids"])
+            self.assertIs(restricted["receipt_lookup_v1"], False)
+            registry.assert_not_called()
+
+    def test_status_carries_index_only_to_requesting_route_and_falls_back_on_error(self):
+        sender = Mock(return_value=Mock(mid=1, rc=mqtt_bridge.mqtt.MQTT_ERR_SUCCESS))
+        with (
+            patch.object(mqtt_bridge, "is_paired", return_value=True),
+            patch.object(mqtt_bridge, "desktop_id", return_value="pc"),
+            patch.object(mqtt_bridge, "desktop_name", return_value="Desktop"),
+            patch.object(mqtt_bridge, "get_signal_bundle", return_value={"identityKeySha256": "fingerprint"}),
+            patch.object(mqtt_bridge, "mobile_connector_agents", return_value=[]),
+            patch.object(mqtt_bridge, "_target_clients", return_value=[{"client_route_id": "a"}, {"client_route_id": "b"}]),
+            patch.object(mqtt_bridge, "_native_tool_index", return_value={"ids": ["tool"]}) as index,
+            patch.object(mqtt_bridge, "_publish_to_registered_client", sender),
+        ):
+            mqtt_bridge.publish_connector_status(Mock(), client_route_id="a")
+            index.assert_not_called()
+            mqtt_bridge.publish_connector_status(Mock(), client_route_id="a", include_native_tools=True)
+            self.assertIn("native_tools_v1", sender.call_args_list[-2].args[2])
+            self.assertNotIn("native_tools_v1", sender.call_args_list[-1].args[2])
+            index.side_effect = RuntimeError()
+            mqtt_bridge.publish_connector_status(Mock(), client_route_id="a", include_native_tools=True)
+            self.assertEqual(6, sender.call_count)
+            self.assertNotIn("native_tools_v1", sender.call_args_list[-2].args[2])
+
+    def test_native_index_is_published_before_relay_setup_and_provider_probes(self):
+        completed = threading.Event()
+        order = []
+        def status(*args, **kwargs):
+            order.append(("status", kwargs.get("include_native_tools")))
+            return {"ok": True}
+        def full(*args):
+            order.append("full")
+            completed.set()
+        with (
+            patch.object(mqtt_bridge, "publish_connector_status", side_effect=status),
+            patch("blob_configuration.publish_configuration", side_effect=lambda *args: order.append("relay")),
+            patch.object(mqtt_bridge, "publish_capability_manifest", side_effect=full),
+        ):
+            self.assertTrue(mqtt_bridge._schedule_requested_connector_state(
+                Mock(), "a", include_native_tools=True, include_capability_manifest=True,
+                include_blob_configuration=True))
+            self.assertTrue(completed.wait(3))
+            self.assertEqual([("status", True), "relay", "full"], order)
+
     def test_model_catalog_change_invalidates_presence_fingerprint(self) -> None:
         old = [{"id": "pc:codex", "status": "ready", "invocation_profile": {
             "models": [{"id": "gpt-6-astra"}],

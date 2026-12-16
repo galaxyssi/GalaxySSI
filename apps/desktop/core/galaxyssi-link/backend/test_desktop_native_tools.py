@@ -4,7 +4,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from desktop_native_tools import (
     APP_LAUNCH,
@@ -25,6 +25,8 @@ from desktop_native_tools import (
     TOOL_VERSION,
     WEB_FETCH,
     DesktopNativeToolRegistry,
+    DesktopNativeToolError,
+    DesktopToolReceiptStore,
     _digest,
 )
 from web_intelligence import TOOL_OPERATIONS as WEB_INTELLIGENCE_OPERATIONS
@@ -192,10 +194,34 @@ class DesktopNativeToolRegistryTests(unittest.TestCase):
         self.assertEqual(searched["output"]["files"][0]["name"], "release-notes.md")
         self.assertEqual(applications["output"]["applications"][0]["name"], "Notepad")
         self.assertEqual(launched["status"], "succeeded")
+        self.assertEqual(launched["verification"]["status"], "skipped")
+        self.assertNotIn("launched", launched["output"])
         self.assertEqual(self.launched[0]["id"], "notepad")
         self.assertEqual(opened["status"], "succeeded")
+        self.assertEqual(opened["verification"]["status"], "skipped")
+        self.assertNotIn("opened", opened["output"])
         self.assertEqual(self.opened_urls, ["https://example.com/docs"])
         self.assertEqual(blocked["error"]["code"], "private_network_blocked")
+
+    def test_equal_app_names_require_a_distinct_catalog_id_and_do_not_leak_paths(self):
+        self.registry.app_catalog = lambda: [
+            dict(name="Reader", kind="shortcut", id=key, launch="private-path/" + key)
+            for key in ("reader-one", "reader-two")]
+        result = self.invoke(APP_LAUNCH, {"name": "Reader"})
+        self.assertEqual("app_ambiguous", result["error"]["code"])
+        self.assertNotIn("private-path", str(result))
+        self.assertFalse(self.launched)
+        self.invoke(APP_LAUNCH, {"name": "reader-two"})
+        self.assertEqual(["reader-two"], [item["id"] for item in self.launched])
+
+    def test_link_browser_duplicate_without_effect_key_only_requests_once(self):
+        owner = {"link_task_scope": "test-owner", "invocation_id": "open-1"}
+        args = {"url": "https://example.com/test"}
+        self.registry.invoke(BROWSER_OPEN, args, owner)
+        replay = self.registry.invoke(BROWSER_OPEN, args, owner)
+        self.assertTrue(replay["receipt"]["replayed"])
+        self.assertEqual("skipped", replay["verification"]["status"])
+        self.assertEqual([args["url"]], self.opened_urls)
 
     def test_workspace_path_escape_is_rejected(self):
         result = self.invoke(FILE_READ_TEXT, {"workspace_id": "task-a", "path": "../secret.txt"})
@@ -207,6 +233,27 @@ class DesktopNativeToolRegistryTests(unittest.TestCase):
         self.assertEqual("failed", audit[0]["status"])
         self.assertEqual("invalid_path", audit[0]["error_code"])
         self.assertEqual(_digest({"workspace_id": "task-a", "path": "../secret.txt"}), audit[0]["input_sha256"])
+
+    def test_link_duplicate_cannot_release_original_execution_or_return_unscoped_result(self):
+        context = dict(link_task_scope="owner", invocation_id="one", idempotency_key="read")
+        args = dict(workspace_id="task-a", path="x.txt")
+        (self.workspace() / "x.txt").write_text("ok", encoding="utf-8")
+        read = self.registry.handlers[FILE_READ_TEXT]
+
+        def during_read(arguments, owner):
+            for _ in range(2):
+                duplicate = self.registry.invoke(FILE_READ_TEXT, args, context)
+                self.assertEqual("desktop_tool_in_progress", duplicate["error"]["code"])
+            return read(arguments, owner)
+
+        with patch.dict(self.registry.handlers, {FILE_READ_TEXT: during_read}):
+            actual = self.registry.invoke(FILE_READ_TEXT, args, context)
+        self.assertEqual("succeeded", actual["status"])
+        self.assertEqual("one", actual["receipt"]["invocation_id"])
+        self.assertEqual("succeeded", self.invoke(FILE_READ_TEXT, args, key="legacy")["status"])
+        ambiguous = self.registry.invoke(FILE_READ_TEXT, args, dict(context, idempotency_key="legacy"))
+        self.assertEqual("ambiguous_previous_execution", ambiguous["error"]["code"])
+        self.assertFalse(ambiguous["output"])
 
     def test_bounded_workspace_write_is_direct_and_replays_same_receipt(self):
         arguments = {
@@ -232,6 +279,157 @@ class DesktopNativeToolRegistryTests(unittest.TestCase):
         self.assertTrue(audit[0]["replayed"])
         self.assertEqual("invocation-2", audit[0]["invocation_id"])
         self.assertEqual("invocation-1", audit[0]["original_invocation_id"])
+
+    def test_failed_audit_does_not_change_a_completed_effect(self):
+        args = {"workspace_id": "task-a", "path": "a.txt", "content": "hello", "mode": "create"}
+        with patch.object(self.registry.audit_store, "_save", side_effect=OSError("disk unavailable")):
+            result = self.invoke(FILE_WRITE_TEXT, args, key="write")
+        self.assertEqual("succeeded", result["status"])
+        self.assertEqual("unconfirmed", result["metadata"]["audit_persistence"])
+        replay = self.invoke(FILE_WRITE_TEXT, args, key="write")
+        self.assertTrue(replay["receipt"]["replayed"])
+        self.assertEqual(result["output"], replay["output"])
+
+    def test_completed_effect_survives_failed_receipt_flush_without_repeating_after_restart(self):
+        args = {"workspace_id": "task-a", "path": "a.txt", "content": "hello", "mode": "create"}
+        store = self.registry.receipts
+        save = store._save
+
+        def fail_completion():
+            if any(row["state"] == "completed" for row in store._rows.values()):
+                raise OSError("disk unavailable")
+            save()
+
+        with patch.object(store, "_save", side_effect=fail_completion):
+            result = self.invoke(FILE_WRITE_TEXT, args, key="write")
+        self.assertEqual("succeeded", result["status"])
+        self.assertEqual("unconfirmed", result["metadata"]["receipt_persistence"])
+        self.assertTrue(self.invoke(FILE_WRITE_TEXT, args, key="write")["receipt"]["replayed"])
+        self.registry.receipts = type(store)(store.path)
+        after_restart = self.invoke(FILE_WRITE_TEXT, args, key="write")
+        self.assertEqual("ambiguous_previous_execution", after_restart["error"]["code"])
+        self.assertFalse(after_restart["error"]["retryable"])
+        self.assertEqual("hello", (self.workspace() / "a.txt").read_text(encoding="utf-8"))
+
+    def test_cancel_during_process_start_stops_child_before_waiting(self):
+        child = Mock()
+        child.poll.return_value = None
+        child.communicate.return_value = ("", "")
+        scope, invocation = "test-owner", "test-call"
+
+        def start(*args, **kwargs):
+            self.assertFalse(self.registry.cancel_link(scope, invocation))
+            return child
+
+        with patch.object(self.registry, "_resolve_executable", return_value=sys.executable), \
+             patch("desktop_native_tools.subprocess.Popen", side_effect=start):
+            result = self.registry.invoke(TERMINAL_RUN, {
+                "workspace_id": "task-a", "argv": ["python", "-V"], "timeout_seconds": 10
+            }, {"link_task_scope": scope, "invocation_id": invocation, "idempotency_key": "process"})
+        self.assertEqual("cancelled", result["status"])
+        self.assertIs(result["metadata"]["execution_started"], True)
+        self.assertEqual(["poll", "kill", "communicate"], [call[0] for call in child.method_calls])
+        self.assertFalse(self.registry._processes)
+
+    def test_voice_dispatch_rechecks_cancellation_expiry_and_pairing_before_running(self):
+        args = dict(workspace_id="task-a", path="notes.txt", content="checked", mode="create")
+        ctx = dict(link_task_scope="owner", dispatch_until_ms=2_000, owner_active=lambda: True)
+        self.registry.now = lambda: 1.0
+
+        def dispatch(key, **fields):
+            return self.registry.invoke(FILE_WRITE_TEXT, args, dict(ctx, invocation_id=key, idempotency_key=key, **fields))
+
+        def stop_while_rechecking():
+            self.registry.cancel_link("owner", "stop")
+            return True
+
+        for key, options, error in (
+            ("stop", dict(owner_active=stop_while_rechecking), "cancelled"),
+            ("late", dict(dispatch_until_ms=1000), "dispatch_expired"),
+            ("malformed", dict(dispatch_until_ms="2000"), "dispatch_expired"),
+            ("revoked", dict(owner_active=lambda: False), "desktop_access_revoked"),
+        ):
+            with self.subTest(key=key):
+                result = dispatch(key, **options)
+                self.assertEqual(error, result["error"]["code"])
+                self.assertIs(False, result["metadata"]["execution_started"])
+                self.assertFalse((self.workspace() / "notes.txt").exists())
+        # Expiry after admission is not a reason to abort work or replace its receipt.
+        def advance_clock():
+            self.registry.now = lambda: 3.0
+        self.assertEqual("succeeded", dispatch("accepted", on_desktop_started=advance_clock)["status"])
+        self.assertTrue(dispatch("accepted")["receipt"]["replayed"])
+        self.assertEqual("checked", (self.workspace() / "notes.txt").read_text(encoding="utf-8"))
+
+    def test_result_pressure_does_not_forget_link_cancellations_or_effects_before_packet_expiry(self):
+        path = self.registry.receipts.path
+        store = self.registry.receipts
+        args = {"url": "https://example.com/test"}
+        with patch("desktop_native_tools.MAX_RECEIPTS", 2), patch("desktop_native_tools.time.time", return_value=10) as clock:
+            self.registry.cancel_link("owner", "withdrawn")
+            for n in range(5):
+                result = self.registry.invoke(BROWSER_OPEN, args, dict(link_task_scope="owner", invocation_id=str(n)))
+                self.assertEqual("succeeded", result["status"])
+            clock.return_value += 6 * 86400
+            store = self.registry.receipts = DesktopToolReceiptStore(path)
+            self.assertEqual(2, sum("result" in r for r in store._rows.values()))
+            self.assertEqual("cancelled", self.registry.invoke(BROWSER_OPEN, args,
+                dict(link_task_scope="owner", invocation_id="withdrawn"))["status"])
+            old = self.registry.invoke(BROWSER_OPEN, args, dict(link_task_scope="owner", invocation_id="0"))
+            self.assertEqual("ambiguous_previous_execution", old["error"]["code"])
+            self.assertEqual(5, len(self.opened_urls))
+            clock.return_value += 2 * 86400
+            store.remember_cancel("fresh")
+            self.assertFalse(store.was_cancelled(self.registry._link_key("owner", "withdrawn")))
+            self.assertTrue(store.was_cancelled("fresh"))
+
+    def test_cancelled_receipt_survives_failed_terminal_flush_and_delayed_duplicate(self):
+        store = self.registry.receipts
+        save = store._save
+        def fail_terminal():
+            if any(row["state"] == "failed" for row in store._rows.values()):
+                raise OSError("disk unavailable")
+            save()
+
+        ctx = dict(link_task_scope="owner", invocation_id="withdrawn")
+        args = {"url": "https://example.com/test"}
+        self.registry.cancel_link("owner", "withdrawn")
+        with patch.object(store, "_save", side_effect=fail_terminal):
+            cancelled = self.registry.invoke(BROWSER_OPEN, args, ctx)
+        self.assertEqual("cancelled", cancelled["status"])
+        self.assertFalse(cancelled["metadata"]["execution_started"])
+        self.registry.receipts = DesktopToolReceiptStore(store.path)
+        self.assertEqual("ambiguous_previous_execution", self.registry.invoke(BROWSER_OPEN, args, ctx)["error"]["code"])
+        self.assertFalse(self.opened_urls)
+
+    def test_unflushed_claim_and_uncertain_prior_execution_never_admit_a_second_write(self):
+        store = self.registry.receipts
+        key = "link:interrupted"
+        store.claim(key, "fingerprint", "request", FILE_WRITE_TEXT)
+        with patch("desktop_native_tools.MAX_RECEIPTS", 1):
+            store = DesktopToolReceiptStore(store.path)
+            store.remember_cancel("other")
+            store.claim("link:other", "new", "other-request", FILE_WRITE_TEXT)
+            restarted = DesktopToolReceiptStore(store.path)
+            with self.assertRaises(DesktopNativeToolError) as error:
+                restarted.claim(key, "fingerprint", "request", FILE_WRITE_TEXT)
+            self.assertEqual("ambiguous_previous_execution", error.exception.code)
+
+    def test_corrupt_receipt_store_cannot_allow_a_second_effect(self):
+        path = self.registry.receipts.path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        for invalid in ("{", "[]", '{"bad": null}'):
+            with self.subTest(invalid=invalid):
+                path.write_text(invalid, encoding="utf-8")
+                self.registry.receipts = type(self.registry.receipts)(path)
+                result = self.invoke(FILE_WRITE_TEXT, {
+                    "workspace_id": "task-a", "path": "a.txt", "content": "hello", "mode": "create"
+                }, key="write")
+                self.assertEqual("receipt_store_unavailable", result["error"]["code"])
+                self.assertFalse(result["error"]["retryable"])
+                self.assertFalse(self.registry.cancel_link("owner", "invocation"))
+                self.assertFalse((self.workspace() / "a.txt").exists())
+                self.assertEqual(invalid, path.read_text(encoding="utf-8"))
 
     def test_workspace_write_rejects_host_execution_configuration(self):
         result = self.invoke(

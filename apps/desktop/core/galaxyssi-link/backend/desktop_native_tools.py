@@ -12,6 +12,7 @@ import ctypes
 import hashlib
 import ipaddress
 import json
+import logging
 import os
 import platform
 import re
@@ -25,6 +26,7 @@ import webbrowser
 import zipfile
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
+from datetime import date
 from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Mapping
@@ -34,6 +36,7 @@ from urllib.request import Request, urlopen
 
 from desktop_perception import DesktopPerceptionError, DesktopPerceptionService
 from desktop_runtime import DesktopRuntimeManager, desktop_runtime_manager
+from desktop_file_return import DesktopFileSelections, MAX_BYTES as FILE_RETURN_LIMIT, SELECTION_RULES, leading_matches
 from tool_call_audit import ToolCallAuditStore, desktop_tool_call_audit_store
 from web_intelligence import (
     MAX_DESKTOP_TOOL_FETCH_BYTES,
@@ -54,6 +57,7 @@ MAX_ARCHIVE_FILE_BYTES = 32 * 1024 * 1024
 MAX_ARCHIVE_TOTAL_BYTES = 128 * 1024 * 1024
 MAX_OFFICE_FILE_BYTES = 64 * 1024 * 1024
 MAX_RECEIPTS = 2_048
+LINK_GUARD_MS = 7 * 24 * 60 * 60 * 1_000  # GalaxySSILinkProtocol.DEFAULT_MESSAGE_TTL_MS
 WORKSPACE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,159}\Z")
 
 SYSTEM_STATUS = "galaxyssi.desktop.windows.system.status"
@@ -62,6 +66,12 @@ PROCESS_LIST = "galaxyssi.desktop.windows.process.list"
 APP_LIST = "galaxyssi.desktop.windows.app.list"
 APP_LAUNCH = "galaxyssi.desktop.windows.app.launch"
 HOST_FILE_SEARCH = "galaxyssi.desktop.files.search"
+HOST_FILE_RETURN = "galaxyssi.desktop.files.return"
+HOST_FILE_COMPARE = "galaxyssi.desktop.files.compare"
+CONNECTED_INBOX = "galaxyssi.desktop.mail.inbox"
+MAIL_DOCUMENTS = "galaxyssi.desktop.mail.documents"
+SCHEDULED_INBOX = "galaxyssi.desktop.mail.digest"
+VOICE_PROJECT = "galaxyssi.desktop.codex.continue"
 BROWSER_OPEN = "galaxyssi.desktop.browser.open"
 WEB_FETCH = "galaxyssi.desktop.web.fetch"
 FILE_LIST = "galaxyssi.desktop.workspace.file.list"
@@ -73,6 +83,10 @@ TERMINAL_RUN = "galaxyssi.desktop.terminal.run"
 OFFICE_INSPECT = "galaxyssi.desktop.office.document.inspect"
 OFFICE_CONVERT = "galaxyssi.desktop.office.document.convert"
 PERCEPTION_SNAPSHOT = "galaxyssi.desktop.perception.snapshot"
+PRIVATE_LINK_RESULTS = frozenset({HOST_FILE_SEARCH, HOST_FILE_COMPARE, HOST_FILE_RETURN, PERCEPTION_SNAPSHOT, VOICE_PROJECT})
+MAIL_RESULTS = frozenset({CONNECTED_INBOX, MAIL_DOCUMENTS, SCHEDULED_INBOX})
+RECEIPT_LOOKUP_MS = 180_000
+PROJECT_RECEIPT_MS = 86_400_000
 
 
 class DesktopNativeToolError(RuntimeError):
@@ -141,6 +155,7 @@ class DesktopToolExecution:
     verification_message: str = "Host-observed result satisfies the tool contract"
     verification_evidence: dict[str, Any] = field(default_factory=dict)
     artifacts: tuple[dict[str, Any], ...] = ()
+    project_locator: dict[str, str] | None = None
 
 
 def _canonical_json(value: Any) -> str:
@@ -192,6 +207,15 @@ def _string(*, max_length: int = 4_096, enum: tuple[str, ...] = ()) -> dict[str,
 
 def _integer(minimum: int, maximum: int) -> dict[str, Any]:
     return {"type": "integer", "minimum": minimum, "maximum": maximum}
+
+
+def _file_selection_schema():
+    return _object_schema({
+        "root": _string(max_length=20, enum=("desktop", "documents", "downloads", "project")),
+        "relative_path": _string(max_length=512),
+        "candidate_id": _string(max_length=32),
+        "size_bytes": _integer(1, FILE_RETURN_LIMIT),
+    }, ("root", "relative_path", "candidate_id", "size_bytes"))
 
 
 def _array(items: dict[str, Any], maximum: int) -> dict[str, Any]:
@@ -293,7 +317,7 @@ def _specs() -> tuple[DesktopToolSpec, ...]:
         DesktopToolSpec(
             APP_LAUNCH,
             "Launch Windows application",
-            "Launches one named application from the bounded system and Start menu catalog.",
+            "Requests a Windows launch by catalog name or ID. This does not verify window readiness.",
             _object_schema({"name": _string(max_length=160)}, ("name",)),
             capabilities=("windows.app.launch",),
             idempotency="non_idempotent",
@@ -320,22 +344,101 @@ def _specs() -> tuple[DesktopToolSpec, ...]:
             availability=_windows_availability,
         ),
         DesktopToolSpec(
+            CONNECTED_INBOX,
+            "Read a reviewed Gmail inbox window",
+            "Review up to ten Gmail previews, optionally with an explicit Gmail label. Only a separate excerpt grant allows the first three text excerpts.",
+            _object_schema({
+                "from_epoch": _integer(1, 4_102_444_800),
+                "until_epoch": _integer(1, 4_102_444_800),
+                "account": _string(max_length=254),
+                "sender": _string(max_length=254),
+                "keywords": _string(max_length=80),
+                "detail": _string(enum=("previews", "excerpts")),
+                "gmail_label": _string(enum=("unread", "starred", "important")),
+            }, ("from_epoch", "until_epoch")),
+            risk="high", capabilities=("desktop.mail.inbox",), confirmation="read", timeout_ms=90_000,
+            idempotency="idempotency_key_required",
+        ),
+        DesktopToolSpec(
+            SCHEDULED_INBOX,
+            "Read an authorized scheduled inbox digest",
+            "One occurrence for the approved mailbox. Returns only sender, subject, date and Gmail links.",
+            _object_schema({
+                "from_epoch": _integer(1, 4_102_444_800),
+                "until_epoch": _integer(1, 4_102_444_800),
+                "account": _string(max_length=254),
+                "importance": _string(enum=("important", "all")),
+            }, ("from_epoch", "until_epoch", "account", "importance")),
+            risk="high", capabilities=("desktop.mail.inbox",), confirmation="read", timeout_ms=90_000,
+            idempotency="idempotency_key_required",
+        ),
+        DesktopToolSpec(
+            MAIL_DOCUMENTS,
+            "Locate documents mentioned in a Gmail preview",
+            "Resolve one reviewed document clue locally, then search one approved folder by name. No transfers.",
+            _object_schema({
+                "from_epoch": _integer(1, 4_102_444_800),
+                "until_epoch": _integer(1, 4_102_444_800),
+                "account": _string(max_length=254),
+                "sender": _string(max_length=254),
+                "keywords": _string(max_length=80),
+                "root": _string(max_length=20, enum=("desktop", "documents", "downloads", "project")),
+                "extension": _string(max_length=5, enum=("pdf", "docx", "xlsx", "pptx", "csv", "txt", "md")),
+                "exclude_fragments": _array(_string(max_length=120), 12),
+            }, ("from_epoch", "until_epoch", "root", "extension")),
+            risk="high", capabilities=("desktop.mail.inbox", "desktop.files.search"), confirmation="read",
+            timeout_ms=90_000, idempotency="idempotency_key_required",
+        ),
+        DesktopToolSpec(
             HOST_FILE_SEARCH,
             "Search user files",
             "Searches names in a bounded known user folder without reading file contents.",
             _object_schema({
-                "root": _string(max_length=20, enum=("workspace", "home", "desktop", "documents", "downloads", "pictures", "videos", "music")),
+                "root": _string(max_length=20, enum=("workspace", "home", "desktop", "documents", "downloads", "pictures", "videos", "music", "project")),
                 "query": _string(max_length=180),
                 "extensions": _array(_string(max_length=24), 24),
+                "exclude_fragments": _array(_string(max_length=120), 12),
+                "modified_from": _string(max_length=10),
+                "modified_through": _string(max_length=10),
                 "max_depth": _integer(1, 12),
                 "max_entries": _integer(1, 200),
             }, ("root", "query")),
             capabilities=("desktop.files.search",),
         ),
         DesktopToolSpec(
+            VOICE_PROJECT,
+            "Continue a linked Codex project",
+            "Only for a linked phone chat with a single-use voice ticket. Not a new Codex conversation.",
+            _object_schema({"ticket": _string(max_length=64), "proposal": _string(max_length=32),
+                            "goal": _string(max_length=480)}, ("ticket", "proposal", "goal")),
+            risk="high", capabilities=("desktop.codex.continue",), idempotency="idempotency_key_required",
+            confirmation="project",
+        ),
+        DesktopToolSpec(
+            HOST_FILE_COMPARE,
+            "Check reviewed document contents",
+            "Match reviewed phrases locally against up to four selected documents. No text excerpts.",
+            _object_schema({
+                "files": _array(_file_selection_schema(), 4),
+                "required_terms": _array(_string(max_length=80), 6),
+                "excluded_terms": _array(_string(max_length=80), 6),
+                "selection": _string(enum=SELECTION_RULES),
+            }, ("files", "required_terms")),
+            risk="high", capabilities=("desktop.files.compare",), timeout_ms=90_000,
+            idempotency="idempotency_key_required", confirmation="read",
+        ),
+        DesktopToolSpec(
+            HOST_FILE_RETURN,
+            "Return a reviewed document to the requesting phone",
+            "Requires an exact file search candidate and one-time foreground phone review.",
+            _file_selection_schema(),
+            risk="high", capabilities=("desktop.files.return",), timeout_ms=120_000,
+            idempotency="idempotency_key_required", confirmation="read",
+        ),
+        DesktopToolSpec(
             BROWSER_OPEN,
             "Open URL in browser",
-            "Opens one explicit HTTP or HTTPS URL in the user's default browser.",
+            "Requests one explicit HTTP or HTTPS URL in the default browser. Page load is not verified.",
             _object_schema({"url": _string(max_length=4_096)}, ("url",)),
             capabilities=("desktop.browser.open",),
             idempotency="non_idempotent",
@@ -676,27 +779,193 @@ class DesktopToolReceiptStore:
     def __init__(self, path: Path | None) -> None:
         self.path = Path(path) if path is not None else None
         self._lock = threading.RLock()
+        self._read_failed = False
         self._rows = self._load()
+        self._private_results: dict[str, dict[str, Any]] = {}
+        self._project_reads: set[str] = set()
 
-    def claim(self, key: str, fingerprint: str, invocation_id: str, tool_id: str) -> dict[str, Any] | None:
+    def remember_cancel(self, process_key: str) -> None:
+        # A control packet may arrive before the request, including across a restart.
+        with self._lock:
+            key = "cancel:" + process_key
+            if key not in self._rows:
+                self._rows[key] = {"state": "cancelled", "updated_at": int(time.time() * 1_000)}
+                self._prune()
+                self._save()
+
+    def was_cancelled(self, process_key: str) -> bool:
+        with self._lock:
+            return "cancel:" + process_key in self._rows
+
+    def _replay(self, key: str, row: dict[str, Any]) -> dict[str, Any] | None:
+        result = self._private_results.get(key) or row.get("result")
+        if row.get("state") != "completed" or not isinstance(result, dict):
+            return None
+        if row.get("tool_id") == VOICE_PROJECT:
+            from voice_project_bindings import projects
+            if (not 0 <= int(time.time() * 1000) - row["updated_at"] < PROJECT_RECEIPT_MS or
+                    not projects().pinned(row.get("locator", {}).get("pin"), row.get("owner"))):
+                return None
+        replay = json.loads(json.dumps(result))
+        receipt = replay.setdefault("receipt", {})
+        receipt["replayed"] = True
+        receipt["original_invocation_id"] = row.get("invocation_id")
+        return replay
+
+    def lookup(self, proof: str, invocation_id: str, process_key: str) -> tuple[str, dict[str, Any]] | None:
+        """Read only an existing receipt. A miss cannot claim a key or run a tool."""
+        with self._lock:
+            if self._read_failed or not proof or self.was_cancelled(process_key):
+                return None
+            now = int(time.time() * 1_000)
+            for key, row in self._rows.items():
+                window = PROJECT_RECEIPT_MS if row.get("tool_id") == VOICE_PROJECT else RECEIPT_LOOKUP_MS
+                if row.get("lookup") != proof or not 0 <= now - row["updated_at"] < window:
+                    continue
+                result = self._replay(key, row)
+                if (result and result.get("status") == "succeeded" and
+                        result["receipt"].get("invocation_id") == invocation_id and
+                        result["receipt"].get("input_sha256") == row.get("fingerprint") and
+                        result["receipt"].get("output_sha256") == _digest(result.get("output")) and
+                        result.get("provenance", {}).get("tool_id") == row.get("tool_id")):
+                    return row["request_sha256"], result
+            return None
+
+    def stage_project(self, key, invocation_id, process_key, task, location):
+        """Before turn/start the nonce must be durable. The returned turn id is additional proof."""
+        from codex_voice_project import ProjectStop, require
+
+        with self._lock:
+            row = self._rows.get(key)
+            require(row and row.get("tool_id") == VOICE_PROJECT and row.get("state") == "running"
+                    and row.get("invocation_id") == invocation_id and row.get("owner") and row.get("lookup")
+                    and row.get("fingerprint") == row.get("request_sha256"), "project_unconfirmed")
+            pending = dict(location, task=task, version=TOOL_VERSION)
+            if pending["turn"] is None:
+                require("pending_project" not in row and not self.was_cancelled(process_key), "project_stopped")
+            else:
+                require(row.get("pending_project") == dict(pending, turn=None), "project_unconfirmed")
+            row["pending_project"] = pending
+            row["updated_at"] = int(time.time() * 1000)
+            try:
+                self._save()
+            except OSError:
+                if pending["turn"] is None:
+                    raise ProjectStop("project_checkpoint_unavailable") from None
+                # Already dispatched. Keep monitoring this turn; the pre-submit nonce is on disk.
+                logging.getLogger(__name__).warning("Project turn acknowledgement persistence unconfirmed")
+
+    def detach_project(self, key, process_key):
+        with self._lock:
+            row = self._rows.get(key)
+            if (not row or row["state"] != "running" or row.get("tool_id") != VOICE_PROJECT
+                    or not row.get("pending_project") or self.was_cancelled(process_key)):
+                return False
+            row["state"] = "ambiguous"
+            try:
+                self._save()
+            except OSError:
+                # A durable running row is already treated as ambiguous on restart.
+                logging.getLogger(__name__).warning("Project observation persistence unconfirmed")
+            return True
+
+    def recover_project(self, proof, invocation_id, process_key, scope, reconcile):
+        """A cold lookup may read the linked thread but must never hold the ledger lock during RPC."""
+        from voice_project_bindings import projects
+
+        with self._lock:
+            if self._read_failed or not proof or self.was_cancelled(process_key):
+                return None
+            now = int(time.time() * 1000)
+            candidates = [(key, row) for key, row in self._rows.items()
+                          if row.get("tool_id") == VOICE_PROJECT and row.get("owner")
+                          and row.get("lookup") == proof and row.get("invocation_id") == invocation_id
+                          and key not in self._private_results
+                          and 0 <= now - row["updated_at"] < PROJECT_RECEIPT_MS]
+            if len(candidates) != 1:
+                return None
+            key, row = candidates[0]
+            if key in self._project_reads or row.get("fingerprint") != row.get("request_sha256"):
+                return None
+            pending = row.get("pending_project")
+            if row["state"] == "ambiguous" and isinstance(pending, dict):
+                if (pending.get("version") != TOOL_VERSION or not pending.get("task") or
+                        key != "link:" + _digest([scope, VOICE_PROJECT, pending["task"]])):
+                    return None
+            elif row["state"] != "completed" or pending is not None or not row.get("locator") or not row.get("envelope"):
+                return None
+            self._project_reads.add(key)
+        try:
+            if pending is not None:
+                locator, answer, work, status = projects().recover_pending(pending, row["owner"])
+                result = reconcile(row, answer, work, status)
+            else:
+                locator = row["locator"]
+                answer = projects().recover(locator, row["owner"])
+                output = _project_output(answer, locator["proposal"])
+                if _digest(output) != row["envelope"]["receipt"]["output_sha256"]:
+                    return None
+                result = {**row["envelope"], "output": output}
+            with self._lock:
+                if (self._rows.get(key) is not row or self.was_cancelled(process_key)
+                        or not 0 <= int(time.time() * 1000) - row["updated_at"] < PROJECT_RECEIPT_MS):
+                    return None
+                if pending is not None:
+                    if status != "completed":
+                        # A terminal read is not a new execution or an answer. Re-read on a lost packet.
+                        if not projects().pinned(locator["pin"], row["owner"]):
+                            return None
+                        result["receipt"].update(replayed=True, original_invocation_id=invocation_id)
+                        return row["request_sha256"], result
+                    self.complete(key, result, locator=locator, preserve_time=True)
+                else:
+                    self._cache_private(key, result)
+                return self.lookup(proof, invocation_id, process_key)
+        except (OSError, RuntimeError, LookupError, ValueError, TypeError, AttributeError):
+            return None  # A failed observation is not authority to submit again.
+        finally:
+            with self._lock:
+                self._project_reads.discard(key)
+
+    def claim(self, key: str, fingerprint: str, invocation_id: str, tool_id: str,
+              *, legacy_key: str = "", lookup: tuple[str, str] | None = None,
+              owner: str = "") -> dict[str, Any] | None:
         if not key:
             return None
         with self._lock:
+            if self._read_failed:
+                raise DesktopNativeToolError(
+                    "receipt_store_unavailable",
+                    "Cannot verify earlier Desktop actions. Check the receipt store before retrying.",
+                )
+            if legacy_key and legacy_key in self._rows:
+                raise DesktopNativeToolError("ambiguous_previous_execution",
+                    "An older receipt has no verified task owner. Check the prior result before retrying.")
             previous = self._rows.get(key)
             if isinstance(previous, dict):
+                if previous.get("evicted"):
+                    raise DesktopNativeToolError("ambiguous_previous_execution",
+                        "The earlier result aged out of the cache. The action was not repeated.")
+                if previous.get("owner") and previous["owner"] != owner:
+                    raise DesktopNativeToolError("ambiguous_previous_execution",
+                        "The original Desktop pairing changed. No prior result was returned or repeated.")
                 if previous.get("fingerprint") != fingerprint:
                     raise DesktopNativeToolError(
                         "idempotency_key_conflict",
                         "The idempotency key was already used with different input",
                     )
-                if previous.get("state") == "completed" and isinstance(previous.get("result"), dict):
-                    replay = json.loads(json.dumps(previous["result"]))
-                    replay.setdefault("receipt", {})["replayed"] = True
-                    replay["receipt"]["original_invocation_id"] = previous.get("invocation_id")
+                replay = self._replay(key, previous)
+                if replay is not None:
                     return replay
+                if (tool_id == VOICE_PROJECT and previous.get("state") == "ambiguous"
+                        and previous.get("pending_project") and previous.get("invocation_id") == invocation_id
+                        and lookup and previous.get("lookup") == lookup[0]
+                        and 0 <= int(time.time() * 1000) - previous["updated_at"] < PROJECT_RECEIPT_MS):
+                    raise DesktopNativeToolError("project_receipt_pending",
+                        "The original project receipt is unconfirmed. Only read-only lookup is allowed.")
                 raise DesktopNativeToolError(
                     "ambiguous_previous_execution",
-                    "A previous execution with this key has no terminal receipt; it was not repeated",
+                    "A previous execution has no retrievable result; it was not repeated",
                 )
             self._rows[key] = {
                 "state": "running",
@@ -705,11 +974,26 @@ class DesktopToolReceiptStore:
                 "tool_id": tool_id,
                 "updated_at": int(time.time() * 1_000),
             }
+            if owner:
+                self._rows[key]["owner"] = owner
+            if lookup and tool_id not in MAIL_RESULTS:
+                self._rows[key].update(lookup=lookup[0], request_sha256=lookup[1])
             self._prune()
-            self._save()
+            try:
+                self._save()
+            except OSError:
+                if tool_id != VOICE_PROJECT:
+                    raise
+                raise DesktopNativeToolError("project_checkpoint_unavailable",
+                    "Desktop could not persist the claim. No project turn was started.") from None
         return None
 
-    def complete(self, key: str, result: dict[str, Any]) -> None:
+    def _cache_private(self, key, result):
+        if len(self._private_results) >= 64:
+            self._private_results.pop(next(iter(self._private_results)))
+        self._private_results[key] = result
+
+    def complete(self, key: str, result: dict[str, Any], *, locator=None, preserve_time=False) -> None:
         if not key:
             return
         with self._lock:
@@ -717,8 +1001,20 @@ class DesktopToolReceiptStore:
             if not isinstance(row, dict):
                 return
             row["state"] = "completed"
-            row["result"] = result
-            row["updated_at"] = int(time.time() * 1_000)
+            row.pop("pending_project", None)
+            # Persist the claim, not sensitive file names, selection handles or screen contents.
+            if row.get("tool_id") in PRIVATE_LINK_RESULTS:
+                self._cache_private(key, result)
+                if row["tool_id"] == VOICE_PROJECT and locator:
+                    row["locator"] = locator
+                    if row.get("lookup"):
+                        row["envelope"] = {k: result[k] for k in
+                                           ("status", "message", "verification", "receipt", "provenance")}
+                        row["envelope"].update(error=None, metadata={}, artifacts=[])
+            elif row.get("tool_id") not in MAIL_RESULTS:
+                row["result"] = result
+            if not preserve_time:
+                row["updated_at"] = int(time.time() * 1_000)
             self._save()
 
     def fail(self, key: str) -> None:
@@ -728,40 +1024,77 @@ class DesktopToolReceiptStore:
             row = self._rows.get(key)
             if isinstance(row, dict):
                 row["state"] = "failed"
+                row.pop("pending_project", None)
                 row["updated_at"] = int(time.time() * 1_000)
-                self._save()
+                try:
+                    self._save()
+                except OSError:
+                    # The earlier durable claim still blocks replay. Preserve the actual tool failure.
+                    logging.getLogger(__name__).warning("Desktop tool failure persistence unconfirmed")
 
     def _load(self) -> dict[str, dict[str, Any]]:
         if self.path is None:
             return {}
         try:
             value = json.loads(self.path.read_text(encoding="utf-8"))
-            if isinstance(value, dict):
+            if isinstance(value, dict) and all(
+                isinstance(row, dict) and row.get("state") in
+                ("running", "ambiguous", "completed", "failed", "cancelled")
+                and isinstance(row.get("updated_at"), int) for row in value.values()
+            ):
                 for row in value.values():
-                    if isinstance(row, dict) and row.get("state") == "running":
+                    if row.get("state") == "running":
                         row["state"] = "ambiguous"
                 return value
-        except (FileNotFoundError, OSError, json.JSONDecodeError):
+        except FileNotFoundError:
+            return {}
+        except (OSError, UnicodeError, json.JSONDecodeError):
             pass
+        # Never replace an unreadable execution history with a fresh empty ledger.
+        self._read_failed = True
+        logging.getLogger(__name__).error("Desktop tool receipt history unavailable; keyed calls blocked")
         return {}
 
     def _prune(self) -> None:
         if len(self._rows) <= MAX_RECEIPTS:
             return
-        ordered = sorted(self._rows.items(), key=lambda item: int(item[1].get("updated_at") or 0))
-        for key, row in ordered:
-            if len(self._rows) <= MAX_RECEIPTS:
+        # Keep the result cache bounded without reopening a delayed Link message.
+        # A compact guard has only a hashed key, timestamp and state, never a result.
+        cutoff = int(time.time() * 1_000) - LINK_GUARD_MS
+        full = []
+        for key, row in list(self._rows.items()):
+            if row["state"] == "cancelled" or row.get("evicted"):
+                if row["updated_at"] < cutoff:
+                    self._rows.pop(key)
+            else:
+                full.append((key, row))
+        excess = len(full) - MAX_RECEIPTS
+        for key, row in sorted(full, key=lambda item: item[1]["updated_at"]):
+            if excess <= 0:
                 break
-            if row.get("state") != "running":
-                self._rows.pop(key, None)
+            if row["state"] == "running":
+                continue
+            if self.path and key.startswith(("link:", "link-invocation:")) and row["updated_at"] >= cutoff:
+                self._rows[key] = {"state": "ambiguous", "evicted": True, "updated_at": row["updated_at"]}
+            else:
+                self._rows.pop(key)
+            self._private_results.pop(key, None)
+            excess -= 1
 
     def _save(self) -> None:
-        if self.path is None:
+        if self.path is None or self._read_failed:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.path.with_suffix(self.path.suffix + ".tmp")
-        temporary.write_text(_canonical_json(self._rows), encoding="utf-8")
+        with temporary.open("w", encoding="utf-8") as output:
+            output.write(_canonical_json(self._rows))
+            output.flush()
+            os.fsync(output.fileno())
         temporary.replace(self.path)
+
+
+def _project_output(answer, proposal):
+    return {"answer": answer[:8000], "truncated": len(answer) > 8000, "proposal": proposal}
 
 
 class DesktopNativeToolRegistry:
@@ -798,6 +1131,7 @@ class DesktopNativeToolRegistry:
         )
         self.now = now
         self.known_roots = dict(known_roots or self._default_known_roots())
+        self.file_selections = DesktopFileSelections(now)
         self.app_catalog = app_catalog or self._windows_app_catalog
         self.app_launcher = app_launcher or self._launch_catalog_entry
         self.browser_opener = browser_opener or webbrowser.open
@@ -819,6 +1153,12 @@ class DesktopNativeToolRegistry:
             APP_LAUNCH: self._app_launch,
             PERCEPTION_SNAPSHOT: self._perception_snapshot,
             HOST_FILE_SEARCH: self._host_file_search,
+            HOST_FILE_RETURN: self._return_document,
+            HOST_FILE_COMPARE: self._compare_documents,
+            CONNECTED_INBOX: self._connected_inbox,
+            SCHEDULED_INBOX: self._scheduled_inbox,
+            VOICE_PROJECT: self._voice_project,
+            MAIL_DOCUMENTS: self._mail_documents,
             BROWSER_OPEN: self._browser_open,
             WEB_FETCH: self._web_fetch,
             FILE_LIST: self._file_list,
@@ -840,13 +1180,16 @@ class DesktopNativeToolRegistry:
         self._process_lock = threading.RLock()
         self._processes: dict[str, subprocess.Popen[str]] = {}
         self._cancelled: set[str] = set()
+        self._link_inflight: set[str] = set()
         self._execution_slots = threading.BoundedSemaphore(4)
+        self._project_slots = threading.BoundedSemaphore(4)
         self._side_effect_slot = threading.Lock()
 
     def manifest(self) -> dict[str, Any]:
         tools = [spec.public() for spec in sorted(self.specs.values(), key=lambda item: item.tool_id)]
         return {
             "contract_version": CONTRACT_VERSION,
+            "receipt_lookup_v1": True,
             "manifest_revision": 1,
             "generated_at": int(self.now() * 1_000),
             "tools": tools,
@@ -856,6 +1199,34 @@ class DesktopNativeToolRegistry:
                 "max_parallel_side_effects": 1,
             },
         }
+
+    def lookup_link_receipt(self, proof: str, scope: str, invocation_id: str):
+        process_key = self._link_key(scope, invocation_id)
+        if self.receipts.was_cancelled(process_key):
+            return None
+        return (self.receipts.lookup(proof, invocation_id, process_key) or
+                self.transient_receipts.lookup(proof, invocation_id, process_key) or
+                self.receipts.recover_project(proof, invocation_id, process_key, scope, self._reconciled_project))
+
+    def _reconciled_project(self, row, answer, work, status):
+        evidence = {"matched_user_turn": True, "project_reconciled_v1": True}
+        if work:
+            evidence["project_work_v1"] = work
+        proposal = row["pending_project"]["proposal"]
+        if status in ("failed", "interrupted"):
+            return self._result(
+                self.specs[VOICE_PROJECT], row["invocation_id"], row["updated_at"], row["fingerprint"],
+                row["pending_project"]["task"], "failed", output={"proposal": proposal},
+                error={"code": "project_record_" + status, "message": "Original Codex turn did not finish.",
+                       "retryable": False, "details": {}},
+                verification={"status": "passed", "message": "Verified original turn status", "evidence": evidence},
+            )
+        return self._result(
+            self.specs[VOICE_PROJECT], row["invocation_id"], row["updated_at"], row["fingerprint"],
+            row["pending_project"]["task"], "succeeded", output=_project_output(answer, proposal),
+            message="Recovered the original Codex reply without resubmission",
+            verification={"status": "passed", "message": "Verified by reading the original turn", "evidence": evidence},
+        )
 
     def invoke(
         self,
@@ -872,12 +1243,36 @@ class DesktopNativeToolRegistry:
         invocation_id = self._identifier(context.get("invocation_id") or uuid.uuid4(), "invocation_id")
         started_at = int(self.now() * 1_000)
         spec = self.specs.get(str(tool_id or ""))
+        slots = self._project_slots if tool_id == VOICE_PROJECT else self._execution_slots
         input_value = dict(arguments) if isinstance(arguments, Mapping) else arguments
         input_sha256 = _digest(input_value)
         idempotency_key = str(context.get("idempotency_key") or "").strip()
         receipt_key = f"{tool_id}:{idempotency_key}" if idempotency_key else ""
+        scope = context.get("link_task_scope")
+        process_key = self._link_key(scope, invocation_id) if scope else invocation_id
+        registered = False
+        execution_started = False
+        legacy_key = ""
+        if scope and receipt_key:
+            legacy_key = receipt_key
+            receipt_key = "link:" + _digest([scope, tool_id, idempotency_key])
+        elif scope and spec and (spec.idempotency == "non_idempotent" or spec.tool_id in PRIVATE_LINK_RESULTS):
+            receipt_key = "link-invocation:" + _digest([scope, tool_id, invocation_id])
+        elif scope and context.get("receipt_lookup"):
+            # Ordinary unkeyed observations did not previously leave results on disk.
+            receipt_store = self.transient_receipts
+            receipt_key = "observation:" + _digest([scope, tool_id, invocation_id])
 
         def audited(result: dict[str, Any]) -> dict[str, Any]:
+            try:
+                append_audit(result)
+            except OSError:
+                # Recording an observation cannot reverse an already verified effect.
+                logging.getLogger(__name__).warning("Desktop tool audit persistence unconfirmed")
+                return {**result, "metadata": {**result["metadata"], "audit_persistence": "unconfirmed"}}
+            return result
+
+        def append_audit(result: dict[str, Any]) -> None:
             receipt = result.get("receipt") if isinstance(result.get("receipt"), dict) else {}
             provenance = result.get("provenance") if isinstance(result.get("provenance"), dict) else {}
             error = result.get("error") if isinstance(result.get("error"), dict) else {}
@@ -899,12 +1294,11 @@ class DesktopNativeToolRegistry:
                 original_invocation_id=str(receipt.get("original_invocation_id") or ""),
                 context=context,
             )
-            return result
 
         try:
             if spec is None:
                 raise DesktopNativeToolError("unknown_tool", f"Unknown Desktop native tool: {tool_id}")
-            if spec.tool_id == PERCEPTION_SNAPSHOT:
+            if not scope and spec.tool_id in PRIVATE_LINK_RESULTS:
                 receipt_store = self.transient_receipts
             if str(context.get("tool_version") or TOOL_VERSION) != TOOL_VERSION:
                 raise DesktopNativeToolError("unsupported_tool_version", "Desktop tool version is not supported")
@@ -913,32 +1307,91 @@ class DesktopNativeToolRegistry:
                 raise DesktopNativeToolError("tool_unavailable", reason or "Desktop tool is unavailable", retryable=True)
             _validate(spec.input_schema, input_value)
             _bounded_json(input_value)
+            if scope and spec.tool_id == HOST_FILE_SEARCH:
+                self._validate_link_search(input_value, context)
+            if spec.tool_id == HOST_FILE_RETURN:
+                self._validate_return(input_value, context)
+            if spec.tool_id == HOST_FILE_COMPARE:
+                self._validate_comparison(input_value, context)
+            if spec.tool_id == VOICE_PROJECT:
+                approval = context.get("confirmation")
+                if not (scope and context.get("receipt_owner") and callable(context.get("owner_active"))
+                        and "dispatch_until_ms" in context
+                        and re.fullmatch(r"rtvoice-project-(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})",
+                                         context.get("task_id", ""))
+                        and idempotency_key == context["task_id"]
+                        and isinstance(approval, dict) and approval.get("decision") == "approved"
+                        and approval.get("policy") == "linked_voice_project_v1"
+                        and approval.get("tool_id") == VOICE_PROJECT and approval.get("tool_version") == TOOL_VERSION
+                        and approval.get("confirmation_id") == input_value["proposal"]
+                        and approval.get("arguments_sha256") == input_sha256
+                        and re.fullmatch("[0-9a-f]{64}", input_value["ticket"])
+                        and re.fullmatch("[0-9a-f]{32}", input_value["proposal"])):
+                    raise DesktopNativeToolError("project_stale", "A linked voice request is required")
+            if spec.tool_id in (CONNECTED_INBOX, MAIL_DOCUMENTS, SCHEDULED_INBOX):
+                self._validate_inbox(input_value, context, spec.tool_id)
+            if tool_id in (HOST_FILE_SEARCH, HOST_FILE_COMPARE, HOST_FILE_RETURN, MAIL_DOCUMENTS):
+                self._pin_document_folder(tool_id, input_value, context)
             if spec.idempotency == "idempotency_key_required" and not idempotency_key:
                 raise DesktopNativeToolError("missing_idempotency_key", "This Desktop tool requires an idempotency key")
-            execution_slot = self._execution_slots.acquire(blocking=False)
+            if scope:
+                with self._process_lock:
+                    if process_key in self._link_inflight:
+                        raise DesktopNativeToolError("desktop_tool_in_progress",
+                            "This Desktop invocation is already running; no duplicate was started")
+                    self._link_inflight.add(process_key)
+                    registered = True
+            execution_slot = slots.acquire(blocking=False)
             if not execution_slot:
                 raise DesktopNativeToolError("desktop_tool_busy", "Desktop native tool capacity is busy", retryable=True)
-            if spec.risk != "low":
+            # Linked projects serialize on the selected thread, not the global foreground UI lock.
+            if spec.risk != "low" and spec.tool_id != VOICE_PROJECT:
                 side_effect_slot = self._side_effect_slot.acquire(blocking=False)
                 if not side_effect_slot:
                     raise DesktopNativeToolError("desktop_side_effect_busy", "Another Desktop side effect is running", retryable=True)
-            replay = receipt_store.claim(receipt_key, input_sha256, invocation_id, spec.tool_id)
+            replay = receipt_store.claim(receipt_key, input_sha256, invocation_id, spec.tool_id,
+                                         legacy_key=legacy_key, lookup=context.get("receipt_lookup") if scope else None,
+                                         owner=context.get("receipt_owner", "") if scope else "")
             if replay is not None:
                 return audited(replay)
             receipt_claimed = bool(receipt_key)
-            if self._is_cancelled(invocation_id):
+            if (scope and self.receipts.was_cancelled(process_key)) or self._is_cancelled(process_key):
                 raise DesktopNativeToolError("cancelled", "Desktop tool call was cancelled")
             if spec.tool_id == TERMINAL_RUN:
                 host_config_guard = self._begin_host_config_guard(
                     dict(input_value),
                     context,
-                    invocation_id,
+                    process_key,
                 )
             try:
+                # Limit admission, not the duration of a running task. Honor a prior
+                # receipt before checking expiry so retries never erase a real result.
+                if scope and "dispatch_until_ms" in context:
+                    active = context.get("owner_active")
+                    if not callable(active) or not active():
+                        raise DesktopNativeToolError("desktop_access_revoked", "Desktop pairing is no longer active")
+                if scope:
+                    with self._process_lock:
+                        if process_key in self._cancelled:
+                            raise DesktopNativeToolError("cancelled", "Cancelled before dispatch")
+                        if "dispatch_until_ms" in context:
+                            deadline = context["dispatch_until_ms"]
+                            if type(deadline) is not int or self.now() * 1000 >= deadline:
+                                raise DesktopNativeToolError("dispatch_expired", "Request expired before execution")
+                        execution_started = True
+                if scope and spec.tool_id != VOICE_PROJECT and callable(context.get("on_desktop_started")):
+                    context["on_desktop_started"]()
+                if spec.tool_id == VOICE_PROJECT:
+                    context["project_checkpoint"] = None
+                    if context.get("receipt_lookup"):
+                        context["project_checkpoint"] = lambda position: receipt_store.stage_project(
+                            receipt_key, invocation_id, process_key, idempotency_key, position)
                 execution = self.handlers[spec.tool_id](
                     dict(input_value),
-                    {**context, "invocation_id": invocation_id},
+                    {**context, "invocation_id": process_key},
                 )
+                if "check_document_folder" in context:
+                    context["check_document_folder"]()
             except Exception:
                 guard = host_config_guard
                 host_config_guard = None
@@ -964,13 +1417,28 @@ class DesktopNativeToolRegistry:
                 },
                 artifacts=list(execution.artifacts),
             )
-            receipt_store.complete(receipt_key, result)
+            try:
+                if spec.tool_id == VOICE_PROJECT:
+                    receipt_store.complete(receipt_key, result, locator=execution.project_locator)
+                else:
+                    receipt_store.complete(receipt_key, result)
+            except OSError:
+                # The durable running claim prevents re-execution even after a restart.
+                result["metadata"]["receipt_persistence"] = "unconfirmed"
+                logging.getLogger(__name__).warning("Desktop tool receipt persistence unconfirmed")
             return audited(result)
         except DesktopNativeToolError as exc:
             if receipt_claimed:
-                receipt_store.fail(receipt_key)
+                if exc.code != "project_receipt_pending" or not receipt_store.detach_project(receipt_key, process_key):
+                    receipt_store.fail(receipt_key)
+                    if exc.code == "project_receipt_pending":
+                        exc = DesktopNativeToolError("project_unconfirmed", "Check the original Codex conversation.")
+            if (tool_id == VOICE_PROJECT and exc.code in ("project_stopped", "project_interrupted")
+                    and self._is_cancelled(process_key)):
+                execution_started = exc.code == "project_interrupted"
+                exc = DesktopNativeToolError("cancelled", "Stopped the matched project task. Prior edits may remain.")
             status = "cancelled" if exc.code == "cancelled" else "failed"
-            return audited(self._result(
+            result = self._result(
                 spec,
                 invocation_id,
                 started_at,
@@ -983,7 +1451,11 @@ class DesktopNativeToolRegistry:
                     "retryable": exc.retryable,
                     "details": _bounded_json(dict(exc.details)) if exc.details else {},
                 },
-            ))
+            )
+            if scope and exc.code in ("cancelled", "dispatch_expired", "desktop_access_revoked",
+                                      "project_checkpoint_unavailable"):
+                result["metadata"]["execution_started"] = execution_started and exc.code != "project_checkpoint_unavailable"
+            return audited(result)
         except Exception as exc:
             if receipt_claimed:
                 receipt_store.fail(receipt_key)
@@ -1010,10 +1482,12 @@ class DesktopNativeToolRegistry:
             if side_effect_slot:
                 self._side_effect_slot.release()
             if execution_slot:
-                self._execution_slots.release()
+                slots.release()
             with self._process_lock:
-                self._processes.pop(invocation_id, None)
-                self._cancelled.discard(invocation_id)
+                if not scope or registered:
+                    self._processes.pop(process_key, None)
+                    self._cancelled.discard(process_key)
+                    self._link_inflight.discard(process_key)
 
     def audit(
         self,
@@ -1088,6 +1562,20 @@ class DesktopNativeToolRegistry:
                 str(exc),
                 details={"violations": list(exc.violations)},
             ) from exc
+
+    @staticmethod
+    def _link_key(scope: str, invocation_id: str) -> str:
+        return "link-" + _digest([scope, invocation_id])
+
+    def cancel_link(self, scope: str, invocation_id: str) -> bool:
+        key = self._link_key(scope, invocation_id)
+        try:
+            self.receipts.remember_cancel(key)
+        except OSError:
+            logging.getLogger(__name__).warning("Desktop cancellation persistence unconfirmed")
+        with self._process_lock:
+            # A recorded intent to cancel is not proof that a running process stopped.
+            return key in self._link_inflight and self.cancel(key)
 
     def cancel(self, invocation_id: str) -> bool:
         key = str(invocation_id or "").strip()
@@ -1195,6 +1683,32 @@ class DesktopNativeToolRegistry:
     @staticmethod
     def _relative(root: Path, path: Path) -> str:
         return path.relative_to(root).as_posix()
+
+    def _voice_project(self, arguments, context):
+        from codex_voice_project import ProjectObservationLost
+        from voice_project_bindings import projects, ProjectStop
+        locator = {}
+        work = {}
+
+        def active():
+            return not self._is_cancelled(context["invocation_id"]) and context["owner_active"]()
+
+        try:
+            result = projects().execute(route=context["client_route_id"], pairing=context["receipt_owner"],
+                conversation=context["conversation_id"], **arguments, active=active, locator=locator, work=work,
+                checkpoint=context.get("project_checkpoint"),
+                started=context.get("on_desktop_started") or (lambda: None), waiting=context.get("project_waiting"))
+        except ProjectObservationLost:
+            raise DesktopNativeToolError("project_receipt_pending", "The original Codex reply is unconfirmed.") from None
+        except ProjectStop as error:
+            raise DesktopNativeToolError(str(error), "The original Codex turn could not be confirmed.") from None
+        except Exception:
+            raise DesktopNativeToolError("project_unconfirmed", "Check the original Codex conversation.") from None
+        evidence = {"matched_user_turn": True}
+        if work:
+            evidence["project_work_v1"] = work
+        return DesktopToolExecution(_project_output(result, arguments["proposal"]), "Verified a new Codex reply",
+                                    verification_evidence=evidence, project_locator=locator)
 
     def _is_cancelled(self, invocation_id: str) -> bool:
         with self._process_lock:
@@ -1313,7 +1827,7 @@ class DesktopNativeToolRegistry:
             Path(os.environ.get("PROGRAMDATA") or "") / "Microsoft" / "Windows" / "Start Menu" / "Programs",
         ]
         rows = list(aliases)
-        seen = {item["name"].casefold() for item in rows}
+        seen = set()
         for root in roots:
             if not root.is_dir():
                 continue
@@ -1322,11 +1836,11 @@ class DesktopNativeToolRegistry:
                 for shortcut in shortcuts:
                     name = shortcut.stem.strip()
                     normalized = name.casefold()
-                    if not name or normalized in seen or any(term in normalized for term in ("uninstall", "readme", "help")):
+                    if not name or shortcut in seen or any(term in normalized for term in ("uninstall", "readme", "help")):
                         continue
                     digest = hashlib.sha256(str(shortcut).encode("utf-8")).hexdigest()[:16]
                     rows.append({"id": f"shortcut-{digest}", "name": name[:160], "kind": "shortcut", "launch": str(shortcut)})
-                    seen.add(normalized)
+                    seen.add(shortcut)
                     if len(rows) >= 1_000:
                         break
             except OSError:
@@ -1365,20 +1879,191 @@ class DesktopNativeToolRegistry:
         candidates = exact or [item for item in catalog if normalized in str(item.get("name") or "").casefold()]
         if not candidates:
             raise DesktopNativeToolError("app_not_found", f"Application was not found: {requested}")
-        if len(candidates) > 1 and not exact:
-            names = [str(item.get("name") or "") for item in candidates[:8]]
-            raise DesktopNativeToolError("app_ambiguous", "Application name is ambiguous", details={"candidates": names})
-        selected = sorted(candidates, key=lambda item: len(str(item.get("name") or "")))[0]
+        if len(candidates) > 1:
+            options = [{key: item.get(key) for key in ("id", "name", "kind")} for item in candidates[:8]]
+            raise DesktopNativeToolError("app_ambiguous", "Choose a distinct catalog ID before launching",
+                                         details={"candidates": options})
+        selected = candidates[0]
         self.app_launcher(selected)
-        output = {"id": selected.get("id"), "name": selected.get("name"), "launched": True}
-        return DesktopToolExecution(output, f"Launched {selected.get('name')}", verification_evidence={"launch_requested": True})
+        output = {"id": selected.get("id"), "name": selected.get("name"), "launch_requested": True}
+        return DesktopToolExecution(output, f"Launch requested for {selected.get('name')}",
+            verification_status="skipped", verification_message="Application window not observed",
+            verification_evidence={"launch_requested": True})
+
+    def _validate_inbox(self, arguments, context, tool_id):
+        approval = context.get("confirmation")
+        combined = tool_id == MAIL_DOCUMENTS
+        policy = "foreground_mail_documents_once" if combined else "foreground_inbox_once"
+        if arguments.get("detail") == "excerpts":
+            if tool_id != CONNECTED_INBOX:
+                raise DesktopNativeToolError("mail_review_required", "Excerpt review is only available for interactive inbox queries.")
+            policy = "foreground_inbox_excerpts_once"
+        if tool_id == SCHEDULED_INBOX:
+            policy = "scheduled_inbox_occurrence_v1"
+            occurrence = context.get("invocation_id")
+            if (not occurrence or occurrence != context.get("task_id") or occurrence != context.get("idempotency_key")
+                    or not callable(context.get("owner_active")) or not arguments["account"]
+                    or not 0 < arguments["until_epoch"] - arguments["from_epoch"] <= 26 * 3600
+                    or not isinstance(approval, dict) or approval.get("confirmation_id") != occurrence):
+                raise DesktopNativeToolError("mail_schedule_invalid", "A scoped inbox occurrence is required.")
+        if combined and (not callable(context.get("owner_active")) or
+                         not (arguments.get("sender") or arguments.get("keywords", "").strip())):
+            raise DesktopNativeToolError("mail_scope_required", "Specify a sender or topic for this document.")
+        if not (context.get("link_task_scope") and callable(context.get("read_inbox"))
+                and isinstance(approval, dict) and approval.get("decision") == "approved"
+                and approval.get("policy") == policy
+                and approval.get("tool_id") == tool_id and approval.get("tool_version") == TOOL_VERSION
+                and approval.get("arguments_sha256") == canonical_input_sha256(arguments)
+                and type(approval.get("expires_at")) is int and approval["expires_at"] > self.now() * 1000):
+            raise DesktopNativeToolError("mail_review_required", "Review the inbox query on the requesting phone.")
+
+    def _connected_inbox(self, arguments, context):
+        from desktop_connected_mail import MailUnavailable
+
+        def stopped():
+            return (self._is_cancelled(context["invocation_id"])
+                    or context["confirmation"]["expires_at"] <= self.now() * 1000)
+
+        try:
+            result = context["read_inbox"](arguments, stopped)
+        except MailUnavailable as exc:
+            raise DesktopNativeToolError(exc.code, str(exc)) from None
+        except Exception:
+            raise DesktopNativeToolError("mail_service_unavailable", "Desktop inbox unavailable.") from None
+        partial = result["partial"]
+        return DesktopToolExecution(result, "Partial Gmail results" if partial else "Gmail inbox query returned",
+            verification_status="skipped" if partial else "passed",
+            verification_message="Partial coverage" if partial else "Connected Gmail returned scoped inbox results",
+            verification_evidence={"service": "Gmail", "count": result["count"], "partial": partial})
+
+    def _scheduled_inbox(self, arguments, context):
+        self._check_mail_search(context)
+        result = self._connected_inbox(arguments, context)
+        self._check_mail_search(context)
+        # Keep an explicit allowlist even if the connector adds fields later.
+        output = result.output
+        digest = {"messages": [{key: row[key] for key in ("sender", "subject", "received_at", "source")}
+                               for row in output["messages"]],
+                  "count": output["count"], "partial": output["partial"], "untrusted_content": True,
+                  "from_epoch": arguments["from_epoch"], "until_epoch": arguments["until_epoch"],
+                  "importance": arguments["importance"]}
+        return DesktopToolExecution(digest, "Reviewed inbox headers", verification_status=result.verification_status,
+                                    verification_evidence=result.verification_evidence,
+                                    verification_message=result.verification_message)
+
+    def _mail_documents(self, arguments, context):
+        from desktop_connected_mail import document_clue, MailUnavailable
+        scope = {k: arguments[k] for k in ("from_epoch", "until_epoch", "account", "sender", "keywords")
+                 if k in arguments}
+        self._check_mail_search(context)
+        inbox = self._connected_inbox(scope, context).output
+        self._check_mail_search(context)
+        try:
+            clue, source = document_clue(inbox)
+        except MailUnavailable as exc:
+            raise DesktopNativeToolError(exc.code, str(exc)) from None
+        query = {"root": arguments["root"], "extensions": [arguments["extension"]], "query": clue,
+                 "exclude_fragments": arguments.get("exclude_fragments", []), "max_entries": 4, "max_depth": 6}
+        search = self._host_file_search(query, {**context, "mail_search": True})
+        self._check_mail_search(context)
+        self.file_selections.require_comparison(search.output, clue)
+        search.output["mail_source"] = source
+        return search
+
+    def _check_mail_search(self, context):
+        if (self._is_cancelled(context["invocation_id"]) or not context["owner_active"]()
+                or context["confirmation"]["expires_at"] <= self.now() * 1000):
+            raise DesktopNativeToolError("mail_lookup_stopped", "Inbox lookup stopped or its review expired.")
+
+    @staticmethod
+    def _pin_document_folder(tool_id, arguments, context):
+        rows = arguments["files"] if tool_id == HOST_FILE_COMPARE else [arguments]
+        roots = {row["root"] for row in rows}
+        if "project" not in roots:
+            return
+        review = context.get("confirmation")
+        key = review.get("project_documents_v1") if isinstance(review, dict) else None
+        resolve = context.get("resolve_documents")
+        if not (roots == {"project"} and context.get("link_task_scope")
+                and context.get("task_id", "").startswith("rtvoice-")
+                and isinstance(key, str) and re.fullmatch("[0-9a-f]{32}", key) and callable(resolve)):
+            raise DesktopNativeToolError("project_documents_unavailable", "No reviewed project folder for this chat.")
+        formats = {"pdf", "docx", "xlsx", "pptx"}
+        if tool_id == HOST_FILE_SEARCH:
+            requested = {ext.strip().lower().lstrip(".") for ext in arguments.get("extensions", [])}
+        elif tool_id == MAIL_DOCUMENTS:
+            requested = {arguments["extension"]}
+        else:
+            requested = {Path(row["relative_path"]).suffix[1:].lower() for row in rows}
+        if not requested or not requested <= formats:
+            raise DesktopNativeToolError("project_format_required", "Choose PDF, DOCX, XLSX or PPTX for a project lookup.")
+
+        def current_path():
+            try:
+                path = resolve()
+            except Exception:
+                path = None
+            if not isinstance(path, Path):
+                raise DesktopNativeToolError("project_documents_unavailable", "The linked document folder is unavailable.")
+            return path
+
+        root = current_path()
+
+        def check():
+            if current_path() != root:
+                raise DesktopNativeToolError("project_documents_unavailable", "The linked document folder changed.")
+        # Only file handles are scoped to this binding. The original invocation and
+        # cancellation keys stay stable across revocation and response retries.
+        context["check_document_folder"] = check
+        context["document_scope"] = _digest([context["link_task_scope"], key])
+        context["document_root"] = root
+
+    def _document_roots(self, context):
+        if "document_root" in context:
+            return {"project": context["document_root"]}
+        return self.known_roots
+
+    def _validate_link_search(self, arguments, context):
+        if arguments.get("root") not in {"desktop", "documents", "downloads", "project"} or not arguments.get("query", "").strip():
+            raise DesktopNativeToolError("search_scope_required", "Choose a known folder and a file name fragment")
+        approval = context.get("confirmation")
+        if not (isinstance(approval, dict) and approval.get("decision") == "approved"
+                and approval.get("tool_id") == HOST_FILE_SEARCH and approval.get("tool_version") == TOOL_VERSION
+                and approval.get("arguments_sha256") == canonical_input_sha256(arguments)
+                and type(approval.get("expires_at")) is int and approval["expires_at"] > self.now() * 1000):
+            raise DesktopNativeToolError("search_approval_required", "Review the selected folder and file name")
 
     def _host_file_search(self, arguments: dict[str, Any], _context: dict[str, Any]) -> DesktopToolExecution:
         root_id = str(arguments.get("root") or "workspace")
-        root = Path(self.known_roots.get(root_id) or "").expanduser().resolve()
+        remote = bool(_context.get("link_task_scope"))
+        configured = self._document_roots(_context).get(root_id)
+        if not configured:
+            raise DesktopNativeToolError("search_root_unavailable", f"Search root is unavailable: {root_id}")
+        root = Path(configured).expanduser().resolve()
+        if root_id == "project" and root != _context.get("document_root"):
+            raise DesktopNativeToolError("project_documents_unavailable", "Project folder unavailable.")
         if not root.is_dir():
             raise DesktopNativeToolError("search_root_unavailable", f"Search root is unavailable: {root_id}")
         query = str(arguments.get("query") or "").strip().casefold()
+        excluded = [term.strip().casefold() for term in arguments.get("exclude_fragments", [])]
+        if any(not term for term in excluded):
+            raise DesktopNativeToolError("invalid_search_filter", "An exclusion must not be blank")
+
+        def local_day(key, default):
+            if key not in arguments:
+                return default
+            value = arguments[key]
+            if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+                try:
+                    return date.fromisoformat(value)
+                except ValueError:
+                    pass
+            raise DesktopNativeToolError("invalid_search_date", "Use a valid local date YYYY-MM-DD")
+
+        first = local_day("modified_from", date.min)
+        last = local_day("modified_through", date.max)
+        if first > last:
+            raise DesktopNativeToolError("invalid_search_date", "Modification date range is reversed")
         extensions = {
             f".{str(value).strip().casefold().lstrip('.')}"
             for value in list(arguments.get("extensions") or [])
@@ -1386,37 +2071,183 @@ class DesktopNativeToolRegistry:
         }
         maximum = int(arguments.get("max_entries") or 100)
         max_depth = int(arguments.get("max_depth") or 6)
+        if remote:
+            maximum = min(maximum, 50)
+            max_depth = min(max_depth, 6)
         rows = []
-        for current, directories, files in os.walk(root, followlinks=False):
+        skipped = 0
+        depth_limited = False
+        truncated = False
+        def unreadable(_error):
+            nonlocal skipped
+            skipped += 1
+
+        is_junction = getattr(os.path, "isjunction", lambda _: False)
+        next_check = 0
+        for current, directories, files in os.walk(root, followlinks=False, onerror=unreadable):
             current_path = Path(current)
+            if root_id == "project":
+                if time.monotonic() >= next_check:
+                    _context["check_document_folder"]()
+                    next_check = time.monotonic() + 0.5
+                if current_path.resolve(strict=True) != current_path:
+                    raise DesktopNativeToolError("project_documents_unavailable", "Project folder changed.")
+            if _context.get("mail_search"):
+                self._check_mail_search(_context)
+            if remote and self._is_cancelled(_context["invocation_id"]):
+                raise DesktopNativeToolError("cancelled", "Desktop file search was cancelled")
             try:
                 depth = len(current_path.relative_to(root).parts)
             except ValueError:
                 continue
-            directories[:] = [name for name in directories if not name.startswith(".") and depth < max_depth]
+            directories[:] = [name for name in directories if not name.startswith(".")
+                              and not (current_path / name).is_symlink()
+                              and not is_junction(current_path / name)]
+            if depth >= max_depth and directories:
+                depth_limited = True
+                directories.clear()
             for name in files:
                 if name.startswith(".") or (query and query not in name.casefold()):
                     continue
                 path = current_path / name
                 if path.is_symlink() or (extensions and path.suffix.casefold() not in extensions):
                     continue
+                relative = path.relative_to(root).as_posix()
+                if excluded and any(term in relative.casefold() for term in excluded):
+                    continue
                 try:
                     stat = path.stat()
-                except OSError:
+                    if (first != date.min or last != date.max) and not first <= date.fromtimestamp(stat.st_mtime) <= last:
+                        continue
+                except (OSError, OverflowError, ValueError):
+                    skipped += 1
                     continue
+                if len(rows) >= maximum:
+                    truncated = True
+                    break
                 rows.append({
                     "name": name[:260],
-                    "path": str(path),
-                    "relative_path": path.relative_to(root).as_posix(),
+                    **({} if remote else {"path": str(path)}),
+                    "relative_path": relative,
                     "size_bytes": int(stat.st_size),
-                    "modified_at": int(stat.st_mtime * 1_000),
+                    "modified_at": stat.st_mtime_ns // 1_000_000,
+                    **(self.file_selections.offer(_context.get("document_scope", _context["link_task_scope"]),
+                                                 root_id, root, path, stat)
+                       if remote else {}),
                 })
-                if len(rows) >= maximum:
-                    break
-            if len(rows) >= maximum:
+            if truncated:
                 break
-        output = {"root": root_id, "files": rows, "count": len(rows), "truncated": len(rows) >= maximum}
+        output = {"root": root_id, "files": rows, "count": len(rows), "truncated": truncated}
+        if remote:
+            output.update(max_depth=max_depth, unreadable=skipped, depth_limited=depth_limited,
+                          truncated=truncated or depth_limited)
+            output["filters"] = {key: arguments[key] for key in (
+                "query", "extensions", "exclude_fragments", "modified_from", "modified_through") if key in arguments}
+            if not _context.get("mail_search") and str(_context.get("task_id", "")).startswith("rtvoice-"):
+                self.file_selections.require_comparison(output)
+            if skipped or output["truncated"]:
+                return DesktopToolExecution(output, "Partial file search; not all candidates could be checked",
+                    verification_status="skipped", verification_message="Search coverage incomplete",
+                    verification_evidence={"root": root_id, "count": len(rows), "unreadable": skipped})
         return DesktopToolExecution(output, f"Found {len(rows)} matching files", verification_evidence={"root": root_id, "count": len(rows)})
+
+    def _validate_comparison(self, arguments, context):
+        approval = context.get("confirmation")
+        if not (context.get("link_task_scope") and callable(context.get("owner_active"))
+                and isinstance(approval, dict) and approval.get("decision") == "approved"
+                and approval.get("policy") == "foreground_compare_once"
+                and approval.get("tool_id") == HOST_FILE_COMPARE and approval.get("tool_version") == TOOL_VERSION
+                and approval.get("arguments_sha256") == canonical_input_sha256(arguments)
+                and type(approval.get("expires_at")) is int and approval["expires_at"] > self.now() * 1000):
+            raise DesktopNativeToolError("comparison_review_required", "Review the selected documents and phrases.")
+        files, required = arguments["files"], arguments["required_terms"]
+        terms = required + arguments.get("excluded_terms", [])
+        if (not required or not files or len({row["candidate_id"] for row in files}) != len(files)
+                or any(not term.strip() or not term.isprintable() for term in terms)):
+            raise DesktopNativeToolError("comparison_invalid", "Choose distinct candidates and literal search phrases.")
+
+    def _compare_documents(self, arguments, context):
+        from desktop_document_check import inspect_text
+
+        def stopped():
+            return (self._is_cancelled(context["invocation_id"]) or
+                    self.now() * 1000 >= context["confirmation"]["expires_at"] or not context["owner_active"]())
+
+        def inspect(extension, data):
+            return inspect_text(extension, data, arguments["required_terms"], arguments.get("excluded_terms", []), stopped)
+
+        rows = []
+        offer_pick = context["confirmation"].get("pick_on_tie") is True
+        for item in arguments["files"]:
+            if stopped():
+                raise DesktopNativeToolError("cancelled", "Document review stopped or no longer authorized.")
+            if "check_document_folder" in context:
+                context["check_document_folder"]()
+            try:
+                evidence = self.file_selections.compare(context.get("document_scope", context["link_task_scope"]),
+                                                        item, self._document_roots(context), inspect,
+                                                        comparison=arguments, offer_pick=offer_pick)
+            except (ValueError, OSError, RuntimeError):
+                evidence = {"status": "unavailable"}
+            if stopped():
+                raise DesktopNativeToolError("cancelled", "Document review stopped or no longer authorized.")
+            rows.append({"checked_id": item["candidate_id"], **evidence})
+        matched = sum("candidate_id" in row for row in rows)
+        partial = any(row["status"] not in ("matches_text", "conflict", "missing_terms") or
+                      (row["status"] == "matches_text" and "candidate_id" not in row) for row in rows)
+        summary = {"matched": matched, "partial": partial, "checked": len(rows)}
+        rule = arguments.get("selection")
+        leaders = leading_matches(arguments["files"], rows, rule, partial)
+        if rule is not None:
+            summary.update(selection=rule, selected_index=leaders[0] if len(leaders) == 1 else -1)
+        try:
+            group = self.file_selections.finish_comparison(rows, leaders, offer_pick)
+        except ValueError:
+            raise DesktopNativeToolError("comparison_expired", "The checked selection expired.") from None
+        output = {"files": rows, **summary}
+        if group:
+            # Only in the paired response, never in the general verification evidence.
+            output["pick_group"] = group
+        return DesktopToolExecution(output,
+            "Extracted text only. Hits are 1-based pages, slides, sheets or text sections; zero means not observed.",
+            verification_status="skipped" if partial else "passed",
+            verification_message="Incomplete extraction" if partial else "Text comparison only, not proof of finality",
+            verification_evidence=summary)
+
+    def _validate_return(self, arguments, context):
+        approval = context.get("confirmation")
+        group = approval.get("picked_group") if isinstance(approval, dict) else None
+        policy = "foreground_document_once" if group is None else "foreground_document_pick_once"
+        if not (context.get("link_task_scope") and callable(context.get("send_document"))
+                and isinstance(approval, dict) and approval.get("decision") == "approved"
+                and approval.get("policy") == policy
+                and (group is None or (isinstance(group, str) and re.fullmatch("[a-f0-9]{32}", group)))
+                and approval.get("tool_id") == HOST_FILE_RETURN and approval.get("tool_version") == TOOL_VERSION
+                and approval.get("arguments_sha256") == canonical_input_sha256(arguments)
+                and type(approval.get("expires_at")) is int and approval["expires_at"] > self.now() * 1000):
+            raise DesktopNativeToolError("document_review_required", "Review one file on the requesting phone")
+
+    def _return_document(self, arguments, context):
+        try:
+            document = self.file_selections.prepare(context.get("document_scope", context["link_task_scope"]),
+                                                     context["task_id"], arguments, self._document_roots(context),
+                                                     picked_group=context["confirmation"].get("picked_group"))
+        except (ValueError, OSError, RuntimeError):
+            raise DesktopNativeToolError("document_unavailable", "File changed or selection expired; search again") from None
+        self._validate_return(arguments, context)
+        if self._is_cancelled(context["invocation_id"]):
+            raise DesktopNativeToolError("cancelled", "Return cancelled")
+        def stop_transfer():
+            if "check_document_folder" in context:
+                context["check_document_folder"]()
+            return self._is_cancelled(context["invocation_id"])
+
+        queued = context["send_document"](document, stop_transfer)
+        output = {key: getattr(document, key) for key in (
+            "artifact_id", "artifact_uri", "task_id", "name", "mime_type", "size_bytes", "sha256")}
+        output["transfer"] = "queued" if queued else "unconfirmed"
+        return DesktopToolExecution(output, "Check storage on the requesting phone. Do not resend.",
+            verification_status="skipped", verification_message="No storage receipt yet")
 
     @staticmethod
     def _validated_url(value: str, *, public_only: bool) -> str:
@@ -1441,8 +2272,10 @@ class DesktopNativeToolRegistry:
         opened = bool(self.browser_opener(url))
         if not opened:
             raise DesktopNativeToolError("browser_open_failed", "The default browser did not accept the URL")
-        output = {"url": url, "opened": True}
-        return DesktopToolExecution(output, "Opened URL in default browser", verification_evidence={"open_requested": True})
+        output = {"url": url, "open_requested": True}
+        return DesktopToolExecution(output, "Default browser accepted the request",
+            verification_status="skipped", verification_message="Page load not observed",
+            verification_evidence={"open_requested": True})
 
     def _web_fetch(self, arguments: dict[str, Any], _context: dict[str, Any]) -> DesktopToolExecution:
         url = self._validated_url(arguments["url"], public_only=True)
@@ -1941,6 +2774,9 @@ try {
         )
         with self._process_lock:
             self._processes[invocation_id] = process
+            # Cancellation can arrive after the preflight but before Popen returns.
+            if invocation_id in self._cancelled and process.poll() is None:
+                process.kill()
         try:
             stdout, stderr = process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired as exc:
