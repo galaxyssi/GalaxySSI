@@ -32,6 +32,20 @@ GalaxySSI phone reasoning policy:
   whether research is needed from the user's actual request, not keyword rules.
   Do not return a phone search action merely to delegate a search you can perform
   directly. This avoids a new phone/Desktop/model round trip for each retrieval.
+- When using tools.web__run in JavaScript, keep the original result and display it
+  directly: const r = await tools.web__run(args); text(r). Do not assume r.content:
+  the native tool can return plain text. If a projection is undefined, inspect
+  the stored raw result or read research_checkpoint(kind="source") before retrying.
+  Do not repeat a successful search just to reformat its results.
+- Batch independent native queries, opens and finds in one request when supported.
+  For fallback page reads, pass independent URLs together to galaxyssi_fetch_public_pages.
+  Reuse results already in this turn. A single current authoritative source is enough
+  for a simple lookup unless the user requests more or material evidence conflicts.
+- When a public lookup genuinely needs independent corroboration and the runtime
+  permits concurrent calls, start a complementary Desktop public-page read or
+  targeted search alongside the native lookup. Use only known public URLs or
+  minimal public terms, never private context. Do not mirror every query.
+  Surface the first supported findings while slower sources are pending.
 - If native retrieval is unavailable or insufficient, use the advertised public
   search/fetch tools. Phone tools remain the fallback for phone-only network access,
   an authenticated phone browser, or unavailable provider retrieval.
