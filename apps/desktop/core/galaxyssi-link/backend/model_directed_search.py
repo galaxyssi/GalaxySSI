@@ -63,7 +63,7 @@ def codex_dynamic_search_tool_spec() -> dict[str, Any]:
         "description": (
             "Fallback search for the public web through GalaxySSI's bounded parallel "
             "multi-source retrieval engine. Call this when native model web search is "
-            "unavailable or has insufficient evidence. "
+            "unavailable, has insufficient evidence, or independent public corroboration is required. "
             "Resolve follow-ups from the full conversation into a self-contained query. "
             "Choose relevant verticals yourself. Use read_pages=true when the answer needs "
             "facts from source pages. One call searches several independent sources, reads "
@@ -115,8 +115,8 @@ def codex_dynamic_fetch_tool_spec() -> dict[str, Any]:
         "name": CODEX_DYNAMIC_FETCH_TOOL,
         "description": (
             "Read one to three explicit public HTTPS pages on this Desktop through "
-            "GalaxySSI's bounded fetcher. Use this when the user supplied a URL and "
-            "native page opening failed or returned a challenge. The tool extracts "
+            "GalaxySSI's bounded fetcher. Batch independent public URLs when native "
+            "opening fails or a separate source check is required. The tool extracts "
             "article text, links, and original image URLs and returns untrusted evidence."
         ),
         "inputSchema": {
@@ -208,9 +208,9 @@ def execute_codex_dynamic_fetch(
         from desktop_native_tools import desktop_native_tool_registry
 
         registry = desktop_native_tool_registry()
-    documents: list[Mapping[str, Any]] = []
-    failures: list[dict[str, Any]] = []
-    for index, url in enumerate(urls):
+
+    def fetch(index_url):
+        index, url = index_url
         digest = hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]
         try:
             result = registry.invoke(
@@ -230,11 +230,19 @@ def execute_codex_dynamic_fetch(
             output = result.get("output") if isinstance(result, Mapping) else None
             document = _retrieved_document_from_output(output)
             if str(result.get("status") or "") == "succeeded" and document:
-                documents.append(document)
-            else:
-                failures.append(_page_read_failure(url, result))
+                return document, None
+            return None, _page_read_failure(url, result)
         except Exception as exc:
-            failures.append(_page_read_failure(url, exc))
+            return None, _page_read_failure(url, exc)
+
+    # Preserve model-specified order even if a later URL finishes first.
+    if len(urls) == 1:
+        results = [fetch((0, urls[0]))]
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(urls), thread_name_prefix="direct-web") as pool:
+            results = list(pool.map(fetch, enumerate(urls)))
+    documents = [doc for doc, _ in results if doc is not None]
+    failures = [error for _, error in results if error is not None]
     if not documents:
         return _dynamic_tool_response(
             False,
