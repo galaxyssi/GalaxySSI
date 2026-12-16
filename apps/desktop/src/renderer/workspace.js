@@ -2069,7 +2069,7 @@ function renderAgentPerformance() {
   const latencyTarget = $("#agentStageLatency");
   if (latencyTarget && globalThis.GalaxySSIAgentLatency) {
     latencyTarget.innerHTML = globalThis.GalaxySSIAgentLatency.render(report?.stage_latency, {
-      escapeHtml, t
+      escapeHtml, t, voiceTasks: report?.voice_tasks
     });
   }
   $$("[data-performance-window]").forEach((button) => {
@@ -2176,6 +2176,89 @@ async function refreshAgents() {
     }
   })();
   return state.agentRefreshPromise;
+}
+
+function codexWindowLabel(row) {
+  const mins = row.minutes;
+  let label = t(row.slot === "primary" ? "Primary window" : "Secondary window");
+  if (mins > 0) {
+    const [unit, divisor] = mins % 1440 === 0 ? ["day", 1440] : mins % 60 === 0 ? ["hour", 60] : ["minute", 1];
+    label = new Intl.NumberFormat(state.language, { style: "unit", unit, unitDisplay: "long" }).format(mins / divisor);
+  }
+  return (row.bucket === "codex" ? "Codex" : row.bucket) + " · " + label;
+}
+
+function codexLimitsText(snapshot, now) {
+  const date = seconds => new Date(seconds * 1000).toLocaleString(state.language, {
+    month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit"
+  });
+  if (snapshot.state !== "ok") {
+    const reason = { offline: "Codex service not connected", empty: "No quota windows reported",
+      timeout: "Codex usage request timed out" };
+    return { message: t(reason[snapshot.state] || "Codex subscription usage unavailable"), rows: [] };
+  }
+  const rows = snapshot.windows.map(row => {
+    const expired = row.reset && row.reset * 1000 <= now;
+    return {
+      label: codexWindowLabel(row),
+      used: expired ? null : row.used,
+      detail: expired ? t("Window ended. Refresh for current usage.") :
+        t("{used}% used · {remaining}% remaining", row),
+      reset: row.reset ? t("Reset: {time}", { time: date(row.reset) }) : t("Reset time not reported")
+    };
+  });
+  return { message: t("Checked at {time}", { time: date(snapshot.observed) }), rows };
+}
+
+let limitsRevision = 0;
+let limitsExpiry;
+function clearCodexLimits() {
+  ++limitsRevision;
+  clearTimeout(limitsExpiry);
+  $("#codexLimits").open = false;
+  $("#codexLimitsRows").replaceChildren();
+  $("#reloadCodexLimits").disabled = false;
+}
+
+async function refreshCodexLimits() {
+  const root = $("#codexLimitsRows");
+  const button = $("#reloadCodexLimits");
+  if (button.disabled || !$("#codexLimits").open) return;
+  const revision = ++limitsRevision;
+  clearTimeout(limitsExpiry);
+  button.disabled = true;
+  root.textContent = t("Checking Codex usage…");
+  let snapshot;
+  try { snapshot = await window.galaxyssi.getCodexLimits(); }
+  catch { snapshot = { state: "unavailable" }; }
+  if (revision !== limitsRevision) return;
+  button.disabled = false;
+  const render = () => {
+    if (revision !== limitsRevision) return;
+    const now = Date.now();
+    const { message, rows } = codexLimitsText(snapshot, now);
+    root.replaceChildren();
+    for (const row of rows) {
+      const section = document.createElement("div");
+      section.className = "codex-window";
+      const heading = document.createElement("strong");
+      heading.textContent = row.label;
+      section.append(heading, row.detail);
+      if (row.used !== null) {
+        const bar = document.createElement("progress");
+        bar.max = 100;
+        bar.value = row.used;
+        bar.setAttribute("aria-label", row.label + ": " + row.detail);
+        section.append(bar);
+      }
+      section.append(row.reset);
+      root.append(section);
+    }
+    root.append(message);
+    const next = Math.min(...(snapshot.windows || []).map(row => row.reset * 1000).filter(ms => ms > now));
+    if (Number.isFinite(next)) limitsExpiry = setTimeout(render, Math.min(next - now, 2147483647));
+  };
+  render();
 }
 
 function fillAgentSettings() {
@@ -4766,6 +4849,8 @@ const PANEL_META = {
 let panelOpenSequence = 0;
 
 async function openPanel(name) {
+  window.GalaxySSIVoiceProjects?.close();
+  clearCodexLimits();
   const panelName = Object.hasOwn(PANEL_META, name) ? name : "settings";
   const sequence = ++panelOpenSequence;
   const meta = PANEL_META[panelName];
@@ -4808,6 +4893,8 @@ async function openPanel(name) {
 }
 
 function closePanel() {
+  window.GalaxySSIVoiceProjects?.close();
+  clearCodexLimits();
   window.GalaxySSIBlobSettings?.clearSensitive();
   elements.drawer.classList.remove("open");
   elements.drawer.setAttribute("aria-hidden", "true");
@@ -5639,6 +5726,11 @@ function bindEvents() {
   $("#saveCustomAgentButton").addEventListener("click", saveCustomAgent);
   $("#codexModel").addEventListener("change", applyCodexModel);
   $("#codexEffort").addEventListener("change", applyCodexEffort);
+  $("#codexLimits").addEventListener("toggle", event => {
+    if (event.target.open) refreshCodexLimits();
+    else clearCodexLimits();
+  });
+  $("#reloadCodexLimits").addEventListener("click", refreshCodexLimits);
   $("#cmdCodex").addEventListener("input", syncCodexModel);
   $("#saveAgentCommandsButton").addEventListener("click", saveAgentCommands);
   $("#saveAcpRuntimeButton").addEventListener("click", () => saveAcpRuntimeSettings().catch((error) => showToast(error.message || String(error))));

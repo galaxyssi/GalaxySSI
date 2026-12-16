@@ -756,6 +756,17 @@ button:disabled { cursor: default; opacity: 0.48; }
 .agent-performance-lab { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
 .agent-stage-latency { margin-top: 16px; border-top: 1px solid var(--line); }
 .agent-stage-latency h3 { font-size: 14px; font-weight: 600; }
+.voice-task-delivery { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 12px; }
+.voice-task-delivery caption { padding: 14px 0 6px; font-size: 14px; font-weight: 600; text-align: left; }
+.voice-task-delivery th, .voice-task-delivery td { text-align: left; padding: 7px 4px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.voice-task-delivery th { font-weight: 500; }
+.voice-task-delivery tr > :first-child { padding-left: 0; width: 28%; }
+.voice-task-delivery tr > :last-child { padding-right: 0; text-align: right; }
+.voice-task-delivery thead, .voice-task-delivery small { color: var(--muted); }
+.voice-task-delivery time { font-variant-numeric: tabular-nums; }
+.voice-task-delivery small { display: block; margin-top: 2px; font-size: 11px; font-weight: 400; }
+.voice-task-received { color: var(--green-ink); font-weight: 600; }
+.voice-task-error { color: var(--red); }
 .agent-latency-scroll { max-width: 100%; overflow-x: auto; }
 .agent-latency-table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .agent-latency-table th, .agent-latency-table td { padding: 8px 4px; border-bottom: 1px solid var(--line); text-align: right; vertical-align: top; }
@@ -1201,6 +1212,20 @@ button:disabled { cursor: default; opacity: 0.48; }
 .cloud-settings-grid > label { min-width: 0; }
 #codexModelField:not([hidden]) { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 10px; }
 #codexModelField label, #codexModelField select { min-width: 0; }
+.codex-limits { font-size: 0.85rem; min-width: 0; }
+.codex-limits summary { cursor: pointer; font-weight: 600; padding: 5px 0; }
+#voiceProjects { overflow-wrap: anywhere; }
+#voiceProjectChoices:not([hidden]), #voiceBoundProjects section { display: grid; gap: 8px; min-width: 0; }
+#voiceProjectChoices select { width: 100%; min-width: 0; text-overflow: ellipsis; }
+#voiceProjectChoices .voice-project-documents { display: flex; align-items: center; gap: 8px; }
+#voiceProjectChoices #voiceProjectDocuments { width: 16px; height: 16px; flex: none; margin: 0; }
+#voiceBoundProjects section { padding: 10px 0; border-bottom: 1px solid var(--line); }
+#voiceProjects small, #voiceProjectStatus { color: var(--muted); }
+#codexLimitsRows { color: var(--muted); overflow-wrap: anywhere; margin: 6px 0 10px; }
+.codex-window { display: grid; gap: 5px; border-top: 1px solid var(--line); padding: 10px 0; font-variant-numeric: tabular-nums; }
+.codex-window strong { color: var(--ink); }
+.codex-window progress { width: 100%; height: 6px; accent-color: var(--green); }
+.codex-window progress[value="100"] { accent-color: #c25327; }
 .cloud-settings-surface select, #codexModelField select {
   width: 100%;
   height: 34px;

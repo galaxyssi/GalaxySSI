@@ -1,4 +1,40 @@
 {
+  "Mail check cancelled. No mail was read.": "已取消这次查询，没有读取邮件。",
+  "I couldn't confirm your answer. No mail request was sent.": "没听清你的答复，没有发起邮件查询。",
+  "The voice check timed out. No mail request was sent.": "语音确认超时，没有发起邮件查询。",
+  "The phone couldn't play the full question. No mail request was sent.": "手机没能完整播出确认问题，没有发起邮件查询。",
+  "The call lost focus during the mail check. No mail request was sent.": "确认时通话页面不在前台，没有发起邮件查询。",
+  "The microphone was unavailable during the mail check. No mail request was sent.": "确认时麦克风暂不可用，没有发起邮件查询。",
+  "No offline voice was available for the private question. No mail was requested.": "手机没有可用的离线语音来播报确认问题，未发起邮件查询。",
+  "The phone couldn't start listening for your answer. No mail was requested.": "手机未能开始接收你的语音答复，未发起邮件查询。",
+  "No inbox tool was available on the selected computer. No mail was requested.": "未找到这台电脑上可用的邮箱工具，没有发起邮件查询。",
+  "The mail filter was missing or unsupported. No search started.": "缺少查询条件或不支持这个范围，尚未搜索邮件。",
+  "Only some messages could be checked. Which sender or day should I focus on?": "只核对了部分邮件。要查哪位发件人或哪一天的邮件？",
+  "No file name or reference appeared in the previews. What name or number should I look for?": "邮件预览里没找到文件名或编号。你记得名称或编号吗？",
+  "The previews mention several documents. Which customer or reference number do you mean?": "邮件预览里提到了多份文件。你指的是哪位客户或哪个编号？",
+  "The mail lookup stopped. No file delivery was confirmed.": "邮件查询已中止，尚未确认文件送达。",
+  "Voice replies were muted during the mail check. No mail request was sent.": "确认时回复声音已关闭，没有发起邮件查询。",
+  "Another check was in progress. No mail request was sent.": "另一个确认还在进行，没有发起邮件查询。",
+  "The phone couldn't match the mail request to this call. No mail request was sent.": "手机未能核对这次通话与任务的关联，没有发起邮件查询。",
+  "The phone couldn't verify the paired computer. No mail request was sent.": "手机未能核对目标电脑，没有发起邮件查询。",
+  "The phone couldn't complete the voice check. No mail request was sent.": "手机未能完成语音确认，没有发起邮件查询。",
+  "The mail service requires sign-in on the computer.": "电脑上的邮箱连接要求登录。",
+  "The mail connector needs your attention on the computer. The check didn't finish.": "邮箱连接需要你在电脑上处理额外请求，本次查询未完成。",
+  "The computer couldn't verify the selected mailbox. No mail content was returned.": "电脑未能核对本次查询的邮箱，没有返回邮件内容。",
+  "The computer couldn't verify the mail connection.": "电脑未能核实邮箱连接，暂时无法查询。",
+  "The computer couldn't verify the mail results.": "电脑未能核实邮件查询结果。",
+  "The computer couldn't verify the approved scope. The mail check didn't start.": "电脑未能验证授权范围，没有发起邮件查询。",
+  "Expired before sending: {count}. No action submitted for those drafts.": "{count} 个排队任务已过期，未发送。",
+  "Could not confirm delivery of a request. Check status before trying again.": "有任务未能确认送达，请先查询进度，不要重复提交。",
+  "Inbox schedule saved for the next scheduled time.": "定时邮件任务已保存，将从约定时间开始。",
+  "Schedule saved. The first run is at the next scheduled time.": "定时任务已保存，下次到点时首次执行。",
+  "The phone submitted the revised request. Results are still pending.": "手机已提交修改后的要求，正在等待结果。",
+  "The revision was not submitted. Check the original task.": "这次修改没有提交，请查看原任务进度。",
+  "Please review the next step in chat.": "请回到会话确认下一步。",
+  "Desktop outcome unconfirmed. Check the original chat before repeating the action.": "电脑执行结果还未确认，请查看原会话，暂时不要重复操作。",
+  "A task reply is available in chat.": "任务有新回复，可在会话查看。",
+  "The task stopped. Check the chat for details.": "任务已停止，请查看会话。",
+  "'Set a 30-second timer', 'How much time is left', 'Cancel timer', 'Resume timer' or 'Restart timer'": "'设置30秒倒计时', '倒计时还剩多久', '取消倒计时', '继续倒计时' or '重新开始倒计时'",
   "Copy": "复制",
   "Copy Image": "复制图片",
   "Delete Message": "删除消息",
@@ -439,6 +475,41 @@
 , "Codex model": "Codex 模型"
 , "Codex cannot use {model} with this account. Update Codex or choose another model in Settings.": "当前 Codex 无法通过此账号使用 {model}。请更新 Codex，或在设置中选择其他模型。"
 , "Reasoning effort": "推理强度"
+, "Codex subscription usage": "Codex 订阅额度"
+, "Voice access to existing Codex chats": "用手机语音接续 Codex 对话"
+, "Conversation title": "对话标题"
+, "Find Codex chats": "查找 Codex 对话"
+, "Active phone call": "正在通话的手机会话"
+, "Project folder": "项目目录"
+, "Existing Codex chat": "已有 Codex 对话"
+, "Allow this phone chat to edit files and run tests in the selected project. Replies return to this phone.": "允许该手机会话在所选项目中编辑文件、运行测试。回复将发回这台手机。"
+, "Allow and link": "授权并绑定"
+, "Choose…": "请选择"
+, "Also allow reviewed PDF and Office searches in this folder": "同时允许经确认后在此目录查找 PDF 和 Office 文档"
+, "Document search enabled": "已开放文档查找"
+, "Waiting for Codex to release the chat": "正在等 Codex 释放原对话"
+, "Linked": "已绑定"
+, "Unlink": "解除绑定"
+, "Loading…": "正在加载…"
+, "No active voice call on an authorized phone.": "请先在有电脑执行权限的手机上进入实时对话。"
+, "Selection expired. Search again.": "选择已过期，请重新查找。"
+, "The selected project or conversation has changed.": "项目或原对话已变更。"
+, "Already linked. Unlink the previous chat first.": "已有绑定，请先解除原绑定。"
+, "Codex conversations unavailable": "暂时无法访问 Codex 对话"
+, "No matching Codex chats": "未找到匹配的 Codex 对话"
+, "Showing recent matches. Narrow the search by title.": "仅显示最近的匹配项，可按标题缩小范围。"
+, "Primary window": "主周期"
+, "Secondary window": "次周期"
+, "Codex service not connected": "尚未连接 Codex 服务"
+, "No quota windows reported": "Codex 未返回订阅额度周期"
+, "Codex usage request timed out": "查询 Codex 额度超时"
+, "Codex subscription usage unavailable": "无法读取 Codex 订阅额度，请检查登录状态和账户类型"
+, "Checking Codex usage…": "正在查询 Codex 额度…"
+, "Window ended. Refresh for current usage.": "该周期已结束，请刷新查看新额度"
+, "{used}% used · {remaining}% remaining": "已用 {used}% · 剩余 {remaining}%"
+, "Reset: {time}": "重置时间：{time}"
+, "Reset time not reported": "未提供重置时间"
+, "Checked at {time}": "查询时间：{time}"
 , "Extra high": "极高"
 , "{seconds} s": "{seconds} 秒"
 , "Model reported by provider": "服务端返回的模型"
@@ -1089,6 +1160,11 @@
 , "Encrypted replay lookup": "加密重复包查询"
 , "Signal envelope decrypt": "Signal 信封解密"
 , "Validate and accept inbound message": "入站消息校验与接纳"
+, "Decryption complete to inbox claim": "解密完成至开始接收处理"
+, "Inbox dispatch claim": "领取待处理消息"
+, "Prepare stored input and receipt": "保存输入并准备回执"
+, "Local receipt handling": "电脑本地回执处理"
+, "Dispatch to task creation": "分发至创建任务"
 , "Decrypt and validate": "解密与校验"
 , "Task queue": "任务队列"
 , "Execution to first output": "执行至首个输出"
@@ -1161,4 +1237,15 @@
 , "Codex is working": "Codex 正在处理"
 , "Working": "正在处理"
 , "Working complete": "处理完成"
+, "Recent mobile voice tasks": "近期手机语音任务"
+, "Desktop accepted": "电脑接单"
+, "Codex run": "Codex 执行"
+, "Reply delivery": "回复送达"
+, "Queued for execution": "等待执行"
+, "Taken over": "已接管"
+, "Interrupted": "已中断"
+, "Codex replied": "已返回结果"
+, "Phone confirmed": "手机已回执"
+, "Awaiting receipt": "等待回执"
+, "Unverified": "待核实"
 }

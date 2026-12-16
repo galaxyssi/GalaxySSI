@@ -579,6 +579,31 @@
             <label><span data-i18n="Codex model">Codex model</span><select id="codexModel"></select></label>
             <label><span data-i18n="Reasoning effort">Reasoning effort</span><select id="codexEffort"></select></label>
           </div>
+          <details class="codex-limits" id="codexLimits">
+            <summary data-i18n="Codex subscription usage">Codex subscription usage</summary>
+            <div id="codexLimitsRows" aria-live="polite"></div>
+            <button type="button" id="reloadCodexLimits" class="secondary-button" data-i18n="Refresh">Refresh</button>
+          </details>
+          <details class="codex-limits" id="voiceProjects">
+            <summary data-i18n="Voice access to existing Codex chats">Voice access to existing Codex chats</summary>
+            <div class="form-stack compact-forms">
+              <div id="voiceBoundProjects"></div>
+              <label><span data-i18n="Conversation title">Conversation title</span>
+                <input type="search" id="voiceProjectSearch" maxlength="100" autocomplete="off" spellcheck="false">
+              </label>
+              <button id="voiceProjectFind" type="button" class="secondary-button" data-i18n="Find Codex chats">Find Codex chats</button>
+              <div id="voiceProjectChoices" hidden>
+                <label><span data-i18n="Active phone call">Active phone call</span><select id="voiceProjectPhone"></select></label>
+                <label><span data-i18n="Project folder">Project folder</span><select id="voiceProjectFolder"></select></label>
+                <label><span data-i18n="Existing Codex chat">Existing Codex chat</span><select id="voiceProjectThread"></select></label>
+                <small id="voiceProjectSelection"></small>
+                <small data-i18n="Allow this phone chat to edit files and run tests in the selected project. Replies return to this phone.">Allow this phone chat to edit files and run tests in the selected project. Replies return to this phone.</small>
+                <label class="voice-project-documents"><input id="voiceProjectDocuments" type="checkbox" disabled><span data-i18n="Also allow reviewed PDF and Office searches in this folder">Also allow reviewed PDF and Office searches in this folder</span></label>
+                <button id="voiceProjectBind" type="button" class="primary-button" data-i18n="Allow and link" disabled>Allow and link</button>
+              </div>
+              <div id="voiceProjectStatus" role="status"></div>
+            </div>
+          </details>
           <label><span>Codex</span><input id="cmdCodex" spellcheck="false"></label>
           <label><span>Claude Code</span><input id="cmdClaude" spellcheck="false"></label>
           <label><span>Gemini CLI</span><input id="cmdGemini" spellcheck="false"></label>
@@ -656,6 +681,7 @@
   <script src="./composer-clipboard.js"></script>
   <script src="./conversation-confirmation.js"></script>
   <script src="./workspace.js"></script>
+  <script src="./voice-projects.js"></script>
   <script src="./evolution-v2-panel.js"></script>
 </body>
 </html>

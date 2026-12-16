@@ -2948,6 +2948,11 @@ ipcMain.handle("pairing:rename", (_event, clientRouteId, displayName) =>
   renamePairedClient(clientRouteId, displayName));
 ipcMain.handle("agents:detect", detectAgents);
 ipcMain.handle("agents:diagnostics", getAgentDiagnostics);
+ipcMain.handle("agents:codex:limits", () => fetchJson("/api/agents/codex/limits", { cache: "no-store" }));
+ipcMain.handle("agents:codex:voice-projects", (_event, { operation, phone, target, search, documents }) =>
+  fetchJson("/api/agents/codex/voice-projects", {
+    method: "POST", cache: "no-store", body: JSON.stringify({ operation, phone, target, search, documents })
+  }));
 ipcMain.handle("link:transport-diagnostics", getLinkTransportDiagnostics);
 ipcMain.handle("agents:execution-log", (_event, limit) => getAgentExecutionLog(limit));
 ipcMain.handle("agents:performance-lab", (_event, window) => getAgentPerformanceLab(window));
