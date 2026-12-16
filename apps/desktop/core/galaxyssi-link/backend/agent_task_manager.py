@@ -923,7 +923,7 @@ class AgentTaskManager:
                 task.error = error
             if status in TERMINAL_STATES or status == "interrupted":
                 task.completed_at = now
-                task.output_files = self._task_artifacts(task.task_id, task.result)
+                task.output_files = self._task_artifacts(task.task_id, task.result, task.client_turn_id)
             if status in TERMINAL_STATES:
                 task.current_step = ""
                 task.pending_approval = {}
@@ -1824,6 +1824,67 @@ class AgentTaskManager:
                 task.updated_at = int(time.time() * 1000)
                 self._save_locked(task)
 
+    def withdraw_before_dispatch(self, *, task_id: str, agent_id: str, contact_id: str, source_message_id: str,
+                                 conversation_id: str, client_route_id: str, client_conversation_id: str,
+                                 client_turn_id: str) -> AgentTask | None:
+        """Reserve the identity as terminal in one write, or return the racing task for scoped cancellation."""
+        with self._lock:
+            existing = self.get(task_id)
+            if existing is not None:
+                return existing if existing.matches_client_identity(
+                    task_id=task_id, client_route_id=client_route_id, conversation_id=client_conversation_id,
+                    turn_id=client_turn_id) else None
+            task = AgentTask(task_id=task_id, agent_id=agent_id, contact_id=contact_id,
+                             source_message_id=source_message_id, prompt="", conversation_id=conversation_id,
+                             client_route_id=client_route_id, client_conversation_id=client_conversation_id,
+                             client_turn_id=client_turn_id, status="cancelled", cancel_requested=True,
+                             task_disposition="withdrawn_before_dispatch", status_seq=1,
+                             completed_at=int(time.time() * 1000))
+            self._save_locked(task)
+            self._tasks[task_id] = task
+            return task
+
+    @staticmethod
+    def _mark_voice_withdrawn(task: AgentTask) -> None:
+        task.status = "cancelled"
+        task.task_disposition = "withdrawn_before_dispatch"
+        task.current_step = ""
+        task.completed_at = task.updated_at
+        task.recovery_state = "stopped"
+
+    def request_voice_stop(self, task_id: str, on_event: EventCallback | None = None,
+                           *, generation: int | None = None) -> AgentTask | None:
+        """Withdraw queued work, but wait for the actual outcome of a dispatched turn."""
+        with self._lock:
+            task = self.get(task_id)
+            if task is None or task.storage_fenced or not task.client_turn_id.startswith("rtvoice-direct-"):
+                return None
+            # Serialize with _mark_dispatch_locked, including a worker just leaving the queue.
+            queued = self._never_dispatched(task)
+            stale = generation is not None and generation != task.execution_generation
+            if stale:
+                snapshot = copy.deepcopy(task.public())
+                if task.status not in TERMINAL_STATES and task.task_disposition != "stop_requested":
+                    snapshot["task_disposition"] = "stop_generation_mismatch"
+            elif queued or (task.status not in TERMINAL_STATES and task.task_disposition != "stop_requested"):
+                task.status_seq += 1
+                task.updated_at = int(time.time() * 1000)
+                if queued:
+                    self._mark_voice_withdrawn(task)
+                else:
+                    task.task_disposition = "stop_requested"
+                self._save_locked(task)
+                if queued:
+                    self._stop_external_runtime_locked(task_id, forget_task=True)
+                    key = self._execution_key(task, task.execution_generation)
+                    self._work_pool.cancel(key)
+                    self._control_work_pool.cancel(key)
+        if stale:
+            self._emit_snapshot(snapshot, on_event)
+            return None
+        self._emit(task, on_event)
+        return task
+
     def cancel(self, task_id: str, on_event: EventCallback | None = None) -> AgentTask | None:
         with self._lock:
             task = self.get(task_id)
@@ -1936,6 +1997,7 @@ class AgentTaskManager:
                 "task_id", "client_route_id", "client_conversation_id", "client_turn_id",
                 "contact_id", "source_message_id", "agent_id", "run_id", "status",
                 "status_seq", "execution_generation", "updated_at", "completed_at",
+                "task_disposition",
             ) + (("result", "error") if include_result else ())
             return {key: record[key] for key in keys if key in record}
 
@@ -2273,7 +2335,7 @@ class AgentTaskManager:
             task.error = error
             task.current_step = ""
             task.pending_approval = {}
-            task.output_files = self._task_artifacts(task.task_id, task.result)
+            task.output_files = self._task_artifacts(task.task_id, task.result, task.client_turn_id)
             task.recovery_state = (
                 "exhausted"
                 if status == "timed_out" else
@@ -2397,7 +2459,17 @@ class AgentTaskManager:
                 continue
             previous_attempt = max(1, task.attempt)
             never_dispatched = self._never_dispatched(task)
-            if not never_dispatched and previous_attempt >= MAX_AUTOMATIC_RECOVERY_ATTEMPTS:
+            # Reattaching to a specific voice turn is a read, not a new execution.
+            # Keep the restart budget for paths that can actually replay a prompt.
+            resume_voice_turn = (
+                task.agent_id == "codex" and task.client_turn_id.startswith("rtvoice-direct-")
+                and bool(task.thread_id.strip()) and bool(task.turn_id.strip())
+            )
+            if (never_dispatched and task.client_turn_id.startswith("rtvoice-direct-")
+                    and task.task_disposition == "stop_requested"):
+                # A previous Desktop version could persist a stop while still queued.
+                self._mark_voice_withdrawn(task)
+            elif not never_dispatched and not resume_voice_turn and previous_attempt >= MAX_AUTOMATIC_RECOVERY_ATTEMPTS:
                 task.status = "failed"
                 task.error = "Task recovery stopped after repeated Desktop restarts"
                 task.completed_at = recovered_at
@@ -2672,9 +2744,11 @@ class AgentTaskManager:
         return merged[-MAX_DELIVERY_TRACE_EVENTS:]
 
     @staticmethod
-    def _task_artifacts(task_id: str, result: str = "") -> list[dict]:
+    def _task_artifacts(task_id: str, result: str = "", client_turn_id: str = "") -> list[dict]:
         try:
-            from task_workspace import select_reply_artifacts, task_artifacts
+            from task_workspace import select_reply_artifacts, task_artifacts, voice_output_files
+            if client_turn_id.startswith("rtvoice-direct-"):
+                return select_reply_artifacts(result, voice_output_files(task_artifacts(task_id)), task_id)
             return select_reply_artifacts(result, task_artifacts(task_id), task_id, discover_unlisted=True)
         except Exception:
             return []

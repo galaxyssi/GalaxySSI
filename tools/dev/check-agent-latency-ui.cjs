@@ -6,7 +6,7 @@ const { render } = require('../../apps/desktop/src/renderer/agent-latency');
 const root = path.resolve(__dirname, '../..');
 const styles = fs.readFileSync(path.join(root, 'apps/desktop/src/renderer/styles.css'), 'utf8');
 const locale = require('../../apps/desktop/src/renderer/locales/zh-CN.json');
-const output = path.join(root, 'build/reports/agent-latency');
+const output = path.join(process.env.GALAXYSSI_LOCAL_EVIDENCE || require('node:os').tmpdir(), 'agent-latency');
 const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 (async () => {
@@ -25,7 +25,8 @@ const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (c) => `&#${c.ch
         </style><section class="agent-stage-latency">${render(report, {
           escapeHtml, t: (key) => locale[key] || key
         })}</section></html>`);
-      assert.equal(await page.locator('.agent-latency-table tbody tr').count(), 14);
+      assert.equal(await page.locator('.agent-latency-table tbody tr').count(), 30);
+      assert.ok(await page.locator('tbody').innerText().then((text) => text.includes(locale['Local receipt handling'])));
       assert.ok(await page.locator('tbody').innerText().then((text) => text.includes('broker')));
       assert.ok(await page.locator('thead').innerText().then((text) => text.includes('P99')));
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));

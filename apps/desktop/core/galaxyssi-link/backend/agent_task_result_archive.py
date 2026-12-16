@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from contextlib import closing
 import hashlib
 import json
 import re
@@ -13,7 +14,7 @@ import threading
 from agent_task_recovery_query import IDENTITY_FIELDS
 from agent_recovery_timing import recovery_timing
 from pairing_state import DATA_DIR
-from secure_state import decrypt_text, encrypt_text, seal_identifier
+from secure_state import SecureStateError, decrypt_text, encrypt_text, seal_identifier
 
 PAGE_BYTES = 16 * 1024
 TERMINAL_STATUSES = frozenset({"completed", "failed", "timed_out", "cancelled"})
@@ -58,6 +59,27 @@ class TaskResultArchive:
     @staticmethod
     def _purpose(scope: str, page: int) -> str:
         return f"task-result-{scope[:32]}-{page}"
+
+    def receipt_states(self, requests: list[dict]) -> list[bool | None]:
+        """Read receipt flags only, without opening pages or initializing an archive."""
+        unknown = [None] * len(requests)
+        if not requests or not self.path.is_file():
+            return unknown
+        try:
+            scopes = []
+            for request in requests:
+                fields = identity(request)
+                generation = execution_generation(request)
+                scopes.append(self._scope(fields, generation) if fields and generation else None)
+            marks = ",".join("?" for _ in scopes)
+            uri = self.path.resolve().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True, timeout=0.1)) as db:
+                states = dict(db.execute(
+                    f"SELECT scope, acknowledged FROM results WHERE scope IN ({marks})", scopes,
+                ))
+            return [{0: False, 1: True}.get(states.get(scope)) for scope in scopes]
+        except (OSError, SecureStateError, sqlite3.Error):
+            return unknown
 
     def put(self, payload: dict) -> dict | None:
         scope_fields = identity(payload)

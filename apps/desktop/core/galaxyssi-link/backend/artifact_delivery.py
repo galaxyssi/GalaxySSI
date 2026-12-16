@@ -235,6 +235,28 @@ def register_artifact_batch(
         _write_ledger(ledger)
 
 
+def matches_registered_delivery(task_id: str, client_route_id: str, artifacts: list[PreparedArtifact]) -> bool:
+    """Legacy replay may resend registered bytes, not register a new version of a file."""
+    try:
+        with _ledger_lock:
+            entries = {
+                item["artifact_id"]: item for item in _read_ledger().values()
+                if item.get("task_id") == task_id and item.get("client_route_id") == client_route_id
+                and not item.get("delivery_scope")
+            }
+        remaining = {key for key, item in entries.items() if item.get("state") != "stored"}
+        for artifact in artifacts:
+            item = entries.get(artifact.artifact_id)
+            if (not item or artifact.task_id != task_id or item.get("sha256") != artifact.sha256
+                    or item.get("source_path") != _workspace_relative(artifact.source_path)):
+                return False
+            remaining.discard(artifact.artifact_id)
+        # Acknowledged sources may have been cleaned up before a requested text replay.
+        return not remaining
+    except (OSError, ValueError, KeyError):
+        return False
+
+
 def acknowledge_artifact(payload: dict, *, client_route_id: str, delivery_scope: str = "") -> bool:
     artifact_id = str(payload.get("artifact_id") or "").lower()
     digest = str(payload.get("sha256") or "").lower()

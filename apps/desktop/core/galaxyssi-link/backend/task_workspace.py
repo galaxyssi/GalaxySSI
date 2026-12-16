@@ -191,6 +191,19 @@ def _is_user_visible_artifact(file_path: Path) -> bool:
     return not any(part.lower() == "__pycache__" for part in file_path.parts)
 
 
+def voice_output_files(items: list[dict]) -> list[dict]:
+    """Only the declared handoff directory is a return channel, including on replay."""
+    result = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        path = PurePosixPath(str(item.get("relative_path") or "").replace("\\", "/"))
+        if (len(path.parts) > 1 and path.parts[0] == "outputs"
+                and not any(part.startswith(".") for part in path.parts)):
+            result.append(item)
+    return result
+
+
 def select_reply_artifacts(
     content: str, artifacts: list[dict], task_id: str, *, discover_unlisted: bool = False,
 ) -> list[dict]:

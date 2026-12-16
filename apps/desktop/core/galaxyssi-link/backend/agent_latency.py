@@ -47,6 +47,12 @@ STAGE_PAIRS = {
     "desktop_replay_lookup_ms": ("desktop_replay_lookup_started", "desktop_decrypt_started"),
     "desktop_signal_decrypt_ms": ("desktop_decrypt_started", "desktop_signal_decrypt_finished"),
     "desktop_inbound_accept_ms": ("desktop_signal_decrypt_finished", "desktop_request_decrypted"),
+    "desktop_inbound_validation_ms": ("desktop_signal_decrypt_finished", "desktop_inbox_claim_started"),
+    "desktop_inbox_claim_ms": ("desktop_inbox_claim_started", "desktop_inbox_claimed"),
+    "desktop_inbox_prepare_ms": ("desktop_inbox_claimed", "desktop_request_decrypted"),
+    # This ends at local dispatch. A queued storage receipt is NOT a peer acknowledgement.
+    "desktop_receipt_handling_ms": ("desktop_request_decrypted", "desktop_application_dispatch"),
+    "desktop_dispatch_to_task_ms": ("desktop_application_dispatch", "desktop_task_created"),
     "desktop_decrypt_ms": ("desktop_decrypt_started", "desktop_request_decrypted"),
     "desktop_queue_ms": ("desktop_task_created", "desktop_agent_started"),
     "desktop_first_output_ms": ("desktop_agent_started", "desktop_first_output"),

@@ -33,6 +33,23 @@ class ArtifactOwnershipTests(unittest.TestCase):
         payload.update(overrides)
         return delivery.acknowledge_artifact(payload, client_route_id=route, delivery_scope=scope)
 
+    def test_replay_matches_original_bytes_and_route_even_after_duplicate_delivery(self):
+        def matches(*files, route="phone"):
+            return delivery.matches_registered_delivery("shared-task", route, list(files))
+
+        self.assertFalse(matches(self.artifact))
+        self.register("phone")
+        self.assertTrue(matches(self.artifact))
+        self.assertTrue(matches(self.artifact))
+        self.assertFalse(matches(self.artifact, route="other"))
+        self.assertFalse(matches())
+        self.source.write_bytes(b"modified data")
+        changed = delivery.prepare_artifacts("shared-task", [{"relative_path": "outputs/report.txt"}])[0]
+        self.assertFalse(matches(changed))
+        self.assertTrue(self.receipt("phone"))
+        self.assertTrue(matches())
+        self.assertFalse(matches(changed))
+
     def test_same_phone_different_transfers_cannot_release_each_others_source(self):
         self.register("s20", scope="a" * 64)
         self.register("s20", scope="b" * 64)
