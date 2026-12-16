@@ -1,6 +1,7 @@
 import json
 import os
 import tempfile
+import threading
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -46,6 +47,73 @@ class PhonePlannerThreadTests(unittest.TestCase):
 
     def turns(self):
         return [params for method, params in self.calls if method == "turn/start"]
+
+    def test_checkpoint_batches_return_small_receipts_and_preserve_explicit_reads(self):
+        run = self.start(1, images=False)
+        rows = [{"kind": "finding", "id": str(i), "text": f"Public finding {i}"} for i in range(12)]
+
+        def call(arguments):
+            with patch.object(self.server, "_write_server_response") as write:
+                self.server._execute_dynamic_tool_call(run.task_id, {"id": 10},
+                    {"tool": "research_checkpoint", "arguments": arguments}, {})
+            result = write.call_args.args[1]
+            self.assertTrue(result["success"])
+            return json.loads(result["contentItems"][0]["text"])
+
+        with patch.object(codex_app_server.ResearchCheckpoints, "page", side_effect=AssertionError):
+            result = call({"entries": rows})
+            self.assertEqual(12, result["saved"])
+            self.assertNotIn("entries", result)
+            self.assertEqual(0, call({"entries": rows})["saved"])
+        self.assertEqual(12, len(call({"kind": "finding"})["entries"]))
+        self.assertEqual(12, len(call({"entries": rows, "after": 0})["entries"]))
+
+    def test_desktop_sources_and_passages_share_bounded_transactions(self):
+        run = self.start(1, images=False)
+        trace = {"queries": ["programs"], "sources": [
+            {"url": f"https://example.org/{i}", "title": str(i), "excerpt": f"Excerpt for source {i}"}
+            for i in range(13)]}
+        with patch.object(self.server, "_save_research", wraps=self.server._save_research) as save:
+            self.server._save_research_trace(run, trace, include_passages=True)
+            self.assertEqual([24, 3], [len(call.args[1]) for call in save.call_args_list])
+        rows = self.server._research_store().handoff(self.server._research_scope(run))["entries"]
+        self.assertEqual(13, sum(row["kind"] == "finding" for row in rows))
+        self.assertEqual(13, sum(row["kind"] == "source" for row in rows))
+
+    def test_native_evidence_arrives_while_desktop_is_still_reading(self):
+        run = self.start(1, images=False)
+        started, release = threading.Event(), threading.Event()
+        workers = []
+        params = {"threadId": run.thread_id, "turnId": run.turn_id}
+
+        def slow_fetch(*_args):
+            workers.append(threading.current_thread())
+            started.set()
+            if not release.wait(5):
+                return {"success": False}
+            return {"success": True, "contentItems": [], "_galaxyssi_evidence_pack": {"items": [
+                {"url": "https://example.org/program", "title": "Program", "excerpt": "Friday program"}]}}
+
+        with patch.object(codex_app_server, "execute_codex_dynamic_fetch", side_effect=slow_fetch), \
+                patch.object(self.server, "_write_server_response") as write:
+            self.server._handle_event({"id": 7, "method": "item/tool/call", "params": {
+                **params, "tool": "galaxyssi_fetch_public_pages",
+                "arguments": {"urls": ["https://example.org/program"]}}})
+            try:
+                self.assertTrue(started.wait(2))
+                self.server._handle_event({"method": "item/completed", "params": {**params, "item": {
+                    "type": "webSearch", "id": "search", "query": "conference",
+                    "sources": [{"url": "https://example.net/forum", "title": "Forum"}]}}})
+                scope = self.server._research_scope(run)
+                rows = self.server._research_store().page(scope, 0, kind="source")["entries"]
+                self.assertEqual(["https://example.net/forum"], [row["url"] for row in rows])
+                write.assert_not_called()
+            finally:
+                release.set()
+                for worker in workers:
+                    worker.join(5)
+            self.assertTrue(write.call_args.args[1]["success"])
+            self.assertEqual(2, len(self.server._research_store().page(scope, 0, kind="source")["entries"]))
 
     def test_fresh_retry_receives_saved_findings_sources_and_remaining_gaps(self):
         first = self.start(1, images=False)
