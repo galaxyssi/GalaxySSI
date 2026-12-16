@@ -130,6 +130,10 @@
       "reason": "Multilingual knowledge metadata"
     },
     {
+      "path": "apps/android/app/src/main/java/com/galaxyssi/chat/VoicePdfDownload.kt",
+      "reason": "Multilingual PDF save commands, negations and literal text intent"
+    },
+    {
       "path": "apps/android/app/src/main/java/com/galaxyssi/chat/VoiceTaskHandoff.kt",
       "reason": "Multilingual intent matching for export of reviewed voice material"
     },

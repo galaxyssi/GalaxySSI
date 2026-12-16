@@ -51,6 +51,10 @@ internal class MeetingCaptionsDialog(
     private var error = 0
     private var scene = MeetingScene.ONSITE
     val chat get() = scene == MeetingScene.CHAT
+    var minimized = false
+        private set
+    private var disposed = false
+    val ownerConversation get() = journal?.conversationId
     private var resumeWithNewPeer = false
     private var firstStart = 0L
     private var connectionStart = 0L
@@ -268,7 +272,7 @@ internal class MeetingCaptionsDialog(
             setColorFilter(Color.rgb(202, 63, 55))
             background = round(0x25e65549, 24)
             setOnClickListener {
-                if (chat) returnToAgent() else {
+                if (chat) returnToAgent(stop = true) else {
                     stopCall()
                     if (state != State.ENDED) disconnected(0)
                 }
@@ -487,7 +491,7 @@ internal class MeetingCaptionsDialog(
         if (chat && state == State.LIVE && isShowing && !closing) transcript.reviewedText(selected) else null
 
     fun displayText(text: String, visible: (() -> Unit)? = null) {
-        if (state != State.LIVE || !chat || !isShowing || closing) return
+        if (state != State.LIVE || !chat || (!isShowing && !minimized) || closing) return
         val count = rows.itemCount
         val index = transcript.addWritten(text, SystemClock.elapsedRealtime() - firstStart,
             host.getString(R.string.app_name)) ?: return
@@ -500,6 +504,7 @@ internal class MeetingCaptionsDialog(
             rows.notifyItemInserted(index)
             if (count == 0) render()
         }
+        if (minimized || host.runtimePlaintextCleared) return
         val layout = list.layoutManager as LinearLayoutManager
         if (following) layout.scrollToPositionWithOffset(index, 0)
         val connection = connectionStart
@@ -578,10 +583,36 @@ internal class MeetingCaptionsDialog(
 
     override fun onBackPressed() = returnToAgent()
 
-    private fun returnToAgent(after: () -> Unit = {}) {
+    fun restore() {
+        if (!minimized || disposed || closing) return
+        minimized = false
+        show()
+        render()
+        follow()
+    }
+
+    fun minimize(): Boolean {
+        if (!chat || closing || disposed || state !in setOf(State.LIVE, State.PAUSED, State.CONNECTING)) return false
+        if (!minimized) {
+            minimized = true
+            picker?.dismiss()
+            hide()
+            scope.launch { journal?.flush() }
+        }
+        return true
+    }
+
+    private fun returnToAgent(stop: Boolean = false, after: () -> Unit = {}) {
         if (closing) return
+        if (!stop && minimize()) {
+            after()
+            return
+        }
         closing = true
-        if (state != State.READY && state != State.ENDED) stopCall()
+        if (state != State.READY && state != State.ENDED) {
+            stopCall()
+            if (state != State.ENDED) disconnected(0)
+        }
         scope.launch {
             if (notice.text.isEmpty()) withTimeoutOrNull(900L) { translateJob?.join() }
             if (journal?.flush() == false) {
@@ -595,10 +626,12 @@ internal class MeetingCaptionsDialog(
     }
 
     override fun dismiss() {
-        if (!isShowing) return
+        if (disposed || !isShowing && !minimized) return
+        disposed = true
+        minimized = false
         elapsed.stop()
         picker?.dismiss()
-        stopCall()
+        if (state != State.ENDED) stopCall()
         if (!closing && journal != null) CoroutineScope(Dispatchers.Main.immediate).launch { journal.flush() }
         scope.cancel()
         translator.close()

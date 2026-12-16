@@ -1,4 +1,13 @@
 <resources>
+    <string name="voice_live_return">实时语音会话进行中 · 点按返回</string>
+    <string name="voice_pdf_name">对话内容</string>
+    <string name="voice_pdf_confirm">保存 PDF</string>
+    <string name="voice_pdf_selection">下方勾选的原文</string>
+    <string name="voice_pdf_review">将以下原文生成 PDF，附在当前会话并保存至本机「下载/GalaxySSI」：\n\n%1$s</string>
+    <string name="voice_pdf_saving">正在保存并校验 PDF…</string>
+    <string name="voice_pdf_saved">PDF 已保存并校验：%1$s</string>
+    <string name="voice_pdf_retry">PDF 已附在会话中，但下载未成功。请点附件的「保存」重试。</string>
+    <string name="voice_pdf_failed">PDF 生成失败，未保存到下载目录。</string>
     <string name="voice_material">本次对话的上屏文字（可选）</string>
     <string name="voice_material_required">请选择任务所需的上屏文字，包括相关来源。</string>
     <string name="voice_material_missing">没有可用原文，请先让 GalaxySSI 显示内容再委派。</string>

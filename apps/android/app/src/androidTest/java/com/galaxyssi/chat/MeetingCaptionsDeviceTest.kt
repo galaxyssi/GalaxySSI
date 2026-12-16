@@ -14,6 +14,47 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MeetingCaptionsDeviceTest {
+    @Test fun chatBackKeepsPeerAndPrivateTranscriptUntilStop() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val host = inst.startActivitySync(Intent(inst.targetContext, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        val store = AgentTranscriptStore(inst.targetContext, "chat-minimize-" + java.util.UUID.randomUUID())
+        val id = store.createConversation(privateMode = true).id
+        val journal = MeetingAgentJournal(store, id, host.getString(R.string.meeting_chat)) {}
+        lateinit var dialog: MeetingCaptionsDialog
+        var starts = 0
+        var stops = 0
+        try {
+            inst.runOnMainSync {
+                dialog = MeetingCaptionsDialog(host, {
+                    starts++
+                    dialog.connecting()
+                    dialog.connected()
+                }, {}, { stops++ }, journal) {}
+                dialog.open(MeetingScene.CHAT)
+                dialog.caption("""["Before",10,20,"a"]""")
+                dialog.onBackPressed()
+                assertTrue(dialog.minimized)
+                assertEquals(0, stops)
+                dialog.displayText("While hidden") { fail("Hidden content should not receive a display receipt") }
+                dialog.caption("""["After",500,600,"b"]""", reply = true)
+                dialog.restore()
+                assertTrue(dialog.isShowing)
+                assertFalse(dialog.minimized)
+                assertEquals(1, starts)
+                assertEquals(listOf("Before", "While hidden", "After"), journal.transcript.lines.map { it.original })
+                dialog.onBackPressed()
+                dialog.dismiss()
+                assertEquals(1, stops)
+            }
+            kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.Main) { assertTrue(journal.flush()) }
+            assertTrue(store.page(id).entries.single().text.contains("While hidden"))
+        } finally {
+            inst.runOnMainSync { dialog.dismiss(); host.finish() }
+            store.deleteConversation(id)
+        }
+    }
+
     @Test fun isolatedComposerShowsLiveCaptionsAndBackKeepsThemVisible() {
         org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("isolatedMeetingUi") == "true")
         val inst = InstrumentationRegistry.getInstrumentation()

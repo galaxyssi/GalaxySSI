@@ -178,26 +178,28 @@ internal class VoiceTaskHandoff(
             "desktop" -> link.label
             else -> "Agent · " + link.label
         }
-        val message = host.getString(R.string.voice_task_message, label, item.goal)
-        val draft = if (item.target == "phone") emptyList() else link.draft
+        val pdf = VoicePdfDownload.offer(item)
+        val message = if (pdf == null) host.getString(R.string.voice_task_message, label, item.goal)
+            else host.getString(R.string.voice_pdf_review, pdf.literal ?: host.getString(R.string.voice_pdf_selection))
+        val draft = if (pdf != null || item.target == "phone") emptyList() else link.draft
         val choices = draft.filter { VoiceTaskFiles.valid(item.target, listOf(it), draft) }.take(10)
-        val materials = meeting.taskMaterials()
+        val materials = if (pdf?.literal != null) emptyList() else meeting.taskMaterials()
         if (item.needsDisplay && materials.isEmpty()) {
             meeting.showTaskStatus(item.goal, R.string.voice_material_missing)
             return dismissPending()
         }
         val files = if (choices.isEmpty() && materials.isEmpty()) null
-            else VoiceTaskFiles(host, message, link.label, choices, materials, item.needsDisplay)
+            else VoiceTaskFiles(host, message, link.label, choices, materials, item.needsDisplay, localOnly = pdf != null)
         val contact = link.teamContact
-        review = AlertDialog.Builder(host).setTitle(R.string.voice_task_review)
+        review = AlertDialog.Builder(host).setTitle(if (pdf == null) R.string.voice_task_review else R.string.voice_pdf_confirm)
             .apply { if (files == null) setMessage(message) else setView(files.view) }
             .apply {
-                if (contact != null && item.target != "phone" && draft.isEmpty() && !item.needsDisplay)
+                if (pdf == null && contact != null && item.target != "phone" && draft.isEmpty() && !item.needsDisplay)
                     setNeutralButton(R.string.voice_team_review) { _, _ -> reviewTeam(item, contact) }
             }
             .setNegativeButton(android.R.string.cancel) { _, _ -> dismissPending() }
             .setOnCancelListener { dismissPending() }
-            .setPositiveButton(R.string.agent_inline_approval_confirm, null)
+            .setPositiveButton(if (pdf == null) R.string.agent_inline_approval_confirm else R.string.voice_pdf_confirm, null)
             .show()
         val dialog = requireNotNull(review)
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
@@ -212,7 +214,7 @@ internal class VoiceTaskHandoff(
                 return@setOnClickListener
             }
             dialog.dismiss()
-            submit(item, draftFiles, selected)
+            submit(item, draftFiles, selected, pdf)
         }
         if (files != null) files.onMaterialChange { hasText ->
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.isEnabled = !hasText
@@ -283,7 +285,8 @@ internal class VoiceTaskHandoff(
         host.handler.post(refreshTeams)
     }
 
-    private fun submit(item: VoiceProposal, files: List<AgentInputAttachment>, selected: List<MeetingTranscript.Written>) {
+    private fun submit(item: VoiceProposal, files: List<AgentInputAttachment>, selected: List<MeetingTranscript.Written>,
+                       pdf: VoicePdfDownload?) {
         if (pending != item || review == null) return
         if (!available()) return dismissPending()
         val text = meeting.reviewedMaterial(selected)
@@ -294,6 +297,11 @@ internal class VoiceTaskHandoff(
         }
         review = null
         host.handler.removeCallbacks(expire)
+        if (pdf != null) {
+            pending = null
+            savePdf(item, pdf, text)
+            return
+        }
         host.handler.postDelayed(expire, 10_000)
         val deadline = SystemClock.elapsedRealtime() + 10_000
         // Release the dialog once admitted: hanging up must not cancel an independent Agent turn.
@@ -309,6 +317,39 @@ internal class VoiceTaskHandoff(
                 meeting.showTaskStatus(item.goal, R.string.agent_task_status_accepted)
             }
         )
+    }
+
+    private fun savePdf(item: VoiceProposal, pdf: VoicePdfDownload, text: String?) {
+        val turn = "voice-pdf-" + UUID.randomUUID()
+        val store = host.agentTranscriptStore
+        val app = host.applicationContext
+        link.taskStatus(item.token, "submitted")
+        meeting.showTaskStatus(item.goal, R.string.voice_pdf_saving)
+        host.agentSubmissionExecutor.execute {
+            var card = ""
+            val result = runCatching {
+                check(store.append(AgentTranscriptRole.USER, item.goal, conversationId = conversation, turnId = turn))
+                pdf.save(app, conversation, text) { output ->
+                    card = output
+                    store.upsert(AgentTranscriptRole.ASSISTANT, app.getString(R.string.voice_pdf_saving), turn,
+                        conversationId = conversation, turnId = turn, richOutputJson = output)
+                }
+            }.getOrNull()
+            val message = result?.message ?: app.getString(if (card.isEmpty()) R.string.voice_pdf_failed else R.string.voice_pdf_retry)
+            val recorded = runCatching {
+                store.upsert(AgentTranscriptRole.ASSISTANT, message, turn, conversationId = conversation,
+                    turnId = turn, richOutputJson = AgentRuntimeArtifactUi.mergeWithArtifactOutputs(
+                        card, fallbackText = message))
+            }.getOrDefault(false)
+            host.runOnUiThread {
+                if (!closed) {
+                    progress.localResult(turn, item, message, recorded && result?.downloaded == true)
+                    publishProgress()
+                }
+                if (!host.isDestroyed && !host.isFinishing && !host.runtimePlaintextCleared &&
+                    store.activeConversation().id == conversation) host.requestAgentTranscriptWindowRefresh(conversation)
+            }
+        }
     }
 
     private fun dismissPending() {
@@ -333,11 +374,12 @@ internal class VoiceTaskHandoff(
         publishProgress()
     }
 
+    fun returned() = publishProgress()
+
     private fun publishProgress() {
-        if (closed || paused) return
+        if (closed || paused || !meeting.isShowing || host.runtimePlaintextCleared || !progress.hasPending || !available()) return
         val changes = progress.drain()
         val latest = changes.lastOrNull() ?: return
-        if (!available()) return
         val names = if (latest.files.isEmpty()) "" else host.getString(R.string.voice_task_files,
             latest.files.joinToString(", ")).replace(Regex("\\s+"), " ")
         meeting.showTaskStatus(listOf(names, latest.text).filter(String::isNotBlank).joinToString("\n"), latest.label)

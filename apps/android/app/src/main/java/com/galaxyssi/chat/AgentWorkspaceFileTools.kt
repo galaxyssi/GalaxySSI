@@ -313,7 +313,8 @@ class AgentWorkspaceFileTools(
     }
 
     /** Export a stable copy so later source edits cannot invalidate an already delivered file. */
-    fun exportArtifact(workspaceId: String, path: String, pdfName: String? = null): AgentWorkspaceFileResult<AgentNativeJsonObject> =
+    fun exportArtifact(workspaceId: String, path: String, pdfName: String? = null,
+                       plainPdf: Boolean = false): AgentWorkspaceFileResult<AgentNativeJsonObject> =
         runOperation("export", workspaceId, path) {
             val root = workspaceRoot(workspaceId)
             val source = requireFile(resolvePath(root, path, allowRoot = false))
@@ -332,7 +333,7 @@ class AgentWorkspaceFileTools(
                     if (pdfName != null) {
                         val text = decodeUtf8(readFileBounded(source, minOf(policy.maxTextReadBytes, 256L * 1024)))
                         if (text.isBlank() || '\u0000' in text) unsupportedType("Expected non-empty plain UTF-8 text")
-                        AgentTextPdf.render(text, pdfName.dropLast(4), java.security.DigestOutputStream(output, digest))
+                        AgentTextPdf.render(text, pdfName.dropLast(4), java.security.DigestOutputStream(output, digest), plainPdf)
                         size = Files.size(temporary)
                         if (size > policy.maxHashBytes) limitExceeded("PDF exceeds the bounded artifact size")
                     } else {

@@ -159,6 +159,10 @@ private fun isBackgroundReplyPlaying(entry: AgentTranscriptEntry): Boolean = Voi
 }
 
 private fun MainActivity.startBackgroundReply(selection: VoiceReplySelection) {
+    if (agentVoiceConversation?.inRealtimeChat() == true) {
+        Toast.makeText(this, R.string.voice_live_return, Toast.LENGTH_SHORT).show()
+        return
+    }
     agentVoiceConversation?.end(preserveNews = true)
     notifyAgentReplySpeechRows(applyAgentReplySpeechCommand(AgentReplySpeechRuntime.controller(this).stop()))
     AgentRichPlaybackCoordinator.pauseAudioVideo()

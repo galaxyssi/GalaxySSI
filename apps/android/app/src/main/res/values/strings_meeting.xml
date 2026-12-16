@@ -1,4 +1,13 @@
 <resources>
+    <string name="voice_live_return">Microphone session active · Tap to return</string>
+    <string name="voice_pdf_name">Conversation</string>
+    <string name="voice_pdf_confirm">Save PDF</string>
+    <string name="voice_pdf_selection">Selected text below</string>
+    <string name="voice_pdf_review">Save this text as a PDF in the current chat and Download/GalaxySSI on this phone:\n\n%1$s</string>
+    <string name="voice_pdf_saving">Saving and verifying PDF…</string>
+    <string name="voice_pdf_saved">PDF saved and verified: %1$s</string>
+    <string name="voice_pdf_retry">PDF attached. Download failed. Use Save on the attachment to try again.</string>
+    <string name="voice_pdf_failed">Could not create the PDF. No download was saved.</string>
     <string name="voice_material">Displayed text from this call (optional)</string>
     <string name="voice_material_required">Select the displayed text needed for this task, including relevant sources.</string>
     <string name="voice_material_missing">No source text available. Ask GalaxySSI to display it first.</string>
