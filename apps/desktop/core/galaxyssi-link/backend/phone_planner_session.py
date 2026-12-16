@@ -1,5 +1,6 @@
 """Provider history scoped to one authenticated phone goal, never a whole device."""
 
+import base64
 import hashlib
 import json
 import re
@@ -13,6 +14,36 @@ def phone_planner_session(*, mode, client_route, conversation, turn, model, inst
     identity = [client_route, conversation, turn, model, instance]
     digest = hashlib.sha256(json.dumps(identity, ensure_ascii=True, separators=(",", ":")).encode()).hexdigest()
     return f"phone-planner-v1:{digest}"
+
+
+def store_inline_selection(encoded, prompt, attachments, *, client_route_id, conversation_id, task_id,
+                           turn_id, contact_id, source_message_id):
+    """Bind the encrypted request's single small display file to the normal verified input store."""
+    from input_attachment_transfer import ATTACHMENT_CHUNK_BYTES, ingest_verified_stream
+
+    if (not isinstance(encoded, str) or not 0 < len(encoded) <= 43692 or len(attachments) != 1
+            or not re.fullmatch(r"rtvoice-[A-Za-z0-9_-]+", turn_id)
+            or "Read the entire voice-display.txt input" not in prompt):
+        raise ValueError("Invalid inline selection")
+    item = attachments[0]
+    if (not isinstance(item, dict) or set(item) != {"id", "transfer_id", "name", "mime_type", "size", "sha256"}
+            or item["name"] != "voice-display.txt" or item["mime_type"] != "text/plain"
+            or type(item["size"]) is not int or not 0 < item["size"] <= 32 * 1024):
+        raise ValueError("Invalid inline descriptor")
+    data = base64.b64decode(encoded, validate=True)
+    digest = hashlib.sha256(data).hexdigest()
+    marker = f"Phone input: inputs/{turn_id}/voice-display.txt | bytes={len(data)} | sha256={digest}"
+    if (item["size"] != len(data) or item["sha256"] != digest or marker not in prompt
+            or not data.decode("utf-8").strip()):
+        raise ValueError("Inline selection does not match the reviewed file")
+    manifest = dict(client_route_id=client_route_id, conversation_id=conversation_id, task_id=task_id,
+                    turn_id=turn_id, contact_id=contact_id, client_message_id=source_message_id,
+                    transfer_id=item["transfer_id"], attachment_id=item["id"], attachment_ordinal=0,
+                    name=item["name"], mime_type=item["mime_type"], sha256=digest,
+                    size_bytes=len(data), chunk_count=1, chunk_size_bytes=ATTACHMENT_CHUNK_BYTES)
+    receipt = ingest_verified_stream(manifest, [data], client_route_id=client_route_id)
+    if receipt.status != "stored" or receipt.sha256 != digest:
+        raise ValueError("Unverified inline selection")
 
 
 def reviewed_voice_evidence(prompt, attachments, *, client_route_id, conversation_id, task_id, turn_id):

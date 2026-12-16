@@ -18,6 +18,46 @@ import java.util.UUID
 import org.junit.Test
 
 class VoicePdfDeviceTest {
+    @Test fun inlineRequiresOneUnchangedReviewedSnapshotAndCurrentCapability() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val chat = UUID.randomUUID().toString()
+        val turn = "rtvoice-$chat"
+        val route = "a".repeat(22)
+        val scope = AgentAttachmentTransferScope("fixture:codex", "fixture", route, chat, "task", turn, 1L)
+        val dir = File(app.filesDir, "agent-native-workspaces/" + AgentWorkspaceScope.id(chat))
+        check(dir.mkdirs())
+        val text = "1. 合成会议 | https://example.invalid/1"
+        val input = VoiceWrittenInput(text)
+        try {
+            val prompt = VoiceTaskFiles.stage(app, chat, turn, listOf(input.file), input)
+            val selected = AgentTurnAttachmentRegistry.get(turn).single()
+            val payload = org.json.JSONObject()
+            fun attach(files: List<AgentInputAttachment> = listOf(selected), goal: String = prompt,
+                       mode: String = PHONE_SUPERVISED_PROJECT_CONNECTOR_MODE) =
+                VoiceInlineInput.attach(payload, scope, files, mode, goal, app.filesDir)
+            check(!attach())
+            VoiceInlineInput.status(route, true)
+            check(!attach(listOf(selected, selected)))
+            check(!attach(listOf(selected.copy(sizeBytes = VoiceInlineInput.MAX_BYTES + 1L))))
+            check(!attach(mode = ""))
+            check(!attach(goal = "ordinary file"))
+            check(runCatching { attach(listOf(selected.copy(uri = Uri.fromFile(File(dir, "voice-display.txt"))))) }.isFailure)
+            check(payload.length() == 0)
+            check(attach())
+            check(String(java.util.Base64.getDecoder().decode(payload.getString(VoiceInlineInput.FIELD))) == text)
+            val descriptor = payload.getJSONArray("attachments").getJSONObject(0)
+            check(!descriptor.has("uri") && !descriptor.has("data_b64"))
+            check(descriptor.getString("transfer_id") == AgentAttachmentTransferProtocol.transferId(scope,
+                selected.id, AgentAttachmentTransferProtocol.sha256(text.toByteArray())))
+            File(dir, "inputs/$turn/voice-display.txt").writeText(text.replace('1', '2'))
+            check(runCatching { attach() }.isFailure)
+        } finally {
+            VoiceInlineInput.status(route, false)
+            AgentTurnAttachmentRegistry.remove(turn)
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun reviewedListRendersAndOpens() {
         val inst = InstrumentationRegistry.getInstrumentation()
         val app = inst.targetContext

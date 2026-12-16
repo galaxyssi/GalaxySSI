@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import json
 import tempfile
@@ -28,7 +29,7 @@ class MqttPhonePlannerSessionTests(unittest.TestCase):
         self.enterContext(patch("agent_gateway._find_codex_desktop_cli", return_value="codex"))
         self.enterContext(patch("task_workspace.task_workspace", return_value=Path(temporary)))
 
-    def start_step(self, number, *, turn="phone-goal", route="client-1", files=None, content="Return the next phone ActionPlan"):
+    def start_step(self, number, *, turn="phone-goal", route="client-1", files=None, content="Return the next phone ActionPlan", **fields):
         task = f"phone-step-{number}"
         mqtt_bridge._start_remote_agent_task(
             mqttc=SimpleNamespace(),
@@ -37,7 +38,7 @@ class MqttPhonePlannerSessionTests(unittest.TestCase):
                 "contact_id": "codex", "agent_id": "codex", "client_message_id": f"message-{number}",
                 "client_route_id": route, "task_id": task, "conversation_id": "conversation-1",
                 "turn_id": turn, "connector_task_mode": "phone_supervised_project_plan_v1",
-                "attachments": files or []}, trace=[], content=content, msg_type="text")
+                "attachments": files or [], **fields}, trace=[], content=content, msg_type="text")
         with mqtt_bridge.codex_task_callbacks_lock:
             mqtt_bridge.codex_task_callbacks.pop(task, None)
 
@@ -79,6 +80,55 @@ class MqttPhonePlannerSessionTests(unittest.TestCase):
             path.write_bytes(b"x" * len(data))
             with self.assertRaises(ValueError):
                 reviewed_voice_evidence(goal, [descriptor], **scope)
+
+    def inline_case(self, data):
+        from input_attachment_transfer import transfer_id_for
+        from link_protocol import new_route_id
+        route = new_route_id()
+        turn = "rtvoice-test"
+        digest = hashlib.sha256(data).hexdigest()
+        task = "phone-step-1"
+        transfer = transfer_id_for(route, "conversation-1", task, turn, "chosen", digest)
+        descriptor = dict(id="chosen", transfer_id=transfer, name="voice-display.txt", mime_type="text/plain",
+                          size=len(data), sha256=digest)
+        return dict(route=route, turn=turn, files=[descriptor],
+                    content="Read the entire voice-display.txt input\n"
+                            f"Phone input: inputs/{turn}/voice-display.txt | bytes={len(data)} | sha256={digest}",
+                    voice_input_b64=base64.b64encode(data).decode("ascii"))
+
+    @patch.object(mqtt_bridge, "get_client", return_value={"paired": True})
+    def test_inline_selection_runs_only_after_durable_scoped_verification(self, _client):
+        import input_attachment_transfer as transfer
+        data = b"a" * 32768
+        case = self.inline_case(data)
+        with tempfile.TemporaryDirectory() as root, patch.object(transfer, "task_workspace", return_value=Path(root)):
+            self.start_step(1, **case)
+            self.assertEqual(1, len(self.server.start_calls), self.manager.current.error)
+            args, options = self.server.start_calls[0]
+            self.assertEqual(args[1], case["content"])
+            self.assertEqual(json.loads(options["planner_evidence"].splitlines()[1])["content"], data.decode())
+            self.assertEqual("read-only", options["sandbox"])
+            source = transfer.resolved_attachment_path(case["files"][0], client_route_id=case["route"],
+                conversation_id="conversation-1", task_id="phone-step-1", turn_id=case["turn"])
+            self.assertEqual(source.read_bytes(), data)
+
+    @patch.object(mqtt_bridge, "get_client", return_value={"paired": True})
+    def test_inline_mismatch_reports_failure_without_model_or_file(self, _client):
+        import input_attachment_transfer as transfer
+        from link_protocol import new_route_id
+        case = self.inline_case(b"meeting")
+        for changes in (dict(voice_input_b64="bad!"), dict(voice_input_b64="YWJj"),
+                        dict(route=new_route_id()), dict(turn="ordinary"), dict(content="just chat"),
+                        dict(files=case["files"] * 2), dict(connector_task_mode=""),
+                        self.inline_case(b"x" * 32769), self.inline_case(b"\xff")):
+            with self.subTest(fields=list(changes)), tempfile.TemporaryDirectory() as root, \
+                    patch.object(transfer, "task_workspace", return_value=Path(root)):
+                self.manager.current = None
+                self.start_step(1, **{**case, **changes})
+                self.assertEqual("failed", self.manager.current.status)
+                self.assertIn("verify the selected voice text", self.manager.current.error)
+                self.assertEqual([], self.server.start_calls)
+                self.assertEqual([], list(Path(root).iterdir()))
 
     def test_phone_planner_uses_goal_scoped_history_without_steering_active_chat(self):
         manager, server = self.manager, self.server

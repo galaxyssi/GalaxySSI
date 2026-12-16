@@ -4884,6 +4884,19 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
             recovery_snapshot[codex_experiments.MARKER] = codex_experiment.marker
     except ExperimentBoundaryError as error:
         admission_error = str(error)
+    if "voice_input_b64" in payload and not admission_error:
+        from phone_planner_session import store_inline_selection
+        try:
+            if (agent_id != "codex" or connector_task_mode != "phone_supervised_project_plan_v1"
+                    or private_report or not paired_client or wire_payload.get("scheme") != "signal"):
+                raise ValueError("Unexpected inline selection route")
+            store_inline_selection(payload.pop("voice_input_b64"), content, attachments,
+                                   client_route_id=client_route_id, conversation_id=client_conversation_id,
+                                   task_id=requested_task_id, turn_id=client_turn_id, contact_id=contact_id,
+                                   source_message_id=source_message_id)
+            task_trace.append(_trace_event("desktop_voice_input_verified", "inline_v1"))
+        except (OSError, ValueError, TypeError):
+            admission_error = "Could not verify the selected voice text. Select the displayed items again."
     if admission_error:
         # Persist and deliver rejection; an admission failure must not leave the phone waiting.
         def rejected_event(value):
@@ -9268,6 +9281,7 @@ def publish_connector_status(mqttc=None, reason: str = "status_update", client_r
         "sender": "system",
         "reason": reason,
         "capability_manifest_version": CAPABILITY_MANIFEST_VERSION,
+        "voice_inline_v1": True,
         "delivery_trace": _desktop_trace(_trace_event("desktop_connector_status", reason)),
         "time": time.time(),
     }
