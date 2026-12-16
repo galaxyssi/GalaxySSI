@@ -796,6 +796,9 @@ object DesktopRemoteControl {
                 val actionId = payload.optString("action_id")
                 val link = GalaxySSILinkProtocol.serverLink(context, desktopId)
                 val pending = pendingActions[actionId]
+                if (payload.optString("tool_id") == AgentWindowReview.WIRE_TOOL &&
+                    pending?.toolId != AgentWindowReview.WIRE_TOOL) return true
+                if (pending != null && pending.desktopId != desktopId) return true
                 pendingActions.remove(actionId)
                 pending?.takeIf { it.toolId == SCREENSHOT }?.let {
                     screenshotRequestGate.release(it.desktopId, actionId)
@@ -831,6 +834,12 @@ object DesktopRemoteControl {
                     state.at = System.currentTimeMillis()
                     state.errorCode = "desktop_action_receipt_unverified"
                     state.desktopSessionId = pending?.desktopSessionId.orEmpty()
+                    return true
+                }
+                if (pending?.toolId == AgentWindowReview.WIRE_TOOL) {
+                    if (pending.desktopSessionId == currentSession) {
+                        AgentWindowReview.receive(actionId, payload)
+                    }
                     return true
                 }
                 inputMailbox.record(desktopId, DesktopInputResult.fromReceipt(payload))
@@ -1190,17 +1199,24 @@ object DesktopRemoteControl {
         return sent
     }
 
+    internal fun reviewWindow(desktopId: String, actionId: String, input: JSONObject, session: String): Boolean =
+        requestAction(desktopId, AgentWindowReview.WIRE_TOOL, input, durable = false,
+            actionId = actionId, expectedSession = session)
+
     private fun requestAction(
         desktopId: String,
         toolId: String,
         input: JSONObject,
         durable: Boolean = true,
-        actionId: String = UUID.randomUUID().toString()
+        actionId: String = UUID.randomUUID().toString(),
+        expectedSession: String? = null
     ): Boolean {
         val context = GalaxySSIMqttClient.applicationContext() ?: return false
         val link = GalaxySSILinkProtocol.serverLink(context, desktopId) ?: return false
         val authorization = snapshot(context, desktopId).currentAuthorization
             ?.takeIf { it.status == "active" } ?: return false
+        if (expectedSession != null && (authorization.desktopSessionId != expectedSession ||
+                toolId !in authorization.allowedTools)) return false
         if (authorization.desktopSessionId.isBlank() ||
             authorization.desktopSessionExpiresAt <= System.currentTimeMillis()
         ) {
@@ -1435,7 +1451,7 @@ object DesktopRemoteControl {
         }
     }
 
-    private fun screenshotFrom(json: JSONObject?): DesktopControlScreenshot? {
+    internal fun screenshotFrom(json: JSONObject?): DesktopControlScreenshot? {
         val source = json ?: return null
         if (source.optString("image_mime") != "image/jpeg") return null
         val bytes = runCatching { Base64.getDecoder().decode(source.optString("image_base64")) }

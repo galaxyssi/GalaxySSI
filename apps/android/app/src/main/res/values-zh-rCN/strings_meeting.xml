@@ -44,4 +44,12 @@
     <string name="meeting_exit">返回 Agent</string>
     <string name="meeting_write_failed">字幕未能保存到会话，请点返回重试。</string>
     <string name="meeting_update_desktop">请更新 GalaxySSI Desktop 后使用会议字幕。</string>
+    <string name="window_choose">选择电脑，查看其前台窗口标题</string>
+    <string name="window_preview">仅在这台手机预览此窗口？</string>
+    <string name="window_up">将此窗口向上滚动一次并检查画面？</string>
+    <string name="window_down">将此窗口向下滚动一次并检查画面？</string>
+    <string name="window_share">将这张图分享给当前智能体及其模型？</string>
+    <string name="window_share_once">仅分享这张</string>
+    <string name="window_preview_once">预览</string>
+    <string name="window_scroll_once">滚动一次</string>
 </resources>

@@ -273,6 +273,8 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
         }
     }
 
+    internal fun canReviewWindow() = foreground && hasAgentSurface() && meeting?.chat != false
+
     private fun hasAgentSurface(): Boolean = activity.activeMainTab == PAGE_AGENT &&
         activity.agentPage.visibility == View.VISIBLE && activity.mainPage.visibility == View.VISIBLE &&
         activity.featurePage.visibility != View.VISIBLE && activity.chatPage.visibility != View.VISIBLE

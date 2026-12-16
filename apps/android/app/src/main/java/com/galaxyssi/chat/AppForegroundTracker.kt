@@ -28,6 +28,10 @@ object AppForegroundTracker {
     fun isActivityForeground(activity: Any): Boolean = activity in foregroundActivities
 
     @Synchronized
+    internal fun singleAgentHost(): MainActivity? =
+        foregroundActivities.filterIsInstance<MainActivity>().singleOrNull()
+
+    @Synchronized
     fun onConversationVisible(activity: Any, contactId: String) {
         if (contactId.isNotBlank()) visibleConversations[activity] = contactId
     }

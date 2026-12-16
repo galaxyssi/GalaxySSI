@@ -1343,7 +1343,9 @@ def _route_desktop_control_payload(
         and isinstance(payload.get("input"), dict)
         and payload["input"].get("stream_frame") is True
     )
-    durable_reply = not stream_frame
+    # A reviewed foreground title or frame must never be queued for offline delivery.
+    from desktop_window_review import WINDOW_REVIEW
+    durable_reply = not stream_frame and payload.get("tool_id") != WINDOW_REVIEW
     if not has_scope(paired_client, DESKTOP_CONTROL):
         receipt = _desktop_control_failure_receipt(
             payload,

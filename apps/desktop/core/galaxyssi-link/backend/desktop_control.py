@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from desktop_perception import DesktopPerceptionError, DesktopPerceptionService
+from desktop_window_review import WINDOW_REVIEW, WindowReview, ReviewError
 from desktop_run_control import (
     TASK_CONTINUE,
     TASK_CONTROL_TOOLS,
@@ -97,6 +98,7 @@ DEFAULT_ALLOWED_TOOLS = (
     SURFACE_LIST,
     SURFACE_SELECT,
     WINDOW_ACTIVATE,
+    WINDOW_REVIEW,
     *TASK_CONTROL_TOOLS,
 )
 
@@ -117,6 +119,7 @@ _TOOL_REQUIRED_SCOPES = {
         )
     },
     FILE_SELECT: frozenset({DESKTOP_CONTROL, DESKTOP_EXTERNAL_FILES}),
+    WINDOW_REVIEW: frozenset({DESKTOP_CONTROL, DESKTOP_NATIVE_TOOLS}),
     **{
         tool_id: frozenset({DESKTOP_CONTROL, DESKTOP_NATIVE_TOOLS})
         for tool_id in TASK_CONTROL_TOOLS
@@ -256,6 +259,7 @@ class DesktopControlManager:
         self.now = now
         self._lock = threading.RLock()
         self._input_lock = threading.Lock()
+        self._window_review = WindowReview(now)
         self._offers: dict[str, dict[str, Any]] = {}
         self._recent_transient_actions: dict[str, dict[str, Any]] = {}
         self._state = self._load()
@@ -737,6 +741,7 @@ class DesktopControlManager:
         if interactive_input and tool_id not in {CLICK_XY, TYPE_TEXT, HOTKEY, SCROLL}:
             raise DesktopControlError("invalid_input", "Interactive input is not supported by this tool")
         transient_action = stream_frame or tool_id in {
+            WINDOW_REVIEW,
             PERCEIVE,
             SURFACE_LIST,
             SURFACE_SELECT,
@@ -822,7 +827,21 @@ class DesktopControlManager:
                             raise DesktopControlError("input_focus_changed", "The remote input field changed; select it again")
                 screenshot = None
                 output: dict[str, Any] = {}
-                if tool_id == SURFACE_LIST:
+                if tool_id == WINDOW_REVIEW:
+                    def guard() -> None:
+                        if int(self.now() * 1000) >= int(payload["expires_at"]):
+                            raise DesktopControlError("message_expired", "Window request expired")
+                        if not self.settings().get("enabled") or self._input.is_locked():
+                            raise DesktopControlError("desktop_locked", "Window review requires an unlocked PC")
+                        self._revalidate_authorization(
+                            str(authorization["authorization_id"]), paired_client, desktop_session_id, tool_id
+                        )
+
+                    try:
+                        output = self._window_review.execute(desktop_session_id, arguments, guard)
+                    except ReviewError as exc:
+                        raise DesktopControlError("window_review_failed", str(exc)) from exc
+                elif tool_id == SURFACE_LIST:
                     output = {
                         "surface_catalog": self._surface_result(
                             self._surface_catalog(desktop_session_id),
@@ -1828,6 +1847,8 @@ class DesktopControlManager:
     @staticmethod
     def _action_summary(tool_id: str, arguments: Mapping[str, Any], *, running: bool = False) -> str:
         prefix = "Executing" if running else "Executed"
+        if tool_id == WINDOW_REVIEW:
+            return f"{prefix} foreground window review"
         if tool_id == SURFACE_LIST:
             return f"{prefix} display and window discovery"
         if tool_id == SURFACE_SELECT:
@@ -1862,6 +1883,8 @@ class DesktopControlManager:
 
     @staticmethod
     def _audit_summary(tool_id: str, arguments: Mapping[str, Any]) -> str:
+        if tool_id == WINDOW_REVIEW:
+            return f"foreground window review: {arguments['stage']}"
         if tool_id == SURFACE_LIST:
             return "listed connected displays and visible windows"
         if tool_id == SURFACE_SELECT:

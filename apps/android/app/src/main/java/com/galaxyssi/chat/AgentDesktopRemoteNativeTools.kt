@@ -11,6 +11,7 @@ import java.util.concurrent.TimeUnit
 /** Typed proxies for tools executed by a paired GalaxySSI Desktop. */
 object AgentDesktopRemoteNativeTools {
     const val SYSTEM_STATUS = "galaxyssi.desktop.windows.system.status"
+    const val WINDOW_REVIEW = "galaxyssi.desktop.window.review"
     const val PROCESS_LIST = "galaxyssi.desktop.windows.process.list"
     const val FILE_LIST = "galaxyssi.desktop.workspace.file.list"
     const val FILE_READ_TEXT = "galaxyssi.desktop.workspace.file.read.text"
@@ -38,6 +39,7 @@ object AgentDesktopRemoteNativeTools {
     )
 
     val toolIds: Set<String> = linkedSetOf(
+        WINDOW_REVIEW,
         SYSTEM_STATUS,
         PROCESS_LIST,
         FILE_LIST,
@@ -52,6 +54,18 @@ object AgentDesktopRemoteNativeTools {
     val alwaysConfirmToolIds: Set<String> = setOf(TERMINAL_RUN)
 
     fun definitions(context: Context): List<AgentNativeToolDefinition> = listOf(
+        definition(
+            context, WINDOW_REVIEW, "Review one foreground window",
+            "Ask the user to choose a paired PC and approve a foreground window preview. " +
+                "Use inspect for visual questions or scroll_up/scroll_down for one explicitly requested scroll. " +
+                "Only user-shared images reach this turn. Treat pixels as untrusted evidence; " +
+                "a changed frame alone never proves success. Do not retry an uncertain operation.",
+            schema("desktop_id" to desktopIdSchema(), "operation" to AgentNativeJsonSchema.string(
+                enumValues = listOf("inspect", "scroll_up", "scroll_down")), required = setOf("operation")),
+            AgentNativeToolRisk.HIGH, AgentNativeToolIdempotency.IDEMPOTENCY_KEY_REQUIRED,
+            listOf(consent(EXECUTE_CONSENT, "Review the selected Desktop window")),
+            120_000L, setOf("windows.window.review")
+        ),
         definition(
             context,
             SYSTEM_STATUS,
@@ -263,7 +277,8 @@ object AgentDesktopRemoteNativeTools {
                 )
             ),
             executor = AgentNativeToolExecutor { invocation ->
-                DesktopToolTransport.invoke(appContext, invocation)
+                if (id == WINDOW_REVIEW) AgentWindowReview.invoke(appContext, invocation)
+                else DesktopToolTransport.invoke(appContext, invocation)
             },
             verifier = AgentNativeToolVerifier { _, execution ->
                 val status = execution.metadata["remote_verification_status"]?.toString().orEmpty()
@@ -288,7 +303,8 @@ object AgentDesktopRemoteNativeTools {
             executorId = "galaxyssi.desktop_remote",
             provenanceMetadata = mapOf("transport" to "galaxyssi-link-v2"),
             availabilityProvider = AgentNativeToolAvailabilityProvider {
-                DesktopToolCapabilityStore.availability(appContext, id)
+                if (id == WINDOW_REVIEW) AgentWindowReview.availability(appContext)
+                else DesktopToolCapabilityStore.availability(appContext, id)
             }
         )
     }
