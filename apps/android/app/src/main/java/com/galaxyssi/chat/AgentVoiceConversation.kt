@@ -403,7 +403,7 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
             if (foreground && !activity.isDestroyed && !activity.runtimePlaintextCleared &&
                 activity.agentTranscriptStore.activeConversation().id == id) activity.requestAgentTranscriptWindowRefresh(id)
         }
-        val dialog = MeetingCaptionsDialog(activity, ::startCodex, { realtime?.toggleMute() }, {
+        val dialog = MeetingCaptionsDialog(activity, ::startCodex, { realtime?.updateAudio() }, {
             pendingCodex = null
             closeCodex()
         }, journal) {

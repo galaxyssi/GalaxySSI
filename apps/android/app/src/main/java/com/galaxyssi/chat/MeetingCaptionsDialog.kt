@@ -51,6 +51,10 @@ internal class MeetingCaptionsDialog(
     private var error = 0
     private var scene = MeetingScene.ONSITE
     val chat get() = scene == MeetingScene.CHAT
+    private var chatMicOff = false
+    val microphoneOff get() = state == State.PAUSED || (chat && chatMicOff)
+    var repliesMuted = false
+        private set
     var minimized = false
         private set
     private var disposed = false
@@ -73,6 +77,7 @@ internal class MeetingCaptionsDialog(
     private val root = LinearLayout(host).apply {
         orientation = LinearLayout.VERTICAL
         setBackgroundColor(surface)
+        clipToPadding = false
         setPadding(dp(16), dp(4), dp(16), dp(14))
     }
     private val source = label(19, ink, true)
@@ -84,16 +89,6 @@ internal class MeetingCaptionsDialog(
     private val elapsed = Chronometer(host).apply { textSize = 12f; setTextColor(muted) }
     private val direction = label(13, muted)
     private val notice = label(14, muted)
-    private val taskStatus = label(14, ink).apply {
-        visibility = View.GONE
-        gravity = Gravity.CENTER_VERTICAL
-        minHeight = dp(48)
-        maxLines = 2
-        ellipsize = android.text.TextUtils.TruncateAt.END
-        setPadding(dp(12), dp(6), dp(12), dp(6))
-        background = round((accent and 0xffffff) or 0x19000000)
-        setOnClickListener { returnToAgent() }
-    }
     private val headline = label(21, ink, true)
     private val info = label(16, muted)
     private val empty = LinearLayout(host).apply {
@@ -108,6 +103,8 @@ internal class MeetingCaptionsDialog(
     }
     private val hint = label(13, muted)
     private val primary = label(16, surface, true)
+    private val microphone = ImageButton(host)
+    private val speaker = ImageButton(host)
     private val end = ImageButton(host)
     private var following = true
 
@@ -216,11 +213,12 @@ internal class MeetingCaptionsDialog(
         root.addView(row().apply {
             addView(ImageButton(host).apply {
                 setImageResource(R.drawable.ic_navigation_back)
+                setPaddingRelative(dp(4), 0, 0, 0)
                 setColorFilter(ink)
                 setBackgroundColor(Color.TRANSPARENT)
                 contentDescription = host.getString(R.string.meeting_exit)
                 setOnClickListener { onBackPressed() }
-            }, dp(42), dp(48))
+            }, dp(40), dp(48))
             addView(FrameLayout(host).apply {
                 addView(source.apply {
                     minHeight = dp(48)
@@ -234,7 +232,7 @@ internal class MeetingCaptionsDialog(
                 chevron()
                 setOnClickListener { showPicker(displayMode) }
             })
-        }, -1, -2)
+        }, LinearLayout.LayoutParams(-1, -2).apply { marginStart = -dp(16) })
         root.addView(row().apply {
             minimumHeight = dp(36)
             addView(status, LinearLayout.LayoutParams(-2, -2))
@@ -253,7 +251,6 @@ internal class MeetingCaptionsDialog(
             addView(list, -1, -1)
             addView(ScrollView(host).apply { isFillViewport = true; addView(empty) }, -1, -1)
         }, LinearLayout.LayoutParams(-1, 0, 1f))
-        root.addView(taskStatus, -1, -2)
         rows.enablePinchZoom(list) { following }
         list.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrollStateChanged(view: RecyclerView, newState: Int) {
@@ -265,6 +262,14 @@ internal class MeetingCaptionsDialog(
         primary.setPadding(dp(16), 0, dp(16), 0)
         primary.background = round(accent, 24)
         primary.setOnClickListener { action() }
+        microphone.setOnClickListener { toggleMicrophone() }
+        speaker.setOnClickListener {
+            if (!closing && chat && state == State.LIVE) {
+                repliesMuted = !repliesMuted
+                muteCall()
+                render()
+            }
+        }
         end.apply {
             contentDescription = host.getString(R.string.meeting_stop)
             setImageResource(R.drawable.ic_screen_prompt_voice_stop)
@@ -282,7 +287,9 @@ internal class MeetingCaptionsDialog(
             setPadding(0, dp(10), 0, 0)
             addView(hint, flex())
             addView(primary)
-            addView(end, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(10) })
+            for (button in listOf(speaker, microphone, end)) {
+                addView(button, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(10) })
+            }
         }, -1, -2)
         render()
     }
@@ -296,7 +303,7 @@ internal class MeetingCaptionsDialog(
     }
 
     private fun switchScene(next: MeetingScene) {
-        val wasPaused = state == State.PAUSED
+        val wasPaused = state == State.PAUSED || (state == State.LIVE && microphoneOff)
         val replacePeer = chat != (next == MeetingScene.CHAT)
         val active = state == State.CONNECTING || state == State.LIVE || wasPaused
         if (replacePeer && active && !resumeWithNewPeer) stopCall()
@@ -314,6 +321,14 @@ internal class MeetingCaptionsDialog(
         else render()
     }
 
+    fun toggleMicrophone() {
+        if (closing || state !in setOf(State.LIVE, State.PAUSED)) return
+        if (!chat || state == State.PAUSED) return action()
+        chatMicOff = !chatMicOff
+        muteCall()
+        render()
+    }
+
     private fun action() {
         if (closing) return
         when {
@@ -322,11 +337,10 @@ internal class MeetingCaptionsDialog(
             state == State.LIVE || state == State.PAUSED -> {
                 transcript.boundary()
                 state = if (state == State.LIVE) State.PAUSED else State.LIVE
-                // Resuming can synchronously deliver a task reply to the live status row.
                 muteCall()
                 render()
             }
-            !chat && state == State.ENDED && rows.itemCount > 0 -> {
+            !chat && state == State.ENDED && transcript.lines.isNotEmpty() -> {
                 if (host.agentGoalInput.text?.isNotBlank() == true || host.agentInputAttachments.isNotEmpty()) {
                     Toast.makeText(host, R.string.meeting_busy, Toast.LENGTH_LONG).show()
                     return
@@ -342,16 +356,33 @@ internal class MeetingCaptionsDialog(
         }
     }
 
+    private fun ImageButton.audioControl(off: Boolean, icon: Int, description: Int, enabled: Boolean) {
+        visibility = View.VISIBLE
+        isEnabled = enabled
+        alpha = if (enabled) 1f else .5f
+        setImageResource(icon)
+        setPadding(dp(12), dp(12), dp(12), dp(12))
+        setColorFilter(if (off) ink else accent)
+        val fill = if (off) muted else accent
+        background = android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf((fill and 0xffffff) or 0x30000000),
+            round((fill and 0xffffff) or 0x20000000, 24), null)
+        contentDescription = host.getString(description)
+        if (android.os.Build.VERSION.SDK_INT >= 26) tooltipText = contentDescription
+    }
+
     private fun render() {
         val active = state != State.READY && state != State.ENDED
         val phone = scene == MeetingScene.PHONE
         source.setText(scene.title)
         displayMode.setText(modes[rows.mode])
-        if (state == State.LIVE) status.symbol(R.drawable.ic_voice_call_wave)
+        if (chat && microphoneOff) status.symbol(R.drawable.ic_voice_call_mic_off)
+        else if (state == State.LIVE) status.symbol(R.drawable.ic_voice_call_wave)
         else status.setCompoundDrawablesRelative(null, null, null, null)
         status.setText(when {
             phone -> R.string.meeting_unavailable
             error != 0 -> error
+            chat && microphoneOff -> R.string.meeting_mic_off
             state == State.LIVE && chat -> R.string.voice_call_listening
             state == State.LIVE -> R.string.meeting_live
             state == State.PAUSED -> R.string.meeting_paused
@@ -360,13 +391,18 @@ internal class MeetingCaptionsDialog(
             else -> R.string.meeting_route
         })
         elapsed.visibility = if (state == State.LIVE) View.VISIBLE else View.GONE
-        direction.setText(if (chat) R.string.meeting_reply else R.string.meeting_direction)
+        direction.setText(when {
+            !chat -> R.string.meeting_direction
+            repliesMuted -> R.string.meeting_sound_off
+            else -> R.string.meeting_reply
+        })
         direction.visibility = if (phone || error != 0 || (!chat && rows.mode == 0)) View.GONE else View.VISIBLE
         notice.visibility = if (notice.text.isBlank() || rows.mode == 0) View.GONE else View.VISIBLE
         empty.visibility = if (rows.itemCount > 0) View.GONE else View.VISIBLE
         (empty.parent as View).visibility = empty.visibility
         headline.setText(when {
             phone -> R.string.meeting_unavailable
+            chat && microphoneOff -> R.string.meeting_mic_off
             state == State.LIVE -> R.string.meeting_wait
             active -> if (state == State.CONNECTING) R.string.codex_voice_connecting else R.string.meeting_paused
             else -> R.string.meeting_ready
@@ -376,7 +412,7 @@ internal class MeetingCaptionsDialog(
             chat -> R.string.meeting_chat_notice
             else -> R.string.meeting_notice
         })
-        val hasHistory = !chat && !active && rows.itemCount > 0
+        val hasHistory = !chat && !active && transcript.lines.isNotEmpty()
         hint.setText(if (hasHistory) R.string.meeting_resume else R.string.meeting_silent)
         refreshRoute()
         hint.setTextColor(if (hasHistory) accent else muted)
@@ -387,6 +423,18 @@ internal class MeetingCaptionsDialog(
             else -> null
         })
         hint.visibility = if (phone) View.GONE else View.VISIBLE
+        primary.visibility = if (chat && active) View.GONE else View.VISIBLE
+        if (chat && active) {
+            speaker.audioControl(repliesMuted,
+                if (repliesMuted) R.drawable.ic_voice_call_speaker_off else R.drawable.ic_voice_call_speaker,
+                if (repliesMuted) R.string.meeting_sound_enable else R.string.meeting_sound_disable, state == State.LIVE)
+            microphone.audioControl(microphoneOff,
+                if (microphoneOff) R.drawable.ic_voice_call_mic_off else R.drawable.ic_voice_call_mic,
+                if (microphoneOff) R.string.meeting_mic_enable else R.string.meeting_mic_disable, state != State.CONNECTING)
+        } else {
+            speaker.visibility = View.GONE
+            microphone.visibility = View.GONE
+        }
         primary.setText(when {
             phone -> R.string.meeting_switch
             state == State.PAUSED -> R.string.meeting_resume
@@ -410,22 +458,25 @@ internal class MeetingCaptionsDialog(
 
     fun conversationChanged(id: String): Boolean = journal != null && id != journal.conversationId
 
-    fun showTaskStatus(title: String, message: Int, teamChat: String? = null) {
+    fun showTaskStatus(token: String, title: String, message: Int, teamChat: String? = null,
+                       attachments: List<AgentRichBlock> = emptyList()) {
         if (closing || !chat || state != State.LIVE) return
-        taskStatus.setOnClickListener {
+        val heading = host.getString(message) + " · " + host.getString(R.string.meeting_exit)
+        val position = rows.task(token, heading, title, attachments) {
             returnToAgent {
                 if (teamChat != null && host.agentTranscriptStore.conversation(teamChat)?.status == AgentConversationStatus.ACTIVE)
                     host.openAgentConversation(teamChat)
             }
         }
-        taskStatus.maxLines = if (message == R.string.voice_task_reply) 4 else 2
-        taskStatus.text = host.getString(message) + " · " + host.getString(R.string.meeting_exit) + "\n" + title
-        taskStatus.visibility = View.VISIBLE
+        if (empty.visibility == View.VISIBLE) render()
+        if (position == rows.itemCount - 1) follow()
     }
 
     fun attachPeer(view: WebView) { root.addView(view, 1, 1) }
 
     fun connecting() {
+        chatMicOff = false
+        repliesMuted = false
         resumeWithNewPeer = false
         error = 0
         state = State.CONNECTING
@@ -444,43 +495,47 @@ internal class MeetingCaptionsDialog(
     }
 
     fun disconnected(message: Int) {
-        taskStatus.visibility = View.GONE
+        chatMicOff = false
+        repliesMuted = false
         elapsed.stop()
         resumeWithNewPeer = false
         transcript.boundary()
         error = message
         state = State.ENDED
         window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        if (rows.itemCount > 0) {
+        if (transcript.lines.isNotEmpty()) {
             debounce?.cancel()
-            enqueue(rows.itemCount - 1)
+            enqueue(transcript.lines.lastIndex)
             scope.launch { journal?.flush() }
         }
         render()
     }
 
     fun caption(raw: String, reply: Boolean = false) {
-        if (state != State.LIVE || (reply && !chat)) return
+        if (state != State.LIVE || (reply && !chat) || (!reply && microphoneOff)) return
         val data = runCatching { JSONArray(raw) }.getOrNull() ?: return
         val offset = connectionStart - firstStart
         val start = offset + data.optLong(1, SystemClock.elapsedRealtime() - connectionStart)
-        val count = rows.itemCount
+        val count = transcript.lines.size
         val speaker = if (!chat) "" else host.getString(if (reply) R.string.app_name else R.string.meeting_you)
         if (!transcript.append(data.optString(0), start, offset + data.optLong(2, start - offset),
                 data.optString(3).takeUnless { it == "null" }.orEmpty(), speaker)) return
-        if (count > 0) rows.notifyItemChanged(count - 1)
-        if (count > 0 && rows.itemCount > count) journal?.changed(count - 1)
-        journal?.changed(rows.itemCount - 1)
-        if (rows.itemCount > count) {
-            rows.notifyItemInserted(count)
+        journal?.changed(transcript.lines.lastIndex)
+        if (transcript.lines.size > count) {
+            val position = rows.itemCount - 1
+            if (position > 0) rows.notifyItemChanged(position - 1)
+            rows.notifyItemInserted(position)
             if (count == 0) render()
-            if (count > 0) enqueue(count - 1)
-        }
+            if (count > 0) {
+                journal?.changed(count - 1)
+                enqueue(count - 1)
+            }
+        } else rows.notifyItemChanged(rows.captionPosition(count - 1))
         follow()
         debounce?.cancel()
         debounce = scope.launch {
             delay(400)
-            enqueue(rows.itemCount - 1)
+            enqueue(transcript.lines.lastIndex)
         }
     }
 
@@ -492,21 +547,20 @@ internal class MeetingCaptionsDialog(
 
     fun displayText(text: String, visible: (() -> Unit)? = null) {
         if (state != State.LIVE || !chat || (!isShowing && !minimized) || closing) return
-        val count = rows.itemCount
+        val count = transcript.lines.size
         val index = transcript.addWritten(text, SystemClock.elapsedRealtime() - firstStart,
             host.getString(R.string.app_name)) ?: return
+        val position = rows.captionPosition(index)
         if (index == count) {
-            if (count > 0) {
-                rows.notifyItemChanged(count - 1)
-                enqueue(count - 1)
-            }
+            if (position > 0) rows.notifyItemChanged(position - 1)
+            if (count > 0) enqueue(count - 1)
             journal?.changed(index)
-            rows.notifyItemInserted(index)
+            rows.notifyItemInserted(position)
             if (count == 0) render()
         }
         if (minimized || host.runtimePlaintextCleared) return
         val layout = list.layoutManager as LinearLayoutManager
-        if (following) layout.scrollToPositionWithOffset(index, 0)
+        if (following) layout.scrollToPositionWithOffset(position, 0)
         val connection = connectionStart
         val deadline = SystemClock.elapsedRealtime() + 8_000
         list.doOnPreDraw {
@@ -515,7 +569,7 @@ internal class MeetingCaptionsDialog(
             scope.launch {
                 while (connection == connectionStart && state == State.LIVE && chat && !closing &&
                     isShowing && SystemClock.elapsedRealtime() < deadline) {
-                    val row = layout.findViewByPosition(index)
+                    val row = layout.findViewByPosition(position)
                     if (row != null && list.hasWindowFocus() && !list.hasPendingAdapterUpdates() &&
                         row.isShown && row.getGlobalVisibleRect(android.graphics.Rect())) {
                         if (row.height > list.height) following = false
@@ -559,7 +613,7 @@ internal class MeetingCaptionsDialog(
                         pending.remove(i)
                         line.translation = translated
                         journal?.changed(i)
-                        rows.notifyItemChanged(i)
+                        rows.notifyItemChanged(rows.captionPosition(i))
                         follow()
                     }
                 }

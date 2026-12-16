@@ -33,9 +33,9 @@ function fail() {
     closeVoice();
     send("failed");
 }
-function muteVoice(muted) {
+function muteVoice(muted, silenceReplies = false) {
     paused = muted;
-    audio.muted = meeting || muted;
+    audio.muted = meeting || silenceReplies;
     mic?.getAudioTracks().forEach(track => { track.enabled = !muted; });
     if (!muted && !meeting && sender?.track?.readyState === "ended") replaceMicrophone();
 }

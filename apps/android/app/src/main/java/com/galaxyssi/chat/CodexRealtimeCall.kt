@@ -151,7 +151,6 @@ internal class CodexRealtimeCall(
     private fun receive(message: JSONObject) {
         if (ended) return
         when (message.optString("op")) {
-            // The handoff declines muted proposals so the Desktop need not wait for expiry.
             "task_proposal" -> if (connected && chat) handoff?.offer(message)
             "display" -> if (connected && !muted && chat) {
                 val token = message.optString("display_id")
@@ -181,9 +180,14 @@ internal class CodexRealtimeCall(
 
     fun toggleMute() {
         if (ended || !connected) return
-        muted = !muted
-        handoff?.pause(muted)
-        peer?.evaluateJavascript("muteVoice($muted)", null)
+        meeting.toggleMicrophone()
+    }
+
+    fun updateAudio() {
+        if (ended || !connected) return
+        // Only meeting pause suspends captions. Chat input and playback are independent.
+        muted = !chat && meeting.microphoneOff
+        peer?.evaluateJavascript("muteVoice(${meeting.microphoneOff}, ${meeting.repliesMuted})", null)
     }
 
     fun finish(message: Int = 0) {

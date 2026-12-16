@@ -37,10 +37,40 @@ internal class MeetingCaptionRows(private val host: MainActivity, private val tr
 
     private val localIdentity by lazy { GalaxySSICrypto.localIdentitySha256() }
 
-    class Row(root: LinearLayout, val bar: View, val avatar: ImageView, val time: TextView, val sub: TextView, val main: TextView) :
+    class Row(root: LinearLayout, val bar: View, val avatar: ImageView, val time: TextView, val sub: TextView,
+              val main: TextView, val files: LinearLayout) :
         RecyclerView.ViewHolder(root)
 
-    override fun getItemCount() = transcript.lines.size
+    // Tasks already have Agent entries. Keep them out of the journal, translation and export inputs.
+    private data class Task(val token: String, val line: MeetingTranscript.Line,
+                            val files: List<AgentRichBlock>, val open: () -> Unit)
+    private val tasks = sortedMapOf<Int, Task>()
+    private val artifacts by lazy {
+        AgentRichContentView(host, {}, { action ->
+            when (action.verb) {
+                "preview_runtime_artifact" -> host.previewRuntimeArtifact(action.value)
+                "save_runtime_artifact" -> host.saveRuntimeArtifact(action.value)
+            }
+        }, { _, _ -> })
+    }
+
+    override fun getItemCount() = transcript.lines.size + tasks.size
+
+    fun captionPosition(index: Int) = tasks.keys.fold(index) { position, task ->
+        if (task <= position) position + 1 else position
+    }
+
+    fun task(token: String, heading: String, text: String, files: List<AgentRichBlock>, open: () -> Unit): Int {
+        val position = tasks.entries.firstOrNull { it.value.token == token }?.key ?: itemCount
+        val line = MeetingTranscript.Line(heading, text, 0L, host.getString(R.string.app_name), written = true)
+        val previous = tasks.put(position, Task(token, line, files, open))
+        if (previous == null) {
+            transcript.boundary()
+            if (position > 0) notifyItemChanged(position - 1)
+            notifyItemInserted(position)
+        } else notifyItemChanged(position)
+        return position
+    }
 
     fun enablePinchZoom(list: RecyclerView, following: () -> Boolean) {
         val detector = ScaleGestureDetector(host, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -104,12 +134,27 @@ internal class MeetingCaptionRows(private val host: MainActivity, private val tr
             addView(time)
         }, -1, -2)
         fun line() = TextView(host).also { body.addView(it, -1, -2) }
-        return Row(root, bar, avatar, time, line().apply { setTextColor(muted) },
-            line().apply { setTextColor(ink); setLineSpacing(0f, 1.1f) })
+        val sub = line().apply { setTextColor(muted) }
+        val main = line().apply { setTextColor(ink); setLineSpacing(0f, 1.1f) }
+        val files = LinearLayout(host).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(files, -1, -2)
+        return Row(root, bar, avatar, time, sub, main, files)
     }
 
     override fun onBindViewHolder(holder: Row, position: Int) {
-        val caption = transcript.lines[position]
+        val task = tasks[position]
+        val caption = task?.line ?: transcript.lines[position - tasks.headMap(position).size]
+        val header = holder.time.parent as View
+        header.setOnClickListener(task?.let { row -> View.OnClickListener { row.open() } })
+        header.isClickable = task != null
+        header.minimumHeight = if (task != null) host.dp(44) else 0
+        holder.files.removeAllViews()
+        task?.files?.forEach { block ->
+            holder.files.addView(artifacts.artifactBlock(block), LinearLayout.LayoutParams(-1, -2).apply {
+                topMargin = host.dp(6)
+            })
+        }
+        holder.main.visibility = if (caption.original.isBlank()) View.GONE else View.VISIBLE
         val recent = position == itemCount - 1
         holder.itemView.background = if (!recent) null else GradientDrawable().apply {
             setColor((accent and 0xffffff) or 0x19000000)

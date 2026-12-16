@@ -510,7 +510,7 @@ private fun AgentTranscriptEntry.contextText(
     return if (text.isBlank()) "Attachments: $names" else "$text\nAttachments: $names"
 }
 
-private val CONTEXT_ARTIFACT_TYPES = setOf(
+internal val CONTEXT_ARTIFACT_TYPES = setOf(
     AgentRichBlockType.IMAGE,
     AgentRichBlockType.FILE,
     AgentRichBlockType.VIDEO,
