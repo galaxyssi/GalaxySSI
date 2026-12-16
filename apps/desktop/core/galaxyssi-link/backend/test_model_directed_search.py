@@ -1,3 +1,4 @@
+import threading
 import unittest
 
 from model_directed_search import (
@@ -14,6 +15,29 @@ from model_directed_search import (
 
 
 class ModelDirectedSearchTests(unittest.TestCase):
+    def test_direct_reads_overlap_keep_order_and_isolate_failures(self):
+        started = threading.Barrier(3, timeout=4)
+        calls = []
+
+        class Registry:
+            def invoke(self, tool_id, arguments, context):
+                url = arguments["url"]
+                calls.append(url)
+                started.wait()
+                if url.endswith("/bad"):
+                    raise TimeoutError("fixture")
+                return {"status": "succeeded", "output": {"documents": [{
+                    "url": url, "title": url[-1], "content": "Public evidence for " + url[-1]}]}}
+
+        urls = ["https://example.org/" + part for part in ("a", "bad", "c")]
+        response = execute_codex_dynamic_fetch(
+            {"urls": [urls[0], *urls, "https://example.org/extra"]}, "parallel", registry=Registry())
+        self.assertCountEqual(urls, calls)
+        self.assertTrue(response["success"])
+        pack = response["_galaxyssi_evidence_pack"]
+        self.assertEqual([urls[0], urls[2]], [row["url"] for row in pack["items"]])
+        self.assertIn("fetch_failed", response["contentItems"][0]["text"])
+
     def test_dynamic_fetch_tool_reads_explicit_url_and_preserves_images(self):
         calls = []
 
