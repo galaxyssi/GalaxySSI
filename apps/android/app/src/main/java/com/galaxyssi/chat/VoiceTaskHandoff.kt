@@ -92,6 +92,7 @@ internal data class VoiceProposal(val token: String, val target: String, val goa
 
 internal interface VoiceTaskClient {
     val label: String
+    val teamContact: String? get() = null
     val draft: List<AgentInputAttachment>
     fun current(): Boolean
     fun taskStatus(token: String, status: String)
@@ -104,6 +105,7 @@ internal class PairedVoiceTaskClient(
     private val link: CodexVoiceLink
 ) : VoiceTaskClient {
     override val label get() = link.label
+    override val teamContact get() = link.contact
     override val draft get() = host.agentInputAttachments.toList()
     override fun current() = host.agentTranscriptStore.activeConversation().let {
         it.id == conversation && it.globalTopicKey.isBlank()
@@ -127,11 +129,28 @@ internal class VoiceTaskHandoff(
 ) {
     private val seen = hashSetOf<String>()
     private val accepted = mutableMapOf<String, VoiceProposal>()
+    private val teams = mutableMapOf<String, VoiceTeamProgress>()
+    private val refreshTeams = object : Runnable {
+        override fun run() {
+            if (closed || paused || !meeting.chat || !meeting.isShowing) return
+            val iterator = teams.iterator()
+            while (iterator.hasNext()) {
+                val (_, progress) = iterator.next()
+                val snapshot = CollaborationCurrentStateStore.team(progress.run) ?: continue
+                val change = progress.update(snapshot) ?: continue
+                meeting.showTaskStatus(progress.item.goal, change.label, progress.chat)
+                change.notice?.let { link.taskStatus(progress.item.token, it) }
+                if (change.final) iterator.remove()
+            }
+            if (teams.isNotEmpty()) host.handler.postDelayed(this, 1500)
+        }
+    }
     private var lastReplyTurn = ""
     private var lastFiles = emptyList<String>()
     var review: AlertDialog? = null
         private set
     private var pending: VoiceProposal? = null
+    @Volatile private var teamPermit: String? = null
     private var paused = false
     private var closed = false
     private val expire = Runnable { dismissPending() }
@@ -154,13 +173,81 @@ internal class VoiceTaskHandoff(
         val draft = if (item.target == "phone") emptyList() else link.draft
         val choices = draft.filter { VoiceTaskFiles.valid(item.target, listOf(it), draft) }.take(10)
         val files = if (choices.isEmpty()) null else VoiceTaskFiles(host, message, link.label, choices)
+        val contact = link.teamContact
         review = AlertDialog.Builder(host).setTitle(R.string.voice_task_review)
             .apply { if (files == null) setMessage(message) else setView(files.view) }
+            .apply {
+                if (contact != null && item.target != "phone" && draft.isEmpty())
+                    setNeutralButton(R.string.voice_team_review) { _, _ -> reviewTeam(item, contact) }
+            }
             .setNegativeButton(android.R.string.cancel) { _, _ -> dismissPending() }
             .setOnCancelListener { dismissPending() }
             .setPositiveButton(R.string.agent_inline_approval_confirm) { _, _ -> submit(item, files?.selected().orEmpty()) }
             .show()
         host.handler.postDelayed(expire, 60_000)
+    }
+
+    private fun reviewTeam(item: VoiceProposal, contact: String) {
+        if (pending != item || review == null || !available()) return dismissPending()
+        review = null
+        val ctx = host.applicationContext
+        fun valid() = pending == item && available() && link.teamContact == contact && link.draft.isEmpty() &&
+            AppForegroundTracker.isActivityForeground(host)
+        fun reject(reason: Int) {
+            if (pending != item) return
+            teamPermit = null
+            host.handler.removeCallbacks(expire)
+            pending = null
+            link.taskStatus(item.token, "declined")
+            if (available()) Toast.makeText(host, reason, Toast.LENGTH_LONG).show()
+        }
+        host.agentSubmissionExecutor.execute {
+            val admission = runCatching {
+                if (!PinnedDesktopTeam.eligibleObjective(item.goal))
+                    PinnedDesktopTeam.Admission(notice = R.string.auto_goal_team_health)
+                else if (PinnedDesktopTeam.destination(ctx, host.agentTranscriptStore, conversation) == null)
+                    PinnedDesktopTeam.Admission(notice = R.string.desktop_team_unavailable)
+                else PinnedDesktopTeam.inspectVoice(ctx, conversation, contact)
+            }.getOrDefault(PinnedDesktopTeam.Admission())
+            host.runOnUiThread {
+                if (!valid()) return@runOnUiThread reject(R.string.desktop_team_unavailable)
+                val route = admission.route ?: return@runOnUiThread reject(admission.notice)
+                val summary = host.getString(R.string.desktop_team_confirm, link.label, route.model,
+                    host.getString(route.effort.labelResource()), item.goal)
+                review = AlertDialog.Builder(host).setTitle(R.string.voice_team_review)
+                    .setMessage(summary)
+                    .setOnCancelListener { dismissPending() }
+                    .setNegativeButton(android.R.string.cancel) { _, _ -> dismissPending() }
+                    .setPositiveButton(R.string.auto_goal_team_run) { _, _ ->
+                        if (!valid() || teamPermit != null) return@setPositiveButton dismissPending()
+                        review = null
+                        val turn = UUID.randomUUID().toString()
+                        teamPermit = turn
+                        host.agentSubmissionExecutor.execute {
+                            runCatching {
+                                host.launchConfirmedDesktopTeam(conversation, PinnedDesktopTeam.Destination.SEPARATE,
+                                    route, item.goal, stillConfirmed = { teamPermit == turn &&
+                                        AppForegroundTracker.isActivityForeground(host) },
+                                    show = { id -> teamStarted(item, turn, id) }, voiceContact = contact, turn = turn)
+                            }.onFailure {
+                                host.runOnUiThread { reject(R.string.auto_goal_team_error) }
+                            }
+                        }
+                    }.show()
+            }
+        }
+    }
+
+    private fun teamStarted(item: VoiceProposal, turn: String, id: String) {
+        if (pending != item || teamPermit != turn) return
+        host.handler.removeCallbacks(expire)
+        teamPermit = null
+        pending = null
+        teams[turn] = VoiceTeamProgress(item, id, turn)
+        link.taskStatus(item.token, "submitted")
+        meeting.showTaskStatus(item.goal, R.string.voice_team_started, id)
+        host.handler.removeCallbacks(refreshTeams)
+        host.handler.post(refreshTeams)
     }
 
     private fun submit(item: VoiceProposal, files: List<AgentInputAttachment>) {
@@ -192,6 +279,7 @@ internal class VoiceTaskHandoff(
     }
 
     private fun dismissPending() {
+        teamPermit = null
         host.handler.removeCallbacks(expire)
         val item = pending ?: return
         pending = null
@@ -253,11 +341,15 @@ internal class VoiceTaskHandoff(
 
     fun pause(value: Boolean) {
         paused = value
+        host.handler.removeCallbacks(refreshTeams)
+        if (!paused && teams.isNotEmpty()) host.handler.post(refreshTeams)
         if (paused) dismissPending()
     }
 
     fun close() {
         closed = true
+        host.handler.removeCallbacks(refreshTeams)
+        teams.clear()
         dismissPending()
         accepted.clear()
     }

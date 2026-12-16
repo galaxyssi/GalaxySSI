@@ -52,4 +52,9 @@
     <string name="window_share_once">Share once</string>
     <string name="window_preview_once">Preview</string>
     <string name="window_scroll_once">Scroll once</string>
+    <string name="voice_team_review">Run as a team</string>
+    <string name="voice_team_started">Team started</string>
+    <string name="voice_team_working">Team working</string>
+    <string name="voice_team_next">Preparing next round</string>
+    <string name="voice_team_verified">Team goal verified</string>
 </resources>

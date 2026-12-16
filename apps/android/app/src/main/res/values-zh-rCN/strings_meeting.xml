@@ -52,4 +52,9 @@
     <string name="window_share_once">仅分享这张</string>
     <string name="window_preview_once">预览</string>
     <string name="window_scroll_once">滚动一次</string>
+    <string name="voice_team_review">团队持续执行</string>
+    <string name="voice_team_started">团队已创建</string>
+    <string name="voice_team_working">团队协作中</string>
+    <string name="voice_team_next">准备下一轮</string>
+    <string name="voice_team_verified">团队目标已验收</string>
 </resources>
