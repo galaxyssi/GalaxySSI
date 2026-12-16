@@ -1085,6 +1085,7 @@ object AppStore {
             contact.put("invocation_profile", JSONObject(profile.toString()))
         }
         contact.put("private_health_report_vision_v1", agent.optBoolean("private_health_report_vision_v1"))
+        contact.put(VoiceScheduleBinding.CAPABILITY, agent.opt(VoiceScheduleBinding.CAPABILITY) == true)
         contact.put(PinnedDesktopTeam.CAPABILITY, PinnedDesktopTeam.advertised(agent))
         val protocols = agent.optJSONArray("protocols")
             ?: adapter?.optJSONArray("protocols")

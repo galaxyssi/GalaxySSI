@@ -17,6 +17,25 @@ class AgentRemoteOutcomeCodecTest {
         }
     }
 
+    @Test fun onlyConfirmedDirectCancellationsCarryWithdrawalEvidenceThroughTheInbox() {
+        val turn = "rtvoice-direct-test"
+        val envelope = payload().put("turn_id", turn).put("task_status", "cancelled")
+        for ((reason, state) in listOf("withdrawn_before_dispatch" to VoiceDesktopStop.State.NOT_STARTED,
+                "stop_requested" to VoiceDesktopStop.State.INTERRUPTED)) {
+            envelope.put("task_disposition", reason)
+            val remote = AgentRemoteOutcomeCodec.decode(envelope, "cancelled")!!
+            val stored = AgentConnectorResponseCodec.decode(AgentConnectorResponseCodec.encode(remote))
+            assertEquals(state, VoiceDesktopStop.direct(stored.turnId, stored.taskStatus, stored.taskDisposition))
+            assertFalse(stored.success)
+            assertNull(VoiceDesktopStop.direct("ordinary", "cancelled", reason))
+            assertNull(VoiceDesktopStop.direct(turn, "completed", reason))
+            assertNull(VoiceDesktopStop.direct(turn, "failed", reason))
+        }
+        envelope.put("task_disposition", "unrecognized")
+        assertEquals("", AgentRemoteOutcomeCodec.decode(envelope, "cancelled")!!.taskDisposition)
+        assertNull(VoiceDesktopStop.direct(turn, "cancelled", ""))
+    }
+
     @Test fun legacyCloudReplyRetainsExplicitFailure() {
         val response = AgentRemoteOutcomeCodec.decode(payload().put("success", false), "HTTP 429")!!
         assertFalse(response.success)

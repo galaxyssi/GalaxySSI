@@ -367,6 +367,11 @@ class AgentProactiveTaskStore(context: Context) {
         val previous = run(result.runId) ?: return@synchronized false
         if (previous.status.terminal) return@synchronized false
         val task = task(result.taskId) ?: return@synchronized false
+        if (VoiceScheduleBinding.owns(task) && !VoiceScheduleBinding.matches(task, previous)) {
+            upsertRun(previous.copy(status = AgentProactiveRunStatus.CANCELLED, deliveryRecorded = true,
+                errorCode = "schedule_updated", completedAtMillis = result.completedAtMillis))
+            return@synchronized false
+        }
         val failures = if (result.status == AgentProactiveRunStatus.FAILED) task.consecutiveFailures + 1 else 0
         val updated = task.copy(lastRunAtMillis = result.completedAtMillis, lastStatus = result.status,
             runCount = task.runCount + 1, consecutiveFailures = failures, updatedAtMillis = result.completedAtMillis)
@@ -380,7 +385,8 @@ class AgentProactiveTaskStore(context: Context) {
         val current = run(value.runId) ?: return@synchronized false
         val latest = task(value.taskId) ?: return@synchronized false
         if (current.status.terminal || !latest.enabled) return@synchronized false
-        if (current.teamRunId.isBlank() && JSONObject(current.causeJson).optInt("task_revision", latest.revision) != latest.revision) {
+        if ((current.teamRunId.isBlank() || VoiceScheduleBinding.owns(latest)) &&
+            JSONObject(current.causeJson).optInt("task_revision", latest.revision) != latest.revision) {
             upsertRun(current.copy(status = AgentProactiveRunStatus.CANCELLED,
                 completedAtMillis = System.currentTimeMillis(), errorCode = "schedule_updated", deliveryRecorded = true))
             return@synchronized false
@@ -629,6 +635,7 @@ object AgentProactiveTaskScheduler {
 
     @Synchronized
     fun save(context: Context, task: AgentProactiveTask, runImmediately: Boolean = false): AgentProactiveTask {
+        require(!runImmediately || !DesktopInboxSchedule.owns(task))
         require(!runImmediately || task.trigger.kind in setOf(AgentProactiveTriggerKind.INTERVAL,
             AgentProactiveTriggerKind.CRON, AgentProactiveTriggerKind.GOAL_CHECKPOINT))
         require(
@@ -700,6 +707,7 @@ object AgentProactiveTaskScheduler {
             ?.takeIf { it.enabled }) {
             "Proactive task is missing or disabled"
         }
+        require(!DesktopInboxSchedule.owns(task))
         return enqueue(context, store, task, System.currentTimeMillis(), cause)
     }
 
@@ -806,7 +814,7 @@ object AgentProactiveTaskScheduler {
 
     internal fun initialNextRun(task: AgentProactiveTask, now: Long): Long = when (task.trigger.kind) {
         AgentProactiveTriggerKind.CRON ->
-            AgentCronExpression.parse(task.trigger.cron).nextAfter(now, task.trigger.timeZone)
+            DesktopInboxSchedule.nextAfter(task, AgentCronExpression.parse(task.trigger.cron), now)
         AgentProactiveTriggerKind.INTERVAL,
         AgentProactiveTriggerKind.GOAL_CHECKPOINT -> now + task.trigger.intervalSeconds * 1_000L
         AgentProactiveTriggerKind.MANUAL,
@@ -842,7 +850,7 @@ object AgentProactiveTaskScheduler {
             }
         }
         val cron = AgentCronExpression.parse(task.trigger.cron)
-        val baseNext = cron.nextAfter(now, task.trigger.timeZone)
+        val baseNext = DesktopInboxSchedule.nextAfter(task, cron, now)
         val next = baseNext + deterministicJitter(task.taskId, baseNext, task.policy.jitterSeconds)
         if (now - scheduled <= 60_000L) {
             return listOf(scheduled to AgentProactiveRunStatus.QUEUED) to next
@@ -856,7 +864,8 @@ object AgentProactiveTaskScheduler {
                 val values = mutableListOf<Long>()
                 var cursor = now
                 while (values.size < task.policy.catchUpLimit) {
-                    val previous = cron.previousAtOrBefore(cursor, task.trigger.timeZone)
+                    val raw = cron.previousAtOrBefore(cursor, task.trigger.timeZone)
+                    val previous = if (DesktopInboxSchedule.owns(task)) DesktopInboxSchedule.firstOccurrence(task, raw) else raw
                     if (previous < scheduled) break
                     values += previous
                     cursor = previous - 60_000L
@@ -990,6 +999,8 @@ object AgentProactiveTaskScheduler {
             .forEach { run ->
                 if (conversationOnly && store.task(run.taskId)?.action?.conversationId.isNullOrBlank()) return@forEach
                 when {
+                    store.task(run.taskId)?.let(DesktopInboxSchedule::owns) == true ->
+                        AgentProactiveTaskExecutor.scheduleWake(context, run.runId, now + 1_000L)
                     run.teamRunId.isNotBlank() && store.task(run.taskId)?.action?.conversationId?.isNotBlank() == true ->
                         startRunService(context, run.runId)
                     run.linkedExecutionId.isNotBlank() -> Unit
@@ -1058,6 +1069,12 @@ class AgentProactiveAlarmReceiver : BroadcastReceiver() {
 object AgentProactiveTaskExecutor {
     private val teamScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeTeamRuns = ConcurrentHashMap.newKeySet<String>()
+    private class InboxRun {
+        val source = AgentNativeToolCancellationSource()
+        @Volatile var occurrence: DesktopDigestOccurrence? = null
+    }
+    private val inboxRuns = ConcurrentHashMap<String, InboxRun>()
+    internal fun inboxStage(id: String) = inboxRuns[id]?.occurrence?.stage
     private val activeTeamHandles = ConcurrentHashMap<String, AgentTeamExecutionHandle>()
     private val activeTeamControllers = ConcurrentHashMap<String, AgentProductionTeamController>()
 
@@ -1081,10 +1098,14 @@ object AgentProactiveTaskExecutor {
             ConversationScheduledTasks.setEnabled(context, task.taskId, false)
             return
         }
-        if (task.action.conversationId.isNotBlank() && run.teamRunId.isBlank() &&
+        if (task.action.conversationId.isNotBlank() && (run.teamRunId.isBlank() || VoiceScheduleBinding.owns(task)) &&
             JSONObject(run.causeJson).optInt("task_revision", task.revision) != task.revision) {
             store.upsertRun(run.copy(status = AgentProactiveRunStatus.CANCELLED,
                 completedAtMillis = System.currentTimeMillis(), errorCode = "schedule_updated"))
+            return
+        }
+        if (DesktopInboxSchedule.owns(task)) {
+            executeDigest(AppLanguage.wrap(context.applicationContext), store, task, runId)
             return
         }
         // An explicit user schedule is independent work, not opportunistic background learning.
@@ -1145,6 +1166,48 @@ object AgentProactiveTaskExecutor {
         }
     }
 
+    private fun executeDigest(context: Context, store: AgentProactiveTaskStore, task: AgentProactiveTask, id: String) {
+        val active = InboxRun()
+        if (inboxRuns.putIfAbsent(id, active) != null) return
+        try {
+            val run = store.run(id)?.takeUnless { it.status.terminal } ?: return
+            fun stop(code: String, unknown: Boolean = false) {
+                finishScheduledOutcome(context, store, task, run, ConversationScheduleOutcome(
+                    if (unknown) AgentProactiveRunStatus.UNVERIFIED else AgentProactiveRunStatus.FAILED,
+                    context.getString(if (unknown) R.string.digest_unknown else R.string.digest_unavailable), code))
+            }
+            val digest = runCatching { DesktopDigestOccurrence.from(task, run) }.getOrNull()
+                ?: return stop("invalid_schedule")
+            if (JSONObject(run.causeJson).optBoolean("inbox_claimed")) return stop("interrupted", true)
+            val now = System.currentTimeMillis()
+            if (now - run.scheduledForMillis !in 0L..3_600_000L) return stop("schedule_expired")
+            val link = GalaxySSILinkProtocol.serverLink(context, digest.desktop, task.action.clientRouteId)
+                ?: return stop("desktop_access_revoked")
+            if (!digest.current(context)) return stop("desktop_access_revoked")
+            if (!GalaxySSIMqttClient.isDesktopControlReady(link)) {
+                if (store.updateScheduledPendingRun(run.copy(status = AgentProactiveRunStatus.WAITING))) {
+                    scheduleWake(context, id, now + 60_000L)
+                    GalaxySSIMqttClient.connect(context)
+                }
+                return
+            }
+            // Persist before publish. Even a process death between send and receipt must not replay a read.
+            val claimed = run.copy(status = AgentProactiveRunStatus.RUNNING, startedAtMillis = now,
+                causeJson = JSONObject(run.causeJson).put("inbox_claimed", true).toString())
+            if (!store.updateScheduledPendingRun(claimed)) return
+            val outcome = runCatching {
+                active.occurrence = digest
+                val result = AgentDesktopRemoteNativeTools.runDigest(context, digest, active.source.token)
+                require(digest.current(context))
+                digest.outcome(context, result)
+            }.getOrElse { ConversationScheduleOutcome(AgentProactiveRunStatus.UNVERIFIED,
+                context.getString(R.string.digest_unknown), "no_verified_receipt") }
+            finishScheduledOutcome(context, store, task, claimed, outcome)
+        } finally {
+            inboxRuns.remove(id, active)
+        }
+    }
+
     fun cancel(context: Context, runId: String): Boolean {
         val store = AgentProactiveTaskStore(context)
         val run = store.run(runId)?.takeIf { !it.status.terminal } ?: return false
@@ -1153,6 +1216,7 @@ object AgentProactiveTaskExecutor {
         val cancelled = run.copy(status = AgentProactiveRunStatus.CANCELLED, completedAtMillis = now,
             errorCode = "cancelled", resultSummary = "Proactive task cancelled", deliveryRecorded = true)
         if (scheduled && !store.completeScheduledRun(cancelled)) return false
+        inboxRuns[runId]?.source?.cancel()
         activeTeamHandles.remove(runId)?.cancel("Proactive task cancelled")
         if (run.teamRunId.isNotBlank()) {
             activeTeamControllers[runId]?.cancel(run.teamRunId)
@@ -1255,9 +1319,18 @@ object AgentProactiveTaskExecutor {
         run: AgentProactiveRun
     ) {
         val scheduled = task.action.conversationId.isNotBlank()
+        val pinned = VoiceScheduleBinding.owns(task)
         if (scheduled && run.teamRunId.isBlank()) {
             val local = runCatching { ConversationScheduleExecution.localAction(context, task) }
                 .getOrElse { return failOrRetry(context, store, task, run, "local_route_failed", it.message.orEmpty()) }
+            if (pinned && runCatching {
+                val current = requireNotNull(store.task(task.taskId))
+                require(current.revision == task.revision && VoiceScheduleBinding.matches(current, run))
+                requireNotNull(VoiceScheduleBinding.read(current)).validate(context, current, local)
+                require(store.run(run.runId)?.status?.terminal == false)
+            }.isFailure) return finishScheduledOutcome(context, store, task, run,
+                ConversationScheduleOutcome(AgentProactiveRunStatus.FAILED,
+                    context.getString(R.string.voice_schedule_unavailable), "voice_schedule_unavailable"))
             if (local != null) {
                 if (!activeTeamRuns.add(run.runId)) return
                 try {
@@ -1292,7 +1365,9 @@ object AgentProactiveTaskExecutor {
                 ),
                 visibilityMode = AgentTeamVisibilityMode.BACKGROUND
             ),
-            goal = goalCheckpointPrompt(task, if (scheduled) buildString {
+            goal = goalCheckpointPrompt(task, if (pinned) {
+                ConversationScheduleExecution.voicePrompt(task.action.prompt)
+            } else if (scheduled) buildString {
                 append("Execute this scheduled occurrence now, not a new schedule. Verify actual tool outcomes before claiming success. ")
                 append("Report partial failures accurately; continue independent requested actions when possible.\n\n")
                 append("Keep routine outcome wording stable when the verified state is unchanged; omit timestamps unless relevant.\n\n")
@@ -1402,6 +1477,7 @@ object AgentProactiveTaskExecutor {
         if (!activeTeamRuns.add(run.runId)) return
         val controller = AgentProductionTeamController(context.applicationContext)
         activeTeamControllers[run.runId] = controller
+        val pinned = VoiceScheduleBinding.owns(task)
         if (task.action.conversationId.isNotBlank() && run.teamRunId.isNotBlank() &&
             controller.snapshot(run.teamRunId) != null) {
             // Reattach to the persisted execution, never start its external effects a second time.
@@ -1420,6 +1496,12 @@ object AgentProactiveTaskExecutor {
             }
             return
         }
+        if (pinned && run.teamRunId.isNotBlank()) {
+            activeTeamRuns.remove(run.runId); activeTeamControllers.remove(run.runId); controller.close()
+            return finishScheduledOutcome(context, store, task, run, ConversationScheduleOutcome(
+                AgentProactiveRunStatus.UNVERIFIED, context.getString(R.string.voice_schedule_unknown),
+                "schedule_receipt_missing"))
+        }
         if (task.action.conversationId.isNotBlank()) {
             val current = store.task(task.taskId)
             if (current?.enabled != true || store.run(run.runId)?.status?.terminal == true) {
@@ -1435,7 +1517,7 @@ object AgentProactiveTaskExecutor {
             controller.start(
                 definition,
                 AgentRunRequest(
-                    conversationId = "proactive:${task.taskId}",
+                    conversationId = if (pinned) VoiceScheduleBinding.scope(run) else "proactive:${task.taskId}",
                     messageId = run.runId,
                     taskId = if (task.action.conversationId.isNotBlank()) run.runId else task.taskId,
                     runId = run.runId,
@@ -1556,7 +1638,13 @@ object AgentProactiveTaskExecutor {
         val output = snapshot.finalOutput.ifBlank {
             snapshot.members.firstNotNullOfOrNull { it.errorMessage.takeIf(String::isNotBlank) }.orEmpty()
         }
-        val outcome = ConversationScheduleExecution.remoteOutcome(output, snapshot.state == AgentTeamExecutionState.SUCCEEDED,
+        val success = snapshot.state == AgentTeamExecutionState.SUCCEEDED
+        val outcome = if (VoiceScheduleBinding.owns(task)) {
+            val scope = VoiceScheduleBinding.scope(run)
+            val trace = runCatching { AgentResearchTraceStore.read(context, scope, scope, 2048) }
+                .getOrDefault(AgentResearchTrace())
+            ConversationScheduleExecution.voiceOutcome(output, success, trace)
+        } else ConversationScheduleExecution.remoteOutcome(output, success,
             ConversationScheduleExecution.expectsPhone(task.action.prompt))
         finishScheduledOutcome(context, store, task, run.copy(resultRichOutputJson =
             ConversationScheduleExecution.remoteRichOutput(snapshot.finalRichOutputJson, outcome.summary)), outcome)
@@ -1565,6 +1653,7 @@ object AgentProactiveTaskExecutor {
     private fun finishScheduledOutcome(context: Context, store: AgentProactiveTaskStore,
         task: AgentProactiveTask, run: AgentProactiveRun, outcome: ConversationScheduleOutcome) {
         val finished = run.copy(status = outcome.status, completedAtMillis = System.currentTimeMillis(),
+            resultRichOutputJson = outcome.richOutputJson.ifBlank { run.resultRichOutputJson },
             resultSummary = outcome.summary.take(65_536), errorCode = outcome.errorCode)
         if (store.completeScheduledRun(finished) && ConversationScheduledTasks.deliver(context, task, finished))
             AgentProactiveTaskNotifier.deliver(context, task, finished.resultSummary,
@@ -1776,7 +1865,8 @@ internal object AgentProactiveTaskNotifier {
             R.string.automation_proactive_notification_title,
             task.name
         )
-        val safeSummary = summary.trim().ifBlank { task.name }.take(4_096)
+        val safeSummary = if (DesktopInboxSchedule.owns(task)) context.getString(R.string.digest_notification)
+            else summary.trim().ifBlank { task.name }.take(4_096)
         val contentIntent = PendingIntent.getActivity(
             context,
             task.taskId.hashCode(),

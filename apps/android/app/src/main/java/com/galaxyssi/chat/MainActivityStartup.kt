@@ -243,6 +243,9 @@ internal fun MainActivity.scheduleAgentInitialHydration() {
             val outcome = runCatching {
                 val initialConversation = agentTranscriptStore.activeConversation()
                 traceHydration("active_conversation")
+                // The last chunk may already be on disk even if the broker is still offline.
+                DesktopDocumentInbox.resume(applicationContext)
+                AgentTurnReceipt.recoverDesktop(applicationContext)
                 var initialPage = agentTranscriptStore.page(
                     conversationId = initialConversation.id,
                     pageSize = INITIAL_VISIBLE_AGENT_TRANSCRIPT_ITEMS

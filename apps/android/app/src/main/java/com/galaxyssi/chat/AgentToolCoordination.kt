@@ -87,9 +87,9 @@ fun AgentPlan.materializeToolInput(
     val labels = sources.map {
         "\n[${it.parameters["node_ref"].orEmpty().ifBlank { it.id }.take(48)}] ${it.target.take(60)}:\n"
     }
-    val perSource = minOf(MAX_SINGLE_OUTPUT_CHARACTERS,
-        ((MAX_HANDOFF_OUTPUT_CHARACTERS - heading.length - labels.sumOf(String::length) - sources.size) /
-            sources.size).coerceAtLeast(32))
+    val share = ((MAX_HANDOFF_OUTPUT_CHARACTERS - heading.length - labels.sumOf(String::length) - sources.size) /
+        sources.size).coerceAtLeast(32)
+    val perSource = minOf(MAX_SINGLE_OUTPUT_CHARACTERS, share)
     val outputBlock = buildString {
         append(heading)
         sources.forEachIndexed { index, source ->
@@ -98,7 +98,9 @@ fun AgentPlan.materializeToolInput(
                 .orEmpty()
                 .ifBlank { source.result }
             append(labels[index])
-            append(AgentPlannerObservation.sanitize(sourceOutput, perSource).orEmpty()).append('\n')
+            val reviewed = if (action.isSupervisedProjectConnector())
+                AgentSupervisedProjectProgressPolicy.desktopObservation(source, share) else null
+            append(reviewed ?: AgentPlannerObservation.sanitize(sourceOutput, perSource).orEmpty()).append('\n')
         }
     }
     if (outputBlock.isBlank()) return action

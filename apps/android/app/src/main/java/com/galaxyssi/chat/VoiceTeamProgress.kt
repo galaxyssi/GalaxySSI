@@ -3,7 +3,19 @@ package com.galaxyssi.chat
 /** Projects only this call's admitted run. Neither a finished batch nor a member reply is acceptance. */
 internal class VoiceTeamProgress(val item: VoiceProposal, val chat: String, private val turn: String) {
     val run = AgentTeamDispatchIds.supervisorRunId(PinnedDesktopTeam.teamId(chat))
-    data class Change(val label: Int, val notice: String? = null, val final: Boolean = false)
+    data class Change(val label: Int, val notice: String? = null, val final: Boolean = false) {
+        fun controlState() = when (label) {
+            R.string.voice_team_started -> "team_created"
+            R.string.voice_team_working -> "team_working"
+            R.string.voice_team_next -> "team_next"
+            R.string.voice_team_verified -> "team_verified"
+            R.string.agent_status_cancelled -> "cancelled"
+            R.string.agent_status_paused -> "paused"
+            R.string.agent_status_waiting_response -> "waiting"
+            R.string.collaboration_goal_blocked, R.string.agent_status_blocked -> "blocked"
+            else -> "unknown"
+        }
+    }
     private var last: Change? = null
     private var latest = 0L
 

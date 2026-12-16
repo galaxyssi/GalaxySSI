@@ -1225,6 +1225,7 @@ class ActionExecutorAgentTeamMemberWorker internal constructor(
                 CollaborationResearchWorkspace(it).enrollPublication(CollaborationWorkspaceAccess.from(context), stage, candidateTask)
             }
         }
+        val voiceSchedule = VoiceScheduleBinding.isScope(context.request.conversationId)
         val promptContext = if (trialGuarded) context.copy(resourceObservation =
             CollaborationModelCallLedger(requireNotNull(progressContext)).resourceObservation(context)) else context
         val action = AgentAction(
@@ -1239,7 +1240,11 @@ class ActionExecutorAgentTeamMemberWorker internal constructor(
                 "agent_instance_id" to context.member.memberId,
                 "agent_model_id" to context.member.context["collaboration_model_id"].orEmpty(),
                 "team_id" to context.request.context["team_id"]?.toString().orEmpty(),
-                "prompt" to if (trialProfile != null) CollaborationTrialPrompt.build(promptContext) else teamPrompt(promptContext),
+                "prompt" to when {
+                    voiceSchedule -> context.request.goal
+                    trialProfile != null -> CollaborationTrialPrompt.build(promptContext)
+                    else -> teamPrompt(promptContext)
+                },
                 "original_goal" to context.request.goal,
                 "delivery_mode" to AgentDeliveryMode.RESPOND.name.lowercase(),
                 "_galaxyssi_conversation_id" to context.request.conversationId,
@@ -1247,7 +1252,8 @@ class ActionExecutorAgentTeamMemberWorker internal constructor(
                 "_galaxyssi_task_id" to context.request.taskId,
                 "idempotency_key" to context.request.idempotencyKey,
                 MANAGED_AGENT_TEAM_ACTION_PARAMETER to "true"
-            ) + (if (context.member.context.containsKey("scheduled_model_id")) mapOf(
+            ) + (if (voiceSchedule) mapOf("auto_reroute_on_failure" to "false") else emptyMap()) +
+            (if (context.member.context.containsKey("scheduled_model_id")) mapOf(
                 "manual_target_locked" to "true",
                 "manual_model_id" to context.member.context["scheduled_model_id"].orEmpty(),
                 "agent_model_id" to context.member.context["scheduled_model_id"].orEmpty(),
@@ -1267,7 +1273,8 @@ class ActionExecutorAgentTeamMemberWorker internal constructor(
             CollaborationResearchArchive(it, groupId).record(context, context.request.goal, input = true)
         }
         provider.prepare(registration.agentId, managedRequest, action.enforceSupervisedPlanningBoundary(),
-            if (PinnedDesktopTeam.PIN in forwardedContext) ScreenContext(foregroundApp = "", pageTitle = "") else screenProvider())
+            if (voiceSchedule || PinnedDesktopTeam.PIN in forwardedContext)
+                ScreenContext(foregroundApp = "", pageTitle = "") else screenProvider())
         return try {
             val result = adapterWorker.execute(context.copy(request = managedRequest))
             if (groupId.isNotBlank() && progressContext != null)

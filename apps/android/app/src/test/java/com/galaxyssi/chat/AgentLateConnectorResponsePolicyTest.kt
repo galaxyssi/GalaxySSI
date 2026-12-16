@@ -114,6 +114,17 @@ class AgentLateConnectorResponsePolicyTest {
             reply, "conversation-1", null, "task", listOf(savedReply)))
     }
 
+    @Test fun directVoiceReplayRecognizesPreservedAndLegacyWhitespaceButNotMissingBody() {
+        val turn = "rtvoice-direct-fixture"
+        val exact = reply.copy(turnId = turn, content = "  第一段\n验证结果\nexit code 0\n")
+        val saved = savedReply.copy(turnId = turn, dedupeKey = AgentFinalResponseIdentity.dedupeKey(turn))
+        fun acknowledged(text: String) = AgentLateConnectorResponsePolicy.isCommittedReply(
+            exact, "conversation-1", turn, "task", listOf(saved.copy(text = text)))
+        assertTrue(acknowledged(exact.content))
+        assertTrue(acknowledged(exact.content.trim()))
+        assertFalse(acknowledged("第一段"))
+    }
+
     private val reply = AgentConnectorResponse(7, "contact", "saved reply", "conversation-1", "turn-1", "task")
     private val savedReply get() = entry(AgentTranscriptRole.ASSISTANT, "turn-1").copy(
         text = reply.content,

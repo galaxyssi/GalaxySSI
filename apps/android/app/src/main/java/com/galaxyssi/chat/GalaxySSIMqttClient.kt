@@ -146,8 +146,10 @@ object GalaxySSIMqttClient {
     private var lastPairingClaimAttemptAt = 0L
     @Volatile private var connected = false
     @Volatile private var secureReady = false
-    @Volatile private var lastConnectorStatusRequestAt = 0L
-    @Volatile private var lastCapabilityManifestRequestAt = 0L
+    private val connectors = DesktopConnectorRequests(retryHandler, { client },
+        { peerRoutes?.readyForTopic(it) == true }) { mqtt, topic, wire ->
+        publishWirePayload(mqtt, topic, wire, "connector_status")
+    }
     @Volatile private var appContext: Context? = null
 
     interface Listener {
@@ -173,6 +175,9 @@ object GalaxySSIMqttClient {
     fun isConnected(): Boolean = connected
 
     fun isRequestReplyReady(): Boolean = connected && peerRoutes?.anyReady() == true
+
+    internal fun isDesktopControlReady(link: GalaxySSILinkProtocol.ServerLink): Boolean =
+        connected && peerRoutes?.readyForTopic(link.routes.control) == true
 
     fun isSecureReady(): Boolean = secureReady
 
@@ -222,8 +227,9 @@ object GalaxySSIMqttClient {
     fun publishServerRevocation(context: Context, desktopId: String): Boolean =
         GalaxySSIMqttDesktopControl.publishServerRevocation(context, desktopId)
 
-    fun publishDesktopToolCall(desktopId: String, payload: JSONObject): Boolean =
-        GalaxySSIMqttDesktopControl.publishToolCall(desktopId, payload)
+    fun publishDesktopToolCall(desktopId: String, payload: JSONObject, route: String,
+                               trackDelivery: ((String) -> Unit)? = null): Boolean =
+        GalaxySSIMqttDesktopControl.publishToolCall(desktopId, payload, route, trackDelivery)
 
     fun publishRemoteWhisperPacket(desktopId: String, payload: JSONObject): Boolean =
         GalaxySSIMqttDesktopControl.publishRemoteWhisperPacket(desktopId, payload)
@@ -278,18 +284,20 @@ object GalaxySSIMqttClient {
         desktopId: String,
         callId: String,
         taskId: String,
-        conversationId: String
+        conversationId: String,
+        route: String
     ): Boolean = GalaxySSIMqttDesktopControl.publishToolCancel(
-        desktopId, callId, taskId, conversationId
+        desktopId, callId, taskId, conversationId, route
     )
 
     fun requestDesktopArtifactDownload(block: AgentRichBlock): Boolean =
         GalaxySSIMqttDesktopControl.requestArtifactDownload(block)
 
     internal fun publishDesktopControlPayload(desktopId: String, payload: JSONObject, durable: Boolean = true,
-        clientRouteId: String = "", transient: Boolean = false): Boolean {
+        clientRouteId: String = "", transient: Boolean = false, trackDelivery: ((String) -> Unit)? = null): Boolean {
         return DesktopControlPacketPublisher.publish(appContext ?: return false, client?.isConnected == true, desktopId,
-            payload, durable, clientRouteId, transient, { peerRoutes?.readyForTopic(it) == true }, ::scheduleOutboxRetries) {
+            payload, durable, clientRouteId, transient, { peerRoutes?.readyForTopic(it) == true }, ::scheduleOutboxRetries,
+            trackDelivery) {
                 topic, wire, messageId, traffic, transientControl ->
             val mqtt = client?.takeIf { it.isConnected } ?: return@publish false
             publishWirePayload(mqtt, topic, wire, "desktop_control", messageId,
@@ -388,10 +396,12 @@ object GalaxySSIMqttClient {
             if (secureReady && requested) {
                 GalaxySSILinkDeliveryStore.makePendingImmediatelyRetryable(context)
                 AndroidAgentRecoveryWake.connectionChanged(context, true)
+                DesktopDocumentInbox.resume(context)
                 requestMissingSignalSessions(context)
-                requestConnectorStatuses(context)
+                connectors.request(context)
             }
             if (secureReady && (requested || !wasReady)) {
+                AgentTurnReceipt.recoverDesktop(context)
                 dispatchPendingMessages()
                 scheduleOutboxRetries()
             }
@@ -530,6 +540,8 @@ object GalaxySSIMqttClient {
             conversationId
         )
         val resolvedTurnId = AgentTaskIdentityPolicy.turnId(clientMessageId, turnId)
+        if (!VoiceScheduleBinding.allowsSend(context, resolvedConversationId, contactId, resolvedTurnId))
+            return MqttPublishResult.FAILED
         if (!VoiceTaskRoute.allowsPlanner(context, resolvedConversationId, resolvedTurnId, contactId))
             return MqttPublishResult.FAILED
         val resolvedTaskId = AgentTaskIdentityPolicy.taskId(
@@ -642,6 +654,9 @@ object GalaxySSIMqttClient {
         }
         clientMessageId?.let { payload.put("client_message_id", it) }
         var outboundAttachments: List<AgentPreparedOutboundAttachment> = emptyList()
+        val resultQuestion = VoiceTaskRoute.isQuestion(resolvedTurnId)
+        if (resultQuestion && (context == null || sourceAttachments.size != 1 || !usesPcConnectorTunnel(contactId)))
+            return disclosureFailed("A result question needs a single reviewed selection and its paired computer")
         if (context != null) {
             val attachments = sourceAttachments
             val mediaProfile = AgentMediaNetworkDetector.detect(context)
@@ -652,17 +667,13 @@ object GalaxySSIMqttClient {
                 outboundAttachments = runCatching {
                     val scope = AgentAttachmentTransferScope(contactId, desktopId, link.routes.clientRouteId,
                         resolvedConversationId, resolvedTaskId, resolvedTurnId, clientMessageId)
-                    if (VoiceInlineInput.attach(payload, scope, attachments, connectorTaskMode, content, context.filesDir)) {
+                    GalaxySSIMqttAttachmentEncoder.encodeForDesktop(context, payload, scope, attachments,
+                        mediaProfile, connectorTaskMode, content) {
                         recordPublishStage("reviewed_input_inline")
-                        emptyList()
-                    } else AgentOutboundAttachmentTransferStore.prepare(context, scope, attachments, mediaProfile)
+                    }
                 }.onFailure {
                     Log.e(TAG, "Agent attachment transfer preparation failed", it)
                 }.getOrNull() ?: return disclosureFailed("Attachment transfer preparation failed")
-                if (outboundAttachments.isNotEmpty()) payload.put(
-                    "attachments",
-                    JSONArray(outboundAttachments.map(AgentPreparedOutboundAttachment::descriptor))
-                )
             } else {
                 GalaxySSIMqttAttachmentEncoder.encodeInline(
                     context,
@@ -859,14 +870,16 @@ object GalaxySSIMqttClient {
         sourceMessageId: Long,
         conversationId: String,
         turnId: String,
-        topicOverride: String? = null
+        topicOverride: String? = null,
+        expectedGeneration: Long? = null
     ): Boolean = GalaxySSIMqttMessagePublisher.publishTaskCancel(
         taskId,
         contactId,
         sourceMessageId,
         conversationId,
         turnId,
-        topicOverride
+        topicOverride,
+        expectedGeneration
     )
 
     fun publishAgentTaskApproval(
@@ -1330,6 +1343,8 @@ object GalaxySSIMqttClient {
                     !usesPcConnectorTunnel(contactId)
             )
         )) return MqttPublishResult.BACKPRESSURE
+        if (payload.optString("type") == "text" && payload.optString("task_id").isNotBlank())
+            VoiceDesktopProgress.queuedDirect(payload.optString("conversation_id"), payload.optString("turn_id"), messageId)
         if (!payload.optBoolean("peer_chat")) {
             AgentLatencyTelemetry.transportQueued(context, targetId, messageId,
                 com.galaxyssi.chat.metrics.AgentTransportTiming.taskId(payload))
@@ -1414,6 +1429,8 @@ object GalaxySSIMqttClient {
                 Log.i(TAG, "Ignored late transport failure for received Agent request source=${exhausted.clientSourceMessageId}")
                 return@forEach
             }
+            if (exhausted.attachmentTransferId.isBlank() && AgentDeliveryRetryPolicy.awaitOriginal(
+                    context, exhausted.clientSourceMessageId, exhausted.contactId)) return@forEach
             Log.e(
                 TAG,
                 "MQTT delivery exhausted message=${exhausted.messageId} " +
@@ -1479,6 +1496,7 @@ object GalaxySSIMqttClient {
                 AgentDeliveryRetryPolicy.eligible(context, pending.clientSourceMessageId, pending.contactId) &&
                 AgentDeliveryRetryPolicy.expired(pending.recoveryFirstAttemptMillis, System.currentTimeMillis())) {
                 GalaxySSILinkDeliveryStore.discard(context, pending.messageId)
+                if (AgentDeliveryRetryPolicy.awaitOriginal(context, pending.clientSourceMessageId, pending.contactId)) continue
                 listeners.forEach { it.onDeliveryFailed(pending.clientSourceMessageId,
                     pending.contactId, "delivery_recovery_expired") }
                 continue
@@ -1600,6 +1618,7 @@ object GalaxySSIMqttClient {
                     .getOrNull() ?: return false
             }
             val timing = AgentLatencyTelemetry.transport.begin(serverLink?.desktopId.orEmpty(), durableMessageId.orEmpty())
+            durableMessageId?.let { VoiceDesktopProgress.publishing(it) }
             val token = publishSafely(
                 mqtt,
                 topic,
@@ -1671,6 +1690,7 @@ object GalaxySSIMqttClient {
                 }
                 val packetIndex = transfer.nextPacketIndex
                 var backpressured = false
+                if (packetIndex == 0) transfer.durableMessageId?.let { VoiceDesktopProgress.publishing(it) }
                 val token = publishSafely(
                     mqtt,
                     transfer.topic,
@@ -1741,9 +1761,14 @@ object GalaxySSIMqttClient {
             }
             client?.takeIf { it.isConnected }?.let(::pumpFragmentTransfersLocked)
         }
-        completedMessageId?.let { GalaxySSILinkDeliveryStore.markPublished(context, it) }
+        completedMessageId?.let { brokerAccepted(context, it) }
         if (failedMessageId != null) scheduleOutboxRetries()
         return true
+    }
+
+    private fun brokerAccepted(context: Context, messageId: String) {
+        VoiceDesktopProgress.brokerAccepted(messageId)
+        GalaxySSILinkDeliveryStore.markPublished(context, messageId)
     }
 
     private fun trackBrokerDelivery(
@@ -1784,7 +1809,7 @@ object GalaxySSIMqttClient {
                 }
                 if (!completeFragmentDelivery(context, mid, generation) && durableMessageId != null &&
                     deliveryMessageIds.remove(mid, durableMessageId)) {
-                    GalaxySSILinkDeliveryStore.markPublished(context, durableMessageId)
+                    brokerAccepted(context, durableMessageId)
                 }
             }.onFailure { Log.w(TAG, "Broker completion persistence deferred", it) }
             retryHandler.post { scheduleOutboxRetries() }
@@ -2322,7 +2347,14 @@ object GalaxySSIMqttClient {
             GalaxySSILinkDeliveryStore.completeIncoming(context, payload)
             return
         }
-        if (!payload.optBoolean("peer_chat") && payload.optString("task_id").isNotBlank() &&
+        val reviewedDocument = DesktopDocumentInbox.selection(payload)
+        if (reviewedDocument != null) {
+            if (!link.fullDesktopExecutor || link.routes.clientRouteId != payload.optString("client_route_id") ||
+                !DesktopDocumentInbox.admit(context, sourceDesktopId, link.desktopFingerprint, payload, reviewedDocument)) {
+                GalaxySSILinkDeliveryStore.completeIncoming(context, payload)
+                return
+            }
+        } else if (!payload.optBoolean("peer_chat") && payload.optString("task_id").isNotBlank() &&
             payload.optString("type") in setOf("agent_task_event", "agent_task_approval_result", "text",
                 "artifact_chunk", AgentAttachmentRecoveryRequest.REQUEST_TYPE)) {
             val identity = AgentTaskIdentity(payload.optString("client_route_id"), payload.optString("conversation_id"),
@@ -2364,7 +2396,8 @@ object GalaxySSIMqttClient {
             if (finalReply) AndroidAgentResultRecovery.persistAuthenticatedFinal(context, payload, sourceDesktopId)
             else if (payload.optString("task_status") in AgentRemoteOutcomeCodec.FAILURES) {
                 AndroidAgentResultRecovery.persistAuthenticatedFailure(context, payload)
-            }
+            } else if (VoiceTaskRoute.isDirect(observation.turnId))
+                AgentTurnReceipt.voiceObservation(context, observation, payload.optString("task_disposition"))
         }
         if (AndroidAgentResultRecovery.dispatchAuthenticatedRead(context, payload, sourceDesktopId)) {
             GalaxySSILinkDeliveryStore.completeIncoming(context, payload)
@@ -2380,9 +2413,16 @@ object GalaxySSIMqttClient {
             }
         }
         if (payload.optString("type") == "connector_status" && payload.optString("desktop_id") == sourceDesktopId) {
-            VoiceInlineInput.status(link.routes.clientRouteId, payload.opt("voice_inline_v1") == true)
+            DesktopToolCapabilityStore.updateStatus(context, link, payload)
+            VoiceInlineInput.status(link.routes.clientRouteId, payload.opt("voice_inline_v1") == true,
+                questions = payload.opt("result_questions_v1") == true)
         }
         if (payload.optString("type") == "capability_manifest") {
+            val origin = payload.optJSONObject("server")?.optString("id").orEmpty().ifBlank { payload.optString("desktop_id") }
+            if (origin != sourceDesktopId) {
+                GalaxySSILinkDeliveryStore.completeIncoming(context, payload)
+                return
+            }
             GalaxySSILinkProtocol.updatePairingAccess(
                 context,
                 sourceDesktopId,
@@ -2400,11 +2440,15 @@ object GalaxySSIMqttClient {
         if (payload.optString("type") == "artifact_chunk") {
             processAttachmentControl(context, payload) {
                 val result = AgentDesktopArtifactReception.accept(context, payload) { stored ->
+                    if (reviewedDocument != null) DesktopDocumentInbox.stored(context, reviewedDocument)
                     GalaxySSIMqttDesktopControl.publishArtifactReceipt(
                         sourceDesktopId, payload.optString("client_route_id"), stored
                     )
                 }
-                if (!result.completed) AgentDesktopArtifactRecovery.remember(context, payload, sourceDesktopId)
+                // Reviewed returns use the durable outbox, not the connector's source-message recovery.
+                if (!result.completed && reviewedDocument == null) {
+                    AgentDesktopArtifactRecovery.remember(context, payload, sourceDesktopId)
+                }
                 if (result.completed) {
                     val requestedDownload =
                         GalaxySSIMqttDesktopControl.consumePendingArtifactDownload(result.artifactUri)
@@ -2470,7 +2514,7 @@ object GalaxySSIMqttClient {
             return
         }
         if (dispatchDesktopControlInbound(context, payload)) return
-        if (AgentDesktopRemoteNativeTools.handleInbound(payload)) {
+        if (AgentDesktopRemoteNativeTools.handleInbound(context, sourceDesktopId, link.routes.clientRouteId, payload)) {
             GalaxySSILinkDeliveryStore.completeIncoming(context, payload)
             return
         }
@@ -2630,7 +2674,7 @@ object GalaxySSIMqttClient {
         val stage = GalaxySSILinkDeliveryStore.stageLocalIncoming(context,
             "pair:" + GalaxySSILinkDeliveryStore.peerScope(link.routes), desktopId, json)
         if (!PairingConfirmationDeliveryPolicy.isFirstDelivery(stage)) return
-        requestConnectorStatuses(
+        connectors.request(
             context = context,
             forceCapabilityManifest = true,
             targetDesktopId = desktopId,
@@ -2976,82 +3020,17 @@ object GalaxySSIMqttClient {
 
     private fun scheduleConnectorStatusRequest() {
         retryHandler.postDelayed({
-            appContext?.let(::requestConnectorStatuses)
+            appContext?.let { connectors.request(it) }
         }, 500L)
     }
 
-    private fun requestConnectorStatuses(
-        context: Context,
-        forceCapabilityManifest: Boolean = false,
-        targetDesktopId: String? = null,
-        bypassThrottle: Boolean = false
-    ) {
-        val mqtt = client ?: return
-        if (!mqtt.isConnected) return
-        val eligibleLinks = GalaxySSILinkProtocol.allServerLinks(context)
-            .filter { link ->
-                link.paired &&
-                    peerRoutes?.readyForTopic(link.routes.control) == true &&
-                    GalaxySSICrypto.hasDesktopSession(context, link.desktopId) &&
-                    (targetDesktopId == null || link.desktopId == targetDesktopId)
-            }
-        if (eligibleLinks.isEmpty()) return
-        val now = System.currentTimeMillis()
-        if (forceCapabilityManifest) {
-            if (!bypassThrottle && now - lastCapabilityManifestRequestAt < 15_000L) return
-            lastCapabilityManifestRequestAt = now
-        } else {
-            if (!bypassThrottle && now - lastConnectorStatusRequestAt < 5_000L) return
-            lastConnectorStatusRequestAt = now
-        }
-        eligibleLinks.forEach { link ->
-                if (peerRoutes?.readyForTopic(link.routes.control) != true) return@forEach
-                val requestManifest = forceCapabilityManifest ||
-                    GalaxySSILinkProtocol.needsCapabilityManifest(link) ||
-                    AndroidCollaborationRemoteEvidence.needsManifest(context, link.desktopId, link.routes.clientRouteId)
-                val payload = JSONObject()
-                    .put("type", "connector_status_request")
-                    .put("contact_id", "system")
-                    .put("desktop_id", link.desktopId)
-                    .put("capability_manifest_version", link.capabilityManifestVersion)
-                    .put("request_capability_manifest", requestManifest)
-                    .put("request_blob_configuration", true)
-                    .put("time", now)
-                val envelope = GalaxySSILinkProtocol.makeEnvelope(
-                    payload,
-                    GalaxySSICrypto.localGalaxySSIId(),
-                    link.desktopId
-                )
-                val encrypted = GalaxySSICrypto.encryptPayloadForDesktop(link.desktopId, envelope)
-                    ?: return@forEach
-                val published = publishWirePayload(
-                    mqtt,
-                    link.routes.control,
-                    encrypted.toString(),
-                    "connector_status"
-                )
-                if (published) {
-                    Log.i(TAG, "Requested connector status desktop=${link.desktopId.takeLast(8)}")
-                }
-            }
-    }
-
     internal fun refreshPinnedTeamPresence(ctx: Context, desktopId: String) =
-        retryHandler.post { requestConnectorStatuses(ctx, targetDesktopId = desktopId) }
+        retryHandler.post { connectors.request(ctx, targetDesktopId = desktopId) }
 
-    fun requestCapabilityManifestRefresh(force: Boolean = false): Boolean {
-        val context = appContext ?: return false
-        val mqtt = client ?: return false
-        if (!mqtt.isConnected) return false
-        if (!force && GalaxySSILinkProtocol.allServerLinks(context).none {
-                it.paired && GalaxySSILinkProtocol.needsCapabilityManifest(it)
-            }
-        ) return false
-        retryHandler.post {
-            requestConnectorStatuses(context, forceCapabilityManifest = force)
-        }
-        return true
-    }
+    internal fun requestDesktopTools(ctx: Context, desktopId: String) =
+        outboxDispatchExecutor.execute { connectors.request(ctx, forceCapabilityManifest = true, targetDesktopId = desktopId) }
+
+    fun requestCapabilityManifestRefresh(force: Boolean = false) = connectors.refreshManifest(appContext, force)
 
     private fun subscribe() {
         if (client?.isConnected != true || !subscriptionRefreshScheduled.compareAndSet(false, true)) return
@@ -3158,7 +3137,7 @@ object GalaxySSIMqttClient {
         scheduleConnectorStatusRequest()
         retryHandler.postDelayed(
             {
-                requestConnectorStatuses(context)
+                connectors.request(context)
             },
             800L
         )

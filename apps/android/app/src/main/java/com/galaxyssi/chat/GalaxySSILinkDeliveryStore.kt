@@ -36,12 +36,17 @@ object GalaxySSILinkDeliveryStore {
 
     enum class IncomingStageResult { STAGED, PENDING, COMPLETED, INVALID }
 
-    internal fun outboundClientSourceMessageId(payload: JSONObject): Long =
-        payload.optString("client_message_id").toLongOrNull()
+    internal fun outboundClientSourceMessageId(payload: JSONObject): Long {
+        // The control envelope has its own transport receipt. Its source_message_id
+        // identifies the task to stop, not the delivery which acknowledges this stop.
+        if (payload.optString("type") == "agent_task_cancel" &&
+            VoiceTaskRoute.isDirect(payload.optString("turn_id"))) return 0L
+        return payload.optString("client_message_id").toLongOrNull()
             ?: payload.optLong("client_message_id", 0L).takeIf { it > 0L }
             ?: payload.optString("source_message_id").toLongOrNull()
             ?: payload.optLong("source_message_id", 0L).takeIf { it > 0L }
             ?: 0L
+    }
 
     data class PendingMessage(
         val messageId: String,

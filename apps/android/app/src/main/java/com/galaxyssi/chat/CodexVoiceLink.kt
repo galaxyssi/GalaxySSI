@@ -3,8 +3,10 @@ package com.galaxyssi.chat
 import android.content.Context
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONObject
+import org.json.JSONArray
 
 /** Transient paired signalling, including receipts for text displayed in this call. */
 internal class CodexVoiceLink(
@@ -12,36 +14,91 @@ internal class CodexVoiceLink(
     val route: String,
     val contact: String,
     val label: String,
+    val fingerprint: String,
     private val language: String,
-    private val onEvent: (JSONObject) -> Unit
+    private val onEvent: (JSONObject) -> Unit,
+    private val projectChat: String? = null
 ) {
     private val id = UUID.randomUUID().toString().replace("-", "")
     private var offered = false
+    @Volatile private var progressReceipts = false
+    @Volatile var directCodex = false
+        private set
+    @Volatile var replyContext = false
+        private set
+    @Volatile private var progressResume = false
+    private val replies = VoiceCallerReplies(
+        schedule = { delay, action -> sender.schedule(Runnable { action() }, delay, TimeUnit.MILLISECONDS) },
+        clock = android.os.SystemClock::elapsedRealtime
+    ) { token, request -> send("task_answer", response = token to request) }
+    private val receipts = VoiceProgressReceipts(
+        schedule = { delay, action -> sender.schedule(Runnable { action() }, delay, TimeUnit.MILLISECONDS) },
+        clock = android.os.SystemClock::elapsedRealtime
+    ) { notice, receipt ->
+        send("task_progress", task = notice.token to notice.status, localReadout = notice.local,
+            mailIssue = notice.mail, progressId = receipt, directTurn = notice.directTurn)
+    }
 
-    fun offer(sdp: String, meeting: Boolean = false): Boolean {
+    fun offer(sdp: String, meeting: Boolean = false, history: () -> JSONArray? = { null }): Boolean {
         if (offered || !sdp.startsWith("v=0") || sdp.length > 32000 || !active.compareAndSet(null, this)) return false
         offered = true
-        send("start", sdp, meeting)
+        send("start", sdp, meeting, history = history)
         return true
     }
 
     fun heartbeat() = send("alive")
 
+    fun limits(request: String) = send("limits", limitsRequest = request)
+
     fun displayed(token: String) = send("displayed", displayId = token)
 
-    fun taskStatus(token: String, status: String) = send("task_progress", task = token to status)
+    fun controlReceipt(id: String, state: String) = send("task_control_receipt", control = id to state)
+
+    fun answer(token: String, request: String, text: String?) {
+        if (active.get() === this) replies.offer(token, request, text)
+    }
+
+    fun withdrawAnswer(token: String) = replies.retire(token)
+
+    fun revise(control: String, token: String, delivery: AgentPendingDelivery, text: String,
+               stopped: java.util.concurrent.atomic.AtomicBoolean) {
+        send("task_revision", revision = Revision(control, token, delivery, text, stopped))
+    }
+
+    private class Revision(val control: String, val token: String, val delivery: AgentPendingDelivery,
+                           val text: String, val stopped: java.util.concurrent.atomic.AtomicBoolean)
+
+    fun taskStatus(token: String, status: String, localReadout: Boolean = false,
+                   mailIssue: VoiceMailReview.Issue? = null, directTurn: String? = null) {
+        if (!progressReceipts) return send("task_progress", task = token to status,
+            localReadout = localReadout, mailIssue = mailIssue)
+        sender.execute {
+            if (active.get() === this) receipts.offer(
+                VoiceProgressReceipts.Notice(token, status, localReadout, mailIssue, directTurn), resume = progressResume)
+        }
+    }
+
+    private fun peer(context: Context) = GalaxySSILinkProtocol.serverLink(context, desktop, route)?.takeIf {
+        it.paired && it.routes.clientRouteId == route && fingerprint.isNotBlank() && it.desktopFingerprint == fingerprint
+    }
 
     fun paired(context: Context): Boolean = active.get() === this &&
-        GalaxySSILinkProtocol.serverLink(context, desktop, route)?.let {
-            it.paired && it.routes.clientRouteId == route && GalaxySSILinkProtocol.isCryptographicallyReady(context, it)
-        } == true
+        peer(context)?.let { GalaxySSILinkProtocol.isCryptographicallyReady(context, it) } == true
 
     fun close() {
-        if (active.compareAndSet(this, null)) send("stop")
+        if (active.compareAndSet(this, null)) {
+            replies.clear()
+            sender.execute { receipts.close() }
+            send("stop")
+        }
     }
 
     private fun send(op: String, sdp: String? = null, meeting: Boolean = false, displayId: String? = null,
-                     task: Pair<String, String>? = null) {
+                     task: Pair<String, String>? = null, history: (() -> JSONArray?)? = null,
+                     localReadout: Boolean = false, control: Pair<String, String>? = null,
+                     limitsRequest: String? = null, mailIssue: VoiceMailReview.Issue? = null,
+                     progressId: String? = null, directTurn: String? = null,
+                     response: Pair<String, String>? = null, revision: Revision? = null) {
         sender.execute {
             if (op != "stop" && active.get() !== this) return@execute
             val sent = runCatching {
@@ -49,29 +106,89 @@ internal class CodexVoiceLink(
                     .put("client_route_id", route)
                 if (sdp != null) data.put("sdp", sdp)
                 if (meeting) data.put("mode", "meeting")
-                if (op == "start" && !meeting) data.put("display_text", true)
-                    .put("agent_tasks", true).put("language", language)
+                if (op == "start" && !meeting) {
+                    data.put("display_text", true).put("agent_tasks", true).put("language", language)
+                    if (projectChat != null) data.put("project_chat_v1", projectChat)
+                    data.put("task_control_v1", true).put("direct_codex_v1", true).put("caller_questions_v1", true)
+                        .put("direct_revisions_v1", true)
+                        .put("agent_refs_v1", true).put("reply_context_v1", true)
+                        .put("result_questions_v1", true).put("prior_tasks_v1", true).put("prior_stop_v1", true)
+                        .put("usage_v1", true).put("progress_receipts_v1", true).put("progress_resume_v1", true)
+                        .put("phone_results_v1", true)
+                    runCatching { history?.invoke() }.getOrNull()?.let { data.put("voice_history_v1", it) }
+                    if (active.get() !== this) return@execute
+                }
                 task?.let { data.put("proposal_id", it.first).put("status", it.second) }
+                if (progressId != null) data.put("progress_id", progressId)
+                if (directTurn != null && task?.second == "submitted" && VoiceTaskRoute.isDirect(directTurn))
+                    data.put("direct_turn_id", directTurn)
+                if (mailIssue != null && (task?.second == "stopped" || task?.second == "unconfirmed"))
+                    data.put("mail_issue", mailIssue.wire)
+                if (localReadout) data.put("local_readout", true)
+                control?.let { data.put("control_id", it.first).put("state", it.second) }
                 if (displayId != null) data.put("display_id", displayId)
+                if (limitsRequest != null) data.put("request_id", limitsRequest)
+                val paired = GalaxySSIMqttClient.applicationContext()?.let(::peer) ?: return@runCatching false
+                revision?.let {
+                    if (!paired.fullDesktopExecutor || active.get() !== this || it.stopped.get()) return@execute
+                    data.put("control_id", it.control).put("proposal_id", it.token)
+                        .put("task_id", it.delivery.taskId).put("turn_id", it.delivery.turnId)
+                        .put("correction", it.text)
+                }
+                response?.let { (token, request) ->
+                    if (!paired.fullDesktopExecutor || active.get() !== this) return@execute
+                    val reply = replies.current(token, request) ?: return@execute
+                    data.put("proposal_id", token).put("question_id", request).put("answer", reply.text)
+                }
                 GalaxySSIMqttClient.publishDesktopControlPayload(desktop, data, durable = false,
                     clientRouteId = route, transient = true)
             }.getOrDefault(false)
             if (!sent && op == "start" && active.get() === this)
                 onEvent(JSONObject().put("op", "error").put("reason", "offline"))
+            if (!sent && limitsRequest != null && active.get() === this)
+                onEvent(JSONObject().put("op", "limits").put("request_id", limitsRequest)
+                    .put("snapshot", JSONObject().put("state", "offline")))
         }
     }
 
     companion object {
-        private val sender = Executors.newSingleThreadExecutor()
+        private val sender = Executors.newSingleThreadScheduledExecutor()
         private val active = AtomicReference<CodexVoiceLink?>()
 
         fun receive(context: Context, desktop: String, payload: JSONObject) {
             val link = active.get() ?: return
             if (link.desktop != desktop || payload.optString("session_id") != link.id) return
-            if (GalaxySSILinkProtocol.serverLink(context, desktop, link.route)?.paired == true) link.onEvent(payload)
+            val peer = link.peer(context) ?: return
+            when (payload.optString("op")) {
+                "task_question", "task_question_closed" -> {
+                    if (!link.directCodex || !peer.fullDesktopExecutor) return
+                    if (payload.optString("op") == "task_question_closed")
+                        link.replies.retire(payload.optString("proposal_id"), payload.optString("question_id"))
+                }
+                "answer" -> {
+                    link.directCodex = payload.opt("direct_codex_v1") == true
+                    link.replyContext = link.directCodex && payload.opt("reply_context_v1") == true
+                    link.progressReceipts = payload.opt("progress_receipts_v1") == true
+                    link.progressResume = link.progressReceipts && payload.opt("progress_resume_v1") == true
+                }
+                "task_progress_ack" -> {
+                    val receipt = payload.opt("progress_id") as? String ?: return
+                    val token = payload.opt("proposal_id") as? String ?: return
+                    if (link.progressReceipts && receipt.length == 32 && token.length == 32) sender.execute {
+                        if (active.get() === link) link.receipts.acknowledge(receipt, token)
+                    }
+                    return
+                }
+            }
+            if (payload.optString("op") == "limits" && !peer.fullDesktopExecutor) {
+                link.onEvent(JSONObject().put("op", "limits_denied").put("request_id", payload.optString("request_id")))
+                return
+            }
+            link.onEvent(payload)
         }
 
-        fun candidates(context: Context, conversation: String, onEvent: (JSONObject) -> Unit): List<CodexVoiceLink> {
+        fun candidates(context: Context, conversation: String, allowProject: Boolean = false,
+                       onEvent: (JSONObject) -> Unit): List<CodexVoiceLink> {
             val registry = AppStoreAgentConnectorRegistry(context)
             val contacts = AgentConnectorContactSnapshot.from(AppStore.contacts(context))
             val preferred = AgentModelSelectionSettings.selection(context, conversation).targetId
@@ -84,11 +201,15 @@ internal class CodexVoiceLink(
                     AppStore.agentIdForContact(context, contact) != "codex" || !registry.contactReady(contact, contacts))
                     return@mapNotNull null
                 val desktop = AppStore.desktopIdForContact(context, contact)
-                val link = GalaxySSILinkProtocol.serverLink(context, desktop)?.takeIf { it.paired }
+                val link = GalaxySSILinkProtocol.serverLink(context, desktop)?.takeIf {
+                    it.paired && it.desktopFingerprint.isNotBlank()
+                }
                     ?: return@mapNotNull null
                 val name = contacts.contactById(contact)?.optString("desktop_name").orEmpty().ifBlank { "Desktop" }
                 CodexVoiceLink(desktop, link.routes.clientRouteId, contact, name.take(60) + " · " + desktop.takeLast(6),
-                    context.resources.configuration.locales[0].language, onEvent)
+                    link.desktopFingerprint, context.resources.configuration.locales[0].language, onEvent,
+                    if (allowProject && link.fullDesktopExecutor && conversation.isNotBlank())
+                        VoiceProjectTask.scope(conversation) else null)
             }.distinctBy { it.desktop }
         }
     }

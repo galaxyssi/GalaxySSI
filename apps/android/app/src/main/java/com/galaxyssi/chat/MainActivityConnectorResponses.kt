@@ -1378,7 +1378,7 @@ internal fun MainActivity.consumeOrphanedAgentConnectorResponse(response: AgentC
 internal fun MainActivity.latestUnansweredAgentTurnId(conversationId: String): String? {
     val entries = agentTranscriptStore.list(conversationId)
     val answeredTurns = entries.asSequence()
-        .filter { it.role == AgentTranscriptRole.ASSISTANT && it.turnId.isNotBlank() }
+        .filter { it.role == AgentTranscriptRole.ASSISTANT && !it.isDesktopStorageReceipt && it.turnId.isNotBlank() }
         .map(AgentTranscriptEntry::turnId)
         .toSet()
     return entries.asReversed().firstOrNull {

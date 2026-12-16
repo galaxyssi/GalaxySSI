@@ -36,6 +36,7 @@ internal object AgentScheduleNativeTools {
                 invocation.checkpoint()
                 val id = invocation.context.conversationId
                 if (id.isBlank()) failure("schedule_context_missing", "An originating conversation is required.")
+                else if (VoiceTaskRoute.owns(invocation.context.turnId)) restricted()
                 else AgentNativeToolExecutionResult.success(mapOf(
                     "time_zone" to ZoneId.systemDefault().id,
                     "tasks" to ConversationScheduledTasks.tasks(context, id).map(::value)), "Read saved schedules")
@@ -75,6 +76,9 @@ internal object AgentScheduleNativeTools {
             })
     )
 
+    private fun restricted() = failure("voice_schedule_unavailable",
+        "Voice schedules require review on the originating phone. No change was made.")
+
     internal fun apply(context: Context, scope: AgentNativeToolInvocationContext,
         input: AgentNativeJsonObject): AgentNativeToolExecutionResult = synchronized(AgentProactiveTaskScheduler) {
         if (scope.conversationId.isBlank() || scope.turnId.isBlank()) return@synchronized failure(
@@ -91,9 +95,11 @@ internal object AgentScheduleNativeTools {
         }
         if (existing != null && existing.revision != request.expectedRevision) return@synchronized failure(
             "schedule_revision_conflict", "The task changed. List its latest state before deciding the next action.")
+        if (VoiceTaskRoute.owns(scope.turnId) || existing != null && VoiceScheduleBinding.owns(existing) &&
+            request.operation != "pause") return@synchronized restricted()
         val saved = if (request.operation in setOf("pause", "resume")) {
-            requireNotNull(ConversationScheduledTasks.setEnabled(context, request.taskId, request.operation == "resume",
-                ConversationScheduleProvenance.MODEL_TOOL))
+            ConversationScheduledTasks.setEnabled(context, request.taskId, request.operation == "resume",
+                ConversationScheduleProvenance.MODEL_TOOL) ?: return@synchronized restricted()
         } else {
             val command = ConversationScheduleCommand(ConversationScheduleOperation.SAVE,
                 prompt = request.prompt ?: requireNotNull(existing).action.prompt,

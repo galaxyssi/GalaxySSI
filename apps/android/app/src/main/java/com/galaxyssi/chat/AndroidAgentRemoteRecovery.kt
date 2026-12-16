@@ -78,6 +78,42 @@ internal object AndroidAgentRemoteRecovery {
             observe(context, listOf(query), inspectOnly = true).singleOrNull()?.second
         }
 
+    /** User-requested progress only. Never requests result pages, tools or a new execution. */
+    suspend fun voiceProgress(context: Context, chat: String, turn: String,
+                              destination: InboxDestination): VoiceDirectObservation? = withContext(Dispatchers.IO) {
+        if (!VoiceTaskRoute.isDirect(turn) || !GalaxySSIMqttClient.isRequestReplyReady()) return@withContext null
+        try {
+            val binding = AgentTurnReceipt.fileRow(context, chat, turn).optJSONObject("voice_route")
+                ?: return@withContext null
+            val contact = binding.getString("contact")
+            fun allowed() = binding.optString("desktop") == destination.desktop &&
+                binding.optString("route") == destination.route && binding.has("peer_digest") &&
+                VoiceTaskRoute.samePeer(binding, destination.fingerprint) &&
+                VoiceTaskRoute.allowsPlanner(context, chat, turn, contact)
+            if (!allowed()) return@withContext null
+            val delivery = VoiceTaskRoute.delivery(chat, turn, contact)
+            val query = resolveQuery(context, contact, delivery.sourceMessageId, chat, turn)
+                ?.takeIf { it.desktopId == destination.desktop && it.routeId == destination.route &&
+                    it.payload.optString("task_id") == delivery.taskId } ?: return@withContext null
+            // Leave room for the phone's answer inside the realtime tool deadline.
+            val result = client.query(query.desktopId, query.routeId, listOf(query.payload), timeoutMillis = 2200) {
+                GalaxySSIMqttClient.isRequestReplyReady() && GalaxySSIMqttClient.publishJsonForTransport(
+                    it, GalaxySSIMqttClient.outgoingTopicFor(contact), contact)
+            }.singleOrNull() ?: return@withContext null
+            if (!allowed()) return@withContext null
+            val evidence = observation(context, query, result, persist = false) ?: return@withContext null
+            val response = AgentConnectorResponse(delivery.sourceMessageId, contact, "", chat, turn, delivery.taskId,
+                taskStatus = evidence.status, executionGeneration = evidence.executionGeneration,
+                statusSequence = evidence.statusSequence)
+            if (!AgentConnectorResponseStore.observeExecution(context, response)) return@withContext null
+            AgentTurnReceipt.voiceObservation(context, response, result.optString("task_disposition"))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun resolveQuery(context: Context, contactId: String, source: Long,
         conversationId: String, turnId: String): Query? {
         if (AgentTerminalDeliveryStore.isTerminal(context, source) ||
@@ -106,10 +142,12 @@ internal object AndroidAgentRemoteRecovery {
                     group.chunked(1).forEach batches@{ candidates ->
                         // Recheck immediately before each batch; a previous query may have started a body transfer.
                         val batch = if (automaticDiscovery) candidates.filter {
+                            val direct = VoiceTaskRoute.isDirect(it.payload.optString("turn_id"))
+                            val source = it.payload.optLong("source_message_id")
                             AndroidAgentResultRecovery.eligible(context, it.desktopId, it.payload) &&
                                 !AndroidAgentResultRecovery.deferAutomaticDiscovery(context, it.desktopId, it.payload) &&
-                                AndroidAgentRecoveryPacing.reserve(context, it.payload.optLong("source_message_id")) &&
-                                AndroidAgentRemoteSilence.shouldProbe(context, it.payload.optLong("source_message_id"))
+                                AndroidAgentRecoveryPacing.reserve(context, source, onReconnect = direct) &&
+                                (direct || AndroidAgentRemoteSilence.shouldProbe(context, source))
                         } else candidates
                         if (batch.isEmpty()) return@batches
                         val first = batch.first()
@@ -202,6 +240,8 @@ internal object AndroidAgentRemoteRecovery {
         }
         if (persist) {
             if (!AgentConnectorResponseStore.observeExecution(context, identity)) return null
+            if (VoiceTaskRoute.isDirect(identity.turnId))
+                AgentTurnReceipt.voiceObservation(context, identity, result.optString("task_disposition"))
             AndroidAgentRecoveryPacing.observed(context, identity.sourceMessageId, result)
             runCatching { CollaborationProgressStore.recovered(context, identity.sourceMessageId,
                 identity.conversationId, identity.turnId, observation.status) }.onFailure {

@@ -6,6 +6,12 @@ internal object AgentRemoteSilencePolicy {
     const val MIN_PROBES = 3
     const val TERMINAL_DELIVERY_LIMIT = 15 * 60_000L
 
+    // A direct turn may already have changed the computer. Only its original executor
+    // can establish the outcome, even when the saved provider metadata is incomplete.
+    fun observationOnly(turn: String, metadata: Map<String, String>, action: AgentAction? = null): Boolean =
+        VoiceTaskRoute.isDirect(turn) || VoiceTaskRoute.isDirect(metadata["turn_id"].orEmpty()) ||
+            VoiceTaskRoute.isDirect(action?.parameters?.get(INTERNAL_TURN_ID).orEmpty())
+
     /** A pending reply is shared bookkeeping, not proof that the request used MQTT. */
     fun ownsDelivery(metadata: Map<String, String>, usesDesktopTransport: Boolean): Boolean {
         val location = metadata["resource_location"].orEmpty()
@@ -23,6 +29,7 @@ internal object AgentRemoteSilencePolicy {
     }
 
     fun permitsReplay(action: AgentAction?, goal: String): Boolean {
+        if (observationOnly("", emptyMap(), action)) return false
         if (action?.isSupervisedProjectConnector() == true) return true
         if (action == null || action.risk != AgentRisk.LOW) return false
         val instruction = AgentUntrustedEvidenceBoundary.trustedInstructionPrefix(goal).lowercase()

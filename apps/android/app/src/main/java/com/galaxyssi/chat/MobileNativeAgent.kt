@@ -719,6 +719,8 @@ class MobileNativeAgent(
         if (sourceMessageId <= 0L || phase != AgentPhase.WAITING_RESPONSE) return null
         val pending = AgentProviderAttemptJournal.recover(appContext, lastActionResult ?: return null)
         if (pending.metadata["source_message_id"]?.toLongOrNull() != sourceMessageId) return null
+        val action = currentPlan?.actions?.firstOrNull { it.id == pending.actionId }
+        if (AgentRemoteSilencePolicy.observationOnly(activeConversationTurnId, pending.metadata, action)) return null
         val status = pending.metadata["remote_task_status"].orEmpty()
         val liveReadOnly = pending.metadata["routing_requires_live_data"] == "true"
         val timedOut = recoveryExhausted || AgentFailoverPolicy.shouldFailOver(stage, status, liveReadOnly)
@@ -756,7 +758,6 @@ class MobileNativeAgent(
         if (failureDomain.isNotBlank() && AgentConnectorFailureScope.sharedTransportFailed(timeoutMetadata)) {
             health.recordFailureDomainTimeout("domain:$failureDomain", elapsed)
         }
-        val action = currentPlan?.actions?.firstOrNull { it.id == pending.actionId }
         val manuallyLocked = AgentConnectorFallbackAction.isTargetLocked(action, pending.metadata)
         val safeReplay = AgentRemoteSilencePolicy.permitsReplay(action, currentGoal)
         val timeoutMessage = when {

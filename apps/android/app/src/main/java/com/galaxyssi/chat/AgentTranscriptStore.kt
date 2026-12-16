@@ -65,7 +65,7 @@ object AgentTranscriptLifecyclePolicy {
                     it.role == AgentTranscriptRole.USER && it.turnId == turnId
                 }
                 val hasAssistant = entries.any {
-                    it.role == AgentTranscriptRole.ASSISTANT &&
+                    it.role == AgentTranscriptRole.ASSISTANT && !it.isDesktopStorageReceipt &&
                         it.turnId == turnId &&
                         !it.dedupeKey.startsWith("approval:") &&
                         !it.dedupeKey.startsWith("remote-approval:")
@@ -92,7 +92,7 @@ object AgentTranscriptLifecyclePolicy {
             "create a safe local task plan" in normalized
     }
 
-    private fun isRecoverableFailureDedupeKey(value: String): Boolean =
+    internal fun isRecoverableFailureDedupeKey(value: String): Boolean =
         value.startsWith("task-watchdog-timeout:") || value.startsWith("agent-recovery:")
 
     private const val STALE_CONNECTOR_MILLIS = 5L * 60L * 1_000L
@@ -414,6 +414,10 @@ data class AgentTranscriptEntry(
     val richOutputSha256: String = "",
     val collaborationJson: String = ""
 )
+
+// An attachment can be ready while the planner is still preparing the answer.
+internal val AgentTranscriptEntry.isDesktopStorageReceipt: Boolean
+    get() = role == AgentTranscriptRole.ASSISTANT && dedupeKey.startsWith("desktop-return:")
 
 // Display-only meeting notes must not become prompts, replies, or tool execution summaries.
 internal val AgentTranscriptEntry.isMeetingCaption: Boolean
@@ -1299,6 +1303,13 @@ class AgentTranscriptStore(context: Context, private val windowKey: String = "")
     internal fun firstEntryForTurn(conversationId: String, turnId: String): AgentTranscriptEntry? =
         entryDatabase.firstEntryForTurn(conversationId, turnId)
 
+    internal fun recentVoiceTurnIds(conversationId: String) = entryDatabase.recentVoiceTurnIds(conversationId)
+
+    internal fun previewByKey(conversationId: String, key: String) = entryDatabase.previewByKey(conversationId, key)
+
+    internal fun entryByKey(conversationId: String, key: String): AgentTranscriptEntry? =
+        entryDatabase.findByDedupeKey(conversationId, key)
+
     internal fun entriesForTurn(turnId: String): List<AgentTranscriptEntry> {
         val cleanTurnId = turnId.trim()
         return if (cleanTurnId.isBlank()) emptyList() else entryDatabase.listTurn(cleanTurnId)
@@ -1594,8 +1605,10 @@ class AgentTranscriptStore(context: Context, private val windowKey: String = "")
         richOutputJson: String = "",
         collaborationJson: String = ""
     ): Boolean {
-        val cleanText = text.trim()
         val cleanKey = dedupeKey.trim().take(MAX_DEDUPE_KEY_CHARACTERS)
+        val relayReply = role == AgentTranscriptRole.ASSISTANT && VoiceTaskRoute.isDirect(turnId) &&
+            cleanKey == AgentFinalResponseIdentity.dedupeKey(turnId)
+        val cleanText = if (relayReply) text else text.trim()
         if (cleanText.isBlank() || cleanKey.isBlank()) return false
         val mutation = synchronized(entryMutationLock) {
             val previous = entryDatabase.findByDedupeKey(conversationId, cleanKey)

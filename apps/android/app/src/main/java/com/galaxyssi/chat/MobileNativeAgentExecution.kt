@@ -52,7 +52,7 @@ internal fun MobileNativeAgent.submitGoal(
 ): AgentUiState {
     val submitStartedAt = SystemClock.elapsedRealtime()
     PhoneExecutionAuthority.clearCancellation(sessionId)
-    val requestedGoal = goal.trim()
+    val requestedGoal = if (VoiceTaskRoute.isDirect(turnId)) goal else goal.trim()
     activeConversationContext = conversationContext
     activeConversationTurnId = turnId
     activeRequestedMembers = if (CollaborationResearchWorkflow.enabled(requestedGoal, requestedMembers)) requestedMembers else requestedMembers.take(12)
@@ -510,11 +510,7 @@ internal fun MobileNativeAgent.executeParallelActions(
     }
 
     val invocations = selected.actions.map { action ->
-        val materialized = currentPlan?.materializeToolInput(
-            action = action,
-            allowOutputHandoff = autonomySettings.multiAgentCoordination ||
-                action.isSupervisedProjectConnector()
-        ) ?: action
+        val materialized = currentPlan?.let { materializeCurrentInput(it, action) } ?: action
         val routed = refreshAutomaticConnectorRoute(materialized)
         val executionAction = routed.copy(
             parameters = routed.parameters + mapOf(
@@ -696,6 +692,12 @@ internal fun MobileNativeAgent.executeParallelActions(
 
 private fun AgentPlanExecutionParallelMode.auditValue(): String = name.lowercase()
 
+private fun MobileNativeAgent.materializeCurrentInput(plan: AgentPlan, action: AgentAction): AgentAction {
+    if (VoiceTaskRoute.isDirect(activeConversationTurnId)) return action
+    val supervised = action.isSupervisedProjectConnector()
+    return plan.materializeToolInput(action, supervised || AgentModelPlannerSettingsStore(appContext).load().multiAgentCoordination)
+}
+
 internal fun MobileNativeAgent.executePlannedAction(
     plan: AgentPlan,
     nextAction: AgentAction,
@@ -794,11 +796,8 @@ internal fun MobileNativeAgent.executePlannedAction(
         "agent_execute stage=checkpoint_staged action=${hardenedAction.id.take(24)} " +
             "elapsed_ms=${SystemClock.elapsedRealtime() - executionStartedAt}"
     )
-    val materializedAction = if (trustedHandoffReplay) hardenedAction else currentPlan?.materializeToolInput(
-        action = hardenedAction,
-        allowOutputHandoff = autonomySettings.multiAgentCoordination ||
-            hardenedAction.isSupervisedProjectConnector()
-    ) ?: hardenedAction
+    val materializedAction = if (trustedHandoffReplay) hardenedAction else
+        currentPlan?.let { materializeCurrentInput(it, hardenedAction) } ?: hardenedAction
     val routedAction = if (trustedHandoffReplay) materializedAction else refreshAutomaticConnectorRoute(materializedAction)
     val executionAction = routedAction.copy(
         parameters = routedAction.parameters + mapOf(
@@ -945,6 +944,7 @@ internal fun MobileNativeAgent.executePlannedAction(
     val specializedContinuation = updatedPlan?.plannerProfile?.startsWith("specialized-adapter:") == true &&
         hardenedAction.requiresSpecializedContinuation()
     val replanReason = when {
+        VoiceMailReview.stopsPlanning(activeConversationTurnId, lastActionResult) -> ""
         lastActionResult?.success != true && updatedPlan?.isSupervisedProjectPlan() == true ->
             PHONE_SUPERVISED_PROJECT_REPLAN_REASON
         lastActionResult?.success != true && hardenedAction.isPhoneDevelopmentRuntimeHandoff() ->
@@ -1114,37 +1114,39 @@ internal fun MobileNativeAgent.ensureSupervisedProjectContinuation(
         .lastOrNull(AgentAction::isSupervisedProjectConnector)
         ?: return plan
     val request = supervisedProjectRequest(plan, continuation = true)
-    val routing = AgentResourceRouter(appContext).route(
-        goal = currentGoal,
-        targets = request.targets,
-        registrations = request.registrations,
-        preferredTargetId = connector.parameters["connector_id"].orEmpty(),
-        requirements = PhoneAssistantTaskControl.reasoningRequirements(activeConversationTurnId, currentGoal)
-    )
-    val routeSelection = AgentStableAutoRoutePolicy.select(
-        targets = request.targets,
-        decision = routing
-    )
-    val selectedTarget = routeSelection?.target
-    val fallbackIds = routeSelection?.decision?.fallbacks.orEmpty()
-        .map { candidate -> candidate.resource.targetId }
-        .filter(String::isNotBlank)
-        .distinct()
-    val routedConnector = connector.copy(
-        target = selectedTarget?.title ?: connector.target,
-        parameters = connector.parameters + mapOf(
-            "connector_id" to (selectedTarget?.id
-                ?: connector.parameters["connector_id"].orEmpty()),
-            "connector_kind" to (selectedTarget?.kind?.name?.lowercase(Locale.ROOT)
-                ?: connector.parameters["connector_kind"].orEmpty()),
-            "connector_adapter_type" to (selectedTarget?.adapterType
-                ?: connector.parameters["connector_adapter_type"].orEmpty()),
-            "connector_failure_domain" to (selectedTarget?.failureDomain
-                ?: connector.parameters["connector_failure_domain"].orEmpty()),
-            "routing_fallback_ids" to fallbackIds.joinToString(","),
-            "manual_target_locked" to "false"
+    val routedConnector = AgentSupervisedRecoveryBinding.resolve(connector, request.executionHistory) {
+        val routing = AgentResourceRouter(appContext).route(
+            goal = currentGoal,
+            targets = request.targets,
+            registrations = request.registrations,
+            preferredTargetId = connector.parameters["connector_id"].orEmpty(),
+            requirements = PhoneAssistantTaskControl.reasoningRequirements(activeConversationTurnId, currentGoal)
         )
-    )
+        val routeSelection = AgentStableAutoRoutePolicy.select(
+            targets = request.targets,
+            decision = routing
+        )
+        val selectedTarget = routeSelection?.target
+        val fallbackIds = routeSelection?.decision?.fallbacks.orEmpty()
+            .map { candidate -> candidate.resource.targetId }
+            .filter(String::isNotBlank)
+            .distinct()
+        connector.copy(
+            target = selectedTarget?.title ?: connector.target,
+            parameters = connector.parameters + mapOf(
+                "connector_id" to (selectedTarget?.id
+                    ?: connector.parameters["connector_id"].orEmpty()),
+                "connector_kind" to (selectedTarget?.kind?.name?.lowercase(Locale.ROOT)
+                    ?: connector.parameters["connector_kind"].orEmpty()),
+                "connector_adapter_type" to (selectedTarget?.adapterType
+                    ?: connector.parameters["connector_adapter_type"].orEmpty()),
+                "connector_failure_domain" to (selectedTarget?.failureDomain
+                    ?: connector.parameters["connector_failure_domain"].orEmpty()),
+                "routing_fallback_ids" to fallbackIds.joinToString(","),
+                "manual_target_locked" to "false"
+            )
+        )
+    }
     val nextRevision = plan.revision + 1
     val previousActionIds = plan.actions.mapTo(hashSetOf(), AgentAction::id)
     val appended = AgentSupervisedProjectLoop.appendReviewer(
@@ -1321,9 +1323,10 @@ internal fun MobileNativeAgent.acceptConnectorResponseInternal(
     ) {
         return snapshot()
     }
-    val rawResponse = content.trim().take(MAX_CONNECTOR_RESPONSE_CHARACTERS)
+    val directVoice = VoiceTaskRoute.isDirect(turnId)
+    val rawResponse = if (directVoice) content else content.trim().take(MAX_CONNECTOR_RESPONSE_CHARACTERS)
     val normalizedRichOutput = AgentRichContentCodec.normalize(richOutputJson)
-    val responseSelfCheck = if (success && !supervisedProjectResponse) {
+    val responseSelfCheck = if (success && !supervisedProjectResponse && !directVoice) {
         AgentResponseSelfCheck.evaluate(
             latestRequest = currentGoal,
             response = rawResponse,
@@ -1538,8 +1541,8 @@ internal fun MobileNativeAgent.acceptConnectorResponseInternal(
         it.status == AgentActionStatus.PENDING_CONFIRMATION || it.status == AgentActionStatus.PROPOSED
     }
     val preservesToolGraph = effectiveSuccess && responsePlan.hasOutputHandoffFrom(actionId)
-    val shouldReplan = (hasPendingActions && !preservesToolGraph) ||
-        !effectiveSuccess
+    // A terminal Codex error is the result of the relay, not a request to execute again.
+    val shouldReplan = !directVoice && ((hasPendingActions && !preservesToolGraph) || !effectiveSuccess)
     val continuedPlan = if (shouldReplan) {
         if (!advanceExecutionLoop(
                 nextPhase = AgentExecutionLoopPhase.REPLAN,
@@ -1622,6 +1625,7 @@ internal fun MobileNativeAgent.continueWithConnectorFallback(
     failedResult: AgentActionResult
 ): AgentUiState? {
     val action = plan.actions.firstOrNull { it.id == failedResult.actionId } ?: return null
+    if (AgentRemoteSilencePolicy.observationOnly(activeConversationTurnId, failedResult.metadata, action)) return null
     // A delivery timeout does not grant consent to replace a manually selected model.
     if (AgentConnectorFallbackAction.isTargetLocked(action, failedResult.metadata)) return null
     val failedResourceId = failedResult.metadata["resource_id"].orEmpty()
@@ -2143,6 +2147,7 @@ internal fun MobileNativeAgent.applyRecoveryMetadata(
 
 internal fun MobileNativeAgent.cancelCurrentTask(): AgentUiState {
     val permissionWait = phase == AgentPhase.BLOCKED && AgentRuntimePermissionContinuation.waiting(snapshot()) != null
+    if (VoiceTaskRoute.owns(activeConversationTurnId)) cancelActiveNativeTool("Voice task cancelled")
     AgentCloudDispatchRegistry.cancel(lastActionResult)
     PhoneExecutionAuthority.requestCancellation(sessionId)
     phase = AgentPhase.CANCELLED
@@ -2192,7 +2197,18 @@ internal fun MobileNativeAgent.pauseCurrentTask(): AgentUiState {
     return reconcileExecutionLoop(snapshot())
 }
 
+internal fun MobileNativeAgent.holdInterruptedDesktopStep(): AgentUiState? {
+    val plan = currentPlan ?: return null
+    if (phase != AgentPhase.PAUSED || !DesktopReceiptRecovery.interrupted(plan, activeConversationTurnId)) return null
+    lastActionResult = AgentActionResult("agent-paused", false,
+        appContext.getString(R.string.voice_desktop_interrupted_check))
+    persistSession()
+    AgentTurnReceipt.recoverDesktop(appContext)
+    return snapshot()
+}
+
 internal fun MobileNativeAgent.resumeCurrentTask(): AgentUiState {
+    holdInterruptedDesktopStep()?.let { return it }
     if (AgentOutcomeCompletion.isBlocked(phase, lastActionResult)) return continueBlockedOutcome()
     if (phase == AgentPhase.PAUSED && pendingPlanning?.isReplanning == true) {
         if (safetySettingsStore.load().executionPaused) return snapshot()

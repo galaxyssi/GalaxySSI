@@ -6,12 +6,16 @@ import kotlinx.coroutines.runBlocking
 /** Runs on the timeout worker, never on the UI thread. A missing local event is not a remote timeout. */
 internal fun MainActivity.deferConnectorTimeoutForRemoteObservation(runtime: MobileNativeAgent,
     source: Long, conversation: String, turn: String, stage: AgentConnectorTimeoutStage): Boolean {
+    if (VoiceTaskRoute.isDirect(turn)) {
+        AndroidAgentRecoveryWake.request(applicationContext)
+        return true
+    }
     val state = runtime.snapshot()
     if (state.phase != AgentPhase.WAITING_RESPONSE) return false
     val pending = AgentProviderAttemptJournal.recover(applicationContext, state.lastActionResult ?: return false)
     if (pending.metadata["source_message_id"]?.toLongOrNull() != source) return false
     if (pending.metadata["resource_location"] == "desktop") {
-        if (AndroidAgentRemoteSilence.expired(this, source, pending.metadata)) {
+        if (AndroidAgentRemoteSilence.expired(this, source, turn, pending.metadata)) {
             // One durable lease owns fallback, even when several windows show this task.
             AgentLongTaskRecoveryScheduler.enqueue(this, turn, "Desktop task heartbeat recovery exhausted")
             return true

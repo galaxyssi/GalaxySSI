@@ -57,7 +57,9 @@ internal object AndroidAgentRemoteSilence {
     fun terminalDeliveryExpired(context: Context, source: Long, now: Long = System.currentTimeMillis()): Boolean =
         AgentRemoteSilencePolicy.terminalDeliveryExpired(store(context).getLong("$source:terminal", 0), now)
 
-    fun expired(context: Context, source: Long, metadata: Map<String, String>, now: Long = System.currentTimeMillis()): Boolean {
+    fun expired(context: Context, source: Long, turn: String, metadata: Map<String, String>,
+                now: Long = System.currentTimeMillis()): Boolean {
+        if (AgentRemoteSilencePolicy.observationOnly(turn, metadata)) return false
         val prefs = store(context)
         if (terminalDeliveryExpired(context, source, now)) return true
         if (prefs.getLong("$source:terminal", 0) > 0) return false
@@ -98,6 +100,11 @@ internal object AndroidAgentRemoteSilence {
                 delivery.conversationId, delivery.turnId)) return false
         if (AgentConnectorResponseStore.hasReceivedDelivery(context, delivery.sourceMessageId,
                 delivery.contactId)) return false
+        if (VoiceTaskRoute.isDirect(delivery.turnId)) {
+            // RecoveryWake owns the paced read. Offline time is not a failed probe.
+            return GalaxySSIMqttClient.isRequestReplyReady() &&
+                AndroidAgentRemoteRecovery.hasCurrentBinding(context, delivery)
+        }
         val session = SharedPreferencesAgentSessionStore(context, "task:${delivery.turnId}").load()
         val metadata = session?.takeIf { it.phase == AgentPhase.WAITING_RESPONSE &&
             it.lastActionResult?.metadata?.get("source_message_id")?.toLongOrNull() == delivery.sourceMessageId }
@@ -109,7 +116,7 @@ internal object AndroidAgentRemoteSilence {
             retire(context, delivery.sourceMessageId)
             return false
         }
-        if (expired(context, delivery.sourceMessageId, metadata, now)) {
+        if (expired(context, delivery.sourceMessageId, delivery.turnId, metadata, now)) {
             if (terminalDeliveryExpired(context, delivery.sourceMessageId, now) || metadata.isEmpty()) {
                 val message = context.getString(if (terminalDeliveryExpired(context, delivery.sourceMessageId, now))
                     R.string.agent_desktop_result_unavailable else R.string.agent_desktop_status_unavailable)

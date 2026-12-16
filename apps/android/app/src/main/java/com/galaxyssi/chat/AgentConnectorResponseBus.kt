@@ -22,7 +22,8 @@ data class AgentConnectorResponse(
     val taskStatus: String = "",
     val executionGeneration: Long = 1L,
     val statusSequence: Long = -1L,
-    val deliveryFailureCode: String = ""
+    val deliveryFailureCode: String = "",
+    val taskDisposition: String = ""
 ) {
     val executionContactId: String
         get() = resolvedContactId.ifBlank { contactId }
@@ -132,6 +133,12 @@ object AgentConnectorResponseBus {
         val durable = if (appended) normalized
             else AgentConnectorResponseStore.find(context, normalized)
         if (durable != null) {
+            // Use the committed outcome, never a competing replay of the same generation.
+            if (VoiceTaskRoute.isDirect(durable.turnId)) {
+                if (durable.taskStatus == "cancelled" && durable.taskDisposition.isNotEmpty())
+                    VoiceDesktopStop.recordDirect(context, durable)
+                else AgentTurnReceipt.voiceObservation(context, durable)
+            }
             if (appended && durable.success && SupervisedTeamReview.hasPendingDelivery(durable.turnId)) {
                 AgentConversationWindows.markFreshSupervisedTeamDelivery(durable)
             }

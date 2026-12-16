@@ -37,6 +37,8 @@ internal class CodexRealtimeCall(
     private var ownsService = false
     private var chooser: AlertDialog? = null
     private var handoff: VoiceTaskHandoff? = null
+    @Volatile private var readout: VoiceResultSpeech? = null
+    private val replyContext = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val timeout = Runnable { finish(R.string.codex_voice_timeout) }
     private val heartbeat = object : Runnable {
         override fun run() {
@@ -63,7 +65,9 @@ internal class CodexRealtimeCall(
         lookup = activity.voiceAssistantScope.launch(Dispatchers.Main.immediate) {
             val targets = withContext(Dispatchers.IO) {
                 runCatching {
-                    CodexVoiceLink.candidates(activity.applicationContext, conversation) { message ->
+                    val current = activity.agentTranscriptStore.activeConversation()
+                    CodexVoiceLink.candidates(activity.applicationContext, conversation,
+                        allowProject = chat && conversation == current.id && VoicePriorTask.allowed(current)) { message ->
                         activity.handler.post { receive(message) }
                     }
                 }.getOrDefault(emptyList())
@@ -83,18 +87,42 @@ internal class CodexRealtimeCall(
         activity.handler.removeCallbacks(timeout)
         activity.handler.postDelayed(timeout, 45_000)
         link = target
-        if (chat) handoff = VoiceTaskHandoff(activity, conversation, meeting,
-            PairedVoiceTaskClient(activity, conversation, target))
         runCatching { createPeer() }.onFailure { finish(R.string.codex_voice_failed) }
     }
 
+    fun timerResult(turn: String, result: AgentActionResult) = handoff?.timerResult(turn, result)
     fun taskPhase(turn: String, phase: AgentPhase) = handoff?.phase(turn, phase)
     fun taskEntries(entries: List<AgentTranscriptEntry>) = handoff?.entries(entries)
+    internal fun askMail(review: VoiceMailReview): VoiceMailReview.Decision? {
+        val owner = handoff ?: return VoiceMailReview.Decision.CALL_CHANGED
+        if (!connected || ended || !chat) return VoiceMailReview.Decision.CALL_CHANGED
+        return owner.askMail(review)
+    }
 
     @Suppress("SetJavaScriptEnabled")
     private fun createPeer() {
         val view = WebView(activity)
         peer = view
+        if (chat) {
+            val client = PairedVoiceTaskClient(activity, conversation, requireNotNull(link))
+            val speech = VoiceResultSpeech(activity, meeting, view) {
+                connected && !ended && !activity.runtimePlaintextCleared && client.current() &&
+                    activity.agentTranscriptStore.conversation(conversation)?.let { !it.privateMode && !it.trackingPaused } == true &&
+                    !activity.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked
+            }
+            readout = speech
+            handoff = VoiceTaskHandoff(activity, conversation, meeting, client, speech) { token, task, reply ->
+                if (connected && !ended && peer === view && !activity.runtimePlaintextCleared && client.current()) {
+                    val id = java.util.UUID.randomUUID().toString().replace("-", "")
+                    replyContext[id] = JSONObject().put("task_id", token).put("task", task)
+                        .put("reply", reply).toString()
+                    // Only the opaque one-shot handle crosses the JavaScript source boundary.
+                    view.evaluateJavascript("rememberDesktopReply('$id')") {
+                        if (replyContext.remove(id) != null && !ended) contextFailed()
+                    }
+                }
+            }
+        }
         view.settings.apply {
             javaScriptEnabled = true
             allowContentAccess = false
@@ -103,6 +131,8 @@ internal class CodexRealtimeCall(
         }
         val url = if (chat) CodexVoicePage.URL else CodexVoicePage.MEETING
         view.webViewClient = object : CodexVoicePage(url) {
+            override fun readoutBytes(id: String) = readout?.take(id)
+
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                 if (request.isForMainFrame) view.post { finish(R.string.codex_voice_failed) }
             }
@@ -127,18 +157,48 @@ internal class CodexRealtimeCall(
         view.loadUrl(url)
     }
 
+    private fun contextFailed() {
+        if (chat && meeting.isShowing && !activity.runtimePlaintextCleared)
+            Toast.makeText(activity, R.string.voice_reply_sync_failed, Toast.LENGTH_LONG).show()
+    }
+
     private inner class Bridge {
+        @JavascriptInterface fun takeDesktopReply(id: String): String? = replyContext.remove(id)
+
         @JavascriptInterface fun event(name: String, value: String) {
             activity.handler.post {
                 if (ended) return@post
                 when (name) {
-                    "offer" -> if (link?.offer(value, !chat) != true) finish(R.string.codex_voice_failed)
+                    "reply_context_failed" -> contextFailed()
+                    "readout_done", "readout_interrupted", "readout_failed", "readout_yielded", "readout_resumed" ->
+                        readout?.event(value, name)
+                    "captured" -> if (chat) activity.agentVoiceConversation?.communicationAudio?.onMediaCaptureStarted()
+                    "capture_lost", "capture_restored" -> if (chat) {
+                        meeting.microphoneRecovery(name == "capture_lost")
+                        if (name == "capture_lost") handoff?.microphoneLost()
+                    }
+                    "offer" -> if (link?.offer(value, !chat) {
+                        VoiceConversationHistory.snapshot(activity.agentTranscriptStore, conversation)
+                    } != true) finish(R.string.codex_voice_failed)
                     "connected" -> if (!connected) {
                         connected = true
+                        if (ownsService) RealtimeVoiceService.markConnected(conversation)
                         activity.handler.removeCallbacks(timeout)
                         activity.handler.postDelayed(heartbeat, 15_000)
-                        meeting.connected()
+                        meeting.connected(link)
+                        handoff?.connected()
                     }
+                    "meter" -> if (connected) meeting.recordUsage(value)
+                    "input_pending", "spoken_input", "desktop_caption", "project_final", "mail_answer" ->
+                        if (connected && chat && !meeting.microphoneOff && !meeting.restoringMicrophone) {
+                            when (name) {
+                                "input_pending" -> handoff?.pendingInput(value)
+                                "spoken_input" -> handoff?.spokenInput(value)
+                                "desktop_caption" -> handoff?.desktopCaption(value)
+                                "project_final" -> handoff?.projectFinal(value)
+                                "mail_answer" -> handoff?.mailAnswer(value)
+                            }
+                        }
                     "input", "output" -> if (connected && !muted && (chat || name == "input"))
                         meeting.caption(value, reply = name == "output")
                     "written" -> if (connected && !muted && chat) meeting.displayText(value)
@@ -151,7 +211,12 @@ internal class CodexRealtimeCall(
     private fun receive(message: JSONObject) {
         if (ended) return
         when (message.optString("op")) {
+            "limits", "limits_denied" -> if (connected) meeting.receiveLimits(message)
             "task_proposal" -> if (connected && chat) handoff?.offer(message)
+            "task_question", "task_question_closed" -> if (connected && chat) handoff?.clarification(message)
+            "task_control" -> if (connected && chat) handoff?.control(message) { id, state ->
+                if (!ended) link?.controlReceipt(id, state)
+            }
             "display" -> if (connected && !muted && chat) {
                 val token = message.optString("display_id")
                 val text = message.opt("text") as? String ?: return
@@ -165,7 +230,9 @@ internal class CodexRealtimeCall(
                     return finish(R.string.meeting_update_desktop)
                 val answer = message.optString("sdp")
                 if (answer.length > 64000 || !answer.startsWith("v=0")) return finish(R.string.codex_voice_failed)
-                peer?.evaluateJavascript("voiceAnswer(" + JSONObject.quote(answer) + ")", null)
+                // Set the saved gain before the first remote track can start playback.
+                val initial = if (chat) "muteVoice(false, ${meeting.repliesMuted}, ${meeting.replyGain});" else ""
+                peer?.evaluateJavascript(initial + "voiceAnswer(" + JSONObject.quote(answer) + ")", null)
             }
             "closed" -> finish(R.string.codex_voice_closed)
             "error" -> finish(when (message.optString("reason")) {
@@ -185,20 +252,26 @@ internal class CodexRealtimeCall(
 
     fun updateAudio() {
         if (ended || !connected) return
+        if (meeting.microphoneOff) handoff?.clearSpokenInput()
+        else if (meeting.repliesMuted || meeting.replyGain == 0) handoff?.outputSilenced()
         // Only meeting pause suspends captions. Chat input and playback are independent.
         muted = !chat && meeting.microphoneOff
-        peer?.evaluateJavascript("muteVoice(${meeting.microphoneOff}, ${meeting.repliesMuted})", null)
+        if (meeting.repliesMuted || meeting.replyGain <= 0) readout?.stop(VoiceMailReview.Decision.OUTPUT_OFF)
+        peer?.evaluateJavascript("muteVoice(${meeting.microphoneOff}, ${meeting.repliesMuted}, ${meeting.replyGain})", null)
     }
 
     fun finish(message: Int = 0) {
         if (ended) return
         ended = true
+        replyContext.clear()
         activity.handler.removeCallbacks(timeout)
         activity.handler.removeCallbacks(heartbeat)
         lookup?.cancel()
         chooser?.dismiss()
         handoff?.close()
         handoff = null
+        readout?.close()
+        readout = null
         link?.close()
         peer?.let { view ->
             (view.parent as? ViewGroup)?.removeView(view)
@@ -219,11 +292,24 @@ internal class CodexRealtimeCall(
 
 /** Serve only the packaged document; never let a navigation or subresource reach the network. */
 internal open class CodexVoicePage(private val pageUrl: String = URL) : WebViewClient() {
+    protected open fun readoutBytes(id: String): ByteArray? = null
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
 
     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse =
         if (request.isForMainFrame && request.method == "GET" && request.url.toString() == pageUrl) {
             WebResourceResponse("text/html", "UTF-8", view.resources.openRawResource(R.raw.codex_realtime))
+        } else if (!request.isForMainFrame && pageUrl == URL && request.method == "GET" &&
+            request.url.toString().startsWith("$ORIGIN/readout/")) {
+            val bytes = readoutBytes(request.url.toString().removePrefix("$ORIGIN/readout/"))
+            if (bytes == null) WebResourceResponse("text/plain", "UTF-8", 404, "Not found", emptyMap(), null)
+            else WebResourceResponse("audio/wav", null, 200, "OK", mapOf("Cache-Control" to "no-store"),
+                bytes.inputStream())
+        } else if (!request.isForMainFrame && request.method == "GET" && pageUrl == URL &&
+            request.url.toString() in echoResources) {
+            val name = requireNotNull(request.url.lastPathSegment)
+            val wasm = name.endsWith(".wasm")
+            WebResourceResponse(if (wasm) "application/wasm" else "text/javascript",
+                if (wasm) null else "UTF-8", view.resources.assets.open("voice_aec/$name"))
         } else {
             WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", emptyMap(), null)
         }
@@ -232,5 +318,7 @@ internal open class CodexVoicePage(private val pageUrl: String = URL) : WebViewC
         const val ORIGIN = "https://codex-voice.galaxyssi.invalid"
         const val URL = "$ORIGIN/call"
         const val MEETING = "$ORIGIN/meeting"
+        private val echoResources = setOf("index.js", "processor.js", "webrtc-audio-processing.wasm")
+            .map { "$ORIGIN/voice_aec/$it" }.toSet()
     }
 }

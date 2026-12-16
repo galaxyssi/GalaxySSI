@@ -39,13 +39,13 @@ class AgentCloudWatchdogIsolationDeviceTest {
             listOf(1_000L, 31_000L, 61_000L, 181_000L).forEach {
                 AndroidAgentRemoteSilence.shouldProbe(context, source, it)
             }
-            assertTrue(AndroidAgentRemoteSilence.expired(context, source, emptyMap(), 181_000L))
+            assertTrue(AndroidAgentRemoteSilence.expired(context, source, turn, emptyMap(), 181_000L))
             assertFalse(AndroidAgentRemoteSilence.inspectDelivery(context, delivery, 181_000L))
             assertEquals(delivery, AgentPendingDeliveryStore.find(context, source))
             assertEquals(AgentWorkspaceStatus.WAITING_RESPONSE, workspaces.find(turn)?.status)
             assertEquals(result, sessions.load()?.lastActionResult)
             assertFalse(AgentTerminalDeliveryStore.isTerminal(context, source))
-            assertFalse(AndroidAgentRemoteSilence.expired(context, source, emptyMap(), 181_000L))
+            assertFalse(AndroidAgentRemoteSilence.expired(context, source, turn, emptyMap(), 181_000L))
             assertTrue(transcripts.page(conversation, pageSize = 20).entries.isEmpty())
 
             // A recovered session may be absent; an unknown pending receipt is still not Desktop work.

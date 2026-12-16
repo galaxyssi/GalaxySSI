@@ -36,8 +36,9 @@ internal object GalaxySSIMqttDesktopControl {
         return true
     }
 
-    fun publishToolCall(desktopId: String, payload: JSONObject): Boolean =
-        GalaxySSIMqttClient.publishDesktopControlPayload(desktopId, payload)
+    fun publishToolCall(desktopId: String, payload: JSONObject, route: String, trackDelivery: ((String) -> Unit)?): Boolean =
+        GalaxySSIMqttClient.publishDesktopControlPayload(desktopId, payload, clientRouteId = route,
+            trackDelivery = trackDelivery)
 
     fun publishRemoteWhisperPacket(desktopId: String, payload: JSONObject): Boolean =
         GalaxySSIMqttClient.publishDesktopControlPayload(desktopId, payload, durable = true)
@@ -124,7 +125,8 @@ internal object GalaxySSIMqttDesktopControl {
         desktopId: String,
         callId: String,
         taskId: String,
-        conversationId: String
+        conversationId: String,
+        route: String
     ): Boolean = GalaxySSIMqttClient.publishDesktopControlPayload(
         desktopId,
         JSONObject()
@@ -133,7 +135,8 @@ internal object GalaxySSIMqttDesktopControl {
             .put("invocation_id", callId)
             .put("task_id", taskId)
             .put("conversation_id", conversationId)
-            .put("time", System.currentTimeMillis())
+            .put("time", System.currentTimeMillis()),
+        clientRouteId = route
     )
 
     fun publishArtifactReceipt(

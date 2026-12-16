@@ -50,6 +50,8 @@ class GalaxySSINotificationListenerService : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         sbn ?: return
+        if (sbn.packageName == AgentTimerObservation.PACKAGE)
+            VoiceTimerAlerts.notification(applicationContext, sbn)
         connected = true
         val item = notificationItem(sbn)
         synchronized(lock) {

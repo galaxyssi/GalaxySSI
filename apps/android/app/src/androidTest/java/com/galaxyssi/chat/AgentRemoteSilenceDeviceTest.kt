@@ -16,9 +16,9 @@ class AgentRemoteSilenceDeviceTest {
         try {
             AndroidAgentRemoteSilence.terminalObserved(context, source, 1_000L)
             AndroidAgentRemoteSilence.terminalObserved(context, source, 300_000L)
-            assertFalse(AndroidAgentRemoteSilence.expired(context, source, emptyMap(),
+            assertFalse(AndroidAgentRemoteSilence.expired(context, source, "ordinary", emptyMap(),
                 1_000L + AgentRemoteSilencePolicy.TERMINAL_DELIVERY_LIMIT - 1))
-            assertTrue(AndroidAgentRemoteSilence.expired(context, source, emptyMap(),
+            assertTrue(AndroidAgentRemoteSilence.expired(context, source, "ordinary", emptyMap(),
                 1_000L + AgentRemoteSilencePolicy.TERMINAL_DELIVERY_LIMIT))
         } finally {
             AndroidAgentRemoteSilence.retire(context, source)
@@ -36,13 +36,40 @@ class AgentRemoteSilenceDeviceTest {
             assertTrue(AndroidAgentRemoteSilence.shouldProbe(context, source, 61000))
             assertTrue(AndroidAgentRemoteSilence.shouldProbe(context, source, 151000))
             assertTrue(AndroidAgentRemoteSilence.shouldProbe(context, source, 241000))
-            assertTrue(AndroidAgentRemoteSilence.expired(context, source, metadata, 301000))
+            assertTrue(AndroidAgentRemoteSilence.expired(context, source, "ordinary", metadata, 301000))
             AndroidAgentRemoteSilence.observed(context, source, 301000)
-            assertFalse(AndroidAgentRemoteSilence.expired(context, source, metadata, 302000))
-            assertFalse(AndroidAgentRemoteSilence.expired(context, source, metadata, 94 * 3600000L))
+            assertFalse(AndroidAgentRemoteSilence.expired(context, source, "ordinary", metadata, 302000))
+            assertFalse(AndroidAgentRemoteSilence.expired(context, source, "ordinary", metadata, 94 * 3600000L))
             assertTrue(AndroidAgentRemoteSilence.shouldProbe(context, source, 94 * 3600000L))
-            assertFalse(AndroidAgentRemoteSilence.expired(context, source, metadata, 94 * 3600000L))
+            assertFalse(AndroidAgentRemoteSilence.expired(context, source, "ordinary", metadata, 94 * 3600000L))
         } finally { AndroidAgentRemoteSilence.retire(context, source) }
+    }
+
+    @Test fun directTaskKeepsItsReceiptAcrossSilenceAndDelayedResultDelivery() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val turn = "rtvoice-direct-" + java.util.UUID.randomUUID()
+        val source = VoiceTaskRoute.directSource(turn)
+        val pending = AgentPendingDelivery(source, "isolation", turn, turn, "unpaired-test")
+        val workspaces = EncryptedAgentWorkspaceStore(context)
+        try {
+            workspaces.upsert(AgentWorkspace(turn, turn, pending.conversationId, turn,
+                status = AgentWorkspaceStatus.WAITING_RESPONSE))
+            AgentPendingDeliveryStore.put(context, pending)
+            for (at in listOf(1000L, 31000L, 61000L, 181000L)) AndroidAgentRemoteSilence.shouldProbe(context, source, at)
+            assertFalse(AndroidAgentRemoteSilence.expired(context, source, turn, emptyMap(), 181000L))
+            AndroidAgentRemoteSilence.terminalObserved(context, source, 182000L)
+            val later = 24 * 3600000L
+            assertFalse(AndroidAgentRemoteSilence.expired(context, source, turn, emptyMap(), later))
+            assertFalse(AndroidAgentRemoteSilence.inspectDelivery(context, pending, later))
+            assertEquals(pending, AgentDeliveryRetryPolicy.unconfirmedTask(context, source, pending.contactId))
+            assertNull(AgentDeliveryRetryPolicy.unconfirmedTask(context, source, "other"))
+            assertFalse(AgentTerminalDeliveryStore.isTerminal(context, source))
+            assertEquals(pending, AgentPendingDeliveryStore.find(context, source))
+            assertEquals(AgentWorkspaceStatus.WAITING_RESPONSE, workspaces.find(turn)?.status)
+        } finally {
+            AgentPendingDeliveryStore.remove(context, source)
+            workspaces.delete(turn)
+        }
     }
 
     @Test fun exhaustedNoModelTaskStopsAndPersistsInsteadOfWaitingForever() {
@@ -72,6 +99,10 @@ class AgentRemoteSilenceDeviceTest {
             "source_message_id" to source.toString(), "resource_location" to "desktop",
             "resource_started_at" to "1000", "resource_id" to "silence-test-desktop", "awaiting_response" to "true"))
         assertNull(runtime.handleConnectorTimeout(source - 1, AgentConnectorTimeoutStage.NOT_ACCEPTED, true))
+        runtime.activeConversationTurnId = "rtvoice-direct-silence"
+        assertNull(runtime.handleConnectorTimeout(source, AgentConnectorTimeoutStage.NOT_ACCEPTED, true))
+        assertEquals(AgentPhase.WAITING_RESPONSE, runtime.phase)
+        runtime.activeConversationTurnId = ""
         val result = requireNotNull(runtime.handleConnectorTimeout(source, AgentConnectorTimeoutStage.NOT_ACCEPTED, true))
         assertEquals(AgentPhase.FAILED, result.phase)
         assertEquals(AgentPhase.FAILED, sessions.load()?.phase)

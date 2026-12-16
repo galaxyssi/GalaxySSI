@@ -24,8 +24,21 @@ internal data class AgentRunSnapshotPage(
 internal object AgentRunSnapshotContract {
     const val VOICE = "voice_agent_run"
     const val VOICE_PAYLOAD = "voice_agent_run_snapshot"
+    const val TIMER = "voice_timer_observation"
 
     fun describe(event: AgentRunControlEvent): AgentRunSnapshotProjection? {
+        if (AgentDeviceOperationCheckpoint.isSnapshot(event)) {
+            val timer = AgentDeviceOperationCheckpoint.timer(event.payload) ?: return null
+            val id = timer["operation_id"] as? String ?: return null
+            val turn = timer["source_turn_id"] as? String ?: return null
+            val label = if (timer["status"] == "running" && timer["duration_verified"] == true &&
+                timer["dispatched"] == true && VoiceTaskRoute.owns(turn) && !VoiceTaskRoute.isQuestion(turn) &&
+                (timer["timer_earliest"] as? Number)?.toLong()?.let { it > 0L } == true) {
+                "GalaxySSI-" + id.take(8)
+            } else ""
+            // A paused/cancelled/replaced timer must invalidate the former label in this same transaction.
+            return AgentRunSnapshotProjection(TIMER, event.taskId, "", label)
+        }
         if (event.payload["snapshot_kind"] == "native_effect") {
             val identity = event.payload["identity_sha256"] as? String
             require(identity != null && identity.matches(Regex("[0-9a-f]{64}")) &&

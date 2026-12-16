@@ -35,6 +35,7 @@ internal object AgentConnectorResponseCodec {
         .put("success", response.success)
         .put("delivery_failure_code", response.deliveryFailureCode)
         .put("task_status", response.taskStatus)
+        .put("task_disposition", response.taskDisposition.ifEmpty { null })
         .put("execution_generation", response.executionGeneration)
         .put("status_sequence", response.statusSequence)
         .put("input_tokens", response.inputTokens)
@@ -66,7 +67,7 @@ internal object AgentConnectorResponseCodec {
             resolvedContactId = value.optString("resolved_contact_id"),
             providerAttempts = value.optJSONObject("provider_attempts")?.let(AgentProviderAttemptCodec::decode),
             taskStatus = status, executionGeneration = version.generation, statusSequence = version.sequence,
-            deliveryFailureCode = deliveryFailure
+            deliveryFailureCode = deliveryFailure, taskDisposition = value.optString("task_disposition")
         )
     }
 

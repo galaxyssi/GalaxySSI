@@ -304,6 +304,36 @@ internal object AgentDesktopArtifactStore {
         writeAtomic(recordFile(context, artifactUri), record.toString().toByteArray(Charsets.UTF_8))
     }
 
+    internal fun sourceUri(card: AgentRichBlock): String = card.metadata["artifact_source_uri"].orEmpty()
+        .ifBlank { card.uri }.takeIf { it.startsWith("galaxyssi-artifact://") }.orEmpty()
+
+    /** A card or notification alone is not a delivery receipt. Called on an IO worker. */
+    internal fun verifiedForTask(context: Context, task: AgentPendingDelivery, card: AgentRichBlock): Boolean {
+        val record = existingRecord(context, sourceUri(card)) ?: return false
+        if (!matchesDelivery(record, task, card)) return false
+        val file = artifactFile(context, record)?.takeIf(File::isFile) ?: return false
+        // The card may describe the original image; hash the actual transport version.
+        return verifyReturn(file, card.copy(metadata = mapOf(
+            "size_bytes" to record.optString("size_bytes"), "sha256" to record.getString("sha256"))))
+    }
+
+    internal fun matchesDelivery(record: JSONObject, task: AgentPendingDelivery, card: AgentRichBlock): Boolean {
+        val uri = sourceUri(card)
+        if (task.taskId.isBlank() || uri.isBlank() || record.optString("artifact_uri") != uri ||
+            record.optString("task_id") != task.taskId || record.optLong("stored_at") <= 0 ||
+            !record.optString("artifact_id").matches(HEX_64) || !record.optString("sha256").matches(HEX_64) ||
+            record.optLong("size_bytes") <= 0 || !card.metadata["sha256"].orEmpty().matches(HEX_64) ||
+            card.metadata["size_bytes"].orEmpty().toLongOrNull()?.let { it > 0 } != true ||
+            !matchesBlock(record, card)) return false
+        return if (record.has("transfer_id")) {
+            !record.optBoolean("peer_chat") && record.optString("turn_id") == task.turnId &&
+                record.optString("conversation_id") == task.conversationId &&
+                record.optString("source_message_id") == task.sourceMessageId.toString() &&
+                record.optString("transfer_id").matches(HEX_64) && uri.startsWith("galaxyssi-artifact://blob/") &&
+                uri.substringAfterLast('/').matches(HEX_64)
+        } else uri.startsWith("galaxyssi-artifact://" + task.taskId + "/")
+    }
+
     private fun matchesBlock(record: JSONObject, block: AgentRichBlock): Boolean {
         val identityMatches = mapOf("artifact_id" to "artifact_id", "blob_transfer_id" to "transfer_id",
             "transfer_id" to "transfer_id", "blob_client_route_id" to "client_route_id",
@@ -374,6 +404,11 @@ internal object AgentDesktopArtifactStore {
         MessageDigest.getInstance("SHA-256")
             .digest(bytes)
             .joinToString("") { "%02x".format(it) }
+
+    internal fun verifyReturn(file: File, card: AgentRichBlock): Boolean = runCatching {
+        AttachmentLocalStore.metadata(file).plaintextLength.toString() == card.metadata["size_bytes"] &&
+            sha256Stored(file) == card.metadata["sha256"]
+    }.getOrDefault(false)
 
     private fun sha256Stored(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")

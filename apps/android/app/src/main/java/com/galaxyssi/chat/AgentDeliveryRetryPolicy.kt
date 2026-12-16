@@ -31,6 +31,22 @@ internal object AgentDeliveryRetryPolicy {
         firstAttemptMillis > 0L && (nowMillis < firstAttemptMillis ||
             nowMillis - firstAttemptMillis >= MAX_ACTIVE_AGE_MILLIS)
 
+    // The ciphertext can leave the outbox without a receipt. A missing receipt
+    // is not evidence that Codex didn't start, or permission to replay the goal.
+    fun awaitOriginal(context: Context, source: Long, contact: String): Boolean {
+        val delivery = unconfirmedTask(context, source, contact) ?: return false
+        VoiceDesktopProgress.notify(delivery.conversationId, delivery.turnId, R.string.voice_delivery_pending)
+        AndroidAgentRecoveryWake.request(context)
+        return true
+    }
+
+    internal fun unconfirmedTask(context: Context, source: Long, contact: String): AgentPendingDelivery? {
+        if (source <= 0L || contact.isBlank() || AgentTerminalDeliveryStore.isTerminal(context, source)) return null
+        return AgentPendingDeliveryStore.find(context, source, contact)?.takeIf {
+            VoiceTaskRoute.isDirect(it.turnId) && it.contactId == contact && it.recoverySuccessorSourceMessageId == 0L
+        }
+    }
+
     fun eligible(context: Context, source: Long, contact: String): Boolean {
         if (source <= 0L || contact.isBlank() || AgentTerminalDeliveryStore.isTerminal(context, source)) return false
         val delivery = AgentPendingDeliveryStore.find(context, source, contact) ?: return false

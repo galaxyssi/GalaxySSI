@@ -48,20 +48,19 @@ internal fun MobileNativeAgent.executeInitialPlanning(planningPlanner: AgentPlan
     ).also(::cacheRuntimeContext)
     logPlanningLatency("context", stageStartedAt, planningStartedAt)
     stageStartedAt = SystemClock.elapsedRealtime()
+    val request = AgentRequest(
+        goal = currentGoal,
+        screen = currentScreen,
+        targets = targets,
+        registrations = planningInputs.registrations,
+        requestedMembers = activeRequestedMembers,
+        memories = memories,
+        runtimeContext = context,
+        conversationContext = activeConversationContext,
+        executionTurnId = activeConversationTurnId
+    )
     val planned = try { com.galaxyssi.chat.metrics.AgentLatencyTelemetry.planning(appContext, sessionId) {
-        planningPlanner.plan(
-            request = AgentRequest(
-                goal = currentGoal,
-                screen = currentScreen,
-                targets = targets,
-                registrations = planningInputs.registrations,
-                requestedMembers = activeRequestedMembers,
-                memories = memories,
-                runtimeContext = context,
-                conversationContext = activeConversationContext,
-                executionTurnId = activeConversationTurnId
-            )
-        )
+        planningPlanner.plan(request)
     } } catch (wait: AgentModelLoopEventWaitException) { return waitForModelToolEvent(wait) }
     if (phase in setOf(AgentPhase.PAUSED, AgentPhase.CANCELLED, AgentPhase.FAILED)) return snapshot()
     logPlanningLatency("planner", stageStartedAt, planningStartedAt)
@@ -127,7 +126,7 @@ internal fun MobileNativeAgent.executeInitialPlanning(planningPlanner: AgentPlan
     val draftPlan = AgentTeamPlanCompiler.compile(
         plan = contextualPlan,
         targets = targets,
-        enabled = healthScope == null && planningInputs.settings.multiAgentCoordination,
+        enabled = !VoiceTaskRoute.isDirect(activeConversationTurnId) && healthScope == null && planningInputs.settings.multiAgentCoordination,
         registrations = planningInputs.registrations,
         requestedMembers = activeRequestedMembers,
         reputation = reputationLedger

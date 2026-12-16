@@ -181,7 +181,8 @@ internal object AgentSupervisedProjectLoop {
     fun visibleSummary(request: AgentRequest, english: String, chinese: String): String =
         if (request.goal.any(::isCjkCharacter)) chinese else english
 
-    fun planningPrompt(request: AgentRequest): String = AgentVisionInitialPrompt.render(request) ?: buildPrompt(
+    fun planningPrompt(request: AgentRequest): String = if (VoiceTaskRoute.isQuestion(request.executionTurnId))
+        buildPrompt(request, false) else AgentVisionInitialPrompt.render(request) ?: buildPrompt(
         request = request,
         evidenceExpected = false
     )
@@ -333,7 +334,10 @@ internal object AgentSupervisedProjectLoop {
                 "connector_task_mode" to PHONE_SUPERVISED_PROJECT_CONNECTOR_MODE,
                 "depends_on" to dependencies.joinToString(","),
                 "use_outputs_from" to dependencies.joinToString(","),
-                "supervised_iteration" to request.executionHistory.count(AgentAction::isSupervisedProjectConnector).toString()
+                // A locally planned first step has no previous connector. Its dependent reviewer
+                // is still a continuation, never an initial answer without observations.
+                "supervised_iteration" to request.executionHistory.count(AgentAction::isSupervisedProjectConnector)
+                    .coerceAtLeast(1).toString()
             ),
             requiresConfirmation = false,
             result = "",
@@ -384,6 +388,8 @@ internal object AgentSupervisedProjectLoop {
         evidenceExpected: Boolean,
         maximumCharacters: Int = MAX_PROMPT_CHARACTERS
     ): String {
+        if (VoiceTaskRoute.isQuestion(request.executionTurnId))
+            return VoiceDesktopPlan.questionPrompt() + "\nUser goal:\n" + request.goal
         val progress = AgentPlanningTiming.measure("progress") {
             AgentSupervisedProjectProgressSnapshotCache.compile(request.executionHistory)
         }
@@ -1181,7 +1187,8 @@ internal fun MobileNativeAgent.acceptSupervisedProjectPlan(
                 connector.parameters[AgentUnverifiedOutcomeRecovery.PHONE_CONTROL] == "true" ||
                 AgentSupervisedProjectRoutingPolicy.isPhoneControl(request.goal, request.conversationContext)
     val intentGoal = AgentUntrustedEvidenceBoundary.trustedInstructionPrefix(request.goal)
-    val allowsAnswerOnly = AgentSupervisedProjectRoutingPolicy.allowsAnswerOnly(
+    val resultQuestion = VoiceTaskRoute.isQuestion(activeConversationTurnId)
+    val allowsAnswerOnly = resultQuestion || AgentSupervisedProjectRoutingPolicy.allowsAnswerOnly(
         request.goal, request.conversationContext, phoneControl)
     val parsing = AgentModelPlanParser.parseWithDiagnostics(request, normalizedResponse, settings,
         allowInitialCompletion = iteration == 0 && allowsAnswerOnly)
@@ -1190,7 +1197,12 @@ internal fun MobileNativeAgent.acceptSupervisedProjectPlan(
             return supervisedFormatRepairDecision(plan, connector, request, response,
                 "action_plan:" + parsing.rejection?.toJson().orEmpty())
         }
-    if (!AgentExecutionSiteDecisionCodec.acceptsActions(executionSite, rawParsed.actions, phoneControl = phoneControl)) {
+    if (resultQuestion && (!VoiceTaskRoute.isQuestion(request.executionTurnId) ||
+            rawParsed.completionRequirements != null || !VoiceDesktopPlan.accepts(request, rawParsed.actions)))
+        return AgentSupervisedProjectPlanDecision.rejected("result_scope", "Only a text explanation is allowed.")
+    val allowed = resultQuestion || VoiceDesktopPlan.permitsInboxStep(request, rawParsed.actions) &&
+            AgentExecutionSiteDecisionCodec.acceptsActions(executionSite, rawParsed.actions, phoneControl = phoneControl)
+    if (!allowed) {
         logSupervisedPlanRejection("execution_tool_policy", normalizedResponse)
         return supervisedFormatRepairDecision(plan, connector, request, response,
             "execution_tool_policy: The plan parses correctly, but an action is not permitted by this execution route. Select tools from this route's Available phone tools; do not rewrite JSON syntax or broaden permissions.")
@@ -1200,7 +1212,7 @@ internal fun MobileNativeAgent.acceptSupervisedProjectPlan(
         activeConversationTurnId, sessionId) ?: return supervisedFormatRepairDecision(plan, connector,
         request, response, "execution_scope_conflict: execution evidence belongs to a different conversation or turn")
     val executionHistory = AgentCompletionEvidenceHistory.resolve(plan, evidenceScope)
-    val parsed = rawParsed.copy(
+    var parsed = rawParsed.copy(
         completionRequirements = rawParsed.completionRequirements ?: plan.completionRequirements,
         actions = rawParsed.actions.map { action ->
             AgentSupervisedProjectProgressPolicy.canonicalize(action, executionHistory)
@@ -1275,6 +1287,7 @@ internal fun MobileNativeAgent.acceptSupervisedProjectPlan(
         if (parsed.completionRequirements == null && !repairOfUnexecutedTools && allowsAnswerOnly &&
             AgentCompletionEvidenceHistory.isAnswerOnly(executionHistory) { nativeToolRegistry.lookup(it)?.descriptor }) {
             val answer = parsed.actions.single().description
+            if (resultQuestion) return AgentSupervisedProjectPlanDecision.finalResponse(answer, "")
             val declared = AgentRichContentCodec.fromText(answer).takeIf { blocks -> blocks.any { it.type == AgentRichBlockType.HTML } }
             val stored = if (declared == null) "" else try {
                 val rich = AgentRichContentMaterializer.materialize(appContext, AgentRichContentCodec.encode(declared), strictHtml = true)
@@ -1412,6 +1425,8 @@ private fun MobileNativeAgent.supervisedFormatRepairDecision(
     response: String,
     rejectionStage: String
 ): AgentSupervisedProjectPlanDecision {
+    if (VoiceTaskRoute.isQuestion(activeConversationTurnId))
+        return AgentSupervisedProjectPlanDecision.rejected("result_format", "No valid text explanation was returned.")
     val repairAttempts = connector.parameters["supervised_parse_attempt"]
         ?.toIntOrNull()?.coerceAtLeast(0) ?: 0
     return supervisedRepairDecision(
@@ -1450,6 +1465,7 @@ internal fun MobileNativeAgent.supervisedProjectRecoveryPlan(
     reason: String,
     failure: AgentActionResult? = lastActionResult
 ): AgentPlan? {
+    if (VoiceTaskRoute.isQuestion(activeConversationTurnId)) return null
     val revision = plan.revision + 1
     val connector = (plan.actionHistory + plan.actions)
         .lastOrNull(AgentAction::isSupervisedProjectConnector)

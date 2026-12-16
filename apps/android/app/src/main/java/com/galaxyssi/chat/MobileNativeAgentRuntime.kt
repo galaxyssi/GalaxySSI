@@ -593,6 +593,11 @@ internal fun MobileNativeAgent.executeActionUntraced(
         ) + AgentBrowserActionPlanPolicy.attributes(sessionId, currentPlan, action)
     )
     val toolCancellation = activeNativeToolCancellations.begin()
+    val desktopStop = if (VoiceTaskRoute.owns(effectiveTurnId) && toolId in AgentDesktopRemoteNativeTools.toolIds) {
+        AgentTaskRuntime.cancellationToken(effectiveTurnId).invokeOnCancellation {
+            toolCancellation.source.cancel()
+        }
+    } else null
     val result = try {
         nativeToolRegistry.invoke(
             id = toolId,
@@ -601,6 +606,7 @@ internal fun MobileNativeAgent.executeActionUntraced(
             hooks = nativeToolHooks(toolId, invocationContext, toolCancellation.source.token)
         )
     } finally {
+        desktopStop?.dispose()
         activeNativeToolCancellations.end(toolCancellation)
     }
     Log.i(
@@ -645,6 +651,9 @@ internal fun MobileNativeAgent.executeActionUntraced(
             .ifBlank { renderedOutput }
     }
     val richOutput = when {
+        // Voice returns are journaled and posted independently of the planner's final answer.
+        result.isSuccess && toolId == AgentDesktopRemoteNativeTools.FILE_RETURN && !VoiceTaskRoute.owns(effectiveTurnId) ->
+            AgentRichContentCodec.encode(listOf(DesktopDocumentReceipt.block(result.output)))
         toolId == AgentOnDeviceRuntimeTools.EXECUTE || toolId == AgentPhoneNativeToolCatalog.WORKSPACE_EXPORT ->
             AgentRuntimeArtifactUi.artifactOutput(result.output, developmentFile, zh)
         result.isSuccess && (toolId in AgentVisibleCaptureNativeTools.toolIds ||
@@ -659,6 +668,7 @@ internal fun MobileNativeAgent.executeActionUntraced(
         metadata = mapOf(
             "native_tool_id" to toolId,
             "native_tool_status" to result.status.wireValue,
+            "native_tool_error" to result.error?.code.orEmpty(),
             "native_tool_output" to renderedOutput,
             "invocation_id" to result.receipt.invocationId,
             "started_at_millis" to result.receipt.startedAtEpochMillis.toString(),
@@ -921,6 +931,47 @@ internal fun MobileNativeAgent.renderDesktopNativeToolResult(
     fun maps(name: String) = (output[name] as? Iterable<*>)?.mapNotNull { it as? Map<*, *> }.orEmpty()
     fun heading(chinese: String, english: String) = if (zh) chinese else english
     return when (toolId) {
+        AgentDesktopRemoteNativeTools.FILE_COMPARE -> {
+            val count = long("checked") ?: return message
+            val matched = long("matched") ?: return message
+            val result = heading("\u5df2\u6838\u5bf9 $count \u4efd\u6587\u4ef6\uff0c$matched \u4efd\u6587\u5b57\u5339\u914d",
+                "Checked $count documents, $matched text matches")
+            when {
+                output["partial"] == true -> result + heading("（部分内容无法核实）", " (partial coverage)")
+                output["phone_picked"] == false -> result + heading("，未选择文件", "; no file chosen")
+                output["phone_picked"] == true && output["return_eligible"] == true ->
+                    result + heading("，你已选定一份，尚未回传", "; you picked one, not transferred yet")
+                output["return_eligible"] != true && matched > 0 ->
+                    result + heading("，无法唯一确定文件", "; no unique selection")
+                output["selection"] == "highest_version" && matched > 0 ->
+                    result + heading("，已按文件名版本号选出候选文件", "; selected by filename version")
+                output["selection"] == "latest_modified" && matched > 0 ->
+                    result + heading("，已按最后修改时间选出候选文件", "; selected by modification time")
+                else -> result
+            }
+        }
+        AgentDesktopRemoteNativeTools.MAIL_DOCUMENTS -> {
+            val count = long("count") ?: return message
+            val result = heading("根据 Gmail 线索找到 $count 份候选文件", "Found $count candidate files from Gmail")
+            if (output["truncated"] == true || long("unreadable") != 0L)
+                result + heading("（检索不完整）", " (partial search)") else result
+        }
+        AgentDesktopRemoteNativeTools.CONNECTED_INBOX -> {
+            val count = long("count") ?: return message
+            if (output["detail"] == "excerpts") {
+                val excerpts = long("excerpt_count") ?: return message
+                val label = heading("Gmail：$count 封预览，$excerpts 份正文摘录",
+                    "Gmail: $count previews, $excerpts text excerpts")
+                if (output["partial"] == true) label + heading("（仅部分内容）", " (partial coverage)") else label
+            } else if (output["partial"] == true) {
+                heading("Gmail \u90e8\u5206\u7ed3\u679c\uff1a$count \u5c01", "Partial Gmail results: $count")
+            } else {
+                heading("Gmail \u5339\u914d\u90ae\u4ef6\uff1a$count \u5c01", "Gmail matches: $count")
+            }
+        }
+        AgentDesktopRemoteNativeTools.FILE_RETURN -> if (output["phone_stored"] == true)
+            heading("\u672c\u673a\u5df2\u63a5\u6536\u5e76\u6821\u9a8c " + text("name"),
+                "Received and verified on this phone: " + text("name")) else message
         AgentDesktopRemoteNativeTools.SYSTEM_STATUS -> {
             val available = formatBytes(long("memory_available_bytes") ?: 0L)
             val total = formatBytes(long("memory_total_bytes") ?: 0L)

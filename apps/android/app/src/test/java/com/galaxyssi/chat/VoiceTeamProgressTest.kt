@@ -12,6 +12,13 @@ class VoiceTeamProgressTest {
     private val done = initial.copy(state = AgentTeamExecutionState.SUCCEEDED, goalDisposition = "achieved",
         updatedAtMillis = 20L)
 
+    @Test fun statusQueriesDistinguishTeamWorkFromAcceptedGoals() {
+        assertEquals("team_working", progress.update(initial)?.controlState())
+        assertEquals("team_next", progress.update(done.copy(goalDisposition = "continue"))?.controlState())
+        assertEquals("team_verified", progress.update(done)?.controlState())
+        assertNull(progress.update(initial))
+    }
+
     @Test fun onlyHostAcceptanceOnTheOriginalRunIsFinal() {
         for (other in listOf(done.copy(conversationId = "elsewhere"), done.copy(teamId = "different"),
                 done.copy(supervisorRunId = "previous"), done.copy(taskId = "another-turn")))

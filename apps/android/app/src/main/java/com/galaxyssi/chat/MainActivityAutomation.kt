@@ -400,6 +400,7 @@ internal fun MainActivity.newProactiveTaskDraft(): AgentProactiveTask {
 }
 
 internal fun MainActivity.showProactiveTaskEditor(task: AgentProactiveTask) {
+    if (DesktopInboxSchedule.owns(task)) return editInboxDigest(task, returnToList = true)
     showFeaturePage(getString(R.string.automation_proactive_editor_title))
     setFeatureBackAction { showAutomationFeaturePage() }
     featureContent.addView(featureHeroCard(
@@ -747,6 +748,7 @@ internal fun MainActivity.showProactiveTaskEditor(task: AgentProactiveTask) {
 internal fun MainActivity.showProactiveTaskDetails(taskId: String) {
     val store = AgentProactiveTaskStore(this)
     val task = store.task(taskId) ?: return showAutomationFeaturePage()
+    if (DesktopInboxSchedule.owns(task)) return showScheduledTasksPage()
     val runs = store.runs(taskId, limit = 50)
     showFeaturePage(getString(R.string.automation_proactive_details_title))
     setFeatureBackAction { showAutomationFeaturePage() }

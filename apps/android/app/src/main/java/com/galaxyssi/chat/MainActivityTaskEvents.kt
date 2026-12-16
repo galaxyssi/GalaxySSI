@@ -324,6 +324,29 @@ internal fun MainActivity.handleAgentTaskEvent(envelope: JSONObject?): Boolean {
     val taskId = envelope.optString("task_id")
     val completionKey = AgentRemoteOutcomeCodec.taskKey(taskId, executionVersion.generation)
     val envelopeConversationId = envelope.optString("conversation_id")
+    if (VoiceTaskRoute.isDirect(envelopeTurnId) && envelopeConversationId.isNotBlank()) {
+        val expected = VoiceTaskRoute.delivery(envelopeConversationId, envelopeTurnId, contactId)
+        if (sourceMessageId != expected.sourceMessageId || taskId != expected.taskId) return true
+        if (status == "failed" || status == "timed_out")
+            VoiceDesktopProgress.failure(envelopeConversationId, envelopeTurnId, envelope.optString("error"))
+        val stage = when (status) {
+            "accepted", "queued", "starting", "recovering" -> R.string.voice_desktop_received
+            "running" -> R.string.voice_desktop_running
+            "waiting_approval" -> R.string.agent_task_status_waiting_approval
+            "completed" -> R.string.agent_status_verifying
+            "cancelled" -> VoiceDesktopStop.direct(envelopeTurnId, status, taskDisposition)?.label
+                ?: R.string.voice_desktop_unknown
+            "failed" -> R.string.voice_desktop_failed
+            "timed_out" -> R.string.voice_desktop_timeout
+            "not_found" -> R.string.voice_desktop_unknown
+            else -> null
+        }
+        if (taskDisposition == "stop_generation_mismatch") {
+            VoiceDesktopProgress.notify(envelopeConversationId, envelopeTurnId, R.string.voice_desktop_unknown)
+        } else if (taskDisposition == "stop_requested" && status in setOf("accepted", "queued", "starting", "running", "recovering")) {
+            VoiceDesktopProgress.notify(envelopeConversationId, envelopeTurnId, R.string.voice_desktop_stop_received)
+        } else if (stage != null) VoiceDesktopProgress.notify(envelopeConversationId, envelopeTurnId, stage)
+    }
     if (status in setOf("completed", "failed", "cancelled", "timed_out")) {
         AgentGlobalRunSlotStore(this).releaseBySourceMessageId(sourceMessageId)
         if (envelopeTurnId.isNotBlank()) {

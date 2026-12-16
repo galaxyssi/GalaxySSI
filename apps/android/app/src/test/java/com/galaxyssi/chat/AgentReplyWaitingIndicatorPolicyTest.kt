@@ -38,6 +38,22 @@ class AgentReplyWaitingIndicatorPolicyTest {
     }
 
     @Test
+    fun fileArrivalIsVisibleWithoutResolvingThePendingAnswer() {
+        val user = entry("user", AgentTranscriptRole.USER, "turn-1", 100L)
+        val receipt = entry("file", AgentTranscriptRole.ASSISTANT, "turn-1", 120L)
+            .copy(dedupeKey = "desktop-return:synthetic")
+        val pending = listOf(PendingAgentReplyIndicator("conversation", "turn-1", 101L))
+        val waiting = AgentReplyWaitingIndicatorPolicy.apply(listOf(user, receipt), pending, "conversation")
+        assertEquals(receipt, waiting.entries[1])
+        assertTrue(waiting.resolvedTurnIds.isEmpty())
+        assertTrue(AgentReplyWaitingIndicatorPolicy.isIndicator(waiting.entries.last()))
+        val answer = entry("body", AgentTranscriptRole.ASSISTANT, "turn-1", 140L)
+        val done = AgentReplyWaitingIndicatorPolicy.apply(listOf(user, receipt, answer), pending, "conversation")
+        assertEquals(setOf("turn-1"), done.resolvedTurnIds)
+        assertEquals(listOf(user, receipt, answer), done.entries)
+    }
+
+    @Test
     fun firstAssistantOutputResolvesIndicator() {
         val entries = listOf(
             entry("user", AgentTranscriptRole.USER, "turn-1", 100L),

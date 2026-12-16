@@ -30,6 +30,16 @@ class GalaxySSILinkProtocolTest {
     }
 
     @Test
+    fun directVoiceControlCannotBeAcknowledgedByTheOriginalDelivery() {
+        val cancel = JSONObject().put("type", "agent_task_cancel")
+            .put("source_message_id", 99L).put("turn_id", "rtvoice-direct-abc")
+        assertEquals(0L, GalaxySSILinkDeliveryStore.outboundClientSourceMessageId(cancel))
+        assertEquals(99L, cancel.getLong("source_message_id"))
+        cancel.put("type", "text").put("client_message_id", 99L)
+        assertEquals(99L, GalaxySSILinkDeliveryStore.outboundClientSourceMessageId(cancel))
+    }
+
+    @Test
     fun reliableOutboxCanFindAConnectorHandoffByClientSource() {
         val values = JSONArray()
             .put(outboxMessage("first", "topic").put("client_source_message_id", 1308L))
