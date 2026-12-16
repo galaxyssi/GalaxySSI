@@ -54,6 +54,77 @@ class VoiceTests(unittest.TestCase):
         self.assertEqual(server.signals.get_nowait()[1]["threadId"], "voice")
         self.assertTrue(server.signals.empty())
 
+    def _desktop_proposal(self, goal="请查一下电脑上有没有新的邮件"):
+        """Exercise both RPC adapters. Only the Codex pipe and paired phone are synthetic."""
+        results = queue.Queue()
+        self.server.voice_thread = "live"
+        self.server.tasks_enabled = True
+        self.server._write_server_response.side_effect = lambda req, data: results.put((req, data))
+        self.server.proposal_receipt.side_effect = lambda *args: VoiceServer.proposal_receipt(self.server, *args)
+
+        def send(op, **fields):
+            self.calls.receive("phone", "binding", dict(op=op, session_id="1"*32, **fields),
+                               lambda msg: self.events.put(msg) or True, lambda: True)
+
+        self.server.signals.put(("sdp", {"sdp": "answer"}))
+        send("start", sdp=OFFER, display_text=True, agent_tasks=True, task_control_v1=True,
+             direct_codex_v1=True, reply_context_v1=True, progress_receipts_v1=True, progress_resume_v1=True)
+        self.assertTrue(self.events.get(timeout=3)["reply_context_v1"])
+
+        def propose(req, instruction):
+            VoiceServer._handle_event(self.server, {"id": req, "method": "item/tool/call", "params": {
+                "threadId": "live", "turnId": f"turn-{req}", "callId": f"call-{req}",
+                "tool": "galaxyssi_propose_task", "arguments": {"target": "desktop", "goal": instruction}}})
+            packet = self.events.get(timeout=3)
+            self.assertEqual(("task_proposal", "desktop", instruction),
+                             (packet["op"], packet["target"], packet["goal"]))
+            return packet["proposal_id"]
+
+        return propose(1, goal), propose, send, results
+
+    def test_publication_is_not_submission_and_a_decline_is_not_an_approval_diagnosis(self):
+        token, _, send, results = self._desktop_proposal()
+        with self.assertRaises(queue.Empty):
+            results.get(timeout=0.25)
+        send("task_progress", status="declined", proposal_id=token, progress_id="2"*32)
+        self.assertEqual("task_progress_ack", self.events.get(timeout=3)["op"])
+        req, result = results.get(timeout=3)
+        self.assertEqual(1, req)
+        self.assertFalse(result["success"])
+        self.assertIn("not submitted", result["contentItems"][0]["text"].lower())
+        self.assertNotIn("approval window", str(result))
+        self.assertTrue(self.events.empty())
+
+    def test_desktop_submissions_are_matched_by_token_even_if_the_second_arrives_first(self):
+        first, propose, send, results = self._desktop_proposal()
+        second = propose(2, "  A different request\nwith a line break  ")
+        for i in range(2):
+            send("task_progress", status="submitted", proposal_id=second, progress_id="3"*32,
+                 direct_turn_id="rtvoice-direct-01234567-89ab-cdef-0123-456789abcdef")
+            self.assertEqual("task_progress_ack", self.events.get(timeout=3)["op"])
+        req, result = results.get(timeout=3)
+        self.assertEqual(2, req)
+        self.assertTrue(result["success"])
+        self.assertIn("not confirmed", result["contentItems"][0]["text"].lower())
+        send("task_progress", status="stopped", proposal_id=first, progress_id="4"*32)
+        self.assertEqual("task_progress_ack", self.events.get(timeout=3)["op"])
+        req, result = results.get(timeout=3)
+        self.assertEqual(1, req)
+        self.assertFalse(result["success"])
+        self.assertTrue(results.empty())
+
+    def test_missing_receipt_is_unknown_and_never_republishes_the_task(self):
+        token, _, send, results = self._desktop_proposal()
+        req, result = results.get(timeout=12)
+        self.assertEqual(1, req)
+        self.assertFalse(result["success"])
+        self.assertIn("could not be confirmed", result["contentItems"][0]["text"])
+        self.assertTrue(self.events.empty())
+        send("task_progress", status="submitted", proposal_id=token, progress_id="5"*32)
+        self.assertEqual("task_progress_ack", self.events.get(timeout=3)["op"])
+        self.assertIn(token, self.calls.calls["phone"].submitted_progress)
+        self.assertTrue(results.empty())
+
     def test_negotiated_live_call_can_follow_up_after_intervening_speech_without_redispatch(self):
         sid, goal = "1"*32, "  读取今日清单\n保留原文  "
         turn = "rtvoice-direct-01234567-89ab-cdef-0123-456789abcdef"

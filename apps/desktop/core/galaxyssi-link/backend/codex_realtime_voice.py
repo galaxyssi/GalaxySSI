@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import queue
 import re
 import secrets
@@ -18,6 +19,8 @@ from voice_agent_handoff import (TASK_TOOL, TASK_PROMPT, TASK_INSTRUCTIONS, Prop
                                  PRIOR_STOP_PROMPT, QUESTION_TOOL, QUESTION_PROMPT, USAGE_PROMPT,
                                  PHONE_RESULT_PROMPT, MAIL_STOPS, LIVE_REPLY_TOOL, REPLY_CONTEXT_PROMPT)
 
+
+log = logging.getLogger("galaxyssi.voice")
 
 VOICE_INSTRUCTIONS = (
     "You are GalaxySSI's voice assistant. Answer briefly in the user's language. "
@@ -164,6 +167,12 @@ class VoiceServer(CodexAppServer):
 
     def proposal_receipt(self, request, status, reference=None):
         text = {
+            ProposalStatus.SUBMITTED: "The phone submitted the request. Computer receipt and execution are "
+                                      "not confirmed. Do not claim the computer has started. Do not resubmit.",
+            ProposalStatus.NOT_SUBMITTED: "The request was not submitted by the phone. The cause is unknown. "
+                                          "Do not infer a permission issue or retry automatically.",
+            ProposalStatus.STOPPED: "The task stopped. Do not assume why, claim success or resubmit.",
+            ProposalStatus.ANSWERED: "The phone received a reply. Use that result; do not repeat the request.",
             ProposalStatus.SENT: "Sent to GalaxySSI for admission. Not proof of execution. "
                                  "Do not request handoff confirmation or resubmit. Wait for status.",
             ProposalStatus.QUEUED: "Queued for dispatch. Not yet sent or executed. Do not resubmit.",
@@ -174,7 +183,8 @@ class VoiceServer(CodexAppServer):
         if reference and status:
             kind = "phone" if reference.startswith("phone:") else "delegated"
             text += f" Internal {kind} task reference (never speak or display): {reference}."
-        self._write_server_response(request, {"success": status in (ProposalStatus.SENT, ProposalStatus.QUEUED),
+        success = status in (ProposalStatus.SENT, ProposalStatus.QUEUED, ProposalStatus.SUBMITTED, ProposalStatus.ANSWERED)
+        self._write_server_response(request, {"success": success,
                                               "contentItems": [{"type": "inputText", "text": text}]})
 
     def reply_receipt(self, request, reply):
@@ -398,6 +408,21 @@ class Call:
                     self.uncertain_progress.pop(token, None)
                 self.submitted_progress.discard(token)
         return True
+
+    def relay_receipt(self, token, expired):
+        # Read under VoiceCalls.lock. A transport publish never proves phone admission.
+        terminal = self.retired_progress.get(token)
+        if terminal == "declined":
+            return ProposalStatus.NOT_SUBMITTED
+        if terminal == "answered":
+            return ProposalStatus.ANSWERED
+        if terminal == "unconfirmed":
+            return ProposalStatus.UNCONFIRMED
+        if terminal:
+            return ProposalStatus.STOPPED
+        if token in self.submitted_progress:
+            return ProposalStatus.SUBMITTED
+        return ProposalStatus.UNCONFIRMED if expired else None
 
     def progress_speech(self):
         # Apply every transition in order, but never narrate superseded approvals on catch-up.
@@ -820,7 +845,20 @@ class VoiceCalls:
                     history = None
                     answered = False
                     pending = {}
+                    # Wait only on the model's tool reply, never on dispatch or other turns.
+                    relay_receipts = {}
                     while not call.stopped.is_set() and time.monotonic() < call.expires:
+                        if relay_receipts:
+                            if not authorized():
+                                return
+                            now = time.monotonic()
+                            for token, (request, reference, deadline) in list(relay_receipts.items()):
+                                with self.lock:
+                                    status = call.relay_receipt(token, now >= deadline)
+                                if status is not None:
+                                    del relay_receipts[token]
+                                    log.info("Voice relay ref=%s phone_status=%s", reference[:8], status.name)
+                                    server.proposal_receipt(request, status, reference)
                         if call.handoff and (not call.updates.empty() or call.handoff.needs_advance()):
                             if not authorized():
                                 return
@@ -852,7 +890,7 @@ class VoiceCalls:
                                     pending.pop(token)
                                     server.display_receipt(request, False)
                         try:
-                            waiting = pending or (call.controls and call.handoff.controls)
+                            waiting = pending or relay_receipts or (call.controls and call.handoff.controls)
                             event, params = server.signals.get(timeout=0.1 if waiting else 0.5)
                         except queue.Empty:
                             if not server.is_ready() or not authorized():
@@ -878,7 +916,16 @@ class VoiceCalls:
                             propose = call.handoff.ask_once if event == "question" else call.handoff.propose_once
                             status = propose(params, emit) if answered else ProposalStatus.UNAVAILABLE
                             if status and call.controls and call.handoff.last_reference:
-                                server.proposal_receipt(params["request"], status, call.handoff.last_reference)
+                                reference = call.handoff.last_reference
+                                token = call.handoff.references.get(reference)
+                                if (token and call.handoff.direct_relay and call.progress_receipts
+                                        and status in (ProposalStatus.SENT, ProposalStatus.UNCONFIRMED)):
+                                    # After this interval report uncertainty, not failure. Keep the
+                                    # live correlation for late receipts and never resend a command.
+                                    relay_receipts[token] = (params["request"], reference, time.monotonic() + 6)
+                                    log.info("Voice relay ref=%s proposal=%s", reference[:8], status.name)
+                                else:
+                                    server.proposal_receipt(params["request"], status, reference)
                             else:
                                 server.proposal_receipt(params["request"], status)
                         elif event == "control" and call.controls:

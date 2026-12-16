@@ -38,6 +38,10 @@ class ProposalStatus(IntEnum):
     SENT = 1
     QUEUED = 2
     UNCONFIRMED = 3
+    SUBMITTED = 4
+    NOT_SUBMITTED = 5
+    STOPPED = 6
+    ANSWERED = 7
 
 
 @dataclass(frozen=True)
@@ -83,7 +87,9 @@ TASK_TOOL = {
 TASK_PROMPT = (
     " Delegate explicit work with galaxyssi_propose_task. The paired Codex chooses tools and executes "
     "computer tasks. Do not prescribe steps, ask for a second handoff confirmation, or assume permissions. "
-    "Return the actual result or question to the caller. A proposal is not evidence of execution."
+    "Return the actual result or question to the caller. A proposal is not evidence of execution. "
+    "Wait for the matching tool receipt before reporting progress. Never claim the computer received "
+    "or started work from phone submission alone. Never infer a closed approval window."
 )
 REPLY_CONTEXT_PROMPT = (
     " The app appends Codex task results to this call as assistant messages marked GALAXYSSI_RESULT. "

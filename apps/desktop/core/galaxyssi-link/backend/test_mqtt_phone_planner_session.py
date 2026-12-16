@@ -45,7 +45,8 @@ class MqttPhonePlannerSessionTests(unittest.TestCase):
     @patch.object(mqtt_bridge, "get_client", return_value={"paired": True})
     @patch.object(mqtt_bridge, "has_full_executor", return_value=True)
     def test_direct_voice_submits_only_the_instruction_to_a_separate_codex_run(self, _grant, _client):
-        for number, goal in enumerate(("Summarize today's mail", "Compare the two latest approved drafts",
+        for number, goal in enumerate(("请查一下电脑上有没有新的邮件",
+                                      "Summarize today's mail", "Compare the two latest approved drafts",
                                       "  把已发送的邮件内容转发回来\n" + "保留段落\t" * 180 + "  ",
                                       "在邮件中查找“先给方案”，把原话发回来"), 1):
             self.start_step(number, turn=f"rtvoice-direct-{number}", content=goal, connector_task_mode="")
