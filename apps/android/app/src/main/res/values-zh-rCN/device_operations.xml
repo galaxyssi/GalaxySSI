@@ -1,4 +1,10 @@
 <resources>
+    <string name="voice_timer_finished">%1$d 秒倒计时到了。</string>
+    <string name="voice_timer_existing">为避免重复，没有新建倒计时。请先核对本会话已有的倒计时。</string>
+    <string name="voice_timer_choose">这个会话有多个倒计时。要操作哪一个？请带上原来的时长再说一次。</string>
+    <string name="voice_timer_no_match">没有找到唯一匹配这个时长的倒计时，未执行操作。</string>
+    <string name="voice_timer_identified">原设 %1$d 秒的倒计时：%2$s</string>
+    <string name="voice_timer_unconfirmed">倒计时状态待核实</string>
     <string name="device_operation_access_title">继续执行</string>
     <string name="device_operation_access_message">开启 GalaxySSI 屏幕访问后，将核对并接续刚才的操作，不会重复创建倒计时。</string>
     <string name="device_operation_enable">去开启</string>
@@ -19,7 +25,8 @@
     <string name="device_operation_cancel_unknown">取消结果尚未确认，没有创建替代计时器。</string>
     <string name="device_operation_cancelled">已取消倒计时。</string>
     <string name="device_operation_paused">倒计时已暂停。</string>
-    <string name="device_operation_running">倒计时运行中，剩余 %1$d 秒。</string>
+    <string name="device_operation_running">倒计时运行中，已过 %1$d 秒，剩余 %2$d 秒。</string>
+    <string name="device_operation_inspect_paused">倒计时已暂停，已过 %1$d 秒，剩余 %2$d 秒。</string>
     <string name="device_operation_resumed">倒计时已继续。</string>
     <string name="device_operation_started">已开始 %1$d 秒倒计时。</string>
     <string name="device_operation_unverified">已执行请求，但尚未确认倒计时状态；不会重复创建。</string>

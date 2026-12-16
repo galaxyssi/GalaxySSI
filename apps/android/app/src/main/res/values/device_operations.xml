@@ -1,4 +1,10 @@
 <resources>
+    <string name="voice_timer_finished">Your %1$d-second timer is up.</string>
+    <string name="voice_timer_existing">No new timer was created. Check the existing timers in this conversation before starting another.</string>
+    <string name="voice_timer_choose">There are multiple timers in this conversation. Which one do you mean? Repeat the request with the original duration.</string>
+    <string name="voice_timer_no_match">I could not identify a single timer with that duration. No action was taken.</string>
+    <string name="voice_timer_identified">Your %1$d-second timer: %2$s</string>
+    <string name="voice_timer_unconfirmed">Timer status unverified</string>
     <string name="device_operation_access_title">Continue operation</string>
     <string name="device_operation_access_message">Enable GalaxySSI screen access to verify and continue the pending operation without creating another timer.</string>
     <string name="device_operation_enable">Enable</string>
@@ -19,7 +25,8 @@
     <string name="device_operation_cancel_unknown">Cancellation is unverified. No replacement timer was created.</string>
     <string name="device_operation_cancelled">Timer cancelled.</string>
     <string name="device_operation_paused">Timer paused.</string>
-    <string name="device_operation_running">Timer is running, with %1$d seconds remaining.</string>
+    <string name="device_operation_running">Timer running: %1$d seconds elapsed, %2$d seconds remaining.</string>
+    <string name="device_operation_inspect_paused">Timer paused: %1$d seconds elapsed, %2$d seconds remaining.</string>
     <string name="device_operation_resumed">Timer resumed.</string>
     <string name="device_operation_started">Started the %1$d-second timer.</string>
     <string name="device_operation_unverified">The request was executed, but the timer state is unverified. No duplicate will be created.</string>
