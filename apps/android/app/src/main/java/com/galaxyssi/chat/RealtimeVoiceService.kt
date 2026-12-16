@@ -19,6 +19,12 @@ class RealtimeVoiceService : Service() {
         private const val TOKEN = "galaxyssi_live_call"
         private const val STOP = "com.galaxyssi.chat.STOP_LIVE_CALL"
         private var owner: Lease? = null
+        private val connected = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+        internal val conversation: kotlinx.coroutines.flow.StateFlow<String?> get() = connected
+
+        internal fun markConnected(id: String) {
+            if (owner != null) connected.value = id
+        }
 
         internal fun acquire(host: MainActivity, ready: () -> Unit, stop: () -> Unit): Boolean {
             if (owner != null) return false
@@ -35,6 +41,7 @@ class RealtimeVoiceService : Service() {
         }
 
         internal fun release(context: Context) {
+            connected.value = null
             owner = null
             context.stopService(Intent(context, RealtimeVoiceService::class.java))
         }
@@ -72,12 +79,21 @@ class RealtimeVoiceService : Service() {
                 .putExtra(TOKEN, lease.token), options)
             val stop = PendingIntent.getService(this, ID, Intent(this, RealtimeVoiceService::class.java)
                 .setAction(STOP).putExtra(TOKEN, lease.token), options)
-            val notification = Notification.Builder(this, CHANNEL)
+            val builder = Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_voice_call_wave).setContentTitle(title)
                 .setContentText(getString(R.string.voice_live_return)).setContentIntent(open)
-                .setOngoing(true).setOnlyAlertOnce(true).setCategory(Notification.CATEGORY_SERVICE)
-                .addAction(Notification.Action.Builder(null, getString(R.string.meeting_stop), stop).build())
-                .build()
+                .setOngoing(true).setOnlyAlertOnce(true).setCategory(Notification.CATEGORY_CALL)
+                .setUsesChronometer(true)
+            if (Build.VERSION.SDK_INT >= 31) {
+                val caller = android.app.Person.Builder().setName(getString(R.string.app_name) + " · " + title)
+                    .setIcon(android.graphics.drawable.Icon.createWithResource(this, R.drawable.galaxyssi_mark))
+                    .setBot(true).build()
+                builder.setStyle(Notification.CallStyle.forOngoingCall(caller, stop))
+                    .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+            } else {
+                builder.addAction(Notification.Action.Builder(null, getString(R.string.meeting_stop), stop).build())
+            }
+            val notification = builder.build()
             if (Build.VERSION.SDK_INT >= 30) startForeground(ID, notification,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
             else startForeground(ID, notification)

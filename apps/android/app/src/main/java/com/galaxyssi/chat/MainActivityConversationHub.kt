@@ -922,6 +922,7 @@ private fun MainActivity.conversationHubConversationRow(
         tintIcon = item.kind != ConversationHubItemKind.CONTACT,
         unreadCount = item.unreadCount,
         agentStatus = item.agentStatus,
+        voiceChat = item.id.takeIf { item.kind == ConversationHubItemKind.AGENT },
         onClick = {
             if (item.kind == ConversationHubItemKind.CONTACT) {
                 onOpenContact(item.id)
@@ -1063,6 +1064,7 @@ private fun MainActivity.conversationHubActionRow(
 
 private fun MainActivity.conversationHubListRow(
     title: String,
+    voiceChat: String? = null,
     subtitle: String = "",
     trailing: String = "",
     iconRes: Int,
@@ -1086,12 +1088,14 @@ private fun MainActivity.conversationHubListRow(
     iconBackground = Color.parseColor("#ECF9F2"),
     showChevron = false,
     agentStatus = agentStatus,
+    voiceChat = voiceChat,
     onClick = onClick,
     onLongClick = onLongClick
 )
 
 private fun MainActivity.conversationHubBaseRow(
     title: String,
+    voiceChat: String? = null,
     subtitle: String,
     iconRes: Int,
     contact: Contact?,
@@ -1131,14 +1135,19 @@ private fun MainActivity.conversationHubBaseRow(
         addView(LinearLayout(this@conversationHubBaseRow).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
-            addView(TextView(this@conversationHubBaseRow).apply {
+            val heading = TextView(this@conversationHubBaseRow).apply {
                 text = title
                 if (agentStatus == ConversationHubAgentStatus.COMPLETE_UNREAD) setTypeface(typeface, Typeface.BOLD)
                 textSize = 16f
                 setTextColor(getColorCompat(R.color.text_primary))
                 maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
-            })
+            }
+            if (voiceChat == null) addView(heading) else addView(LinearLayout(this@conversationHubBaseRow).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(heading, LinearLayout.LayoutParams(-2, -2, 1f))
+                addView(ConversationCallBadge(this@conversationHubBaseRow, voiceChat))
+            }, LinearLayout.LayoutParams(-2, -2))
             if (subtitle.isNotBlank()) addView(TextView(this@conversationHubBaseRow).apply {
                 text = subtitle
                 textSize = 13f

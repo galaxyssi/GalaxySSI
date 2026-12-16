@@ -14,11 +14,16 @@ internal object VoiceInlineInput {
     const val MAX_BYTES = 32 * 1024
     private const val NAME = "voice-display.txt"
     private val supportedUntil = ConcurrentHashMap<String, Long>()
+    private val questionsUntil = ConcurrentHashMap<String, Long>()
 
     // Only authenticated Desktop status may enable this. Do not carry negotiation across process restarts.
-    fun status(route: String, enabled: Boolean, now: Long = SystemClock.elapsedRealtime()) {
+    fun status(route: String, enabled: Boolean, now: Long = SystemClock.elapsedRealtime(), questions: Boolean = false) {
         if (enabled) supportedUntil[route] = now + 10 * 60_000L else supportedUntil.remove(route)
+        if (enabled && questions) questionsUntil[route] = now + 10 * 60_000L else questionsUntil.remove(route)
     }
+
+    fun supportsQuestions(route: String, now: Long = SystemClock.elapsedRealtime()) =
+        now < (questionsUntil[route] ?: 0L)
 
     fun supported(route: String, now: Long = SystemClock.elapsedRealtime()) =
         now < (supportedUntil[route] ?: 0L)

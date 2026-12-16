@@ -2,6 +2,21 @@ package com.galaxyssi.chat
 
 import java.util.Locale
 
+/** Task receipts update in place; a first reply occupies its own arrival slot among captions. */
+internal class MeetingTaskSlots(private val transcript: MeetingTranscript) {
+    private val positions = linkedMapOf<Pair<String, Boolean>, Int>()
+    val size get() = transcript.lines.size + positions.size
+    fun position(token: String, reply: Boolean = false) = positions[token to reply]
+    fun put(token: String, reply: Boolean): Int = positions.getOrPut(token to reply) {
+        transcript.boundary()
+        size
+    }
+    fun captionPosition(index: Int) = positions.values.fold(index) { position, task ->
+        if (task <= position) position + 1 else position
+    }
+    fun captionIndex(position: Int) = position - positions.values.count { it < position }
+}
+
 internal class MeetingTranscript {
     class Line(val time: String, var original: String, var end: Long, val speaker: String = "",
                var translation: String? = null, val written: Boolean = false) {
@@ -13,9 +28,19 @@ internal class MeetingTranscript {
     private var lastWritten = -1
     private val currentWritten = ArrayList<Written>()
     // Identity, not matching text, binds review to this connection and this exact row.
-    class Written(val time: String, val text: String)
+    class Written(val time: String, val text: String, val fromMinutes: Boolean = false)
 
     fun writtenChoices(): List<Written> = currentWritten.toList()
+
+    /** Only the local picker sees these candidates. They are not spoken messages or remembered context. */
+    fun offerMinutes(label: String, text: String): Boolean {
+        if (text.isBlank() || text.toByteArray().size > VoiceInlineInput.MAX_BYTES ||
+            currentWritten.any { it.fromMinutes }) return false
+        val rows = text.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.take(129).toList()
+        if (rows.size > 128) return false
+        rows.forEachIndexed { index, row -> currentWritten.add(Written("$label " + (index + 1), row, true)) }
+        return true
+    }
 
     fun reviewedText(selected: List<Written>): String? {
         if (selected.isEmpty()) return null
@@ -48,6 +73,16 @@ internal class MeetingTranscript {
     }
 
     companion object {
+        // Count words rather than letters so a product name does not outweigh a Chinese sentence.
+        private val latinWord = Regex("[A-Za-z]+")
+        private val link = Regex("""https?://\S+""", RegexOption.IGNORE_CASE)
+        fun chineseSource(text: String): Boolean? {
+            val speech = link.replace(text, "")
+            val han = speech.count { it in '\u3400'..'\u9fff' }
+            val words = latinWord.findAll(speech).count()
+            return if (han + words == 0) null else han >= words
+        }
+
         // Expand ambiguous terms for the offline translator, never for the transcript or minutes.
         private val pilot = Regex("""(?i)\bpilot\b(?!\s+\w)""")
         private val project = Regex("""(?i)\b(results?|rollout|launch|budget|feedback|trial|phase)\b""")

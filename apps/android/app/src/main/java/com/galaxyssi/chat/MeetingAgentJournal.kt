@@ -19,20 +19,27 @@ internal class MeetingAgentJournal(
     private val onSaved: () -> Unit
 ) {
     val transcript = MeetingTranscript()
-    private val key by lazy {
-        val kind = if (transcript.lines.firstOrNull()?.speaker.isNullOrBlank()) "" else "chat:"
-        "meeting-caption:" + kind + UUID.randomUUID()
-    }
+    private val key = UUID.randomUUID()
+    private class Block(val first: Int, val dedupeKey: String, val time: Long = System.currentTimeMillis())
+    private val blocks = mutableListOf<Block>()
+    private var indexed = 0
     private val dirty = linkedSetOf<Int>()
-    private val timestamps = mutableMapOf<Int, Long>()
     private val scope = CoroutineScope(Dispatchers.Main.immediate)
     private var writer: Job? = null
     private var timer: Job? = null
     private val blockSize = 5
 
     fun changed(index: Int) {
-        val block = index / blockSize
-        timestamps.getOrPut(block) { System.currentTimeMillis() }
+        // A scene switch must not put meeting captions in a resumable chat block.
+        while (indexed < transcript.lines.size) {
+            val first = blocks.lastOrNull()?.first
+            if (first == null || indexed - first >= blockSize || isChat(indexed) != isChat(first)) {
+                val prefix = if (isChat(indexed)) "meeting-caption:chat:" else "meeting-caption:"
+                blocks.add(Block(indexed, "$prefix$key:${blocks.size}"))
+            }
+            indexed++
+        }
+        val block = blocks.binarySearchBy(index) { it.first }.let { if (it >= 0) it else -it - 2 }
         dirty.add(block)
         if (timer?.isActive != true && writer?.isActive != true) {
             timer = scope.launch {
@@ -42,9 +49,11 @@ internal class MeetingAgentJournal(
         }
     }
 
+    private fun isChat(index: Int) = transcript.lines[index].speaker.isNotBlank()
+
     private fun snapshot(block: Int): String {
-        val first = block * blockSize
-        return transcript.lines.subList(first, minOf(first + blockSize, transcript.lines.size))
+        val first = blocks[block].first
+        return transcript.lines.subList(first, blocks.getOrNull(block + 1)?.first ?: transcript.lines.size)
             .joinToString("\n\n") { line ->
                 val original = line.original.trim()
                 val translated = line.translation?.trim()?.takeIf { it.isNotEmpty() && it != original }
@@ -54,16 +63,15 @@ internal class MeetingAgentJournal(
 
     private fun write() {
         if (writer?.isActive == true || dirty.isEmpty()) return
-        val sessionKey = key
         writer = scope.launch {
             while (dirty.isNotEmpty()) {
-                val batch = dirty.sorted().map { Triple(it, timestamps.getValue(it), snapshot(it)) }
+                val batch = dirty.sorted().map { Triple(it, blocks[it], snapshot(it)) }
                 dirty.clear()
                 try {
                     withContext(Dispatchers.IO) {
                         val conversation = checkNotNull(store.conversation(conversationId))
-                        for ((block, time, text) in batch) {
-                            store.upsert(AgentTranscriptRole.PROCESS, text, "$sessionKey:$block", time, conversationId)
+                        for ((_, block, text) in batch) {
+                            store.upsert(AgentTranscriptRole.PROCESS, text, block.dedupeKey, block.time, conversationId)
                         }
                         if (conversation.title == "New session") store.renameConversation(conversationId, title)
                     }
