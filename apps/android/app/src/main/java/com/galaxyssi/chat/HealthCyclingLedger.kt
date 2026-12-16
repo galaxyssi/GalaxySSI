@@ -4,13 +4,14 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
-internal enum class HealthCyclingMotion { ENTER, PEDALLING, EXIT, STILL, FOOT, MOTOR }
-internal data class HealthCyclingSignal(val motion: HealthCyclingMotion, val elapsed: Long)
-internal fun cyclingMotion(bike: Int, foot: Int, motor: Int, still: Int): HealthCyclingMotion? = when {
+internal enum class HealthCyclingMotion { ENTER, PEDALLING, EXIT, STILL, FOOT, MOTOR, LIKELY_PEDALLING }
+internal data class HealthCyclingSignal(val motion: HealthCyclingMotion, val elapsed: Long, val transition: Boolean = false)
+internal fun cyclingMotion(bike: Int, foot: Int, motor: Int, still: Int, unknown: Int = 0): HealthCyclingMotion? = when {
     bike >= 60 && bike >= maxOf(foot, motor, still) + 10 -> HealthCyclingMotion.PEDALLING
     motor >= 75 && motor >= maxOf(bike, foot, still) + 10 -> HealthCyclingMotion.MOTOR
     foot >= 70 && foot >= maxOf(bike, motor, still) + 10 -> HealthCyclingMotion.FOOT
     still >= 75 && still >= maxOf(bike, foot, motor) + 10 -> HealthCyclingMotion.STILL
+    bike >= 40 && bike >= maxOf(foot, motor, still, unknown) + 10 -> HealthCyclingMotion.LIKELY_PEDALLING
     else -> null
 }
 internal data class HealthCyclingDeparture(val motion: HealthCyclingMotion, val from: Long, val last: Long)
@@ -39,10 +40,18 @@ internal data class HealthCyclingLedger(
     fun observe(signal: HealthCyclingSignal, now: Long, wall: Long, zone: ZoneId): HealthCyclingLedger {
         val time = signal.elapsed
         if (time <= lastEvent || time < 0 || time > now) return this
+        // Moderate samples can sustain a recently confirmed ride, never start one or bridge a long outage.
+        if (signal.motion == HealthCyclingMotion.LIKELY_PEDALLING &&
+            (start == null || time - start.confirmedThrough >= MAX_SILENCE_MS)) return this
         val bike = signal.motion == HealthCyclingMotion.ENTER || signal.motion == HealthCyclingMotion.PEDALLING
         // An OS bicycle transition describes an interval, unlike an isolated activity sample.
-        val corroborates = signal.motion == HealthCyclingMotion.EXIT || signal.motion == HealthCyclingMotion.PEDALLING
-        val base = start?.takeIf { !isRiding(it, time) && !(corroborates && awaitingSignal(time)) }
+        val corroborates = signal.motion == HealthCyclingMotion.EXIT || signal.motion == HealthCyclingMotion.PEDALLING ||
+            signal.transition && signal.motion in listOf(HealthCyclingMotion.FOOT, HealthCyclingMotion.MOTOR)
+        val base = start?.takeIf {
+            val stale = time - it.confirmedThrough >= MAX_SILENCE_MS || time - it.elapsed > MAX_SESSION_MS
+            val openInterval = it.transitionOpen && it.gap == null && time - it.elapsed in 0..MAX_SESSION_MS
+            stale && !(corroborates && openInterval)
+        }
             ?.let { finish(it, it.confirmedThrough, wall, zone) } ?: this
         val ride = base.start
         if (ride == null) {
@@ -58,22 +67,26 @@ internal data class HealthCyclingLedger(
             return base.copy(lastEvent = time, possibleStart = candidate ?: time)
         }
         val updated = when (signal.motion) {
-            HealthCyclingMotion.ENTER, HealthCyclingMotion.PEDALLING ->
+            HealthCyclingMotion.ENTER, HealthCyclingMotion.PEDALLING, HealthCyclingMotion.LIKELY_PEDALLING ->
                 ride.copy(evidence = time, gap = null, stillSince = null, departure = null,
                     transitionOpen = signal.motion == HealthCyclingMotion.ENTER || ride.transitionOpen)
             HealthCyclingMotion.EXIT ->
                 ride.copy(gap = ride.gap ?: time, transitionOpen = false)
-            HealthCyclingMotion.STILL ->
-                ride.copy(gap = ride.gap ?: time, stillSince = ride.stillSince ?: time, departure = null, transitionOpen = false)
-            HealthCyclingMotion.FOOT, HealthCyclingMotion.MOTOR -> {
+            HealthCyclingMotion.STILL, HealthCyclingMotion.FOOT, HealthCyclingMotion.MOTOR -> {
                 val departure = ride.departure?.takeIf {
                     it.motion == signal.motion && time - it.last <= SAMPLE_CONTINUITY_MS
                 }?.copy(last = time) ?: HealthCyclingDeparture(signal.motion, time, time)
-                val required = if (signal.motion == HealthCyclingMotion.MOTOR) MOTOR_CONFIRM_MS else FOOT_CONFIRM_MS
+                val required = when (signal.motion) {
+                    HealthCyclingMotion.STILL -> STILL_GRACE_MS
+                    HealthCyclingMotion.MOTOR -> MOTOR_CONFIRM_MS
+                    else -> FOOT_CONFIRM_MS
+                }
                 if (time - departure.from >= required) {
                     return base.finish(ride, minOf(ride.confirmedThrough, departure.from), wall, zone).copy(lastEvent = time)
                 }
-                ride.copy(gap = ride.gap ?: time, stillSince = null, departure = departure, transitionOpen = false)
+                ride.copy(gap = ride.gap ?: time,
+                    stillSince = departure.from.takeIf { signal.motion == HealthCyclingMotion.STILL },
+                    departure = departure)
             }
         }
         return base.copy(lastEvent = time, start = updated)
@@ -104,8 +117,7 @@ internal data class HealthCyclingLedger(
     fun riding(elapsed: Long): Boolean = start?.let { isRiding(it, elapsed) } == true
 
     fun awaitingSignal(elapsed: Long): Boolean = start?.let {
-        it.transitionOpen && it.gap == null && elapsed - it.elapsed in 0..MAX_SESSION_MS &&
-            elapsed - it.evidence >= MAX_SILENCE_MS
+        elapsed - it.elapsed in 0..MAX_SESSION_MS && !isRiding(it, elapsed)
     } == true
 
     private fun isRiding(ride: HealthCyclingStart, elapsed: Long) =
