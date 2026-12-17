@@ -17,6 +17,23 @@ const context = vm.createContext({
 });
 vm.runInContext(renderSource, context);
 
+test("quota windows expire without assuming a refill and missing reset times are explicit", () => {
+  const scope = vm.createContext({ state: { language: "en" },
+    t: (key, params) => key.replace(/\{(\w+)\}/g, (_, name) => params[name]) });
+  vm.runInContext(source.slice(source.indexOf("function codexWindowLabel("), source.indexOf("let limitsRevision")), scope);
+  const data = { state: "ok", observed: 1000, windows: [
+    { bucket: "codex", minutes: 300, reset: 2000, used: 0, remaining: 100 },
+    { bucket: "other", minutes: 10080, reset: null, used: 98, remaining: 2 }
+  ] };
+  const { rows } = scope.codexLimitsText(data, 1200000);
+  assert.equal(rows[0].label, "Codex · 5 hours");
+  assert.equal(rows[0].detail, "0% used · 100% remaining");
+  assert.equal(rows[1].label, "other · 7 days");
+  assert.equal(rows[1].reset, "Reset time not reported");
+  assert.equal(scope.codexLimitsText(data, 2000000).rows[0].used, null);
+  assert.equal(scope.codexLimitsText({ state: "offline" }, 0).rows.length, 0);
+});
+
 test("a rejected Codex model keeps the model ID and suggests how to fix it", () => {
   const error = "The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account.";
   const task = { task_id: "turn", status: "failed", agent_id: "desktop", delegate_agent_id: "codex", error };

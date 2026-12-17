@@ -433,6 +433,43 @@ def api_list_agents():
 def api_agent_diagnostics():
     return connector_diagnostics()
 
+@app.get("/api/agents/codex/limits")
+def api_codex_limits(request: Request):
+    require_desktop_api_token(request)
+    from codex_limits import quota_snapshot
+    from mqtt_bridge import codex_app_server
+    return quota_snapshot(codex_app_server)
+
+class VoiceProjectRequest(BaseModel):
+    operation: str = Field(max_length=12)
+    documents: bool = Field(default=False, strict=True)
+    search: str = Field(default="", max_length=100)
+    phone: str = Field(default="", max_length=32)
+    target: str = Field(default="", max_length=32)
+
+
+@app.post("/api/agents/codex/voice-projects")
+def api_voice_projects(req: VoiceProjectRequest, request: Request, response: Response):
+    require_desktop_api_token(request)
+    response.headers["Cache-Control"] = "no-store"
+    from voice_project_bindings import ProjectStop, projects
+    registry = projects()
+    try:
+        if req.operation == "choices":
+            return registry.choices(req.search.strip())
+        if req.operation == "revoke":
+            registry.revoke(req.target)
+        elif req.operation == "bind":
+            registry.bind(req.phone, req.target, documents=req.documents)
+        elif req.operation != "list":
+            return {"error": "project_stale"}
+        return {"bindings": registry.bindings()}
+    except ProjectStop as error:
+        return {"error": str(error)}
+    except Exception:
+        return {"error": "project_unavailable"}
+
+
 @app.get("/api/agents/memory-telemetry")
 def api_agent_memory_telemetry(request: Request):
     require_loopback(request)
@@ -491,8 +528,12 @@ def api_agent_performance_lab(
     require_loopback(request)
     try:
         from agent_latency import tracer
+        from agent_task_manager import TASKS_DB_PATH
+        from agent_task_result_archive import archive
+        from agent_voice_delivery import recent_voice_tasks
         report = current_agent_performance_report(window)
         report["stage_latency"] = tracer().summary()
+        report["voice_tasks"] = recent_voice_tasks(TASKS_DB_PATH, archive, report["window"])
         return report
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
