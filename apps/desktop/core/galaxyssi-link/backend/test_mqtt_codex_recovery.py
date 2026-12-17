@@ -114,6 +114,127 @@ class _RecoveredCodexServer:
 
 
 class MqttCodexRecoveryTests(unittest.TestCase):
+    def test_missing_direct_voice_identity_must_not_start_another_turn(self):
+        from codex_app_server import CodexAppServer
+        with patch.object(CodexAppServer, "_load_conversation_threads", return_value={}):
+            server = CodexAppServer("unused", {}, Mock())
+        with patch.object(server, "start_task") as start:
+            for thread, turn in (("", ""), ("original-thread", "")):
+                with self.assertRaisesRegex(RuntimeError, "not repeated"):
+                    server.recover_task("task", thread, turn, "Original instruction",
+                                        conversation_id="voice-executor-v1:task", cwd="fixture")
+            start.assert_not_called()
+
+    def test_generation_bound_interrupt_never_targets_the_replacement_codex_turn(self):
+        from codex_app_server import CodexAppServer
+        with patch.object(CodexAppServer, "_load_conversation_threads", return_value={}):
+            server = CodexAppServer("unused", {}, Mock())
+        server._runs["task"] = SimpleNamespace(thread_id="thread", turn_id="current", finished=False)
+        task = SimpleNamespace(task_id="task", agent_id="codex", status="running", thread_id="thread",
+                               turn_id="old", execution_generation=2, client_turn_id="rtvoice-direct-1")
+        with patch.object(mqtt_bridge, "agent_task_manager") as manager, \
+                patch.object(mqtt_bridge, "codex_app_server", server), patch.object(server, "_request") as rpc:
+            manager.request_voice_stop.return_value = task
+            mqtt_bridge._interrupt_agent_runtime(task, generation=2)
+            manager.request_voice_stop.assert_called_once_with("task", on_event=None, generation=2)
+            rpc.assert_not_called()
+            task.turn_id = "current"
+            mqtt_bridge._interrupt_agent_runtime(task, generation=1)
+            rpc.assert_not_called()
+            mqtt_bridge._interrupt_agent_runtime(task, generation=2)
+            rpc.assert_called_once_with("turn/interrupt", {"threadId": "thread", "turnId": "current"}, timeout=5)
+
+    def test_interrupt_timeout_retries_only_the_same_live_turn_within_the_original_budget(self):
+        from codex_app_server import CodexAppServer
+        with patch.object(CodexAppServer, "_load_conversation_threads", return_value={}):
+            server = CodexAppServer("unused", {}, Mock())
+        expected = ("thread", "turn")
+        run = SimpleNamespace(thread_id="thread", turn_id="turn", finished=False)
+        server._runs["task"] = run
+        with patch.object(server, "_request", side_effect=[TimeoutError(), {}]) as rpc:
+            self.assertTrue(server.interrupt("task", expected_turn=expected))
+            self.assertEqual(2, rpc.call_count)
+            self.assertEqual(rpc.call_args_list[0], rpc.call_args_list[1])
+            self.assertEqual(10, sum(call.kwargs["timeout"] for call in rpc.call_args_list))
+        with patch.object(server, "_request", side_effect=TimeoutError()) as rpc:
+            with self.assertRaises(TimeoutError):
+                server.interrupt("task", expected_turn=expected)
+            self.assertEqual(2, rpc.call_count)
+
+        for transition in ("finished", "new_turn", "replaced"):
+            run.finished = False
+            run.turn_id = "turn"
+            server._runs["task"] = run
+
+            def change_before_timeout(*args, **kwargs):
+                if transition == "finished":
+                    run.finished = True
+                elif transition == "new_turn":
+                    run.turn_id = "later"
+                else:
+                    server._runs["task"] = SimpleNamespace(thread_id="thread", turn_id="turn", finished=False)
+                raise TimeoutError()
+
+            with patch.object(server, "_request", side_effect=change_before_timeout) as rpc:
+                self.assertFalse(server.interrupt("task", expected_turn=expected))
+                self.assertEqual(1, rpc.call_count)
+
+    def test_lost_interrupt_receipt_does_not_cancel_result_tracking(self):
+        task = SimpleNamespace(task_id="task", agent_id="codex", status="running",
+                               client_turn_id="rtvoice-direct-1")
+        with patch.object(mqtt_bridge, "agent_task_manager") as manager, \
+                patch.object(mqtt_bridge, "codex_app_server") as server:
+            manager.request_voice_stop.return_value = task
+            server.interrupt.side_effect = TimeoutError()
+            with self.assertLogs(mqtt_bridge.log, level="WARNING"):
+                mqtt_bridge._interrupt_agent_runtime(task)
+            server.interrupt.assert_called_once_with(task.task_id)
+            manager.cancel.assert_not_called()
+            manager.update.assert_not_called()
+
+    @patch.object(mqtt_bridge, "get_client", return_value={"paired": True})
+    @patch.object(mqtt_bridge, "has_full_executor", return_value=True)
+    def test_voice_bridge_recovers_the_original_turn_and_only_interrupts_that_turn(self, _grant, _client):
+        import agent_task_manager
+        with tempfile.TemporaryDirectory() as temporary, patch.object(
+            agent_task_manager, "TASKS_DB_PATH", Path(temporary) / "tasks.sqlite3"
+        ):
+            original = agent_task_manager.AgentTaskManager()
+            task = original.create_external(
+                "codex", "codex", "42", "Work exactly once", lambda _: None,
+                task_id="voice-recovered", client_route_id="client-1",
+                conversation_id="client:client-1:chat", client_conversation_id="chat",
+                client_turn_id="rtvoice-direct-test",
+            )
+            original.update(task.task_id, "running", thread_id="thread-original", turn_id="turn-original")
+            original.request_voice_stop(task.task_id)
+            manager = agent_task_manager.AgentTaskManager()
+            recovered, = manager.drain_recovered()
+            server = _RecoveredCodexServer()
+            server.recover_task = Mock(return_value=SimpleNamespace(
+                finished=False, thread_id="thread-original", turn_id="turn-original"))
+            server.interrupt = Mock()
+            with patch.object(mqtt_bridge, "agent_task_manager", manager), \
+                    patch.object(mqtt_bridge, "_codex_server", return_value=server), \
+                    patch.object(mqtt_bridge, "_enqueue_task_event"), \
+                    patch.object(mqtt_bridge, "_publish_or_queue_task_result"), \
+                    patch("agent_latency_hooks.trace_stage"), \
+                    patch("agent_gateway._find_codex_desktop_cli", return_value="codex"), \
+                    patch("task_workspace.task_workspace", return_value=Path(temporary)), \
+                    patch.object(manager, "schedule_external", side_effect=lambda _, start, *a, **kw: start()):
+                try:
+                    mqtt_bridge._resume_recovered_remote_task(SimpleNamespace(), recovered)
+                    self.assertFalse(server.started)
+                    server.recover_task.assert_called_once()
+                    values = server.recover_task.call_args.kwargs
+                    self.assertEqual("voice-executor-v1:voice-recovered", values["conversation_id"])
+                    self.assertEqual(("thread-original", "turn-original"), (values["thread_id"], values["turn_id"]))
+                    self.assertEqual("on-request", values["approval_policy"])
+                    server.interrupt.assert_called_once_with(task.task_id, expected_turn=("thread-original", "turn-original"))
+                finally:
+                    with mqtt_bridge.codex_task_callbacks_lock:
+                        mqtt_bridge.codex_task_callbacks.pop(task.task_id, None)
+
     def test_recovered_codex_task_reconnects_to_original_turn(self):
         manager = _RecoveredTaskManager()
         manager.tool_evidence = Mock()

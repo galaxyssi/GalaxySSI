@@ -20,7 +20,7 @@ class BlobArtifactFinalCallbackTests(unittest.TestCase):
     enable = fixtures.BlobArtifactPeerTests.enable
 
     def callback(self, execution=None, policy_prompt="Return the generated file", request="Return the generated file",
-                 policy=None, private_report=False):
+                 policy=None, private_report=False, direct_voice=False):
         # Compile the unchanged production callback body; only its surrounding
         # provider loop is omitted, so no external model or real phone is used.
         tree = ast.parse(inspect.getsource(mqtt_bridge._start_remote_agent_task))
@@ -30,6 +30,7 @@ class BlobArtifactFinalCallbackTests(unittest.TestCase):
         execution = execution if execution is not None else SimpleNamespace(accepts=lambda _task: True)
         namespace = {**mqtt_bridge.__dict__, "fast_chat_delivery": False, "plan_only": False,
             "private_report": private_report,
+            "direct_voice": direct_voice, "result_question": False, "voice_schedule": False,
             "AgentExecutionMode": AgentExecutionMode,
             "read_only_screen_analysis": False, "execution_policy_prompt": policy_prompt,
             "execution_policy": policy if policy is not None else execution_policy_for(policy_prompt),
@@ -44,6 +45,43 @@ class BlobArtifactFinalCallbackTests(unittest.TestCase):
             "response_language_tag": response_policy.response_language_tag}
         exec(compile(module, inspect.getfile(mqtt_bridge), "exec"), namespace)
         return namespace["publish_result"]
+
+    def test_voice_replay_uses_only_registered_outputs_and_never_rescans_or_runs_codex(self):
+        from agent_task_manager import AgentTaskManager
+        turn = "rtvoice-direct-return"
+        task_id = self.artifact.task_id
+        for folder in ("downloads", "screenshots"):
+            (self.root / folder).mkdir(exist_ok=True)
+            (self.root / folder / "private.txt").write_bytes(b"unrelated")
+        files = AgentTaskManager._task_artifacts(task_id, "Ready", turn)
+        self.assertEqual(["outputs/report.txt"], [f["relative_path"] for f in files])
+        (self.root / "outputs" / "new.txt").write_bytes(b"unrelated")
+        task = {**self.payload, "status": "completed", "result": "Ready",
+                "client_conversation_id": self.payload["conversation_id"], "client_turn_id": turn,
+                "output_files": files + [{"relative_path": "downloads/private.txt"}]}
+        stored = SimpleNamespace(task_id=task_id, client_route_id=self.route, status="completed",
+                                 result=task["result"], public=lambda: dict(task),
+                                 source_message_id=task["source_message_id"], contact_id="codex",
+                                 client_conversation_id=task["client_conversation_id"], agent_id="codex")
+        with patch("blob_pair_configuration.can_receive_artifacts", return_value=False), \
+                patch("agent_execution_harness.finalize_task_artifacts") as package, \
+                patch("remote_reply_images.prepare_reply_images") as fetch, \
+                patch.object(mqtt_bridge, "_publish_or_queue_task_result", return_value=True) as send, \
+                patch.object(mqtt_bridge, "mobile_connector_agents", return_value=[]), \
+                patch.object(mqtt_bridge, "agent_task_manager", SimpleNamespace(get=lambda _: stored)), \
+                patch("agent_latency.record_task"):
+            self.callback(direct_voice=True)(task)
+            self.assertEqual(1, send.call_count)
+            self.assertTrue(mqtt_bridge.republish_agent_task_result(task_id)["ok"])
+            self.assertEqual(2, send.call_count)
+            for publication in send.call_args_list:
+                cards = publication.args[2]["rich_output"]["blocks"]
+                self.assertEqual([self.artifact.artifact_uri], [c["uri"] for c in cards if c.get("uri")])
+            self.source.write_bytes(b"new contents!")
+            self.assertFalse(mqtt_bridge.republish_agent_task_result(task_id)["ok"])
+            self.assertEqual(2, send.call_count)
+            package.assert_not_called()
+            fetch.assert_not_called()
 
     def test_terminal_outcome_cleans_workspace_only_for_private_reports(self):
         task = {**self.payload, "status": "failed", "result": "Synthetic failure"}

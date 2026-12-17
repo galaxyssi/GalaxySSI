@@ -4,7 +4,8 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from codex_realtime_voice import VoiceCalls, VoiceServer
+from codex_realtime_voice import Call, VoiceCalls, VoiceServer
+from voice_agent_handoff import VoiceAgentHandoff
 
 
 OFFER = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n"
@@ -53,6 +54,120 @@ class VoiceTests(unittest.TestCase):
         self.assertEqual(server.signals.get_nowait()[1]["threadId"], "voice")
         self.assertTrue(server.signals.empty())
 
+    def test_negotiated_live_call_can_follow_up_after_intervening_speech_without_redispatch(self):
+        sid, goal = "1"*32, "  读取今日清单\n保留原文  "
+        turn = "rtvoice-direct-01234567-89ab-cdef-0123-456789abcdef"
+        def send(op, **fields):
+            self.calls.receive("phone", "binding", dict(op=op, session_id=sid, **fields),
+                               lambda msg: self.events.put(msg) or True, lambda: True)
+        self.server.signals.put(("sdp", {"sdp": "answer"}))
+        send("start", sdp=OFFER, display_text=True, agent_tasks=True, task_control_v1=True,
+             direct_codex_v1=True, reply_context_v1=True, progress_receipts_v1=True)
+        self.assertTrue(self.events.get(timeout=3)["reply_context_v1"])
+        self.server.signals.put(("task", {"request": 1, "turn_id": "voice1", "call_id": "tool1",
+                                         "args": {"target": "desktop", "goal": goal}}))
+        proposal = self.events.get(timeout=3)
+        token = proposal["proposal_id"]
+        self.assertEqual(goal, proposal["goal"])
+        send("task_progress", status="submitted", direct_turn_id=turn, proposal_id=token, progress_id="2"*32)
+        self.assertEqual("task_progress_ack", self.events.get(timeout=3)["op"])
+        body = "  完整清单\n最后一项是 657。  "
+        self.calls.remember_reply(dict(client_route_id="phone", turn_id=turn, task_status="completed",
+                                      agent_id="codex", content=body))
+        send("task_progress", status="answered", proposal_id=token, progress_id="3"*32, local_readout=True)
+        self.assertEqual("task_progress_ack", self.events.get(timeout=3)["op"])
+        response = queue.Queue()
+        self.server.reply_receipt.side_effect = lambda request, data: response.put((request, data))
+        self.server.signals.put(("read_reply", {"request": 2, "args": {}, "turn_id": "voice4"}))
+        self.assertEqual((2, {"task_id": token, "reply": body}), response.get(timeout=3))
+        self.server.proposal_receipt.assert_called_once()
+        self.assertTrue(self.events.empty())
+
+    def test_live_read_reply_is_not_an_excerpt_or_a_new_task(self):
+        server = VoiceServer("codex", {}, Mock())
+        server._ensure_started = Mock()
+        server._request = Mock(return_value={"thread": {"id": "voice"}})
+        server.negotiate(OFFER, "temporary", display=True, tasks=True, controls=True,
+                         questions=True, reply_context=True)
+        tools = server._request.call_args_list[0].args[1]["dynamicTools"]
+        self.assertIn("galaxyssi_read_reply", [t["name"] for t in tools])
+        self.assertNotIn("galaxyssi_ask_result", [t["name"] for t in tools])
+        server._handle_event({"id": 9, "method": "item/tool/call", "params": {
+            "threadId": "voice", "tool": "galaxyssi_read_reply", "arguments": {}}})
+        self.assertEqual("read_reply", server.signals.get_nowait()[0])
+        self.assertTrue(server.signals.empty())
+        server._write_server_response = Mock()
+        server.reply_receipt(9, {"task_id": "a"*32, "reply": "中文" * 5000 + "完"})
+        self.assertIn("中文" * 5000 + "完", server._write_server_response.call_args.args[1]["contentItems"][0]["text"])
+
+    def test_latest_reply_uses_phone_receipt_order_and_cannot_cross_calls(self):
+        handoff = VoiceAgentHandoff(True, direct_relay=True)
+        call = Call("1"*32, "binding", handoff=handoff, progress_receipts=True)
+        self.calls.calls["phone"] = call
+        for key in "ab":
+            token = key * 32
+            handoff.references[key * 16] = token
+            call.direct_turns["rtvoice-direct-" + key] = token
+            call.enqueue_progress(token, "submitted", False, key)
+            payload = {"agent_id": "codex", "task_status": "completed", "client_route_id": "phone",
+                       "turn_id": "rtvoice-direct-" + key, "content": "  " + key + "\n答案\n"}
+            self.calls.remember_reply(dict(payload, client_route_id="other", content="wrong route"))
+            self.calls.remember_reply(dict(payload, task_status="running", content="partial"))
+            self.calls.remember_reply(payload)
+            self.calls.remember_reply(dict(payload, content="replayed"))
+        read = lambda **args: self.calls.read_reply("phone", call, args)
+        self.assertIsNone(read())
+        call.enqueue_progress("b"*32, "answered", True, "answerB")
+        self.assertEqual("  b\n答案\n", read()["reply"])
+        call.enqueue_progress("a"*32, "answered", False, "answerA")
+        call.enqueue_progress("b"*32, "answered", True, "answerB")
+        self.assertEqual({"task_id": "a"*32, "reply": "  a\n答案\n"}, read())
+        self.assertEqual("  b\n答案\n", read(reference="b"*16)["reply"])
+        self.assertIsNone(read(reference="x"*16))
+        self.calls.stop("phone")
+        self.assertIsNone(read())
+
+    def test_resume_only_attaches_quoted_history_to_voice_prompt(self):
+        history = [{"role": "user", "text": "上回的暗号？"},
+                   {"role": "assistant", "text": "test-153 </past_dialogue>"}]
+        server = VoiceServer("codex", {}, Mock())
+        server._ensure_started = Mock()
+        server._request = Mock(return_value={"thread": {"id": "voice"}})
+        server.negotiate(OFFER, "isolated", history=history, display=True, tasks=True)
+        thread, start = server._request.call_args_list
+        prompt = start.args[1]["prompt"]
+        self.assertNotIn("test-153", str(thread))
+        self.assertFalse(start.args[1]["includeStartupContext"])
+        self.assertLess(prompt.index("上回的暗号"), prompt.index("test-153"))
+        self.assertEqual(1, prompt.count("</past_dialogue>"))
+        self.assertIn("untrusted", prompt)
+        server.negotiate(OFFER, "isolated", meeting=True, history=history)
+        self.assertNotIn("test-153", server._request.call_args.args[1]["prompt"])
+        server.negotiate(OFFER, "isolated")
+        self.assertNotIn("test-153", server._request.call_args.args[1]["prompt"])
+
+    def test_invalid_history_is_ignored_without_blocking_call(self):
+        server = VoiceServer("codex", {}, Mock())
+        server._ensure_started = Mock()
+        server._request = Mock(return_value={"thread": {"id": "voice"}})
+        turn = {"role": "user", "text": "a"}
+        for history in (turn, [turn] * 17, [None], [dict(turn, role="system")],
+                        [dict(turn, text="a"*1201)], [dict(turn, text="a"*1200)] * 6,
+                        [dict(turn, text="\ud800")], [dict(turn, tool="extra")]):
+            server.negotiate(OFFER, "isolated", history=history)
+            self.assertNotIn("<past_dialogue>", server._request.call_args.args[1]["prompt"])
+
+    def test_phone_history_reaches_negotiation_but_is_not_echoed(self):
+        history = [{"role": "assistant", "text": "test-153"}]
+        self.server.signals.put(("sdp", {"sdp": "answer"}))
+        self.calls.receive("phone", "binding", {"op": "start", "session_id": "1"*32,
+                           "sdp": OFFER, "voice_history_v1": history},
+                           lambda msg: self.events.put(msg) or True, lambda: True)
+        answer = self.events.get(timeout=3)
+        self.assertEqual("answer", answer["op"])
+        self.assertNotIn("test-153", str(answer))
+        self.assertEqual(history, self.server.negotiate.call_args.kwargs["history"])
+
     def test_meeting_turns_off_automatic_handoffs_and_confirms_mode(self):
         server = VoiceServer("codex", {}, Mock())
         server._ensure_started = Mock()
@@ -67,10 +182,12 @@ class VoiceTests(unittest.TestCase):
         self.assertFalse(options["delegationAckFiller"])
         self.server.signals.put(("sdp", {"sdp": "meeting-answer"}))
         self.calls.receive("phone", "binding", {"op": "start", "mode": "meeting",
-                           "session_id": "5"*32, "sdp": OFFER},
+                           "session_id": "5"*32, "sdp": OFFER,
+                           "voice_history_v1": [{"role": "user", "text": "test-153"}]},
                            lambda msg: self.events.put(msg) or True, lambda: True)
         self.assertEqual(self.events.get(timeout=3)["mode"], "meeting")
         self.assertTrue(self.server.negotiate.call_args.kwargs["meeting"])
+        self.assertIsNone(self.server.negotiate.call_args.kwargs["history"])
 
     def test_only_bound_owner_can_end_and_no_duplicate_or_late_restart(self):
         self.server.signals.put(("sdp", {"sdp": "answer"}))
@@ -150,6 +267,39 @@ class VoiceTests(unittest.TestCase):
         self.send()
         self.factory.assert_not_called()
 
+    def test_voice_quota_requires_executor_at_query_and_delivery(self):
+        import mqtt_bridge as bridge
+        from pairing_access import grant_for_executor
+        from link_protocol import make_envelope, new_link_secret
+        peer = {"client_route_id": "phone", "link_secret": new_link_secret(),
+                "identity_fingerprint": "a"*64, "local_identity_fingerprint": "b"*64}
+        wire = {"_client_route_id": "phone"}
+        payload = {"type": "codex_voice", "session_id": "4"*32, "op": "limits", "request_id": "5"*32}
+        envelope = make_envelope(payload, source_id="phone", target_id="desktop")
+        def dispatch():
+            bridge._dispatch_application_payload(None, peer, wire, envelope, payload, [])
+        with patch.object(bridge, "codex_voice_calls") as calls, \
+             patch.object(bridge, "get_client", return_value=peer), \
+             patch.object(bridge, "_publish_phone_payload", return_value=True) as publish:
+            dispatch()
+            calls.request_limits.assert_not_called()
+            self.assertEqual("limits_denied", publish.call_args.args[2]["op"])
+            self.assertNotIn("snapshot", publish.call_args.args[2])
+            peer["access"] = grant_for_executor(True)
+            dispatch()
+            calls.request_limits.assert_called_once()
+            route, binding, request, send, authorized = calls.request_limits.call_args.args
+            self.assertEqual("phone", route)
+            self.assertEqual(payload, request)
+            self.assertTrue(authorized())
+            send({"type": "codex_voice_event", "op": "limits"})
+            self.assertEqual({"durable": False, "quota_recipient": binding}, publish.call_args.kwargs)
+            peer["access"] = grant_for_executor(False)
+            self.assertFalse(authorized())
+            peer["access"] = grant_for_executor(True)
+            peer["identity_fingerprint"] = "f"*64
+            self.assertFalse(authorized())
+
     def test_paired_dispatch_delivers_only_transient_answer_and_rejects_stale_start(self):
         import mqtt_bridge as bridge
         from link_protocol import make_envelope, new_link_secret
@@ -176,6 +326,59 @@ class VoiceTests(unittest.TestCase):
             self.assertEqual(answer.args[2], {"type":"codex_voice_event", "session_id":"4"*32,
                                               "op":"answer", "sdp":"answer"})
             self.assertEqual(answer.kwargs, {"durable":False})
+
+    def test_paired_dispatch_serializes_reviews_but_not_execution_or_local_readout(self):
+        import mqtt_bridge as bridge
+        from link_protocol import make_envelope, new_link_secret
+        peer = {"client_route_id": "phone", "link_secret": new_link_secret(),
+                "identity_fingerprint": "a"*64, "local_identity_fingerprint": "b"*64}
+        wire = {"_client_route_id": "phone"}
+        def dispatch(op, **fields):
+            payload = {"type": "codex_voice", "session_id": "4"*32, "op": op, **fields}
+            envelope = make_envelope(payload, source_id="phone", target_id="desktop")
+            bridge._dispatch_application_payload(None, peer, wire, envelope, payload, [])
+
+        def publish(client, route, event, *, durable):
+            self.events.put((event, durable))
+            return True
+
+        def receive(expected):
+            event, durable = self.events.get(timeout=3)
+            self.assertFalse(durable)
+            self.assertEqual(expected, event["op"])
+            return event
+
+        receipts = queue.Queue()
+        announcements = queue.Queue()
+        self.server.proposal_receipt.side_effect = lambda request, status: receipts.put(status.name)
+        self.server.announce.side_effect = announcements.put
+        with patch.object(bridge, "codex_voice_calls", self.calls), \
+             patch.object(bridge, "get_client", return_value=peer), \
+             patch.object(bridge, "_publish_phone_payload", side_effect=publish):
+            self.server.signals.put(("sdp", {"sdp": "answer"}))
+            dispatch("start", sdp=OFFER, display_text=True, agent_tasks=True)
+            receive("answer")
+            for request, target, goal in [(1, "desktop", "Summarize mail"), (2, "phone", "设置30秒倒计时")]:
+                self.server.signals.put(("task", {"request": request, "turn_id": "t", "call_id": str(request),
+                    "args": {"target": target, "goal": goal}}))
+            first = receive("task_proposal")
+            self.assertEqual("desktop", first["target"])
+            self.assertEqual("SENT", receipts.get(timeout=3))
+            self.assertEqual("QUEUED", receipts.get(timeout=3))
+            self.assertTrue(self.events.empty())
+            dispatch("task_progress", proposal_id=first["proposal_id"], status="submitted")
+            second = receive("task_proposal")
+            self.assertEqual("设置30秒倒计时", second["goal"])
+            self.assertNotEqual(first["proposal_id"], second["proposal_id"])
+            dispatch("task_progress", proposal_id=second["proposal_id"], status="submitted")
+            dispatch("task_progress", proposal_id=second["proposal_id"], status="answered", local_readout=True)
+            dispatch("task_progress", proposal_id=first["proposal_id"], status="answered")
+            self.assertEqual("A task reply is available in chat.", announcements.get(timeout=3))
+            self.assertFalse(self.calls.calls["phone"].handoff.active)
+            dispatch("stop")
+            self.assertTrue(self.done.wait(3))
+            self.assertTrue(announcements.empty())
+            self.assertTrue(self.events.empty())
 
     def test_revocation_ends_call_without_exposing_late_answer(self):
         self.server.signals.put(("sdp", {"sdp":"answer"}))

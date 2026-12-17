@@ -88,6 +88,30 @@ class SignalReceiveDispatchTest(unittest.TestCase):
         self.assertFalse(dispatch.retry_safe({"payload": {**value, "audio_mode": "transcribe_only"}}))
         self.assertFalse(dispatch.retry_safe({"payload": {**value, "type": "agent_task_cancel"}}))
 
+    def test_only_generation_bound_voice_stops_can_resume_after_an_interrupted_handoff(self):
+        stop = dict(type="agent_task_cancel", agent_id="codex", client_route_id="pair", contact_id="phone-codex",
+                    conversation_id="chat", task_id="task", turn_id="rtvoice-direct-a",
+                    source_message_id="123", execution_generation=2)
+        for missing in stop:
+            incomplete = {k: v for k, v in stop.items() if k != missing}
+            self.assertIsNone(dispatch.voice_stop_generation(incomplete), missing)
+            if missing != "type":  # Untyped legacy messages are text, not control messages.
+                self.assertFalse(dispatch.retry_safe({"payload": incomplete}), missing)
+        for generation in (0, -1, "2", True, 1.5, 2**53):
+            self.assertFalse(dispatch.retry_safe({"payload": {**stop, "execution_generation": generation}}))
+        for field, wrong in (("agent_id", "other"), ("turn_id", "ordinary"), ("source_message_id", "abc")):
+            self.assertFalse(dispatch.retry_safe({"payload": {**stop, field: wrong}}))
+        envelope = link_protocol.make_envelope(stop, source_id="phone", target_id="desktop")
+        self.store(envelope)
+        with self.guard(mid=envelope["message_id"]) as guard:
+            self.assertEqual("run", dispatch.begin(guard, envelope).state)
+        with self.guard(mid=envelope["message_id"]) as guard:
+            claim = dispatch.begin(guard, envelope)
+            self.assertEqual(("run", True), (claim.state, claim.recovered))
+            self.assertTrue(dispatch.finish(guard, claim))
+        with self.guard(mid=envelope["message_id"]) as guard:
+            self.assertEqual("dispatched", dispatch.begin(guard, envelope).state)
+
     def test_mutation_and_json_type_change_are_rejected(self):
         self.envelope["payload"]["flag"] = True
         envelope = link_protocol.make_envelope(self.envelope["payload"], source_id="phone", target_id="desktop")
