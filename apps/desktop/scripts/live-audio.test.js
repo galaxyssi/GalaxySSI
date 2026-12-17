@@ -1,6 +1,51 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { interpreter, loopbackPlayer } = require("../src/renderer/live-audio");
+const notes = require("../src/renderer/meeting-notes");
+
+test("local notes accept Q/A, bilingual headings, and unstructured text without sending a whole file", () => {
+  const library = notes.index("## 音频延迟\n对齐时钟。\n\nQ: Cooking\nA: A private recipe.\n## Testing\nRead the results.");
+  assert.equal(library.records.length, 3);
+  assert.deepEqual(notes.search(library, "How did you address this? 怎样解决音频延迟？").map(n => n.heading), ["音频延迟"]);
+  assert.deepEqual(notes.search(library, "What can you tell me about hiring?"), []);
+  assert.equal(notes.index("First paragraph.\r\n\r\nSecond paragraph.").records.length, 2);
+  assert.ok(notes.index("a".repeat(3000)).records.every(n => n.excerpt.length <= 1400));
+});
+
+test("meeting drafts discard late replies, coalesce corrections, and never send microphone input", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const sent = [], shown = [], resolvers = [];
+  const library = notes.index("## Latency\nMeasure onset.\n## Private\nOther content.");
+  const queue = notes.scheduler({
+    send: payload => { sent.push(payload); return new Promise(resolve => resolvers.push(resolve)); },
+    preview() {}, show: (_, result) => shown.push(result.english), fail: () => assert.fail()
+  });
+  const observe = (ordinal, text, who = "system") => queue.observe({ who, ordinal, text }, library);
+  observe(0, "A microphone secret?", "mic");
+  t.mock.timers.tick(1000);
+  observe(1, "Latency?");
+  t.mock.timers.tick(200);
+  observe(2, "Turn a draft into");
+  observe(2, "Turn a draft into a plan?");
+  t.mock.timers.tick(200);
+  observe(1, "Late correction?");
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].context, "");
+  assert.deepEqual(sent[0].notes, ["Latency\nMeasure onset."]);
+  resolvers.shift()({ english: "late", chinese: "old" });
+  await Promise.resolve();
+  assert.equal(sent[1].topic, "Turn a draft into a plan?");
+  assert.equal(sent[1].context, "Latency?");
+  assert.deepEqual(sent[1].notes, []);
+  resolvers.shift()({ english: "current", chinese: "current" });
+  await Promise.resolve();
+  observe(3, "We should discuss staffing.");
+  t.mock.timers.tick(800);
+  queue.clear();
+  resolvers.shift()({ english: "after stop", chinese: "stopped" });
+  await Promise.resolve();
+  assert.deepEqual(shown, ["current"]);
+});
 
 function renderEndpoint(online = true) {
   const frames = [];

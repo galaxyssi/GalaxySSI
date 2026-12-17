@@ -5,6 +5,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const { fileURLToPath } = require("node:url");
 const assert = require("node:assert/strict");
+const { installDesktopVoice } = require("../src/desktop_voice");
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "galaxyssi-live-voice-"));
 app.setPath("userData", temp);
@@ -31,6 +32,8 @@ async function prepare(locale) {
   window.clearInterval = handle => { beats.delete(handle); cancel(handle); };
   const tracks = [], operations = [];
   let copied = "";
+  const drafts = [];
+  let saved = "";
   Object.defineProperty(navigator, "clipboard", { value: { writeText: async text => { copied = text; } } });
   Object.defineProperty(navigator, "mediaDevices", { value: {
     enumerateDevices: async () => [{ kind: "audioinput", deviceId: "usb", label: "USB Microphone" }],
@@ -50,6 +53,16 @@ async function prepare(locale) {
     onDesktopAudio(fn) { push = fn; return () => { push = null; }; },
     async desktopVoice(req) {
       operations.push(req.op + "-" + req.source);
+      if (req.op === "loadNotes") return { text: saved };
+      if (req.op === "saveNotes") { saved = req.text; return { ok: true }; }
+      if (req.op === "forgetNotes") { saved = ""; return { ok: true }; }
+      if (req.op === "suggest") {
+        drafts.push(req);
+        if (req.notes.length) return { english: "I measured queue time and removed one unnecessary wait.",
+          chinese: "我测量了排队时间，去掉了一次不必要的等待。", topicTranslation: "你是怎么降低排队延迟的？", source: 1 };
+        return { english: "I would start with a small pilot.", chinese: "我会先做小范围试点。",
+          topicTranslation: "How would you test a prototype?", source: 0 };
+      }
       if (req.op === "alive" && failing) return { error: "backend" };
       if (req.op === "outputs") return { devices: [{ name: "USB Headphones", id: "output" }] };
       if (req.op === "capture") {
@@ -167,6 +180,47 @@ async function prepare(locale) {
     el("Copy").click();
     return { lines: el("Rows").children.length, translated: el("Rows").innerText, copied, operations, onsets };
   };
+  window.exerciseSuggestions = async () => {
+    if (drafts.length) throw new Error("Suggestions enabled without consent");
+    el("Hints").click();
+    await until(() => !el("Import").disabled);
+    const data = new DataTransfer();
+    data.items.add(new File(["## Queue latency\nI measured queue time and removed a wait.\n## Cooking\nPrivate recipe."], "notes.md"));
+    el("File").files = data.files;
+    el("File").dispatchEvent(new Event("change"));
+    await until(() => el("Count").textContent.includes("2"));
+    el("Remember").querySelector("input").click();
+    await until(() => saved && !el("Import").disabled);
+    say("mic", "private", "Do not include my microphone.");
+    await new Promise(resolve => setTimeout(resolve, 820));
+    if (drafts.length) throw new Error("Microphone triggered a draft");
+    change("Language", "original");
+    say("system", "latency", "How did you improve queue latency?");
+    await until(() => el("Answer").textContent.includes("queue time"));
+    if (drafts.length !== 1 || drafts[0].source !== "system" || drafts[0].notes.length !== 1 ||
+        JSON.stringify(drafts).includes("recipe") || JSON.stringify(drafts).includes("my microphone") ||
+        !el("TopicTranslation").textContent.includes("延迟") || !el("Gloss").textContent.includes("排队") ||
+        !el("Origin").textContent.includes("题库")) throw new Error("Bad note selection");
+    el("Copy").click();
+    if (copied.includes("queue time")) throw new Error("Private draft copied with captions");
+    el("Pin").click();
+  };
+  window.exerciseFallback = async () => {
+    say("system", "new", "你会怎么测试原型？");
+    await new Promise(resolve => setTimeout(resolve, 400));
+    if (drafts.length !== 1 || !el("Answer").textContent.includes("queue time")) throw new Error("Lost pinned reply");
+    el("Pin").click();
+    await until(() => el("Answer").textContent.includes("试点"));
+    if (drafts.length !== 2 || drafts[1].notes.length || el("Origin").textContent !== "模型回答" ||
+        !el("Gloss").textContent.includes("small pilot") ||
+        !el("TopicTranslation").textContent.includes("prototype")) throw new Error("Wrong fallback");
+    el("Forget").click();
+    await until(() => !saved);
+    await until(() => drafts.length === 3 && el("Gloss").textContent.includes("small pilot"));
+    if (drafts[2].notes.length) throw new Error("Old notes reused after removal");
+    el("Hints").click();
+    if (!el("Coach").hidden || el("Answer").textContent) throw new Error("Failed to clear");
+  };
   window.exerciseRecovery = async () => {
     const system = peers.get("system"), mic = peers.get("mic");
     const original = el("Rows").innerText;
@@ -231,8 +285,9 @@ async function prepare(locale) {
     el("Back").click();
     const active = el("VoiceButton").classList.contains("active");
     el("VoiceButton").click();
+    const before = el("Rows").children.length;
     for (let n = 0; n < 20; n++) say("system", "line-" + n, "A longer caption that wraps across multiple lines. ".repeat(3));
-    await until(() => el("Rows").children.length === 26);
+    await until(() => el("Rows").children.length === before + 20);
     const clipped = el("Rows").lastElementChild.getBoundingClientRect().bottom > el("Scroll").getBoundingClientRect().bottom;
     if (operations.some(op => op.startsWith("translate-"))) throw new Error("Second translation request during meeting");
     change("Scene", "chat");
@@ -265,11 +320,29 @@ app.whenReady().then(async () => {
     return new Response(fs.readFileSync(file), { headers: { "Content-Type": file.endsWith(".css") ? "text/css" : "image/png" } });
   });
   const win = new BrowserWindow({ show: false, width: 864, height: 576, webPreferences: { backgroundThrottling: false, offscreen: true } });
+  if (process.platform === "win32") {
+    let invoke;
+    const entry = path.join(dir, "index.html");
+    const frame = { url: require("node:url").pathToFileURL(entry).href };
+    const sender = new (require("node:events").EventEmitter)();
+    sender.mainFrame = frame;
+    installDesktopVoice({ ipcMain: { handle: (_, fn) => { invoke = fn; } }, contents: sender, entry, backend: temp });
+    const local = (op, text) => invoke({ sender, senderFrame: frame }, { op, text });
+    assert.ok((await invoke({ sender, senderFrame: {} }, { op: "loadNotes" })).error);
+    const text = "Example: the test library belongs to this isolated profile.";
+    assert.equal((await local("saveNotes", text)).ok, true);
+    assert.ok(!fs.readFileSync(path.join(temp, "meeting-notes.enc")).includes(text));
+    assert.equal((await local("loadNotes")).text, text);
+    assert.equal((await local("forgetNotes")).ok, true);
+    assert.equal((await local("loadNotes")).text, "");
+    console.log("Encrypted Windows library storage round trip passed");
+  }
   const run = code => win.webContents.executeJavaScript(code, true);
   async function loadVoice() {
     await win.loadFile(path.join(dir, "index.html"));
     await run("(" + prepare.toString() + ")(" + fs.readFileSync(path.join(dir, "locales/zh-CN.json"), "utf8") + ")");
-    for (const file of [require.resolve("opencc-js/t2cn"), path.join(dir, "live-audio.js"), path.join(dir, "live-voice.js")])
+    for (const file of [require.resolve("opencc-js/t2cn"), path.join(dir, "live-audio.js"), path.join(dir, "meeting-notes.js"),
+      path.join(dir, "meeting-coach.js"), path.join(dir, "live-voice.js")])
       await run(fs.readFileSync(file, "utf8"));
   }
   await loadVoice();
@@ -301,6 +374,13 @@ app.whenReady().then(async () => {
   assert.equal(recovery.larger, "19px");
   assert.ok(recovery.kept && recovery.height > 460);
   console.log("Each track recovered separately; time and captions preserved, caption area height:", recovery.height);
+  await run("exerciseSuggestions()");
+  await measure();
+  const preview = path.join(temp, "notes.png");
+  fs.writeFileSync(preview, (await win.webContents.capturePage()).toPNG());
+  console.log(preview);
+  await run("exerciseFallback()");
+  console.log("Meeting notes, microphone isolation, pinning and fallback passed");
   const controls = await run("exerciseControls()");
   assert.equal(controls.paused, "已暂停");
   assert.ok(controls.muted && controls.stillMuted && controls.active && controls.ended && controls.cleared);
