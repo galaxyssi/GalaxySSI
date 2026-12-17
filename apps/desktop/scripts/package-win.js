@@ -18,7 +18,8 @@ if (electronVersion !== packageMetadata.devDependencies.electron) {
 const backendSrc = path.join(root, "core", "galaxyssi-link", "backend");
 const outRoot = path.join(root, "dist");
 const appName = "GalaxySSI Desktop";
-const packageDir = path.join(outRoot, `${appName}-win-x64`);
+const sideBySide = process.argv.includes("--side-by-side");
+const packageDir = path.join(outRoot, `${appName}-win-x64` + (sideBySide ? "-" + packageMetadata.version : ""));
 const resourcesDir = path.join(packageDir, "resources");
 const appDir = path.join(resourcesDir, "app");
 const packagedBackendDir = path.join(resourcesDir, "galaxyssi-link", "backend");
@@ -167,7 +168,7 @@ function pythonCanImportBackendDeps(pythonExe) {
   try {
     execFileSync(
       pythonExe,
-      ["-c", "import fastapi, json5, multipart, uvicorn, sqlalchemy, websockets, paho.mqtt.client, qrcode, yaml, markdown_it, docx, pptx, openpyxl, xlsxwriter, faster_whisper, pypdf; from crypto_runtime_check import check; check(); assert (7, 4) <= tuple(map(int, pypdf.__version__.split('.')[:2])) < (8, 0)"],
+      ["-c", "import fastapi, json5, multipart, uvicorn, sqlalchemy, websockets, paho.mqtt.client, qrcode, yaml, markdown_it, docx, pptx, openpyxl, xlsxwriter, faster_whisper, pypdf, pyaudiowpatch; from crypto_runtime_check import check; check(); assert (7, 4) <= tuple(map(int, pypdf.__version__.split('.')[:2])) < (8, 0)"],
       { cwd: backendSrc, stdio: "ignore", windowsHide: true }
     );
     return true;
@@ -209,8 +210,12 @@ ensureSignalSidecarRuntime();
 requirePath(sidecarRuntimeDir, "GalaxySSI Link sidecar runtime");
 const pythonVenvSrc = bundlePython ? ensureRuntimePythonVenv() : null;
 
-stopPackagedProcesses();
-removeIfExists(packageDir);
+if (sideBySide) {
+  if (fs.existsSync(packageDir)) throw new Error("Side-by-side destination already exists: " + packageDir);
+} else {
+  stopPackagedProcesses();
+  removeIfExists(packageDir);
+}
 fs.mkdirSync(packageDir, { recursive: true });
 
 copyRecursive(electronDist, packageDir, {

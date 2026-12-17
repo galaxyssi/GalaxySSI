@@ -303,9 +303,9 @@ class VoiceServer(CodexAppServer):
             self.close()
 
 
-def new_server():
+def new_server(server_type=VoiceServer):
     from agent_gateway import BASE_AGENTS, _agent_env, _find_codex_desktop_cli
-    return VoiceServer(_find_codex_desktop_cli() or "codex",
+    return server_type(_find_codex_desktop_cli() or "codex",
                        _agent_env(BASE_AGENTS["codex"], restricted_workspace=True), lambda *_: None)
 
 
