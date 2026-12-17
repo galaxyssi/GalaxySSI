@@ -19,8 +19,38 @@ internal class MeetingTaskSlots(private val transcript: MeetingTranscript) {
 
 internal class MeetingTranscript {
     class Line(val time: String, var original: String, var end: Long, val speaker: String = "",
-               var translation: String? = null, val written: Boolean = false) {
+               translation: String? = null, val written: Boolean = false) {
         val heading get() = if (speaker.isBlank()) time else "$speaker · $time"
+        private var translatedSource = original
+        private var preview = translation
+
+        // The journal and exports must never pair a partial translation with a longer original.
+        var translation: String?
+            get() = preview.takeIf { translatedSource == original }
+            set(value) {
+                translatedSource = original
+                preview = value
+            }
+
+        val displayTranslation: String?
+            get() = preview?.takeIf {
+                it.isNotBlank() && it != translatedSource && it != original &&
+                    (translatedSource == original || original.startsWith(translatedSource) &&
+                        chineseSource(translatedSource) == chineseSource(original))
+            }
+
+        fun acceptTranslation(source: String, result: String): Boolean {
+            if (source == original) {
+                translation = result
+                return true
+            }
+            if (source.isBlank() || !original.startsWith(source) || chineseSource(source) != chineseSource(original) ||
+                result.isBlank() || source == result || (preview != null && translatedSource.length >= source.length))
+                return false
+            translatedSource = source
+            preview = result
+            return true
+        }
     }
     val lines = ArrayList<Line>()
     private val seen = linkedSetOf<String>()
@@ -110,7 +140,6 @@ internal class MeetingTranscript {
             prefix.last() in "。！？" || last != null && start - last.end >= 900)
         val text = if (splitAfterPrefix) {
             requireNotNull(last).original += prefix
-            last.translation = null
             fragment.drop(prefix.length)
         } else fragment
         if (separate || splitAfterPrefix || last == null || last.speaker != speaker ||
@@ -124,7 +153,6 @@ internal class MeetingTranscript {
         } else {
             last.original += text
             last.end = maxOf(last.end, end)
-            last.translation = null
         }
         return true
     }

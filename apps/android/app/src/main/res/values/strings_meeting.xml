@@ -57,6 +57,7 @@
     <string name="voice_prior_ended">Agent turn ended. Outcome unverified.</string>
     <string name="voice_prior_missing">No final reply on this phone. %1$s</string>
     <string name="voice_readout_replay">Read this reply aloud</string>
+    <string name="voice_readout_stop">Stop reading this reply</string>
     <string name="voice_readout_unavailable">Readout unavailable. The reply is in this chat.</string>
     <string name="meeting_you">You</string>
     <string name="meeting_reply">Voice replies</string>

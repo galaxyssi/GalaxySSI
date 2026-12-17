@@ -145,14 +145,30 @@ class MicrosoftEdgeTts(private val context: Context) {
         if (sessionId.isBlank() || key.isBlank() || text.isBlank() || prefetches.size >= MAX_PREFETCHES) return
         val request = PrefetchRequest(sessionId, key, text, voice)
         if (prefetches.putIfAbsent(key, request) != null) return
+        fetchAudio(request, traceId)
+    }
+
+    // Return MP3 bytes to the call's own gain and echo reference, never a second MediaPlayer.
+    internal fun synthesizeReadout(id: String, text: String, done: (ByteArray?) -> Unit): () -> Unit {
+        val request = PrefetchRequest(id, id, text, "zh-CN-XiaoxiaoNeural")
+        request.audio.whenComplete { data, _ -> if (!request.cancelled.get()) done(data) }
+        fetchAudio(request, "")
+        return request::cancel
+    }
+
+    private fun fetchAudio(request: PrefetchRequest, traceId: String) {
         prefetchExecutor.execute {
+            if (request.cancelled.get()) return@execute
             val result = runCatching {
                 synthesize(
-                    text = text,
-                    voice = voice,
+                    text = request.text,
+                    voice = request.voice,
                     traceId = traceId,
                     isActive = { !request.cancelled.get() },
-                    onSocketChanged = request.socket::set
+                    onSocketChanged = { socket ->
+                        request.socket.set(socket)
+                        if (request.cancelled.get()) socket?.cancel()
+                    }
                 )
             }
             if (result.isSuccess) {

@@ -234,8 +234,7 @@ internal class VoiceTaskHandoff(
     private val conversation: String,
     private val meeting: MeetingCaptionsDialog,
     private val link: VoiceTaskClient,
-    private val speech: VoiceTaskReadout? = null,
-    private val syncReply: (String, String, String) -> Unit = { _, _, _ -> }
+    private val speech: VoiceTaskReadout? = null
 ) {
     private val seen = hashSetOf<String>()
     private val synchronizedReplies = hashSetOf<String>()
@@ -561,7 +560,7 @@ internal class VoiceTaskHandoff(
             }
             "replay" -> {
                 val reply = progress.desktopReply(token)
-                if (reply != null && speech?.offer(reply.speechKey, reply.text, replay = true) == true)
+                if (reply != null && speech?.codexReply(reply.token, reply.text, replay = true) == true)
                     "replay_queued" else "unknown"
             }
             else -> "unknown"
@@ -1712,14 +1711,14 @@ internal class VoiceTaskHandoff(
 
     private fun publishProgress() {
         if (closed || host.runtimePlaintextCleared || !progress.hasPending) return
-        // Reserve the timeline slot and send the full result on arrival, even when audio must wait.
-        // Only tasks admitted by this handoff can join its live call. No transcript history is sent.
+        // The paired Desktop already has the original task and body. Release it to the
+        // live call's read-only tool by receipt, never by writing messages to WebRTC.
         if (meeting.chat && link.current()) for (reply in progress.pendingReplies()) {
             if (!synchronizedReplies.add(reply.token)) continue
             meeting.showTaskStatus(reply.token, reply.text,
                 if (reply.partial) R.string.voice_task_partial_reply else reply.label,
                 attachments = reply.attachments, fileStatus = reply.delivery?.label(host), desktopReply = true)
-            syncReply(reply.token, requireNotNull(reply.desktopRequest), reply.text)
+            if (link.replyContext && reply.notice == "answered") link.localReadout(reply.token)
         }
         if (paused || !meeting.isShowing || !available()) return
         // A Clock window or the next proposal can still own focus when the receipt arrives.
@@ -1734,9 +1733,16 @@ internal class VoiceTaskHandoff(
                 else -> if (change.readFailure) change.text else ""
             }
             val reader = speech?.takeIf { readout.isNotBlank() && !progress.superseded(change) }
-            val local = reader?.offer(change.speechKey, readout) == true
-            val replay: (() -> Unit)? = reader?.let {
-                { it.offer(change.speechKey, readout, replay = true); Unit }
+            val codex = change.desktopRequest != null && change.label == R.string.voice_task_reply
+            val local = if (codex) reader?.codexReply(change.token, readout) == true
+                        else reader?.offer(change.speechKey, readout) == true
+            val replay: (() -> Unit)? = reader?.let { player ->
+                {
+                    if (codex) {
+                        if (!player.stopReply(change.token)) player.codexReply(change.token, readout, replay = true)
+                    } else player.offer(change.speechKey, readout, replay = true)
+                    Unit
+                }
             }
             val stop = stopAction(change.token)
             if (stop == null && change.label != R.string.voice_desktop_stop_requested &&
@@ -1754,6 +1760,8 @@ internal class VoiceTaskHandoff(
             meeting.showTaskStatus(change.token, title, label, attachments = change.attachments,
                 replay = replay, stop = stop, fileStatus = change.delivery?.label(host),
                 desktopReply = change.desktopRequest != null)
+            // The phone owns readout even when it must wait for focus or the caller.
+            if (link.replyContext && change.notice == "answered" && change.token in synchronizedReplies) continue
             if (local && change.notice == "answered") link.localReadout(change.token)
             else if (local && (change.readFailure || change.notice == "stopped")) link.localFailure(change.token)
             else if (change.mailIssue != null && change.notice != null)

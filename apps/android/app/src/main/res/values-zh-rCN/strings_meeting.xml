@@ -54,6 +54,7 @@
     <string name="voice_prior_ended">智能体已结束本轮处理，结果待核实</string>
     <string name="voice_prior_missing">手机上没有这项任务的最终答复。%1$s</string>
     <string name="voice_readout_replay">重听这条回复</string>
+    <string name="voice_readout_stop">停止朗读这条回复</string>
     <string name="voice_readout_unavailable">暂时无法朗读，请查看会话中的回复。</string>
     <string name="voice_task_share">随任务发送至 %1$s 的 Codex（可选）</string>
     <string name="voice_task_file_failed">附件已更改或无法读取，任务未发送。请重新选择文件。</string>
