@@ -13,9 +13,26 @@
   const isPhone = () => scene.value === "phone";
   const clock = seconds => [Math.floor(seconds / 60), Math.floor(seconds % 60)]
     .map(n => String(n).padStart(2, "0")).join(":");
-  let call, deviceScan = 0, scanning = false, paused = false, following = true;
+  let call, deviceScan = 0, scanning = false, paused = false, following = true, locked = false;
   let closing = Promise.resolve(), scanError = "", noticeTimer;
   const entries = [], byId = new Map();
+  const fontKey = "galaxyssi.liveCaptionSize";
+  let size = 18;
+  function setSize(value) {
+    size = Math.min(36, Math.max(12, Math.round(value)));
+    rows.style.setProperty("--caption-size", size + "px");
+    get("Size").value = String(size);
+    get("Smaller").disabled = size <= 12;
+    get("Larger").disabled = size >= 36;
+    follow();
+  }
+  function adjustSize(delta) {
+    setSize(size + delta);
+    try { localStorage.setItem(fontKey, String(size)); } catch { /* session only */ }
+  }
+  get("Smaller").onclick = () => adjustSize(-1);
+  get("Larger").onclick = () => adjustSize(1);
+  try { setSize(Number(localStorage.getItem(fontKey)) || size); } catch { setSize(size); }
 
   function label(element, key) {
     element.title = t(key);
@@ -24,19 +41,20 @@
   function message(key, temporary = false) {
     clearTimeout(noticeTimer);
     notice.textContent = key ? t(key) : "";
-    if (temporary) noticeTimer = setTimeout(() => { notice.textContent = ""; }, 3500);
+    if (temporary) noticeTimer = setTimeout(() => { notice.textContent = t(notice.dataset.issue || ""); }, 3500);
   }
   function render() {
-    const live = Boolean(call?.ready), connecting = call && !live;
+    const live = Boolean(call?.started), connecting = call && !live;
+    const issues = Object.entries(call?.states || {}).filter(([, state]) => !["live", "connecting"].includes(state));
+    const reconnecting = issues.length > 0 && !Object.values(call.states).includes("live");
     sources.system.hidden = !isPhone();
-    mic.disabled = system.disabled = Boolean(call);
-    get("Refresh").hidden = Boolean(call);
-    get("Refresh").disabled = scanning;
+    mic.disabled = scanning && !call;
+    system.disabled = (scanning && !call) || !system.options.length;
     get("Volume").hidden = !isChat();
     get("Private").hidden = isChat();
     stop.hidden = !call;
     start.hidden = Boolean(connecting || (isChat() && call));
-    start.disabled = scanning || (isPhone() && !system.value);
+    start.disabled = !call && (scanning || (isPhone() && !system.value));
     start.textContent = t(call ? paused ? "Resume transcription" : "Pause"
       : isChat() ? "Start conversation" : "Start transcription");
     launcher.classList.toggle("active", Boolean(call));
@@ -47,8 +65,20 @@
       button.setAttribute("aria-pressed", String(muted[name]));
       label(button, muted[name] ? "Resume capture" : button.dataset.label);
       button.disabled = paused;
+      section.classList.toggle("retry", issues.some(([source]) => source === name));
     }
-    status.textContent = t(connecting ? "Connecting" : paused ? "Paused"
+    const problem = issues[0]?.[1];
+    const hint = !call ? scanError
+      : issues.some(([, reason]) => reason === "login") ? "Sign in to Codex to use live voice"
+      : ["mic", "permission"].includes(problem) ? "Allow microphone access or check the selected input"
+      : problem === "device" ? "Playback device unavailable"
+      : issues.length > 1 ? ""
+      : problem ? (issues[0][0] === "system" ? "Reconnecting system audio" : "Reconnecting microphone") : "";
+    if (hint !== notice.dataset.issue) {
+      notice.dataset.issue = hint;
+      message(hint);
+    }
+    status.textContent = t(paused ? "Paused" : reconnecting ? "Reconnecting audio" : connecting ? "Connecting"
       : live ? muted.mic && (!isPhone() || muted.system) ? "Microphone muted"
         : isChat() ? "Listening" : "Transcribing"
       : entries.length ? "Voice ended" : scene.selectedOptions[0].dataset.i18n);
@@ -60,12 +90,15 @@
   }
   function selectDevices(select, options) {
     const chosen = select.value;
+    if (call && chosen && !options.some(o => o.id === chosen)) {
+      options.push({ name: t("Device disconnected"), id: chosen });
+    }
     select.replaceChildren(...options.map(({ name, id }) => new Option(name, id)));
     if (chosen && options.some(o => o.id === chosen)) select.value = chosen;
     else select.value = (options.find(o => o.default) || options[0])?.id || "";
   }
   async function scan() {
-    if (call) return;
+    if (locked) return;
     scanning = true;
     const n = ++deviceScan;
     render();
@@ -81,9 +114,11 @@
     scanError = isPhone() && !system.value
       ? outputs?.error === "windows" ? "System audio requires Windows" : "Playback device unavailable" : "";
     scanning = false;
-    message(scanError);
     render();
   }
+  navigator.mediaDevices.addEventListener?.("devicechange", () => {
+    if (dialog.open || call) scan();
+  });
   function follow() {
     if (following && dialog.open) scroll.scrollTop = scroll.scrollHeight;
   }
@@ -110,7 +145,9 @@
     }
   }
   async function translate(session) {
-    if (session.translating || session !== call || !session.ready || !session.pending.size) return;
+    if (session.translating || session !== call || locked || !session.pending.size) return;
+    const lane = Object.values(session.tracks).find(track => track.ready);
+    if (!lane) return;
     const batch = [];
     for (const row of session.pending) {
       session.pending.delete(row);
@@ -121,7 +158,7 @@
     if (!batch.length) return;
     session.translating = true;
     try {
-      const { translations } = await session.tracks.mic.send("translate", {
+      const { translations } = await lane.send("translate", {
         lines: batch.map(({ text, target }) => ({ text, target }))
       });
       if (call !== session) return;
@@ -135,22 +172,23 @@
       });
       follow();
     } catch {
-      if (call === session) message("Translation unavailable. Showing original captions.", true);
+      if (call === session && !lane.ready) batch.forEach(({ row }) => session.pending.add(row));
+      else if (call === session && !notice.dataset.issue) message("Translation unavailable. Showing original captions.", true);
     } finally {
       session.translating = false;
     }
   }
-  function append(session, source, item) {
-    if (call !== session || !session.ready) return;
+  function append(session, source, item, attempt) {
+    if (call !== session || !session.started || locked) return;
     const who = item.reply ? "assistant" : source;
-    const key = item.id && who + ":" + item.id;
+    const key = item.id && who + ":" + attempt + ":" + item.id;
     const existing = key && byId.get(key);
     if (existing?.part.final) return;
     const now = performance.now() - session.started;
     let row = existing?.row;
     const last = entries.at(-1);
     // V3 can assign one ID per word, whereas ASR completion replaces a single item by ID.
-    if (!row && item.fragment && !item.final && last?.who === who && !last.parts.at(-1).final &&
+    if (!row && item.fragment && !item.final && last?.who === who && last.attempt === attempt && !last.parts.at(-1).final &&
         last.text.length < 160 && !/[。！？?!]$|\.\s*$/.test(last.text) &&
         (item.start ?? now) - last.end < 900) row = last;
     if (!row) {
@@ -161,7 +199,7 @@
       title.textContent = item.reply ? "GalaxySSI" : source === "system" ? t("System audio")
         : isChat() || isPhone() ? t("You") : t("Microphone");
       time.textContent = clock(now / 1000);
-      row = { title: title.textContent, time: time.textContent, who, parts: [], text: "", original: document.createElement("p"),
+      row = { title: title.textContent, time: time.textContent, who, attempt, parts: [], text: "", original: document.createElement("p"),
         second: document.createElement("p") };
       article.className = who;
       article.append(title, time, row.original, row.second);
@@ -195,7 +233,7 @@
     get("Time").textContent = "00:00";
     message("");
   }
-  function end(reason) {
+  function end() {
     const session = call;
     if (!session) return;
     call = null;
@@ -205,45 +243,40 @@
     session.pending.clear();
     closing = Promise.allSettled(Object.values(session.tracks).map(track => track.stop()));
     render();
-    if (reason) {
-      const errors = { mic: "Allow microphone access or check the selected input", device: "Playback device unavailable",
-        login: "Sign in to Codex to use live voice", closed: "Voice connection lost" };
-      message(errors[reason] || "Voice service unavailable");
-    }
   }
   async function begin() {
     if (call || scanning || scanError) return;
     reset();
-    const session = call = { tracks: {}, pending: new Set() };
+    const session = call = { tracks: {}, states: {}, pending: new Set() };
     launcher.querySelector("span").textContent = "00:00";
     render();
     await closing;
     if (session !== call) return;
-    try {
-      for (const source of isPhone() ? ["mic", "system"] : ["mic"]) {
-        const panel = sources[source];
-        const track = window.galaxyssiLiveAudio.createTrack({
-          api, source, chat: isChat(), device: panel.querySelector("select").value,
-          onText: item => append(session, source, item),
-          onLevel: level => { panel.querySelector("meter").value = level; },
-          onError: reason => { if (session === call) end(reason); }
-        });
-        session.tracks[source] = track;
-        track.setVolume(volume.valueAsNumber / 100);
-        track.setMuted(muted[source]);
-      }
-      await Promise.all(Object.values(session.tracks).map(track => track.start()));
-      if (session !== call) return;
-      session.ready = true;
-      session.started = performance.now();
-      for (const track of Object.values(session.tracks)) track.enable();
-      session.timer = setInterval(() => {
-        const text = clock((performance.now() - session.started) / 1000);
-        get("Time").textContent = launcher.querySelector("span").textContent = text;
-      }, 500);
-      session.translator = setInterval(() => translate(session), 650);
-      render();
-    } catch { if (session === call) end("unavailable"); }
+    for (const source of isPhone() ? ["mic", "system"] : ["mic"]) {
+      const panel = sources[source];
+      session.states[source] = "connecting";
+      const lane = session.tracks[source] = window.galaxyssiLiveAudio.createLane({
+        api, source, chat: isChat(), device: panel.querySelector("select").value,
+        volume: volume.valueAsNumber / 100, muted: paused || muted[source],
+        onText: (item, attempt) => append(session, source, item, attempt),
+        onLevel: level => { if (session === call || !call) panel.querySelector("meter").value = level; },
+        onState: state => {
+          if (session !== call) return;
+          session.states[source] = state;
+          if (state === "live" && !session.started) {
+            session.started = performance.now();
+            session.timer = setInterval(() => {
+              const text = clock((performance.now() - session.started) / 1000);
+              get("Time").textContent = launcher.querySelector("span").textContent = text;
+            }, 500);
+            session.translator = setInterval(() => translate(session), 650);
+          }
+          render();
+        }
+      });
+      if (locked) lane.suspend();
+      else lane.start();
+    }
   }
   launcher.onclick = () => {
     dialog.querySelectorAll("[data-label]").forEach(node => label(node, node.dataset.label));
@@ -253,7 +286,6 @@
     follow();
   };
   get("Back").onclick = () => dialog.close();
-  get("Refresh").onclick = scan;
   scene.onchange = () => {
     end();
     reset();
@@ -263,6 +295,7 @@
   language.onchange = () => { entries.forEach(updateRow); follow(); };
   volume.oninput = () => call?.tracks.mic?.setVolume(volume.valueAsNumber / 100);
   for (const [name, panel] of Object.entries(sources)) {
+    panel.querySelector("select").onchange = event => call?.tracks[name]?.select(event.target.value);
     panel.querySelector("button").onclick = () => {
       muted[name] = !muted[name];
       call?.tracks[name]?.setMuted(muted[name]);
@@ -282,7 +315,29 @@
     try { await navigator.clipboard.writeText(text); message("Transcript copied", true); }
     catch { message("Copy failed", true); }
   };
-  api.onSensitiveStateClear(() => { end(); reset(); dialog.close(); });
+  api.onSensitiveStateClear(() => {
+    if (locked) return;
+    locked = true;
+    deviceScan++;
+    if (call) call.reopen = dialog.open;
+    dialog.close();
+    if (!call) return reset();
+    for (const track of Object.values(call.tracks)) track.suspend();
+    rows.replaceChildren();
+  });
+  api.onSensitiveStateResume?.(() => {
+    if (!locked) return;
+    locked = false;
+    if (!call) return;
+    for (const row of entries) rows.append(row.original.parentElement);
+    if (call.reopen && !dialog.open) dialog.showModal();
+    for (const [source, track] of Object.entries(call.tracks)) {
+      call.states[source] = "switching";
+      track.resume();
+    }
+    scan();
+    follow();
+  });
   window.addEventListener("pagehide", () => end());
   new MutationObserver(render).observe(document.documentElement, { attributeFilter: ["lang"] });
   render();

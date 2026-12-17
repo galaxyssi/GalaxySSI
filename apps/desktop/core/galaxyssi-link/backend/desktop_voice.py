@@ -1,6 +1,7 @@
 """Desktop-only audio signalling. No MQTT, phone pairing, audio files, or agent task routes."""
 import asyncio
 import json
+import logging
 import queue
 import re
 import threading
@@ -74,6 +75,7 @@ class DesktopVoiceServer(VoiceServer):
 
 
 calls = VoiceCalls(lambda: new_server(DesktopVoiceServer))
+log = logging.getLogger("galaxyssi.desktop.voice")
 
 
 def dispatch(data, pool=calls):
@@ -99,6 +101,7 @@ def dispatch(data, pool=calls):
         try:
             reply = result.get(timeout=40)
             if reply["op"] == "answer":
+                log.info("Voice signal answered source=%s", source)
                 return {"sdp": reply["sdp"]}
             return {"error": reply.get("reason", "unavailable")}
         except queue.Empty:
@@ -107,6 +110,10 @@ def dispatch(data, pool=calls):
     if op in ("stop", "alive"):
         pool.receive(source, "desktop", payload, lambda _: True, lambda: True)
         if op == "stop":
+            reason = data.get("reason")
+            if reason in ("peer", "disconnected", "channel", "expired", "heartbeat", "device", "mic",
+                          "timeout", "unavailable", "permission", "backend", "switching", "suspend"):
+                log.info("Voice track released source=%s reason=%s", source, reason)
             return {"ok": True}
     with pool.lock:
         call = pool.calls.get(source)

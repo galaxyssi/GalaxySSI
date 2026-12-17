@@ -3106,18 +3106,31 @@ ipcMain.handle("clipboard:write", (_event, text) => {
 
 app.whenReady().then(async () => {
   if (!hasSingleInstanceLock) return;
+  let screenLocked = false;
+  let sleeping = false;
+  function resumeRenderer() {
+    if (!screenLocked && !sleeping && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("sensitive-state:resume");
+    }
+  }
   powerMonitor.on("lock-screen", () => {
+    screenLocked = true;
     clearRendererSensitiveState();
     clearPeerRuntimeFiles();
   });
   powerMonitor.on("suspend", () => {
+    sleeping = true;
     clearRendererSensitiveState();
     clearPeerRuntimeFiles();
   });
   powerMonitor.on("unlock-screen", () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send("sensitive-state:resume");
-    }
+    screenLocked = false;
+    resumeRenderer();
+  });
+  powerMonitor.on("resume", () => {
+    sleeping = false;
+    if (powerMonitor.getSystemIdleState(1) === "locked") screenLocked = true;
+    resumeRenderer();
   });
   clearPeerRuntimeFiles();
   createWindow();
