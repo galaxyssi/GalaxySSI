@@ -4,15 +4,25 @@ import android.app.Activity
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.media.MediaRouter
+import android.media.MediaRouter2
 import android.os.Build
 import android.media.AudioDeviceCallback
 import android.os.Handler
 import android.os.Looper
 import com.galaxyssi.chat.R
 
-/** Owns communication routing only while this foreground voice call is active. */
+/** Realtime chat observes media routing. Only the separate duplex recorder owns a call route. */
 internal class VoiceCommunicationAudioSession(private val activity: Activity) {
     private val manager = activity.getSystemService(AudioManager::class.java)
+    var mediaOnly = false
+        private set
+    private val mediaRouter by lazy { activity.getSystemService(MediaRouter::class.java) }
+    private val mediaCallback = object : MediaRouter.SimpleCallback() {
+        override fun onRouteSelected(router: MediaRouter, type: Int, info: MediaRouter.RouteInfo) {
+            if (mediaOnly) onRouteChanged?.invoke()
+        }
+    }
     private var acquired = false
     private var previousMode = AudioManager.MODE_NORMAL
     private var previousSpeaker = false
@@ -35,10 +45,23 @@ internal class VoiceCommunicationAudioSession(private val activity: Activity) {
             if (it) selectedDeviceId = device.id
         }
 
-    fun label(device: AudioDeviceInfo? = if (Build.VERSION.SDK_INT >= 31) manager.communicationDevice else null): String {
+    private fun output(): AudioDeviceInfo? {
+        if (!mediaOnly) return if (Build.VERSION.SDK_INT >= 31) manager.communicationDevice else null
+        if (Build.VERSION.SDK_INT >= 33) {
+            val devices = manager.getAudioDevicesForAttributes(MEDIA)
+            if (devices.isNotEmpty()) return devices.first()
+        }
+        return manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull {
+            it.type in HEADSET_TYPES || it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || it.type == AudioDeviceInfo.TYPE_USB_DEVICE
+        }
+    }
+
+    fun label(device: AudioDeviceInfo? = output()): String {
         val resource = when (device?.type) {
-            AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET -> R.string.voice_control_bluetooth
-            AudioDeviceInfo.TYPE_WIRED_HEADSET -> R.string.voice_control_wired
+            AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+            AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER -> R.string.voice_control_bluetooth
+            AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> R.string.voice_control_wired
             AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE -> R.string.voice_control_usb
             AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> R.string.voice_control_earpiece
             else -> if (Build.VERSION.SDK_INT < 31 && manager.isBluetoothScoOn) R.string.voice_control_bluetooth
@@ -50,7 +73,40 @@ internal class VoiceCommunicationAudioSession(private val activity: Activity) {
 
     val active: Boolean get() = acquired && manager.mode == AudioManager.MODE_IN_COMMUNICATION
 
+    val onSpeaker: Boolean get() = mediaOnly && (output()?.type ?: AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) ==
+        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+
+    fun showMediaOutputs(): Boolean = runCatching {
+        if (Build.VERSION.SDK_INT >= 34) MediaRouter2.getInstance(activity).showSystemOutputSwitcher()
+        else {
+            activity.startActivity(android.content.Intent(android.provider.Settings.ACTION_SOUND_SETTINGS))
+            true
+        }
+    }.getOrDefault(false)
+
+    fun acquireMedia(): Boolean {
+        if (mediaOnly) return true
+        if (acquired) release()
+        if (manager.mode != AudioManager.MODE_NORMAL) return false
+        mediaOnly = true
+        return runCatching {
+            manager.registerAudioDeviceCallback(deviceCallback, Handler(Looper.getMainLooper()))
+            mediaRouter.addCallback(MediaRouter.ROUTE_TYPE_LIVE_AUDIO, mediaCallback)
+            true
+        }.getOrElse { release(); false }
+    }
+
+    fun onMediaCaptureStarted() {
+        // WebView acquires a speaker route through the application AudioManager. Android
+        // associates the request with that manager's binder, not the Activity's manager.
+        if (mediaOnly && Build.VERSION.SDK_INT >= 31 && manager.mode == AudioManager.MODE_NORMAL) {
+            val captureManager = activity.applicationContext.getSystemService(AudioManager::class.java)
+            runCatching { captureManager.clearCommunicationDevice() }
+        }
+    }
+
     fun acquire(): Boolean {
+        if (mediaOnly) return false
         if (active) return true
         if (acquired) release()
         if (manager.mode != AudioManager.MODE_NORMAL) return false
@@ -80,6 +136,12 @@ internal class VoiceCommunicationAudioSession(private val activity: Activity) {
     }
 
     fun release() {
+        if (mediaOnly) {
+            mediaOnly = false
+            runCatching { mediaRouter.removeCallback(mediaCallback) }
+            runCatching { manager.unregisterAudioDeviceCallback(deviceCallback) }
+            return
+        }
         if (!acquired) return
         acquired = false
         runCatching {
@@ -104,6 +166,8 @@ internal class VoiceCommunicationAudioSession(private val activity: Activity) {
     }
 
     companion object {
+        private val MEDIA = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
         private val HEADSET_TYPES = setOf(AudioDeviceInfo.TYPE_WIRED_HEADSET,
             AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
             AudioDeviceInfo.TYPE_BLE_HEADSET)

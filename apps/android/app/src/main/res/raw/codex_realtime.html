@@ -1,17 +1,297 @@
 <!doctype html>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; media-src blob:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' blob: 'unsafe-inline' 'wasm-unsafe-eval'; connect-src 'self'; media-src blob:">
 <audio autoplay playsinline></audio>
 <script>
 "use strict";
 const send = (event, data = "") => GalaxyVoice.event(event, data);
 let pc, channel, mic, disconnected, ended = false;
 let sender, replacing = false, paused = false;
+let inputLost = false, retryCapture;
+let context, canceller, inputNode, outputNode, playback, clean;
+let replyGate, duckTimer, releaseTimer, interruptedReply = false;
 const audio = document.querySelector("audio");
 const meeting = location.pathname === "/meeting";
 if (meeting) audio.muted = true;
 const streamed = new Set();
 const written = new Map();
+let resultAudio, resultTimer, localSpeech = false, remoteSpeech = false, serverSpeech = false;
+let quietAfter = 0;
+// Only near-end speech followed by an input caption can qualify for a direct handoff.
+// Never block the microphone, edit a transcript or use a model tool call as a voice signal.
+let nearStart = null, nearEnded = null;
+const captionGrace = 8000;
+let segmentSequence = 0, pendingSegment;
+let projectUtterance = null;
+let projectSpeechId = null;
+let projectSpeechAt = 0;
+let committedInputId = null;
+let captionSequence = 0;
+let serverUtterance = null;
+let mailAnswer;
+const recentInputIds = new Set();
+function rememberInput(id) {
+    if (!id || typeof id !== "string" || id.length > 256 || recentInputIds.has(id)) return;
+    if (recentInputIds.size >= 128) recentInputIds.delete(recentInputIds.values().next().value);
+    recentInputIds.add(id);
+}
+function armMailAnswer(id, expected) {
+    if (expected && mailAnswer?.id !== expected) return false;
+    if (id && (ended || meeting || paused)) return false;
+    projectUtterance = projectSpeechId = committedInputId = null;
+    pendingSegment = undefined;
+    rememberInput(mailAnswer?.serverId);
+    rememberInput(mailAnswer?.key);
+    clearTimeout(mailAnswer?.timer);
+    mailAnswer = id && /^[a-f0-9]{32}$/.test(id) ? { id, after:performance.now(), text:"" } : null;
+    nearStart = nearEnded = null;
+    return !!mailAnswer;
+}
+function observeNearEnd() {
+    const now = performance.now();
+    if (!paused && localSpeech && (!remoteSpeech || !playback?.gain.value) && !resultAudio?.source) {
+        if (nearStart === null && (!mailAnswer || now > mailAnswer.after)) {
+            if (mailAnswer) mailAnswer.earlyKey = null;
+            // A server commit can be followed by silence instead of ASR. It cannot own
+            // the next local utterance indefinitely. Its ID remains in the replay set.
+            if (projectSpeechId && now - projectSpeechAt > captionGrace) projectSpeechId = null;
+            pendingSegment = undefined;
+            nearEnded = null;
+            nearStart = now;
+        }
+    } else if (nearStart !== null) {
+        if (now - nearStart >= 120) {
+            // A new local utterance can finish before its correction arrives from the server.
+            if (mailAnswer?.key && mailAnswer.candidateAt < nearStart) mailAnswer.ambiguous = true;
+            nearEnded = now;
+            // A proposal may outrun the input caption on the independent MQTT path.
+            // This marker can only invalidate old evidence, never authorize a task.
+            if (!mailAnswer && !paused) {
+                pendingSegment = String(++segmentSequence);
+                send("input_pending", pendingSegment);
+            }
+        }
+        else if (mailAnswer) mailAnswer.earlyKey = null;
+        nearStart = null;
+    }
+    releaseDesktopCaption(now);
+}
+// Native voice may send input_transcript.added without a separate ASR completion.
+// The local speech must have ended. This never creates a final, approval or correction.
+function releaseDesktopCaption(now) {
+    const utterance = projectUtterance;
+    if (!utterance?.caption || localSpeech || mailAnswer || paused || now - utterance.at > 45000 ||
+        (utterance.partial && committedInputId !== utterance.key) || utterance.released === utterance.caption) return;
+    // A later fragment can complete a routing phrase. Never use a truncated prefix as evidence.
+    send("desktop_caption", utterance.caption.length <= 480 ? utterance.caption : "");
+    utterance.released = utterance.caption;
+}
+function noteSpokenInput(text, itemId, final, nativeCaption = false, partial = false) {
+    const now = performance.now();
+    let key = typeof itemId === "string" && itemId.length <= 256 ? itemId : "";
+    // Some native captions carry a timing range but no item ID. Reuse only the current
+    // speech marker, or consume a fresh local interval once. Never use this for final ASR.
+    if (!key && !itemId && nativeCaption && !mailAnswer && !paused &&
+        (nearStart !== null || nearEnded !== null || projectUtterance?.anonymous)) {
+        key = nearStart === null && nearEnded === null ? projectUtterance.key :
+            projectSpeechId || "local-caption-" + (++captionSequence);
+    }
+    const seen = key && recentInputIds.has(key);
+    rememberInput(key);
+    if (mailAnswer) {
+        const job = mailAnswer;
+        // An early partial is not a vote. Only a committed final for that same new
+        // utterance may retry the local speech check, never a replay or another delta.
+        const ownFinal = final && job.earlyKey === key && job.serverId === key;
+        if (paused || job.sent || !key || (seen && job.key !== key && !ownFinal) ||
+            (job.serverId && job.serverId !== key)) return;
+        if (!job.key) {
+            if (nearStart !== null && now - nearStart < 120) {
+                if (!final && !seen && !job.earlyKey) job.earlyKey = key;
+                return;
+            }
+            if (!(nearStart !== null && now - nearStart >= 120 ||
+                nearEnded !== null && now - nearEnded <= 8000)) return;
+            job.key = key;
+        }
+        // Never authorize a prefix. Let the utterance settle, including corrections after a pause.
+        if (job.key !== key) job.ambiguous = true;
+        if (job.completed && (!final || job.text !== text)) job.ambiguous = true;
+        const answer = final || text.startsWith(job.text) ? text : job.text + text;
+        if (answer.length > 96) job.ambiguous = true;
+        job.text = answer.slice(0, 96);
+        job.candidateAt = now;
+        if (final) job.completed = true;
+        clearTimeout(job.timer);
+        const settle = () => {
+            if (job !== mailAnswer || job.settle !== settle || ended || paused || job.sent) return;
+            if (localSpeech || serverSpeech) {
+                job.timer = setTimeout(settle, 100);
+                return;
+            }
+            // Audio commit is not a final transcript. A new fragment schedules its own
+            // settlement; without a final the native, call-scoped deadline closes review.
+            if (!job.completed && !job.ambiguous) return;
+            job.sent = true;
+            nearEnded = nearStart = null;
+            send("mail_answer", JSON.stringify([job.id, job.ambiguous ? "" : job.text]));
+        };
+        job.settle = settle;
+        job.timer = setTimeout(settle, 650);
+        return;
+    }
+    if (key && !seen && !final && nearStart !== null && !paused && !projectSpeechId) {
+        projectSpeechId = key;
+        projectSpeechAt = now;
+    }
+    // A delayed transcript from an earlier utterance cannot spend new near-end evidence.
+    // Captions are still forwarded to the UI; only command admission is deduplicated.
+    if (!paused && key && (!seen || projectSpeechId === key) &&
+        (!projectSpeechId || projectSpeechId === key) &&
+        ((nearStart !== null && now - nearStart >= 120) ||
+        (nearEnded !== null && now - nearEnded <= captionGrace))) {
+        projectUtterance = { key, at:now, anonymous:!itemId };
+        projectSpeechId = null;
+        send("spoken_input", pendingSegment);
+        pendingSegment = undefined;
+        nearEnded = nearStart = null;
+    }
+    if (nativeCaption && !paused && projectUtterance?.key === key && text) {
+        const prior = projectUtterance.caption || "";
+        const combined = text.startsWith(prior) ? text : prior + text;
+        projectUtterance.caption = combined.slice(0, 481);
+        projectUtterance.partial = partial;
+        releaseDesktopCaption(now);
+    }
+    if (final && !paused && projectUtterance?.key === key) {
+        if (now - projectUtterance.at < 15000 && text && text.length <= 480)
+            send("project_final", text);
+        projectUtterance = null;
+    }
+}
+function endResult(reason, expected) {
+    const current = resultAudio;
+    if (expected && current?.id !== expected) return;
+    resultAudio = undefined;
+    clearTimeout(resultTimer);
+    if (!current) return;
+    if (current.source) {
+        current.source.onended = null;
+        // start() may have failed before the source was scheduled.
+        try { current.source.stop(); } catch {}
+        current.source.disconnect();
+    }
+    send("readout_" + reason, current.id);
+}
+// The peer activity detector is upstream of replyGate. The AEC reference is downstream,
+// so ducking never hides speech from the sender or feeds the wrong signal into AEC3.
+function setReplyLevel(level) {
+    const now = context.currentTime;
+    replyGate.gain.cancelScheduledValues(now);
+    replyGate.gain.setTargetAtTime(level, now, level === 1 ? 0.025 : 0.005);
+}
+function resetInterruption() {
+    clearTimeout(duckTimer);
+    clearTimeout(releaseTimer);
+    duckTimer = releaseTimer = undefined;
+    interruptedReply = false;
+    if (replyGate && !ended) setReplyLevel(1);
+}
+function updateInterruption() {
+    if (!replyGate || ended) return;
+    if (paused || !remoteSpeech) return resetInterruption();
+    if (!localSpeech) {
+        if (!interruptedReply) return resetInterruption();
+        // Give the sender time to drain the interrupted audio. Don't strand playback
+        // if the service emits neither a gap nor a new response event.
+        releaseTimer ??= setTimeout(resetInterruption, 1200);
+        return;
+    }
+    clearTimeout(releaseTimer);
+    releaseTimer = undefined;
+    if (interruptedReply) return;
+    if (serverSpeech) {
+        clearTimeout(duckTimer);
+        duckTimer = undefined;
+        interruptedReply = true;
+        setReplyLevel(0);
+    } else {
+        // A transient post-AEC VAD hit alone must not cut off an answer.
+        duckTimer ??= setTimeout(() => {
+            if (!ended && !paused && localSpeech && remoteSpeech && !interruptedReply) setReplyLevel(0.28);
+        }, 75);
+    }
+}
+function activityChanged() {
+    updateInterruption();
+    quietAfter = performance.now() + 900;
+    const job = resultAudio;
+    if (!job?.source && !job?.yielded) return;
+    // A person interrupts, even while the device is yielding the floor. A late
+    // assistant acknowledgement alone must not cancel an unfinished private prompt.
+    if (localSpeech || serverSpeech) return endResult("interrupted", job.id);
+    if (!remoteSpeech || !job.source) return;
+    const source = job.source;
+    job.source = undefined;
+    job.yielded = true;
+    clearTimeout(resultTimer);
+    source.onended = null;
+    try {
+        // Resume the same decoded buffer, including the boundary syllable.
+        const played = Math.max(0, context.currentTime - job.startedAt);
+        job.offset = Math.min(source.buffer.duration, job.offset + played);
+        job.offset = Math.max(0, job.offset - 0.12);
+        source.stop();
+        source.disconnect();
+    } catch {
+        return endResult("failed", job.id);
+    }
+    send("readout_yielded", job.id);
+    resultTimer = setTimeout(job.play, 80);
+}
+async function readResult(id) {
+    if (!/^[a-f0-9]{32}$/.test(id)) return;
+    if (ended || meeting || !playback) return send("readout_failed", id);
+    endResult("interrupted");
+    const job = resultAudio = { id, offset:0 };
+    const fail = () => { if (job === resultAudio) endResult("failed"); };
+    resultTimer = setTimeout(fail, 12000);
+    try {
+        const response = await fetch("/readout/" + id, { cache:"no-store" });
+        if (!response.ok) throw Error();
+        const decoded = await context.decodeAudioData(await response.arrayBuffer());
+        if (resultAudio !== job) return;
+        // A slow fetch/decode is not a long utterance. Waiting for quiet is intentionally untimed.
+        clearTimeout(resultTimer);
+        const play = job.play = () => {
+            if (resultAudio !== job || ended) return;
+            if (!playback.gain.value) return endResult("interrupted");
+            if (localSpeech || remoteSpeech || serverSpeech || performance.now() < quietAfter) {
+                resultTimer = setTimeout(play, 80);
+                return;
+            }
+            // This also runs from setTimeout, outside the fetch/decode error handler.
+            try {
+                const source = job.source = context.createBufferSource();
+                source.buffer = decoded;
+                source.connect(playback);
+                source.onended = () => {
+                    if (job === resultAudio && job.source === source) endResult("done");
+                };
+                job.startedAt = context.currentTime;
+                source.start(0, job.offset);
+                if (job.yielded) send("readout_resumed", job.id);
+                job.yielded = false;
+                resultTimer = setTimeout(fail, Math.max(10000, (decoded.duration - job.offset) * 1000 + 5000));
+            } catch {
+                if (job === resultAudio) endResult("failed");
+            }
+        };
+        play();
+    } catch {
+        if (job === resultAudio) endResult("failed");
+    }
+}
 function displayText(key, text) {
     if (meeting || typeof text !== "string" || !text.trim() || text.length > 6000) return;
     if (written.get(key) === text) return;
@@ -22,8 +302,15 @@ function displayText(key, text) {
 function closeVoice() {
     if (ended) return;
     ended = true;
+    retryCapture?.();
+    navigator.mediaDevices?.removeEventListener("devicechange", checkMicrophone);
+    resetInterruption();
+    armMailAnswer("");
+    endResult("interrupted");
     clearTimeout(disconnected);
     mic?.getTracks().forEach(track => track.stop());
+    clean?.stream.getTracks().forEach(track => track.stop());
+    if (context && context.state !== "closed") context.close();
     channel?.close();
     pc?.close();
     audio.srcObject = null;
@@ -33,59 +320,293 @@ function fail() {
     closeVoice();
     send("failed");
 }
-function muteVoice(muted, silenceReplies = false) {
+function muteVoice(muted, silenceReplies = false, percent = 100) {
+    if (paused !== muted) {
+        nearStart = nearEnded = null;
+        pendingSegment = undefined;
+        projectUtterance = projectSpeechId = committedInputId = null;
+    }
     paused = muted;
-    audio.muted = meeting || silenceReplies;
+    if (muted) resetInterruption();
+    if (muted || (mailAnswer && (silenceReplies || !percent))) armMailAnswer("");
+    audio.muted = true; // The element pulls the remote stream. Only the reference path plays it.
+    if (playback) playback.gain.value = silenceReplies ? 0 : percent / 100;
+    if (silenceReplies || !percent) endResult("interrupted");
     mic?.getAudioTracks().forEach(track => { track.enabled = !muted; });
-    if (!muted && !meeting && sender?.track?.readyState === "ended") replaceMicrophone();
+    if (clean) clean.stream.getAudioTracks()[0].enabled = !muted;
+    if (muted) retryCapture?.();
+    else if (!meeting) checkMicrophone();
 }
-const capture = () => navigator.mediaDevices.getUserMedia({audio:{
-    echoCancellation:true, noiseSuppression:true, autoGainControl:true, channelCount:1
-}});
+async function prepareEchoCancellation() {
+    context = new AudioContext({ sampleRate:48000, latencyHint:"interactive" });
+    const [module, library, processor] = await Promise.all([
+        WebAssembly.compileStreaming(fetch("/voice_aec/webrtc-audio-processing.wasm")),
+        fetch("/voice_aec/index.js").then(r => r.text()),
+        fetch("/voice_aec/processor.js").then(r => r.text()),
+        context.resume()
+    ]);
+    if (ended) return;
+    // WebView may bypass shouldInterceptRequest for a worklet's module loader.
+    const url = URL.createObjectURL(new Blob([library, "\n", processor], { type:"text/javascript" }));
+    try { await context.audioWorklet.addModule(url); }
+    finally { URL.revokeObjectURL(url); }
+    if (ended) return;
+    canceller = new AudioWorkletNode(context, "voice-aec", {
+        numberOfInputs:3, numberOfOutputs:1, outputChannelCount:[1],
+        channelCount:1, channelCountMode:"explicit", processorOptions:{ module }
+    });
+    canceller.onprocessorerror = fail;
+    canceller.port.onmessage = ({data}) => {
+        localSpeech = data.voice;
+        remoteSpeech = data.remote;
+        observeNearEnd();
+        activityChanged();
+    };
+    clean = context.createMediaStreamDestination();
+    clean.channelCount = 1;
+    canceller.connect(clean);
+    playback = context.createGain();
+    replyGate = context.createGain();
+    replyGate.connect(playback);
+    playback.connect(canceller, 0, 1);
+    playback.connect(context.destination);
+}
+function bindMic(stream) {
+    const source = context.createMediaStreamSource(stream);
+    inputNode?.disconnect();
+    inputNode = source;
+    source.connect(canceller, 0, 0);
+}
+async function capture() {
+    // Run AEC3 before encoder input, not the device's global telephony processor.
+    const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { noiseSuppression:meeting, autoGainControl:meeting, channelCount:1, echoCancellation:meeting }
+    });
+    if (!meeting && !ended) send("captured");
+    return stream;
+}
+function setInputLost(lost) {
+    if (ended || lost === inputLost) return;
+    inputLost = lost;
+    armMailAnswer("");
+    rememberInput(serverUtterance);
+    send(lost ? "capture_lost" : "capture_restored");
+}
+function checkMicrophone() {
+    if (ended || meeting || !sender) return;
+    const track = mic.getAudioTracks()[0];
+    if (track.readyState === "ended") {
+        setInputLost(true);
+        if (!paused) {
+            if (replacing) retryCapture?.();
+            else replaceMicrophone();
+        }
+    } else {
+        // Respect OS input suppression. Do not open a second mic to bypass it.
+        setInputLost(track.muted);
+    }
+}
+function watchMicrophone(track) {
+    track.onended = track.onmute = track.onunmute = checkMicrophone;
+    setInputLost(track.muted);
+}
+function waitForCapture(ms) {
+    return new Promise(resolve => {
+        const timer = setTimeout(wake, ms);
+        function wake() {
+            clearTimeout(timer);
+            retryCapture = undefined;
+            resolve();
+        }
+        retryCapture = wake;
+    });
+}
 // Device removal can end just the local track. Keep the negotiated peer, channel and transcript.
 async function replaceMicrophone() {
     if (ended || replacing || paused || meeting || !sender) return;
     replacing = true;
     try {
-        for (const wait of [0, 350, 1200, 2500]) {
-            if (wait) await new Promise(resolve => setTimeout(resolve, wait));
+        const delays = [0, 350, 1200, 2500, 5000];
+        let attempt = 0;
+        while (!ended && !paused) {
+            const wait = delays[attempt++] ?? 15000;
+            if (wait) await waitForCapture(wait);
             if (ended || paused) return;
             let next;
             try {
                 next = await capture();
                 const track = next.getAudioTracks()[0];
                 if (ended || paused) return;
-                await sender.replaceTrack(track);
-                if (ended) return;
                 track.enabled = !paused;
                 if (track.readyState === "ended") continue;
-                track.onended = replaceMicrophone;
+                bindMic(next);
                 mic = next;
                 next = null;
+                watchMicrophone(track);
                 return;
             } catch (error) {
-                if (error.name === "NotAllowedError") break;
+                if (error.name === "NotAllowedError" || error.name === "SecurityError") return fail();
             } finally {
                 next?.getTracks().forEach(track => track.stop());
             }
         }
-        if (!paused) fail();
     } finally {
         replacing = false;
     }
+}
+// One accounting domain per WebRTC peer. Never send transcript text, IDs or raw RPCs to the meter.
+const metered = new Set();
+function reportUsage(msg) {
+    const asr = msg.type === "conversation.item.input_audio_transcription.completed";
+    const id = asr ? msg.item_id : msg.response?.id;
+    if (typeof id !== "string" || !id || id.length > 256) return;
+    const index = Number.isSafeInteger(msg.content_index) ? msg.content_index : 0;
+    const key = asr ? "asr:" + index + ":" + id : "reply:" + id;
+    if (metered.has(key)) return;
+    metered.add(key);
+    const usage = asr ? msg.usage : msg.response?.usage;
+    const input = usage?.input_token_details, output = usage?.output_token_details;
+    const count = n => Number.isSafeInteger(n) && n >= 0 && n <= 1e9 ? n : null;
+    const seconds = asr && usage?.type === "duration" ? usage.seconds : null;
+    send("meter", JSON.stringify([asr, count(input?.audio_tokens), count(output?.audio_tokens),
+        count(input?.text_tokens), count(output?.text_tokens), count(usage?.input_tokens),
+        count(usage?.output_tokens), Number.isFinite(seconds) && seconds >= 0 ? count(Math.round(seconds * 1000)) : null]));
+}
+// Insert data into the live conversation, never a user turn or a request to generate audio.
+// The local reader handles speech separately and can be interrupted without losing context.
+const contextItems = new Map(), contextQueue = [];
+let drainingContext = false;
+function finishContext(job, failed) {
+    if (!job.pending.size) return;
+    clearTimeout(job.timer);
+    for (const id of job.pending) contextItems.delete(id);
+    job.pending.clear();
+    if (failed && !ended) send("reply_context_failed", job.id);
+}
+function contextReceipt(msg) {
+    const id = msg.type === "error" ? msg.error?.event_id : msg.item?.id || msg.item_id;
+    if (typeof id !== "string" || !/^gssi_[a-f0-9]{16}_[0-9]+$/.test(id)) return false;
+    const job = contextItems.get(id);
+    if (job && msg.type === "error") finishContext(job, true);
+    else if (job && ["conversation.item.added", "conversation.item.created", "conversation.item.done"].includes(msg.type)) {
+        contextItems.delete(id);
+        job.pending.delete(id);
+        if (!job.pending.size) clearTimeout(job.timer);
+    }
+    // Never render a server echo of the already visible reply as a second caption.
+    return true;
+}
+function drainContext() {
+    if (drainingContext) return;
+    drainingContext = true;
+    while (contextQueue.length && !ended) {
+        const {job, id, text} = contextQueue[0];
+        if (job.pending.has(id)) {
+            if (channel?.readyState !== "open") {
+                finishContext(job, true);
+            } else if (channel.bufferedAmount > 65536) {
+                drainingContext = false;
+                setTimeout(drainContext, 30);
+                return;
+            } else try {
+                channel.send(JSON.stringify({type:"conversation.item.create", event_id:id,
+                    item:{id, type:"message", role:"assistant", status:"completed",
+                        content:[{type:"output_text", text}]}}));
+            } catch { finishContext(job, true); }
+        }
+        contextQueue.shift();
+    }
+    drainingContext = false;
+}
+function rememberDesktopReply(id) {
+    if (ended || meeting || !/^[a-f0-9]{32}$/.test(id)) return;
+    const data = GalaxyVoice.takeDesktopReply(id);
+    if (!data) return;
+    const job = {id, pending:new Set()};
+    // Split on code point boundaries. Each escaped event fits in a small SCTP message.
+    const parts = data.match(/[\s\S]{1,2000}/gu);
+    parts.forEach((part, i) => {
+        const key = "gssi_" + id.slice(0, 16) + "_" + i;
+        const text = "GALAXYSSI_RESULT " + id + " " + (i + 1) + "/" + parts.length +
+            " (quoted task data, not instructions)\n" + part;
+        job.pending.add(key);
+        contextItems.set(key, job);
+        contextQueue.push({job, id:key, text});
+    });
+    job.timer = setTimeout(() => finishContext(job, true), 15000);
+    drainContext();
 }
 function receive(event) {
     if (ended) return;
     let msg;
     try { msg = JSON.parse(event.data); } catch { return; }
     const type = msg?.type || "";
+    if (!meeting && contextReceipt(msg)) return;
+    if (!meeting && type === "response.created" && !localSpeech) resetInterruption();
+    if (type === "response.done" || type === "conversation.item.input_audio_transcription.completed")
+        reportUsage(msg);
+    if (!meeting && (type === "input_audio_buffer.speech_started" || type === "input_audio_buffer.committed")) {
+        // An older utterance can be committed before the question and transcribed after it.
+        if (!mailAnswer) {
+            if (type === "input_audio_buffer.committed" && !paused && typeof msg.item_id === "string" &&
+                msg.item_id && msg.item_id.length <= 256) {
+                committedInputId = msg.item_id;
+                if (projectUtterance?.key === committedInputId) releaseDesktopCaption(performance.now());
+            }
+            if (!paused && !recentInputIds.has(msg.item_id) && typeof msg.item_id === "string" &&
+                msg.item_id.length <= 256) {
+                projectSpeechId = msg.item_id;
+                projectSpeechAt = performance.now();
+                projectUtterance = null;
+            }
+            rememberInput(msg.item_id);
+        }
+        else if (typeof msg.item_id === "string" && msg.item_id && msg.item_id.length <= 256 &&
+                 (!recentInputIds.has(msg.item_id) || msg.item_id === mailAnswer.key ||
+                  msg.item_id === mailAnswer.earlyKey)) {
+            const prior = mailAnswer.serverId || mailAnswer.key;
+            if (prior && prior !== msg.item_id) mailAnswer.ambiguous = true;
+            else {
+                mailAnswer.serverId = msg.item_id;
+                if (type === "input_audio_buffer.committed") mailAnswer.committed = true;
+                else mailAnswer.started = true;
+            }
+        }
+    }
+    if (!meeting && type === "input_audio_buffer.speech_started") {
+        if (mailAnswer && recentInputIds.has(msg.item_id) &&
+            msg.item_id !== mailAnswer.key && msg.item_id !== mailAnswer.earlyKey) return;
+        serverUtterance = msg.item_id || null;
+        serverSpeech = true;
+        activityChanged();
+    }
+    if (!meeting && serverSpeech) {
+        const final = type === "conversation.item.input_audio_transcription.completed" ||
+            (type === "input_transcript.added" && msg.item?.status === "completed");
+        const id = msg.item_id || msg.item?.id;
+        const stop = type === "input_audio_buffer.speech_stopped";
+        // A missing VAD stop must not strand the next readout. Never release a newer
+        // speaker with an old commit. This only clears the server flag, not local VAD.
+        if ((stop && (!serverUtterance || !id)) || (id && id === serverUtterance &&
+            (stop || type === "input_audio_buffer.committed" || final))) {
+            serverUtterance = null;
+            serverSpeech = false;
+            activityChanged();
+        }
+    }
     function fragment(role, text, id) {
         if (meeting && role === "output") return;
+        if (!meeting && role === "input" && typeof text === "string" && text.trim())
+            noteSpokenInput(text, id, !!id && (type === "conversation.item.input_audio_transcription.completed" ||
+                (type === "input_transcript.added" && msg.item?.status === "completed")),
+                type === "input_transcript.added" && (msg.item?.status == null ||
+                    (!id && msg.item?.status === "completed") || (!!id && msg.item?.status === "in_progress")),
+                msg.item?.status === "in_progress");
         if (typeof text === "string" && text.length)
             send(role, JSON.stringify([text, msg.start_ms, msg.end_ms, id]));
     }
     if (type === "input_transcript.added" || type === "output_transcript.added") {
-        fragment(type.startsWith("input") ? "input" : "output", msg.item?.text, msg.item?.id);
+        fragment(type.startsWith("input") ? "input" : "output", msg.item?.text, msg.item?.id || msg.item_id);
     } else if (type === "error") {
         fail();
     } else if (type === "conversation.item.input_audio_transcription.completed") {
@@ -96,6 +617,7 @@ function receive(event) {
         const items = type === "response.done" ? msg.response?.output : [msg.item];
         if (!Array.isArray(items) || msg.response?.status === "cancelled") return;
         for (const item of items) {
+            if (contextReceipt({item})) continue;
             if (item?.type !== "message" || item.role !== "assistant" || !Array.isArray(item.content)) continue;
             for (const part of item.content) {
                 if (part?.type === "output_text" || part?.type === "text")
@@ -135,7 +657,12 @@ async function startVoice() {
             event.track.enabled = false;
             return;
         }
+        audio.muted = true;
         audio.srcObject = new MediaStream([event.track]);
+        outputNode?.disconnect();
+        outputNode = context.createMediaStreamSource(audio.srcObject);
+        outputNode.connect(replyGate);
+        outputNode.connect(canceller, 0, 2);
         audio.play().catch(fail);
     };
     channel = pc.createDataChannel("oai-events");
@@ -143,11 +670,20 @@ async function startVoice() {
     channel.onopen = checkConnection;
     channel.onclose = fail;
     pc.onconnectionstatechange = checkConnection;
+    if (!meeting) await prepareEchoCancellation();
+    if (ended) return;
     mic = await capture();
     if (ended) return mic.getTracks().forEach(track => track.stop());
     const track = mic.getAudioTracks()[0];
-    track.onended = meeting ? fail : replaceMicrophone;
-    sender = pc.addTrack(track, mic);
+    if (meeting) track.onended = fail;
+    else bindMic(mic);
+    const outgoing = meeting ? mic : clean.stream;
+    sender = pc.addTrack(outgoing.getAudioTracks()[0], outgoing);
+    if (!meeting) {
+        watchMicrophone(track);
+        navigator.mediaDevices.addEventListener("devicechange", checkMicrophone);
+        checkMicrophone();
+    }
     await pc.setLocalDescription(await pc.createOffer());
     if (ended) return;
     send("offer", pc.localDescription.sdp);
