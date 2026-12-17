@@ -1,9 +1,16 @@
 # Realtime voice task handoff
 
+Ordinary desktop and agent proposals use [direct Codex execution](../protocol/Realtime-Voice-Handoff.md#direct-codex-execution).
+Do not select a desktop tool by matching the spoken text. Send only the
+current goal and chosen materials. A retry must keep the same task ID,
+including after a stop request. Older native-tool reviews below do not
+apply to this route.
+
 Use an ordinary Agent conversation. To include files, add them to the composer
 before opening realtime voice. Ask for a specific action on the phone or paired
-computer, select the intended computer if prompted, then review the proposed
-goal. For a desktop or background task, opt in to each draft attachment on
+computer. A plain task with fresh speech evidence in the focused voice
+dialog can be admitted directly. This never grants new tool access. For
+a desktop or background task, opt in to each draft attachment on
 the phone. Unchecked items stay in the composer. No file choices are offered
 for phone-only proposals.
 
@@ -16,11 +23,14 @@ for phone-only proposals.
   acknowledges a visible row in the focused live dialog, not merely a message
   received over Link. Losing focus to a review dialog can delay that receipt.
 - `galaxyssi_propose_task` accepts a plain goal and target, not a file path,
-  contact, permission, or command envelope. Its tool response says only that a
-  proposal was sent for review. Closing or pausing before admission dismisses
+  contact, permission, or command envelope. Its tool response distinguishes
+  a queued proposal from one sent to the phone. Neither implies successful
+  execution. Closing or pausing before admission dismisses
   an outstanding review. An admitted turn is owned by the Agent supervisor;
-  hanging up does not request cancellation. Additional Agent approvals are
-  handled in the original chat.
+  hanging up does not request cancellation. A one-time mail read needs
+  spoken review in the original live call. Do not fall back to a dialog.
+  The delegated Agent row uses a generic title rather than copying the
+  mailbox, sender and keywords. This does not edit the original caption.
 - The paired Codex planner stays bound to the reviewed computer even for a
   phone action. The target limits the available native tool catalog. A failed
   binding check must not route the request to another computer. The initial
@@ -62,9 +72,14 @@ Both desktop control and native tool scopes are required. An older PC
 without `desktop.window.review` is not eligible.
 
 1. The user selects a PC (voice turns remain pinned to their original PC).
-   The PC returns only a foreground title and an opaque session-bound token.
-2. The user permits a phone preview. Windows renders just that window;
-   no screen crop, global mouse movement, activation or display fallback.
+   A foreground review returns only a title and an opaque session-bound
+   token. A named voice request can instead search matching open windows.
+   After a miss, a separate decision may search native Chrome or Edge tab
+   headers. A title match alone does not establish account or content.
+2. The user permits a phone preview. Activating a different window or
+   selecting an open tab requires explicit scope and confirmation. Windows
+   renders just the rechecked window; no screen crop, global mouse movement
+   or display fallback.
 3. For a scroll, the user reviews that frame and approves one direction.
    The PC checks authorization, expiry, foreground identity and a fresh JPEG
    digest before sending one wheel message. A new frame is evidence of visual
