@@ -133,19 +133,19 @@
     row.target = zh && zh >= (row.text.match(/[a-z]+/gi) || []).length ? "en" : "zh";
     const both = language.value === "both";
     const show = both || (language.value === "zh" && row.target === "zh");
-    const translated = show && row.target === row.translatedTarget && row.translation !== row.text
+    const translated = show && row.translation && row.target === row.translatedTarget && row.translation !== row.text
       ? row.translation : "";
     row.original.classList.toggle("secondary", both);
     row.original.hidden = !both && Boolean(translated);
     if (row.original.textContent !== row.text) row.original.textContent = row.text;
     if (row.second.textContent !== translated) row.second.textContent = translated;
     row.second.hidden = !translated;
-    if (show && row.sourceText !== row.text && /[\p{L}]/u.test(row.text) && call) {
+    if (isChat() && show && row.sourceText !== row.text && /[\p{L}]/u.test(row.text) && call) {
       call.pending.add(row);
     }
   }
   async function translate(session) {
-    if (session.translating || session !== call || locked || !session.pending.size) return;
+    if (!isChat() || session.translating || session !== call || locked || !session.pending.size) return;
     const lane = Object.values(session.tracks).find(track => track.ready);
     if (!lane) return;
     const batch = [];
@@ -183,7 +183,7 @@
     const who = item.reply ? "assistant" : source;
     const key = item.id && who + ":" + attempt + ":" + item.id;
     const existing = key && byId.get(key);
-    if (existing?.part.final) return;
+    if (existing?.part?.final) return;
     const now = performance.now() - session.started;
     let row = existing?.row;
     const last = entries.at(-1);
@@ -207,6 +207,15 @@
       entries.push(row);
       empty.hidden = true;
       get("Copy").disabled = false;
+    }
+    if (item.pair) {
+      if (key) byId.set(key, { row });
+      row.sourceText = row.text = item.text;
+      row.translation = item.translation;
+      row.translatedTarget = /\p{Script=Han}/u.test(item.translation) ? "zh" : "en";
+      updateRow(row);
+      follow();
+      return;
     }
     const part = existing?.part || { text: "" };
     if (!existing) {
@@ -269,7 +278,7 @@
               const text = clock((performance.now() - session.started) / 1000);
               get("Time").textContent = launcher.querySelector("span").textContent = text;
             }, 500);
-            session.translator = setInterval(() => translate(session), 650);
+            if (isChat()) session.translator = setInterval(() => translate(session), 650);
           }
           render();
         }

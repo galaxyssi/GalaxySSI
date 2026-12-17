@@ -21,6 +21,56 @@
     return null;
   }
 
+  // V3 sends a different ID per word. Translation can start before the
+  // source turn ends. Keep the two cursors local to this peer and connection.
+  function interpreter(emit) {
+    let serial = 0, input, output;
+    const seen = new Map();
+    return event => {
+      if (event.type === "turn.done") {
+        if (event.turn?.role === "user" && input) input.inputDone = true;
+        if (event.turn?.role === "assistant" && output) {
+          output.outputDone = true;
+          output = null;
+        }
+        return;
+      }
+      if (!["input_transcript.added", "output_transcript.added",
+            "conversation.item.input_audio_transcription.completed"].includes(event.type)) return;
+      const item = caption(event, true);
+      if (typeof item.text !== "string" || !item.text) return;
+      const key = item.id && (item.reply ? "out:" : "in:") + item.id;
+      const previous = key && seen.get(key);
+      if (previous?.final || previous?.text === item.text && !item.final) return;
+      let row = previous?.row;
+      if (!row && item.reply) {
+        row = output || input;
+        if (!row || row.outputDone) return;
+        output = row;
+      } else if (!row) {
+        if (!input || input.inputDone || input.outputDone || item.start - input.end > 1500) {
+          input = { id: String(++serial), text: "", translation: "" };
+        }
+        row = input;
+      }
+      if (key) {
+        seen.set(key, { row, text: item.text, final: item.final || event.item?.status == null });
+        if (seen.size > 256) seen.delete(seen.keys().next().value);
+      }
+      const field = item.reply ? "translation" : "text";
+      if (previous) {
+        if (!row[field].endsWith(previous.text)) return;
+        row[field] = row[field].slice(0, -previous.text.length);
+      }
+      row[field] += item.text;
+      if (!item.reply) {
+        row.end = item.end;
+        if (item.final) row.inputDone = true;
+      }
+      emit({ pair: true, id: row.id, text: row.text.trim(), translation: row.translation.trim() });
+    };
+  }
+
   function loopbackPlayer(context) {
     const dest = context.createMediaStreamDestination();
     dest.channelCount = 1;
@@ -57,6 +107,7 @@
     const events = pc.createDataChannel("oai-events");
     const context = new AudioContext({ sampleRate: 48000, sinkId: { type: "none" } });
     const audio = new Audio();
+    const interpret = chat ? null : interpreter(onText);
     let stream, receiver, player, unsubscribe, timer, heartbeat, disconnect, timeout, ready;
     let stopped = false, muted = false, online = false, misses = 0;
     const connected = new Promise(resolve => { ready = resolve; });
@@ -119,6 +170,7 @@
       let event;
       try { event = JSON.parse(data); } catch { return; }
       if (event.type === "error") return fail("unavailable");
+      if (interpret) return interpret(event);
       const item = caption(event, chat);
       if (item && typeof item.text === "string" && item.text) onText(item);
     };
@@ -259,7 +311,7 @@
     };
   }
 
-  const api = { createTrack, createLane, caption, loopbackPlayer };
+  const api = { createTrack, createLane, caption, interpreter, loopbackPlayer };
   if (typeof module !== "undefined") module.exports = api;
   else window.galaxyssiLiveAudio = api;
 })();

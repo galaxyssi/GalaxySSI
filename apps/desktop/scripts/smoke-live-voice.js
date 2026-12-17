@@ -79,9 +79,6 @@ async function prepare(locale) {
         if (req.source === "system") clearInterval(output);
         if (req.source === "mic") await mixer.close();
       }
-      if (req.op === "translate") {
-        return { translations: req.lines.map(line => line.target === "en" ? "I can hear you." : "我们先看一下研究结果。") };
-      }
       return { ok: true };
     }
   };
@@ -122,13 +119,29 @@ async function prepare(locale) {
           meters: [...document.querySelectorAll("#liveVoice meter")].map(m => m.value) }));
       }
     }
+    const send = (source, event) => peers.get(source).channel.send(JSON.stringify(event));
+    const word = (id, text, reply = false) => send("system", {
+      type: (reply ? "output" : "input") + "_transcript.added", item: { id, text }
+    });
     say("mic", "1", "我能听到。");
     say("mic", "1", "我能听到。");
-    for (const [id, text] of [["1", "Let's look"], ["2", " at the results."]]) {
-      peers.get("system").channel.send(JSON.stringify({ type: "input_transcript.added", item: { id, text } }));
-    }
+    word("1", "Let's look");
+    word("1", "我们先", true);
+    await until(() => el("Rows").innerText.includes("我们先"));
+    say("mic", "1", "I can hear you.", true);
+    word("2", " at the results.");
+    send("system", { type: "turn.done", turn: { role: "user" } });
+    word("2", "看一下研究结果。", true);
+    word("2", "看一下研究结果。", true);
+    send("system", { type: "turn.done", turn: { role: "assistant" } });
     say("system", "hidden", "assistant is silent in meetings", true);
     await until(() => el("Rows").innerText.includes("研究结果") && el("Rows").innerText.includes("hear you"));
+    change("Language", "zh");
+    const chinese = el("Rows").innerText;
+    if (!chinese.includes("我能听到") || !chinese.includes("研究结果") || /hear you|Let's look/.test(chinese)) throw new Error("Chinese only");
+    change("Language", "both");
+    if (!el("Rows").querySelector(".mic").innerText.includes("hear you") ||
+        !el("Rows").querySelector(".system").innerText.includes("研究结果")) throw new Error("Mixed captions");
     return { lines: el("Rows").children.length, translated: el("Rows").innerText, operations };
   };
   window.exerciseRecovery = async () => {
@@ -153,7 +166,8 @@ async function prepare(locale) {
     if (peers.get("mic") !== mic || !tracks[0].enabled) throw new Error("Unaffected mic restarted");
     await until(() => peers.get("system") !== system && peers.get("system").channel?.readyState === "open" && !el("Notice").textContent);
     say("system", "1", "Output recovered.");
-    await until(() => el("Rows").innerText.includes("Output recovered."));
+    say("system", "1", "系统声音已恢复。", true);
+    await until(() => el("Rows").innerText.includes("系统声音已恢复。"));
     const kept = el("Rows").innerText.startsWith(original) && el("Time").textContent >= "00:02";
     const other = peers.get("system");
     mic.channel.close();
@@ -197,6 +211,7 @@ async function prepare(locale) {
     for (let n = 0; n < 20; n++) say("system", "line-" + n, "A longer caption that wraps across multiple lines. ".repeat(3));
     await until(() => el("Rows").children.length === 26);
     const clipped = el("Rows").lastElementChild.getBoundingClientRect().bottom > el("Scroll").getBoundingClientRect().bottom;
+    if (operations.some(op => op.startsWith("translate-"))) throw new Error("Second translation request during meeting");
     change("Scene", "chat");
     await until(() => !el("Start").disabled);
     el("Start").click();
@@ -233,6 +248,8 @@ app.whenReady().then(async () => {
   for (const file of ["live-audio.js", "live-voice.js"]) await run(fs.readFileSync(path.join(dir, file), "utf8"));
   const result = await run("exercise()");
   assert.equal(result.lines, 2);
+  assert.equal(result.translated.split("看一下研究结果").length, 2);
+  assert.ok(!result.translated.includes("assistant is silent"));
   assert.ok(result.translated.includes("Let's look at the results."));
   await run("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))");
   const image = path.join(temp, "meeting.png");
