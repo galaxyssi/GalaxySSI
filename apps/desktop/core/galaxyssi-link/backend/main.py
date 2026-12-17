@@ -338,6 +338,7 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        desktop_voice_calls.stop()
         if memory_critic_runtime is not None:
             try:
                 memory_critic_runtime.stop()
@@ -679,8 +680,10 @@ def require_desktop_api_token(request: Request) -> None:
 
 
 from composer_stt import create_router as create_composer_stt_router
+from desktop_voice import calls as desktop_voice_calls, create_router as desktop_voice_router
 
 app.include_router(create_composer_stt_router(require_desktop_api_token))
+app.include_router(desktop_voice_router(require_desktop_api_token))
 
 
 class DesktopSpeechSynthesisReq(BaseModel):

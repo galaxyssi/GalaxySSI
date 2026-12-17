@@ -8,6 +8,7 @@ const { Readable } = require("node:stream");
 const { pipeline } = require("node:stream/promises");
 const { preparePeerVoicePlayback } = require("./peer_voice_playback");
 const { transcribeComposerSpeech } = require("./composer_stt");
+const { installDesktopVoice } = require("./desktop_voice");
 const { buildTextContextMenuTemplate, buildImageContextMenuItem, buildPeerAttachmentSaveMenuItem } = require("./text_context_menu");
 const { createConversationUnreadIndicator } = require("./conversation_unread_indicator");
 const { WindowsTaskbarBadge } = require("./windows_taskbar_badge");
@@ -143,7 +144,10 @@ function createWindow() {
     }
   });
 
-  mainWindow.loadFile(path.join(__dirname, "renderer", "index.html"));
+  const entry = path.join(__dirname, "renderer", "index.html");
+  installDesktopVoice({ ipcMain, contents: mainWindow.webContents, entry, findPython,
+    backend: BACKEND_DIR, origin: BACKEND_ORIGIN, token: desktopTaskStreamToken, startBackend });
+  mainWindow.loadFile(entry);
   mainWindow.webContents.on("context-menu", (event, params) => {
     const peer = peerContextTarget;
     peerContextTarget = null;

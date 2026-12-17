@@ -7,6 +7,7 @@
   <title>GalaxySSI Desktop</title>
   <link rel="stylesheet" href="./styles.css">
   <link rel="stylesheet" href="./peer-reminders.css">
+  <link rel="stylesheet" href="./live-voice.css">
 </head>
 <body>
   <div id="startupConnecting" class="startup-connecting" role="status" aria-label="Connecting">
@@ -100,6 +101,10 @@
             </div>
           </div>
           <textarea id="promptInput" rows="1" maxlength="24000" data-i18n-placeholder="Tell GalaxySSI what to do..." placeholder="Tell GalaxySSI what to do..."></textarea>
+          <button id="liveVoiceButton" type="button" aria-haspopup="dialog" aria-label="Live voice">
+            <svg class="lucide lucide-audio-lines" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 10v3M6 6v11M10 3v18M14 8v7M18 5v13M22 10v3"/></svg>
+            <span hidden></span>
+          </button>
           <div class="composer-toolbar">
             <button id="attachButton" class="composer-icon attach-icon" title="Add files" aria-label="Add files">+</button>
             <button id="voiceButton" class="composer-icon voice-icon" title="Voice input" aria-label="Voice input"><span></span></button>
@@ -655,6 +660,51 @@
     </div>
   </dialog>
   <div id="toast" class="toast" role="status" hidden></div>
+  <dialog id="liveVoice" aria-labelledby="liveScene">
+    <header>
+      <button id="liveBack" class="lv-icon" data-label="Back to chat"><svg class="lucide lucide-arrow-left" viewBox="0 0 24 24"><path d="M19 12H5m7 7-7-7 7-7"/></svg></button>
+      <select id="liveScene" data-label="Voice mode">
+        <option value="chat" data-i18n="Live conversation">Live conversation</option>
+        <option value="onsite" data-i18n="In-person meeting">In-person meeting</option>
+        <option value="external" data-i18n="External speaker">External speaker</option>
+        <option value="phone" data-i18n="Meeting on this computer">Meeting on this computer</option>
+      </select>
+      <select id="liveLanguage" data-label="Caption language">
+        <option value="both" data-i18n="Bilingual">Bilingual</option>
+        <option value="original" data-i18n="Original">Original</option>
+        <option value="zh" data-i18n="Chinese">Chinese</option>
+      </select>
+      <button id="liveCopy" class="lv-icon" data-label="Copy transcript" disabled><svg class="lucide lucide-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2"/></svg></button>
+    </header>
+    <div class="lv-devices">
+      <section id="liveMic">
+        <button class="lv-icon" aria-pressed="false" data-label="Mute microphone"><svg class="lucide lucide-mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/></svg></button>
+        <div><strong data-i18n="Microphone">Microphone</strong><select data-label="Microphone"></select></div>
+        <meter min="0" max="1" value="0" data-label="Microphone"></meter>
+      </section>
+      <section id="liveSystem" hidden>
+        <button class="lv-icon" aria-pressed="false" data-label="Mute system capture"><svg class="lucide lucide-volume-2" viewBox="0 0 24 24"><path d="M11 4 5 9H2v6h3l6 5zM15 9a4 4 0 0 1 0 6M18 5a10 10 0 0 1 0 14"/></svg></button>
+        <div><strong data-i18n="System audio">System audio</strong><select data-label="System audio"></select></div>
+        <meter min="0" max="1" value="0" data-label="System audio"></meter>
+      </section>
+      <button id="liveRefresh" class="lv-icon" data-label="Refresh devices"><svg class="lucide lucide-refresh-cw" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 15-6l3 3m0-6v6h-6m6 3a9 9 0 0 1-15 6l-3-3m0 6v-6h6"/></svg></button>
+    </div>
+    <div class="lv-status">
+      <strong id="liveStatus" role="status"></strong><time id="liveTime">00:00</time>
+      <span id="liveNotice" role="status"></span>
+    </div>
+    <div id="liveScroll" tabindex="0">
+      <div id="liveEmpty"><img src="./galaxyssi-mark.png" alt="GalaxySSI"><p></p></div>
+      <div id="liveRows" role="log"></div>
+    </div>
+    <footer>
+      <span id="livePrivate" data-i18n="Captions only">Captions only</span>
+      <label id="liveVolume"><span data-i18n="Reply volume">Reply volume</span><input type="range" min="0" max="100" value="75"></label>
+      <button id="liveLatest" hidden data-i18n="Latest caption">Latest caption</button>
+      <button id="liveStart"></button>
+      <button id="liveStop" class="lv-icon" hidden data-label="Stop voice"><svg class="lucide lucide-square" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2" fill="currentColor"/></svg></button>
+    </footer>
+  </dialog>
   <script src="./connecting-animation.js"></script>
   <script src="../peer_hold_to_talk.js"></script>
   <script src="../composer_voice_capture.js"></script>
@@ -666,6 +716,8 @@
   <script src="./composer-clipboard.js"></script>
   <script src="./conversation-confirmation.js"></script>
   <script src="./workspace.js"></script>
+  <script src="./live-audio.js"></script>
+  <script src="./live-voice.js"></script>
   <script src="./voice-projects.js"></script>
   <script src="./evolution-v2-panel.js"></script>
 </body>

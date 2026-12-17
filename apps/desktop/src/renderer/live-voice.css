@@ -1,0 +1,75 @@
+.composer #promptInput { padding-right: 42px; }
+.composer:has(#liveVoiceButton.active) #promptInput { padding-right: 100px; }
+#liveVoiceButton, #liveVoice .lv-icon {
+  position: relative; display: inline-flex; align-items: center; justify-content: center;
+  flex: none; background: transparent; color: #47535b; width: 34px; height: 34px;
+  padding: 0; border: 0; border-radius: 7px;
+}
+#liveVoiceButton { position: absolute; top: 7px; right: 11px; color: var(--green-ink); background: var(--green-soft); }
+#liveVoiceButton.active { width: auto; padding: 0 9px; gap: 6px; font-variant-numeric: tabular-nums; }
+#liveVoiceButton:hover, #liveVoiceButton.active { color: white; background: var(--green-ink); }
+#liveVoiceButton svg, #liveVoice svg {
+  width: 19px; height: 19px; stroke: currentColor; stroke-width: 2;
+  stroke-linecap: round; stroke-linejoin: round; fill: none;
+}
+#liveVoice[open] {
+  position: fixed; inset: 0; width: 100%; max-width: none; height: 100%; max-height: none;
+  display: grid; grid-template-rows: auto auto auto minmax(90px, 1fr) auto;
+  margin: 0; padding: 0 max(16px, (100% - 900px) / 2); border: none; background: var(--surface); color: var(--ink);
+}
+#liveVoice [hidden] { display: none !important; }
+#liveVoice header, #liveVoice footer, .lv-devices, .lv-status, .lv-devices section, #liveVolume {
+  display: flex; align-items: center; gap: 10px; min-width: 0;
+}
+#liveVoice header { padding: 15px 0 12px; gap: 5px; }
+#liveVoice select { min-width: 0; color: inherit; background: transparent; border: 0; cursor: pointer; text-overflow: ellipsis; }
+#liveVoice select:disabled { cursor: default; opacity: 1; appearance: none; }
+#liveVoice #liveScene { font-size: 19px; font-weight: 650; field-sizing: content; }
+#liveVoice #liveLanguage { margin-left: auto; color: var(--green-ink); font-weight: 600; font-size: 15px; }
+#liveVoice .lv-icon:hover:enabled { background: var(--surface-muted); }
+.lv-devices { gap: 15px; border-block: 1px solid var(--line); padding: 11px 0; }
+.lv-devices section { flex: 1; --source: var(--green-ink); }
+#liveSystem { --source: #2f69b0; }
+.lv-devices section > div { flex: 1; min-width: 0; }
+.lv-devices strong { font-weight: 600; color: var(--source); }
+.lv-devices select { display: block; width: 100%; font-size: 12px; margin-top: 2px; }
+#liveVoice section .lv-icon { color: var(--source); background: color-mix(in srgb, var(--source) 9%, white); }
+#liveVoice section .lv-icon[aria-pressed="true"] { color: var(--red); background: var(--red-soft); }
+#liveVoice section .lv-icon[aria-pressed="true"]::after {
+  content: ""; position: absolute; width: 23px; height: 2px; background: currentColor;
+  transform: rotate(45deg); box-shadow: 0 -1px white;
+}
+.lv-devices meter { flex: none; width: 56px; height: 10px; }
+.lv-devices meter::-webkit-meter-bar { background: #e6eceb; border: none; }
+.lv-devices meter::-webkit-meter-optimum-value { background: var(--source); }
+.lv-status { padding: 13px 4px; font-variant-numeric: tabular-nums; color: #57646b; }
+#liveStatus { color: var(--green-ink); }
+#liveNotice { color: #a14a24; margin-left: auto; }
+#liveScroll { overflow: auto; scrollbar-gutter: stable; overflow-anchor: none; overscroll-behavior: contain; }
+#liveEmpty { height: 100%; display: grid; align-content: center; justify-items: center; text-align: center; }
+#liveEmpty img { width: 42px; height: 42px; border-radius: 10px; }
+#liveEmpty p { max-width: 430px; color: #536168; font-size: 14px; line-height: 1.8; }
+#liveRows:not(:empty) { padding: 3px 5px 18px; }
+#liveRows article { border-left: 3px solid #d7e0de; padding: 7px 14px 9px; margin-top: 11px; overflow-wrap: anywhere; --who: var(--green-ink); }
+#liveRows article.system { --who: #2f69b0; }
+#liveRows article:last-child { border-color: var(--who); background: color-mix(in srgb, var(--who) 7%, white); border-radius: 0 6px 6px 0; }
+#liveRows strong { color: var(--who); }
+#liveRows time { margin-left: 10px; color: #637078; font-variant-numeric: tabular-nums; }
+#liveRows p { margin: 3px 0 0; font-size: 18px; line-height: 1.55; white-space: pre-wrap; }
+#liveRows .secondary { font-size: 16px; color: #54636b; }
+#liveVoice footer { padding: 12px 0 15px; border-top: 1px solid var(--line); color: #536168; }
+#liveVolume, #livePrivate { margin-right: auto; }
+#liveVolume input { width: 98px; accent-color: var(--green-ink); }
+#liveVoice footer button { border: none; font-weight: 600; border-radius: 22px; min-height: 40px; }
+#liveStart { background: var(--green-ink); color: white; padding: 0 21px; font-size: 15px; }
+#liveLatest { color: var(--green-ink); background: var(--green-soft); padding: 0 12px; }
+#liveVoice #liveStop { color: var(--red); background: #fce6e6; width: 40px; }
+#liveVoice footer button:hover:enabled { filter: brightness(0.94); }
+@media (max-width: 600px) {
+  .lv-devices { gap: 5px; }
+  .lv-devices section { gap: 4px; flex-wrap: wrap; }
+  .lv-devices meter { width: 100%; }
+  #liveVoice footer { flex-wrap: wrap; gap: 6px; }
+  #liveVolume input { width: 70px; }
+  #liveVoice #liveScene { font-size: 16px; }
+}
