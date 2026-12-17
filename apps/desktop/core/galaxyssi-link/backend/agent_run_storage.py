@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import sqlite3
 
+import runtime_test_isolation  # Select storage before importing a task store.
+
 
 RUN_KERNEL_DATABASE_NAME = "agent-run-events-v1.sqlite3"
 

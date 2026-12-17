@@ -327,6 +327,8 @@ class AgentTaskManager:
         run_event_sink: AgentTaskRunEventSink | None = None,
         legacy_state_path: Path | None = None,
         work_pool: AgentWorkPool | None = None,
+        *,
+        defer_recovery: bool = False,
     ) -> None:
         self._lock = threading.RLock()
         self._state_changed = threading.Condition(self._lock)
@@ -370,16 +372,28 @@ class AgentTaskManager:
         self._run_events = run_event_sink or AgentTaskRunEventSink(store_path)
         if self._run_events.ledger.path.resolve() != store_path.resolve():
             raise ValueError("Task store and Run ledger must share one database")
-        legacy_path = Path(legacy_state_path) if legacy_state_path is not None else (
+        self._legacy_path = Path(legacy_state_path) if legacy_state_path is not None else (
             Path.home() / ".galaxyssi" / "agent_tasks.sqlite3"
-            if store_path.resolve() == run_kernel_database_path().resolve() else store_path
-        )
-        migrate_task_run_data(
-            self._run_events.ledger, legacy_tasks=legacy_path,
-            legacy_events=legacy_path.with_name(RUN_KERNEL_DATABASE_NAME),
+            if not os.environ.get("GALAXYSSI_STATE_DIR") and store_path.resolve() == run_kernel_database_path().resolve()
+            else store_path
         )
         self._latency_tracer = latency_tracer or voice_latency_tracer()
-        self._load()
+        self._recovery_loaded = False
+        if not defer_recovery:
+            self.recover_at_startup()
+
+    def recover_at_startup(self) -> None:
+        # Importing the default manager is not a restart. Only the instance-lock holder
+        # may migrate old tasks and take ownership of interrupted generations.
+        with self._lock:
+            if self._recovery_loaded:
+                return
+            migrate_task_run_data(
+                self._run_events.ledger, legacy_tasks=self._legacy_path,
+                legacy_events=self._legacy_path.with_name(RUN_KERNEL_DATABASE_NAME),
+            )
+            self._load()
+            self._recovery_loaded = True
 
     def subscribe(self, listener: EventCallback) -> str:
         if not callable(listener):
@@ -2754,4 +2768,4 @@ class AgentTaskManager:
             return []
 
 
-agent_task_manager = AgentTaskManager()
+agent_task_manager = AgentTaskManager(defer_recovery=True)

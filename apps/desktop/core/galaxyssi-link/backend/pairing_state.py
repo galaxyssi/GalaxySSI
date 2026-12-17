@@ -21,6 +21,8 @@ from link_protocol import (
 from pairing_access import grant_for_executor, normalize_grant
 from secure_state import read_secure_json, write_secure_json
 
+import runtime_test_isolation  # Never use the live pairing registry in a test runner.
+
 TTL_SECONDS = 10 * 60
 DEFAULT_DATA_DIR = (
     Path(os.environ["APPDATA"]) / "galaxyssi-desktop" / "runtime"
