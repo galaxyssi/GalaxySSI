@@ -30,6 +30,8 @@ async function prepare(locale) {
   const cancel = window.clearInterval.bind(window);
   window.clearInterval = handle => { beats.delete(handle); cancel(handle); };
   const tracks = [], operations = [];
+  let copied = "";
+  Object.defineProperty(navigator, "clipboard", { value: { writeText: async text => { copied = text; } } });
   Object.defineProperty(navigator, "mediaDevices", { value: {
     enumerateDevices: async () => [{ kind: "audioinput", deviceId: "usb", label: "USB Microphone" }],
     getUserMedia: async () => {
@@ -123,16 +125,16 @@ async function prepare(locale) {
     const word = (id, text, reply = false) => send("system", {
       type: (reply ? "output" : "input") + "_transcript.added", item: { id, text }
     });
-    say("mic", "1", "我能听到。");
-    say("mic", "1", "我能听到。");
+    say("mic", "1", "我能聽到。");
+    say("mic", "1", "我能聽到。");
     word("1", "Let's look");
     word("1", "我们先", true);
     await until(() => el("Rows").innerText.includes("我们先"));
     say("mic", "1", "I can hear you.", true);
     word("2", " at the results.");
     send("system", { type: "turn.done", turn: { role: "user" } });
-    word("2", "看一下研究结果。", true);
-    word("2", "看一下研究结果。", true);
+    word("2", "看一下研究結果。", true);
+    word("2", "看一下研究結果。", true);
     send("system", { type: "turn.done", turn: { role: "assistant" } });
     say("system", "hidden", "assistant is silent in meetings", true);
     await until(() => el("Rows").innerText.includes("研究结果") && el("Rows").innerText.includes("hear you"));
@@ -142,7 +144,8 @@ async function prepare(locale) {
     change("Language", "both");
     if (!el("Rows").querySelector(".mic").innerText.includes("hear you") ||
         !el("Rows").querySelector(".system").innerText.includes("研究结果")) throw new Error("Mixed captions");
-    return { lines: el("Rows").children.length, translated: el("Rows").innerText, operations };
+    el("Copy").click();
+    return { lines: el("Rows").children.length, translated: el("Rows").innerText, copied, operations };
   };
   window.exerciseRecovery = async () => {
     const system = peers.get("system"), mic = peers.get("mic");
@@ -243,18 +246,35 @@ app.whenReady().then(async () => {
   });
   const win = new BrowserWindow({ show: false, width: 864, height: 576, webPreferences: { backgroundThrottling: false, offscreen: true } });
   const run = code => win.webContents.executeJavaScript(code, true);
-  await win.loadFile(path.join(dir, "index.html"));
-  await run("(" + prepare.toString() + ")(" + fs.readFileSync(path.join(dir, "locales/zh-CN.json"), "utf8") + ")");
-  for (const file of ["live-audio.js", "live-voice.js"]) await run(fs.readFileSync(path.join(dir, file), "utf8"));
+  async function loadVoice() {
+    await win.loadFile(path.join(dir, "index.html"));
+    await run("(" + prepare.toString() + ")(" + fs.readFileSync(path.join(dir, "locales/zh-CN.json"), "utf8") + ")");
+    for (const file of [require.resolve("opencc-js/t2cn"), path.join(dir, "live-audio.js"), path.join(dir, "live-voice.js")])
+      await run(fs.readFileSync(file, "utf8"));
+  }
+  await loadVoice();
   const result = await run("exercise()");
   assert.equal(result.lines, 2);
   assert.equal(result.translated.split("看一下研究结果").length, 2);
   assert.ok(!result.translated.includes("assistant is silent"));
   assert.ok(result.translated.includes("Let's look at the results."));
+  assert.ok(!/[聽結]/.test(result.translated));
+  assert.ok(result.copied.includes("我能听到。") && result.copied.includes("研究结果") && !/[聽結]/.test(result.copied));
   await run("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))");
   const image = path.join(temp, "meeting.png");
   fs.writeFileSync(image, (await win.webContents.capturePage()).toPNG());
   console.log(image);
+  const measure = () => run(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+    const row = document.querySelector("#liveRows article");
+    resolve([row.clientWidth, document.getElementById("liveScroll").clientHeight]);
+  })))`);
+  const small = await measure();
+  win.setContentSize(1920, 1080);
+  const large = await measure();
+  assert.ok(large[0] > 1800 && large[1] > 950, JSON.stringify(large));
+  console.log("Caption area:", small, "->", large);
+  win.setContentSize(864, 576);
+  await measure();
   const recovery = await run("exerciseRecovery()");
   assert.equal(recovery.larger, "19px");
   assert.ok(recovery.kept && recovery.height > 460);
@@ -265,6 +285,11 @@ app.whenReady().then(async () => {
   assert.equal(controls.clipped, false);
   assert.ok(!controls.original.includes("研究结果"));
   assert.equal(controls.operations.filter(s => s === "capture-system").length, 4);
+  await run(`document.getElementById("liveScene").value = "phone";
+    document.getElementById("liveScene").dispatchEvent(new Event("change"))`);
+  await loadVoice();
+  assert.equal(await run("document.getElementById('liveScene').value"), "phone");
+  assert.equal(await run("document.getElementById('liveVoiceButton').classList.contains('active')"), false);
   console.log("Two-way synthetic media, captions, translation, pause, mute, minimize, switch, stop and clear passed");
   app.exit(0);
 }).catch(e => { console.error(e); app.exit(1); });

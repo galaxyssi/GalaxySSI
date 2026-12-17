@@ -14,8 +14,8 @@
 }
 #liveVoice[open] {
   position: fixed; inset: 0; width: 100%; max-width: none; height: 100%; max-height: none;
-  display: grid; grid-template-rows: auto minmax(90px, 1fr) auto;
-  margin: 0; padding: 0 max(16px, (100% - 900px) / 2); border: none; background: var(--surface); color: var(--ink);
+  display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(90px, 1fr) auto;
+  margin: 0; padding: 0 clamp(16px, 2%, 32px); border: none; background: var(--surface); color: var(--ink);
 }
 #liveVoice [hidden] { display: none !important; }
 #liveVoice header, #liveVoice footer, .lv-devices, .lv-status, .lv-devices section, #liveVolume {
