@@ -3,6 +3,7 @@ package com.galaxyssi.chat
 import android.Manifest
 import android.app.AlertDialog
 import android.content.pm.PackageManager
+import android.os.SystemClock
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
@@ -14,12 +15,14 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
-/** Chat keeps a user-visible microphone service; meeting capture remains foreground-only. */
+/** Each selected scene owns its peer. Phone captions retain their service across transport retries. */
 internal class CodexRealtimeCall(
     private val activity: MainActivity,
     val conversation: String,
@@ -28,6 +31,10 @@ internal class CodexRealtimeCall(
 ) {
     // A peer's audio policy must not change when the user selects a different scene.
     private val chat = meeting.chat
+    private val phone = meeting.phone
+    private var phoneStream: Job? = null
+    private val recovery = PhoneMeetingRecovery()
+    private val reconnect = Runnable { startPeer() }
     private var link: CodexVoiceLink? = null
     private var peer: WebView? = null
     private var lookup: Job? = null
@@ -38,7 +45,6 @@ internal class CodexRealtimeCall(
     private var chooser: AlertDialog? = null
     private var handoff: VoiceTaskHandoff? = null
     @Volatile private var readout: VoiceResultSpeech? = null
-    private val replyContext = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val timeout = Runnable { finish(R.string.codex_voice_timeout) }
     private val heartbeat = object : Runnable {
         override fun run() {
@@ -49,8 +55,8 @@ internal class CodexRealtimeCall(
     }
 
     fun start() {
-        if (!chat) return startPeer()
-        ownsService = RealtimeVoiceService.acquire(activity, ::startPeer) {
+        if (!chat && !phone) return startPeer()
+        ownsService = RealtimeVoiceService.acquire(activity, ::startPeer, phone) {
             finish()
             meeting.dismiss()
         }
@@ -61,6 +67,7 @@ internal class CodexRealtimeCall(
 
     private fun startPeer() {
         if (ended) return
+        val attempt = recovery.generation
         activity.handler.postDelayed(timeout, 45_000)
         lookup = activity.voiceAssistantScope.launch(Dispatchers.Main.immediate) {
             val targets = withContext(Dispatchers.IO) {
@@ -68,11 +75,15 @@ internal class CodexRealtimeCall(
                     val current = activity.agentTranscriptStore.activeConversation()
                     CodexVoiceLink.candidates(activity.applicationContext, conversation,
                         allowProject = chat && conversation == current.id && VoicePriorTask.allowed(current)) { message ->
-                        activity.handler.post { receive(message) }
+                        activity.handler.post { if (attempt == recovery.generation) receive(message) }
                     }
                 }.getOrDefault(emptyList())
             }
-            if (ended) return@launch
+            if (ended || attempt != recovery.generation) return@launch
+            if (phone && recovery.target != null) {
+                val previous = targets.singleOrNull { recovery.target == it.phoneTarget() }
+                return@launch if (previous == null) finish(R.string.codex_voice_offline) else connect(previous)
+            }
             if (targets.isEmpty()) return@launch finish(R.string.codex_voice_offline)
             if (targets.size == 1) return@launch connect(targets.single())
             activity.handler.removeCallbacks(timeout)
@@ -82,8 +93,11 @@ internal class CodexRealtimeCall(
         }
     }
 
+    private fun CodexVoiceLink.phoneTarget() = PhoneMeetingRecovery.Target(desktop, route, contact, fingerprint)
+
     private fun connect(target: CodexVoiceLink) {
         if (ended) return
+        if (phone) recovery.pin(target.phoneTarget())
         activity.handler.removeCallbacks(timeout)
         activity.handler.postDelayed(timeout, 45_000)
         link = target
@@ -119,47 +133,104 @@ internal class CodexRealtimeCall(
             allowFileAccess = false
             mediaPlaybackRequiresUserGesture = false
         }
-        val url = if (chat) CodexVoicePage.URL else CodexVoicePage.MEETING
+        val url = when {
+            phone -> CodexVoicePage.SPEAKERPHONE
+            chat -> CodexVoicePage.URL
+            else -> CodexVoicePage.MEETING
+        }
         view.webViewClient = object : CodexVoicePage(url) {
             override fun readoutBytes(id: String) = readout?.take(id)
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                if (request.isForMainFrame) view.post { finish(R.string.codex_voice_failed) }
+                if (request.isForMainFrame) view.post { if (view === peer) finish(R.string.codex_voice_failed) }
             }
             override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
-                finish(R.string.codex_voice_failed)
+                if (view === peer) finish(R.string.codex_voice_failed)
                 return true
             }
         }
         view.webChromeClient = object : WebChromeClient() {
             override fun onPermissionRequest(request: PermissionRequest) {
-                if (!ended && peer === view && request.origin.toString().trimEnd('/') == CodexVoicePage.ORIGIN &&
+                if (!phone && !ended && peer === view && request.origin.toString().trimEnd('/') == CodexVoicePage.ORIGIN &&
                     request.resources.contentEquals(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) &&
                     activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
                     request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
                 else request.deny()
             }
         }
-        view.addJavascriptInterface(Bridge(), "GalaxyVoice")
+        view.addJavascriptInterface(Bridge(view), "GalaxyVoice")
         view.isFocusable = false
         view.importantForAccessibility = WebView.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         meeting.attachPeer(view)
         view.loadUrl(url)
     }
 
-    private fun contextFailed() {
-        if (chat && meeting.isShowing && !activity.runtimePlaintextCleared)
-            Toast.makeText(activity, R.string.voice_reply_sync_failed, Toast.LENGTH_LONG).show()
+    private fun captureSpeakerphone() {
+        val view = peer ?: return
+        val previous = phoneStream
+        previous?.cancel()
+        phoneStream = activity.voiceAssistantScope.launch(Dispatchers.Main) {
+            previous?.join()
+            val streamJob = coroutineContext[Job]
+            var pendingSince: Long? = null
+            var stalledSince: Long? = null
+            var retryMs = 300L
+            fun current() = !ended && connected && !muted && peer === view &&
+                phoneStream === streamJob && streamJob?.isActive == true
+            while (current()) {
+                try {
+                    PhoneMeetingAudio.stream(activity) { pcm, signal ->
+                        if (!current()) return@stream
+                        retryMs = 300L
+                        val now = SystemClock.elapsedRealtime()
+                        if (pcm == null) {
+                            stalledSince = null
+                            meeting.phoneSignal(signal)
+                            return@stream
+                        }
+                        // A busy or suspended WebView must not accumulate a queue of stale audio.
+                        val since = stalledSince ?: pendingSince
+                        if (since != null && now - since >= 5000) {
+                            finish(R.string.codex_voice_failed)
+                            return@stream
+                        }
+                        if (pendingSince != null) return@stream
+                        pendingSince = now
+                        view.evaluateJavascript("phoneFrame(" + JSONObject.quote(pcm) + ")") { result ->
+                            pendingSince = null
+                            if (current()) {
+                                if (result == "true") {
+                                    stalledSince = null
+                                    meeting.phoneSignal(signal)
+                                } else {
+                                    if (stalledSince == null) stalledSince = now
+                                    meeting.phoneSignal(PhoneMeetingAudio.Input.RESTORING)
+                                }
+                            }
+                        }
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    if (!current()) return@launch
+                    if (failure is SecurityException ||
+                        activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
+                        return@launch finish(R.string.voice_call_permission)
+                    // The dialer may invalidate AudioRecord while moving from earpiece to speaker.
+                    android.util.Log.i("GalaxySSIVoice", "Reopening meeting microphone: " + failure.javaClass.simpleName)
+                    meeting.phoneSignal(PhoneMeetingAudio.Input.RESTORING)
+                    delay(retryMs)
+                    retryMs = (retryMs * 2).coerceAtMost(4000L)
+                }
+            }
+        }
     }
 
-    private inner class Bridge {
-        @JavascriptInterface fun takeDesktopReply(id: String): String? = replyContext.remove(id)
-
+    private inner class Bridge(private val view: WebView) {
         @JavascriptInterface fun event(name: String, value: String) {
             activity.handler.post {
-                if (ended) return@post
+                if (ended || peer !== view) return@post
                 when (name) {
-                    "reply_context_failed" -> contextFailed()
                     "readout_done", "readout_interrupted", "readout_failed", "readout_yielded", "readout_resumed" ->
                         readout?.event(value, name)
                     "captured" -> if (chat) activity.agentVoiceConversation?.communicationAudio?.onMediaCaptureStarted()
@@ -176,6 +247,10 @@ internal class CodexRealtimeCall(
                         activity.handler.removeCallbacks(timeout)
                         activity.handler.postDelayed(heartbeat, 15_000)
                         meeting.connected(link)
+                        if (phone) {
+                            recovery.connected(SystemClock.elapsedRealtime())
+                            updateAudio()
+                        }
                         handoff?.connected()
                     }
                     "meter" -> if (connected) meeting.recordUsage(value)
@@ -192,7 +267,14 @@ internal class CodexRealtimeCall(
                     "input", "output" -> if (connected && !muted && (chat || name == "input"))
                         meeting.caption(value, reply = name == "output")
                     "written" -> if (connected && !muted && chat) meeting.displayText(value)
-                    "failed" -> finish(R.string.codex_voice_failed)
+                    "failed" -> {
+                        val cause = when (value) {
+                            "event_error", "channel_closed", "peer_lost" -> value
+                            else -> "media"
+                        }
+                        android.util.Log.i("GalaxySSIVoice", "Call ended: $cause")
+                        finish(R.string.codex_voice_failed)
+                    }
                 }
             }
         }
@@ -224,14 +306,20 @@ internal class CodexRealtimeCall(
                 val initial = if (chat) "muteVoice(false, ${meeting.repliesMuted}, ${meeting.replyGain});" else ""
                 peer?.evaluateJavascript(initial + "voiceAnswer(" + JSONObject.quote(answer) + ")", null)
             }
-            "closed" -> finish(R.string.codex_voice_closed)
-            "error" -> finish(when (message.optString("reason")) {
-                "busy" -> R.string.codex_voice_busy
-                "offline" -> R.string.codex_voice_offline
-                "login" -> R.string.codex_voice_login
-                "unsupported" -> R.string.codex_voice_unsupported
-                else -> R.string.codex_voice_failed
-            })
+            "closed" -> {
+                android.util.Log.i("GalaxySSIVoice", "Call ended: desktop_closed")
+                finish(R.string.codex_voice_closed)
+            }
+            "error" -> {
+                android.util.Log.i("GalaxySSIVoice", "Call ended: desktop_error")
+                finish(when (message.optString("reason")) {
+                    "busy" -> R.string.codex_voice_busy
+                    "offline" -> R.string.codex_voice_offline
+                    "login" -> R.string.codex_voice_login
+                    "unsupported" -> R.string.codex_voice_unsupported
+                    else -> R.string.codex_voice_failed
+                })
+            }
         }
     }
 
@@ -241,19 +329,49 @@ internal class CodexRealtimeCall(
     }
 
     fun updateAudio() {
-        if (ended || !connected) return
+        if (ended) return
+        if (phone) muted = meeting.microphoneOff
+        if (!connected) return
         if (meeting.microphoneOff) handoff?.clearSpokenInput()
         else if (meeting.repliesMuted || meeting.replyGain == 0) handoff?.outputSilenced()
         // Only meeting pause suspends captions. Chat input and playback are independent.
         muted = !chat && meeting.microphoneOff
+        if (phone) {
+            if (muted) phoneStream?.cancel()
+            else if (phoneStream?.isActive != true) captureSpeakerphone()
+        }
         if (meeting.repliesMuted || meeting.replyGain <= 0) readout?.stop(VoiceMailReview.Decision.OUTPUT_OFF)
         peer?.evaluateJavascript("muteVoice(${meeting.microphoneOff}, ${meeting.repliesMuted}, ${meeting.replyGain})", null)
     }
 
     fun finish(message: Int = 0) {
         if (ended) return
+        if (phone && ownsService && message in setOf(R.string.codex_voice_failed, R.string.codex_voice_closed,
+                R.string.codex_voice_busy, R.string.codex_voice_offline, R.string.codex_voice_timeout)) {
+            val wait = recovery.retry(SystemClock.elapsedRealtime())
+            if (wait != null) {
+                releasePeer()
+                meeting.reconnectingPhone()
+                activity.handler.removeCallbacks(reconnect)
+                activity.handler.postDelayed(reconnect, wait)
+                return
+            }
+        }
         ended = true
-        replyContext.clear()
+        activity.handler.removeCallbacks(reconnect)
+        releasePeer()
+        if (ownsService) {
+            ownsService = false
+            RealtimeVoiceService.release(activity)
+        }
+        meeting.disconnected(message)
+        onEnd()
+        if (message != 0) Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
+    }
+
+    private fun releasePeer() {
+        connected = false
+        phoneStream?.cancel()
         activity.handler.removeCallbacks(timeout)
         activity.handler.removeCallbacks(heartbeat)
         lookup?.cancel()
@@ -263,19 +381,14 @@ internal class CodexRealtimeCall(
         readout?.close()
         readout = null
         link?.close()
-        peer?.let { view ->
+        link = null
+        val oldPeer = peer
+        peer = null
+        oldPeer?.let { view ->
             (view.parent as? ViewGroup)?.removeView(view)
             view.removeJavascriptInterface("GalaxyVoice")
             view.destroy()
         }
-        peer = null
-        if (ownsService) {
-            ownsService = false
-            RealtimeVoiceService.release(activity)
-        }
-        meeting.disconnected(message)
-        onEnd()
-        if (message != 0) Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
     }
 
 }
@@ -310,6 +423,7 @@ internal open class CodexVoicePage(private val pageUrl: String = URL) : WebViewC
         const val ORIGIN = "https://codex-voice.galaxyssi.invalid"
         const val URL = "$ORIGIN/call"
         const val MEETING = "$ORIGIN/meeting"
+        const val SPEAKERPHONE = "$ORIGIN/speakerphone"
         private val echoResources = setOf("index.js", "processor.js", "webrtc-audio-processing.wasm")
             .map { "$ORIGIN/voice_aec/$it" }.toSet()
     }

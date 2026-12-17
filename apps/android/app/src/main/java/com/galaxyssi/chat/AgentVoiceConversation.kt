@@ -330,7 +330,7 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
         if (!value) {
             meeting?.hideUsage()
             meeting?.assistant?.dismiss()
-            if (meeting?.chat != true) realtime?.finish()
+            if (meeting?.persistent != true) realtime?.finish()
             reminders.setActive(false)
             resumeAfterPageChange = session.active && !session.muted
             panel.transcript.text = ""
@@ -381,7 +381,7 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
     fun onNavigationChanged() {
         realtime?.let {
             if (!hasAgentSurface() || it.conversation != activity.agentTranscriptStore.activeConversation().id) {
-                if (meeting?.chat == true) meeting?.minimize() else it.finish()
+                if (meeting?.persistent == true) meeting?.minimize() else it.finish()
             }
         }
         if (session.active && activity.agentTranscriptStore.activeConversation().id != session.conversationId) end()
@@ -399,7 +399,7 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
         refreshWake()
     }
 
-    fun inRealtimeChat() = realtime != null && meeting?.chat == true
+    fun inRealtimeChat() = realtime != null && meeting?.persistent == true
 
     fun handleMinimizedVolume(event: android.view.KeyEvent) =
         foreground && hasAgentSurface() && meeting?.takeIf { it.minimized }?.handleVolumeKey(event) == true
@@ -417,7 +417,7 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
     }
 
     private fun restoreChat(): Boolean {
-        val dialog = meeting?.takeIf { it.chat } ?: return false
+        val dialog = meeting?.takeIf { it.persistent } ?: return false
         val owner = dialog.ownerConversation ?: return false
         if (!hasAgentSurface() || owner != activity.agentTranscriptStore.activeConversation().id) {
             activity.openAgentConversation(owner)
@@ -436,7 +436,7 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
         val id = store.activeConversation().id
         val scene = MeetingScene.saved(activity)
         val journal = MeetingAgentJournal(store, id, activity.getString(
-            if (scene == MeetingScene.CHAT) R.string.meeting_chat else R.string.meeting_title
+            if (scene == MeetingScene.CHAT) scene.title else R.string.meeting_title
         )) {
             if (foreground && !activity.isDestroyed && !activity.runtimePlaintextCleared &&
                 activity.agentTranscriptStore.activeConversation().id == id) activity.requestAgentTranscriptWindowRefresh(id)
@@ -478,9 +478,13 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
         wakeArmed = false
         activity.releaseWakeWordEngine()
         activity.stopVoiceAssistant()
-        AgentRichPlaybackCoordinator.pauseAudioVideo()
+        if (!dialog.phone) AgentRichPlaybackCoordinator.pauseAudioVideo()
         stopReplySpeech()
-        val audioReady = if (dialog.chat) communicationAudio.acquireMedia() else communicationAudio.acquire()
+        val audioReady = when {
+            dialog.phone -> true
+            dialog.chat -> communicationAudio.acquireMedia()
+            else -> communicationAudio.acquire()
+        }
         if (!audioReady) {
             dialog.disconnected(R.string.voice_call_audio_route_unavailable)
             Toast.makeText(activity, R.string.voice_call_audio_route_unavailable, Toast.LENGTH_LONG).show()
@@ -490,7 +494,7 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
         val call = CodexRealtimeCall(activity, conversation, dialog) {
             realtime = null
             lastStatus = ""
-            communicationAudio.release()
+            if (!dialog.phone) communicationAudio.release()
             render()
             refreshWake()
         }

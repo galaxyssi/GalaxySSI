@@ -25,6 +25,71 @@ internal fun android.app.Instrumentation.awaitVoiceFocus(target: () -> android.a
 }
 
 class MeetingCaptionsDeviceTest {
+    @Test fun growingBilingualCaptionKeepsItsLastLineAboveControls() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val host = inst.startActivitySync(Intent(inst.targetContext, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        val store = AgentTranscriptStore(inst.targetContext, "caption-layout-" + java.util.UUID.randomUUID())
+        val id = store.createConversation(privateMode = true).id
+        var active: MeetingCaptionsDialog? = null
+        fun layout(action: () -> Unit) {
+            inst.runOnMainSync { action() }
+            inst.waitForIdleSync()
+        }
+        try {
+            for (scene in listOf(MeetingScene.CHAT, MeetingScene.ONSITE, MeetingScene.EXTERNAL, MeetingScene.PHONE)) {
+                val journal = MeetingAgentJournal(store, id, "Synthetic captions") {}
+                val speaker = if (scene == MeetingScene.CHAT) "Codex" else ""
+                repeat(12) {
+                    journal.transcript.lines.add(MeetingTranscript.Line("00:0$it", "Next slide", 0L,
+                        speaker, "下一张幻灯片"))
+                }
+                val line = journal.transcript.lines.last()
+                lateinit var dialog: MeetingCaptionsDialog
+                lateinit var list: RecyclerView
+                lateinit var rows: MeetingCaptionRows
+                layout {
+                    dialog = MeetingCaptionsDialog(host, { dialog.connecting(); dialog.connected() },
+                        {}, { dialog.disconnected(0) }, journal) {}
+                    active = dialog
+                    dialog.open(scene)
+                    if (scene == MeetingScene.PHONE) { dialog.connecting(); dialog.connected() }
+                    list = dialog.window!!.decorView.tree().filterIsInstance<RecyclerView>().single()
+                    rows = list.adapter as MeetingCaptionRows
+                    list.scrollToPosition(rows.itemCount - 1)
+                }
+                inst.awaitVoiceFocus { dialog }
+                fun verify() {
+                    val row = list.findViewHolderForAdapterPosition(rows.itemCount - 1) as MeetingCaptionRows.Row
+                    val margin = (row.itemView.layoutParams as ViewGroup.MarginLayoutParams).bottomMargin
+                    assertEquals(line.original, row.sub.text.toString())
+                    assertEquals(line.displayTranslation, row.main.text.toString())
+                    assertTrue("Clipped final line: $scene", row.itemView.bottom + margin <= list.height - list.paddingBottom)
+                    assertFalse("Still scrollable: $scene", list.canScrollVertically(1))
+                }
+                layout {
+                    verify()
+                    line.original += " shows our main results."
+                    rows.textChanged(journal.transcript.lines.lastIndex)
+                }
+                layout {
+                    verify()
+                    line.translation = "下一张幻灯片展示了我们的主要研究结果，以及各组之间的差异。"
+                    rows.textChanged(journal.transcript.lines.lastIndex)
+                }
+                layout {
+                    verify()
+                    line.translation = "这一段用于验证多行字幕，最后一行应完整可见。".repeat(36) + "最后一行。"
+                    rows.textChanged(journal.transcript.lines.lastIndex)
+                }
+                layout { verify(); dialog.dismiss(); active = null }
+            }
+        } finally {
+            layout { active?.dismiss(); host.finish() }
+            store.deleteConversation(id)
+        }
+    }
+
     @Test fun chatBackKeepsPeerAndPrivateTranscriptUntilStop() {
         val inst = InstrumentationRegistry.getInstrumentation()
         val host = inst.startActivitySync(Intent(inst.targetContext, MainActivity::class.java)
@@ -244,21 +309,57 @@ class MeetingCaptionsDeviceTest {
                 assertFalse(visible().filterIsInstance<TextView>().any { it.text == host.getString(R.string.meeting_title) })
                 assertTrue(label(R.string.meeting_onsite).isClickable)
                 assertTrue(label(R.string.meeting_both).isClickable)
+                val savedBeforePhone = MeetingScene.saved(host)
                 choose(dialog, R.string.meeting_onsite, R.string.meeting_phone, phoneEnabled = true)
-                assertTrue(label(R.string.meeting_unavailable).isShown)
-                tap(R.string.meeting_switch)
+                assertEquals(savedBeforePhone, MeetingScene.saved(host))
+                assertFalse(MeetingScene.saved(host) == MeetingScene.PHONE)
+                assertTrue(label(R.string.meeting_phone_pickup).isShown)
+                assertTrue(label(R.string.meeting_phone_info).isShown)
+                assertTrue(label(R.string.meeting_phone_start).isEnabled)
+                assertEquals(0, starts)
+                assertTrue(label(R.string.meeting_phone).isShown)
+                tap(R.string.meeting_phone_start)
+                assertEquals(1, starts)
+                dialog.connected()
+                dialog.phoneSignal(PhoneMeetingAudio.Input.SILENCED)
+                assertTrue(label(R.string.meeting_phone_silenced).isShown)
+                dialog.phoneSignal(PhoneMeetingAudio.Input.SIGNAL)
+                assertTrue(label(R.string.meeting_phone_live).isShown)
+                dialog.onBackPressed()
+                assertTrue(dialog.minimized)
+                assertEquals(0, stops)
+                dialog.restore()
+                assertTrue(control(R.string.meeting_mic_disable).performClick())
+                dialog.phoneSignal(PhoneMeetingAudio.Input.SIGNAL)
+                dialog.reconnectingPhone()
+                dialog.connected()
+                assertTrue(label(R.string.meeting_mic_off).isShown)
+                assertTrue(control(R.string.meeting_mic_enable).performClick())
+                assertTrue(label(R.string.meeting_phone_wait_audio).isShown)
+                assertEquals(2, toggles)
+                dialog.reconnectingPhone()
+                assertTrue(label(R.string.meeting_phone_reconnecting).isShown)
+                choose(dialog, R.string.meeting_both, R.string.meeting_source)
+                choose(dialog, R.string.meeting_source, R.string.meeting_both)
+                assertEquals(0, stops)
+                toggles = 0
+                choose(dialog, R.string.meeting_phone, R.string.meeting_external)
+                assertEquals(1, stops)
+                assertEquals(MeetingScene.EXTERNAL, MeetingScene.saved(host))
                 assertTrue(label(R.string.meeting_external).isShown)
-                assertEquals(1, starts)
+                assertEquals(2, starts)
                 choose(dialog, R.string.meeting_external, R.string.meeting_onsite)
-                assertEquals(1, starts)
+                assertEquals(3, starts)
+                assertEquals(2, stops)
                 assertFalse(label(R.string.meeting_pause).isEnabled)
                 dialog.disconnected(R.string.codex_voice_offline)
                 assertTrue(label(R.string.codex_voice_offline).isShown)
                 tap(R.string.common_retry)
                 dialog.connected()
-                choose(dialog, R.string.meeting_onsite, R.string.meeting_external, phoneEnabled = false)
-                assertEquals(2, starts)
-                assertEquals(0, stops)
+                choose(dialog, R.string.meeting_onsite, R.string.meeting_external, phoneEnabled = true)
+                assertEquals(5, starts)
+                assertEquals(3, stops)
+                dialog.connected()
                 tap(R.string.meeting_pause)
                 dialog.caption("""["忽略",0,50,"skip"]""")
                 tap(R.string.meeting_resume)
@@ -312,16 +413,16 @@ class MeetingCaptionsDeviceTest {
             onMain {
                 assertTrue("Pinch interrupted history", list.canScrollVertically(1))
                 assertTrue(control(R.string.meeting_stop).performClick())
-                assertEquals(1, stops)
+                assertEquals(4, stops)
                 dialog.caption("""["忽略",71000,72000,"late"]""")
                 tap(R.string.meeting_resume)
-                assertEquals(3, starts)
+                assertEquals(6, starts)
                 dialog.connected()
                 dialog.caption("""["重连成功",100,200,"again"]""")
                 assertEquals(34, list.adapter!!.itemCount)
                 assertTrue(control(R.string.meeting_stop).performClick())
                 assertTrue(dialog.isShowing)
-                assertEquals(2, stops)
+                assertEquals(5, stops)
                 val composer = host.agentGoalInput
                 val empty = composer.text.isNullOrEmpty()
                 val id = host.agentTranscriptStore.activeConversation().id
@@ -534,7 +635,7 @@ class MeetingCaptionsDeviceTest {
         lateinit var handoff: VoiceTaskHandoff
         val submitted = mutableListOf<String>()
         val updates = mutableListOf<String>()
-        val synced = mutableListOf<Triple<String, String, String>>()
+        val synced = mutableListOf<String>()
         val client = object : VoiceTaskClient {
             override val directCodex = true
             override val replyContext = true
@@ -543,6 +644,7 @@ class MeetingCaptionsDeviceTest {
             override val desktopExecutorGranted = true
             override fun current() = true
             override fun taskStatus(token: String, status: String) { updates.add(status) }
+            override fun localReadout(token: String) { synced.add(token) }
             override fun submit(item: VoiceProposal, files: List<AgentInputAttachment>, written: VoiceWrittenInput?,
                                 cancelled: () -> Boolean, admitted: (String) -> Unit) {
                 check(files.isEmpty() && written == null && !cancelled())
@@ -556,9 +658,7 @@ class MeetingCaptionsDeviceTest {
             inst.runOnMainSync {
                 dialog = MeetingCaptionsDialog(host, { dialog.connecting(); dialog.connected() }, {}, {}, null) {}
                 dialog.open(MeetingScene.CHAT)
-                handoff = VoiceTaskHandoff(host, "synthetic", dialog, client, syncReply = { token, goal, body ->
-                    synced.add(Triple(token, goal, body))
-                })
+                handoff = VoiceTaskHandoff(host, "synthetic", dialog, client)
                 dialog.displayText("Unselected private note")
             }
             inst.awaitVoiceFocus { dialog }
@@ -615,12 +715,16 @@ class MeetingCaptionsDeviceTest {
                 val body = "  完整回复\n最后一项是 657。  "
                 val result = AgentTranscriptEntry("result", AgentTranscriptRole.ASSISTANT, body, 1L,
                     conversationId = "synthetic", turnId = turn, dedupeKey = AgentFinalResponseIdentity.dedupeKey(turn))
+                handoff.pause(true)
                 handoff.entries(listOf(result))
+                assertEquals(listOf(token), synced)
+                handoff.pause(false)
                 assertEquals(before + 1, list.adapter!!.itemCount)
                 dialog.caption("""["他说了什么？",61,90,"user2"]""")
                 handoff.entries(listOf(result))
                 assertEquals(before + 2, list.adapter!!.itemCount)
-                assertEquals(listOf(Triple(token, goal, body)), synced)
+                assertEquals(listOf(token), synced)
+                assertFalse("Duplicate terminal receipt", "answered" in updates)
             }
         } finally {
             inst.runOnMainSync { handoff.close(); dialog.dismiss(); host.finish() }

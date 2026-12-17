@@ -67,7 +67,7 @@ async function serveVoice(page) {
   await page.route("**/*", route => {
     const { origin, pathname } = new URL(route.request().url());
     if (origin !== base) return route.abort();
-    if (["/call", "/meeting"].includes(pathname)) return route.fulfill({
+    if (["/call", "/meeting", "/speakerphone"].includes(pathname)) return route.fulfill({
       path: path.join(root, "res/raw/codex_realtime.html"), contentType: "text/html",
     });
     if (!pathname.startsWith("/voice_aec/")) return route.abort();
@@ -75,6 +75,103 @@ async function serveVoice(page) {
       contentType:pathname.endsWith(".wasm") ? "application/wasm" : "text/javascript"});
   });
 }
+
+test("speakerphone meetings stream native PCM without a second mic and flush on pause and stop", async t => {
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROMIUM_EXECUTABLE || undefined,
+    args:["--autoplay-policy=no-user-gesture-required", "--mute-audio"]
+  });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await serveVoice(page);
+  await page.addInitScript(() => {
+    window.events = [];
+    window.GalaxyVoice = {event:(name, value) => events.push([name, value])};
+    window.captureAttempts = 0;
+    navigator.mediaDevices.getUserMedia = async () => {
+      ++window.captureAttempts;
+      throw Error("unexpected microphone capture");
+    };
+  });
+  await page.goto("https://codex-voice.galaxyssi.invalid/speakerphone");
+  await page.waitForFunction(() => events.some(([name]) => ["offer", "failed"].includes(name)));
+  // Negotiate a second, browser-local peer. A live sender alone can also mean encoded silence.
+  await page.waitForFunction(() => pc.iceGatheringState === "complete", null, {timeout:10000});
+  await page.evaluate(async () => {
+    window.receiver = new RTCPeerConnection();
+    // Chromium reports decoded energy only when an element pulls the inbound track.
+    // The test browser runs with --mute-audio; the actual phone page never plays it.
+    receiver.ontrack = event => {
+      window.monitor = new Audio();
+      monitor.srcObject = new MediaStream([event.track]);
+      monitor.play();
+    };
+    receiver.ondatachannel = event => { window.replies = event.channel; };
+    await receiver.setRemoteDescription(pc.localDescription);
+    await receiver.setLocalDescription(await receiver.createAnswer());
+  });
+  await page.waitForFunction(() => receiver.iceGatheringState === "complete", null, {timeout:10000});
+  await page.evaluate(() => voiceAnswer(receiver.localDescription.sdp));
+  await page.waitForFunction(() => events.some(([name]) => name === "connected"), null, {timeout:10000});
+  const playUntilReceived = (hz, minimum) => page.evaluate(async ({hz, minimum}) => {
+    const tone = new Int16Array(640);
+    for (let i = 0; i < tone.length; i++) tone[i] = 12000 * Math.sin(2 * Math.PI * hz * i / 16000);
+    const frame = btoa(String.fromCharCode(...new Uint8Array(tone.buffer)));
+    const deadline = performance.now() + 10000;
+    while (performance.now() < deadline) {
+      if (!phoneFrame(frame)) throw Error("Live microphone frame rejected");
+      await new Promise(resolve => setTimeout(resolve, 40));
+      const stats = [...(await receiver.getStats()).values()];
+      const rx = stats.find(row => row.type === "inbound-rtp" && row.kind === "audio");
+      if (rx?.totalAudioEnergy > minimum) return rx.totalAudioEnergy;
+    }
+    throw Error("Receiver did not decode the expected audio");
+  }, {hz, minimum});
+  const energyBeforeResume = await playUntilReceived(500, 0.001);
+  await page.evaluate(async () => {
+    window.beforeInterruption = {peer:pc, track:sender.track};
+    await context.suspend();
+    const rejected = !phoneFrame(btoa(String.fromCharCode(...new Uint8Array(1280))));
+    if (!rejected || phoneSources.size !== 0) throw Error("Suspended capture leaked queued audio");
+  });
+  await page.waitForFunction(() => context.state === "running", null, {timeout:5000});
+  await playUntilReceived(900, energyBeforeResume + 0.02);
+  assert.ok(await page.evaluate(() => pc === beforeInterruption.peer &&
+    sender.track === beforeInterruption.track && !events.some(([name]) => name === "failed")));
+  await page.waitForFunction(() => window.replies?.readyState === "open", null, {timeout:10000});
+  await page.evaluate(() => {
+    replies.send(JSON.stringify({type:"output_transcript.added", item:{id:"a", text:"Assistant reply"}}));
+    replies.send(JSON.stringify({type:"input_transcript.added", item:{id:"b", text:"Conference speech"}}));
+  });
+  await page.waitForFunction(() => events.some(([name]) => name === "input"), null, {timeout:5000});
+  assert.deepEqual(await page.evaluate(() => events.filter(([n]) => n === "input" || n === "output")
+    .map(([name, value]) => [name, JSON.parse(value)[0]])), [["input", "Conference speech"]]);
+  const result = await page.evaluate(() => {
+    clearPhoneAudio();
+    const bytes = new Uint8Array(1280);
+    bytes.set([0, 128, 0, 0, 255, 127]);
+    const pcm = btoa(String.fromCharCode(...bytes));
+    const remote = sender.track.clone();
+    pc.ontrack({track:remote});
+    const silent = !remote.enabled && audio.muted && !audio.srcObject;
+    remote.stop();
+    const outgoing = sender.track === phoneDestination.stream.getAudioTracks()[0];
+    const valid = !phoneFrame("AA==") && phoneFrame(pcm);
+    const source = [...phoneSources][0];
+    const samples = Array.from(source.buffer.getChannelData(0).slice(0, 3));
+    muteVoice(true);
+    const pausedClean = phoneSources.size === 0 && !phoneFrame(pcm) && !sender.track.enabled;
+    muteVoice(false);
+    const resumed = sender.track.enabled && phoneFrame(pcm) && !phoneSources.has(source);
+    closeVoice();
+    monitor.srcObject = null;
+    receiver.close();
+    return {silent, outgoing, valid, samples, pausedClean, resumed, captureAttempts,
+      stopped:!phoneFrame(pcm) && phoneSources.size === 0 && sender.track.readyState === "ended"};
+  });
+  assert.deepEqual(result, {silent:true, outgoing:true, valid:true, samples:[-1, 0, 32767 / 32768],
+    pausedClean:true, resumed:true, captureAttempts:0, stopped:true});
+});
 
 test("an assistant overlap yields the same private readout; only the final source can arm a reply", async () => {
   const html = require("node:fs").readFileSync(path.resolve(__dirname,
@@ -704,6 +801,11 @@ test("WebView uses an independent AEC3 track and keeps meetings isolated", async
   page.setDefaultTimeout(10000);
   const base = "https://codex-voice.galaxyssi.invalid";
   await serveVoice(page);
+  const rejectsPhoneInput = () => page.evaluate(() => {
+    const original = sender.track;
+    const accepted = phoneFrame(btoa(String.fromCharCode(...new Uint8Array(1280))));
+    return !accepted && phoneSources.size === 0 && sender.track === original && original.enabled;
+  });
   await page.addInitScript(() => {
     window.events = [];
     window.modes = [];
@@ -718,6 +820,7 @@ test("WebView uses an independent AEC3 track and keeps meetings isolated", async
   });
   await page.goto(base + "/call");
   await page.waitForFunction(() => events.includes("offer"));
+  assert.ok(await rejectsPhoneInput());
   const trial = require("node:fs").readFileSync(path.resolve(__dirname,
     "../../apps/android/app/src/androidTest/assets/voice-trial.js"), "utf8");
   assert.equal(await page.evaluate(() => typeof window.voiceTrial), "undefined");
@@ -763,6 +866,7 @@ test("WebView uses an independent AEC3 track and keeps meetings isolated", async
   await page.evaluate(() => closeVoice());
   await page.goto(base + "/meeting");
   await page.waitForFunction(() => events.includes("offer"));
+  assert.ok(await rejectsPhoneInput());
   assert.equal(await page.evaluate(trial), false);
   assert.deepEqual(await page.evaluate(() => modes), [true]);
   assert.ok(await page.evaluate(() => !events.includes("captured") && audio.muted));
