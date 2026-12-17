@@ -17,7 +17,7 @@ async function prepare(locale) {
   for (const node of document.querySelectorAll("[data-i18n]")) node.textContent = locale[node.dataset.i18n] || node.dataset.i18n;
   document.querySelector("#startupConnecting").hidden = true;
   const peers = new Map();
-  let push, output, muted, mixer;
+  let push, output, muted, mixer, renderFrame;
   let failing = false;
   const beats = new Map();
   const tick = window.setInterval.bind(window);
@@ -53,9 +53,10 @@ async function prepare(locale) {
       if (req.op === "alive" && failing) return { error: "backend" };
       if (req.op === "outputs") return { devices: [{ name: "USB Headphones", id: "output" }] };
       if (req.op === "capture") {
-        const samples = Int16Array.from({ length: 1920 }, (_, i) => Math.sin(i * Math.PI / 40) * 22000);
+        const samples = Int16Array.from({ length: 960 }, (_, i) => Math.sin(i * Math.PI / 40) * 22000);
         const pcm = new Uint8Array(samples.buffer);
-        output = setInterval(() => push?.({ pcm, rate: 48000, id: req.id }), 40);
+        renderFrame = () => push?.({ pcm, rate: 48000, id: req.id });
+        output = setInterval(renderFrame, 20);
         return { rate: 48000 };
       }
       if (req.op === "start") {
@@ -121,6 +122,25 @@ async function prepare(locale) {
           meters: [...document.querySelectorAll("#liveVoice meter")].map(m => m.value) }));
       }
     }
+    // WASAPI can go completely idle between utterances. Exercise the remote
+    // WebRTC receiver, not just the timing of the local AudioBufferSourceNodes.
+    clearInterval(output);
+    const meter = peers.get("system").meter;
+    const values = new Float32Array(meter.fftSize);
+    const audible = () => {
+      meter.getFloatTimeDomainData(values);
+      return values.some(value => Math.abs(value) > 0.05);
+    };
+    const onsets = [];
+    for (let i = 0; i < 6; i++) {
+      await until(() => !audible());
+      await new Promise(resolve => setTimeout(resolve, 420));
+      const start = performance.now();
+      output = setInterval(renderFrame, 20);
+      await until(audible);
+      onsets.push(Math.round(performance.now() - start));
+      clearInterval(output);
+    }
     const send = (source, event) => peers.get(source).channel.send(JSON.stringify(event));
     const word = (id, text, reply = false) => send("system", {
       type: (reply ? "output" : "input") + "_transcript.added", item: { id, text }
@@ -145,7 +165,7 @@ async function prepare(locale) {
     if (!el("Rows").querySelector(".mic").innerText.includes("hear you") ||
         !el("Rows").querySelector(".system").innerText.includes("研究结果")) throw new Error("Mixed captions");
     el("Copy").click();
-    return { lines: el("Rows").children.length, translated: el("Rows").innerText, copied, operations };
+    return { lines: el("Rows").children.length, translated: el("Rows").innerText, copied, operations, onsets };
   };
   window.exerciseRecovery = async () => {
     const system = peers.get("system"), mic = peers.get("mic");
@@ -254,6 +274,8 @@ app.whenReady().then(async () => {
   }
   await loadVoice();
   const result = await run("exercise()");
+  console.log("WebRTC system audio onset after idle (ms):", result.onsets);
+  assert.ok(Math.max(...result.onsets) < 500);
   assert.equal(result.lines, 2);
   assert.equal(result.translated.split("看一下研究结果").length, 2);
   assert.ok(!result.translated.includes("assistant is silent"));

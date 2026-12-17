@@ -42,7 +42,9 @@ def serve(device):
             return
         info = next(info for row, info in outputs if row["id"] == device)
         rate, channels = int(info["defaultSampleRate"]), int(info["maxInputChannels"])
-        pending = queue.Queue(maxsize=6)
+        # Deliver an Opus-sized frame at a time. Keep the same 240 ms
+        # tolerance for short stdout stalls without delaying normal delivery.
+        pending = queue.Queue(maxsize=12)
 
         def receive(data, frames, clock, status):
             try:
@@ -52,7 +54,7 @@ def serve(device):
             return None, pa.paContinue
 
         with audio.open(format=pa.paInt16, channels=channels, rate=rate, input=True,
-                        input_device_index=info["index"], frames_per_buffer=rate // 25,
+                        input_device_index=info["index"], frames_per_buffer=rate // 50,
                         stream_callback=receive) as stream:
             print(rate, flush=True)
             while stream.is_active():

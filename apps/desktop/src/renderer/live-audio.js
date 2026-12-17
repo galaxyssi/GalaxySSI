@@ -98,55 +98,78 @@
   function loopbackPlayer(context, online = true) {
     const dest = context.createMediaStreamDestination();
     dest.channelCount = 1;
-    let next = 0, buffered = 0;
+    // WASAPI stops sending packets on an idle endpoint. Without a running
+    // source Chromium can stop pulling the destination between scheduled
+    // buffers. Keep the WebRTC clock advancing, including during pauses.
+    const clock = context.createConstantSource();
+    clock.offset.value = 0;
+    clock.connect(dest);
+    clock.start();
+    let next = 0, buffered = 0, quietSeconds = 0;
     const preRoll = [];
     const scheduled = new Set();
     function clear() {
       preRoll.length = 0;
       buffered = 0;
+      quietSeconds = 0;
       for (const node of scheduled) node.stop();
       scheduled.clear();
       next = 0;
     }
     function push(pcm, rate) {
+      const samples = new Int16Array(pcm.buffer, pcm.byteOffset, pcm.byteLength / 2);
+      const quiet = !samples.some(value => Math.abs(value) > 16);
       // Keep a short lead-in while the WebRTC channel is opening. Never carry
       // captured audio across mute, lock, device switch or another connection.
       if (!online || context.state === "suspended") {
         const duration = pcm.byteLength / (2 * rate);
-        preRoll.push({ pcm, rate, duration, time: performance.now() });
+        preRoll.push({ samples, rate, duration, quiet, time: performance.now() });
         buffered += duration;
         while (buffered > 1.5 && preRoll.length) buffered -= preRoll.shift().duration;
         return;
       }
       if (preRoll.length) flush();
-      schedule(pcm, rate);
+      schedule(samples, rate, quiet);
     }
     function flush() {
       if (context.state === "suspended") return;
       const now = performance.now();
-      for (const packet of preRoll) {
-        if (now - packet.time <= 1500) schedule(packet.pcm, packet.rate);
+      // Do not replay a whole handshake's worth of idle endpoint noise. Keep
+      // the lead-in to the first audible packet, including soft consonants.
+      const onset = preRoll.findIndex(packet => !packet.quiet);
+      let first = onset < 0 ? preRoll.length : onset;
+      let leadIn = 0;
+      while (first && leadIn < 0.08) leadIn += preRoll[--first].duration;
+      for (let i = first; i < preRoll.length; i++) {
+        const packet = preRoll[i];
+        if (now - packet.time <= 1500) schedule(packet.samples, packet.rate, packet.quiet);
       }
       preRoll.length = 0;
       buffered = 0;
     }
-    function schedule(pcm, rate) {
-      const samples = new Int16Array(pcm.buffer, pcm.byteOffset, pcm.byteLength / 2);
+    function schedule(samples, rate, quiet) {
       const now = context.currentTime;
-      // WASAPI may deliver several frames together after silence. Resetting
-      // the scheduled nodes here cuts off the onset. Catch up only on silence.
-      if (next > now + 0.32 && !samples.some(value => value !== 0)) return;
+      if (!next || next < now) next = now + 0.02;
+      const lead = next - now;
+      quietSeconds = quiet ? quietSeconds + samples.length / rate : 0;
+      // Remove only digital silence. Low-level room noise can otherwise
+      // keep the entire connection permanently behind the microphone.
+      if (lead > 0.045 && quiet && !samples.some(value => value !== 0)) return;
       const buffer = context.createBuffer(1, samples.length, rate);
       const values = buffer.getChannelData(0);
       for (let i = 0; i < samples.length; i++) values[i] = samples[i] / 32768;
       const node = context.createBufferSource();
       node.buffer = buffer;
       node.connect(dest);
-      if (!next || next < now) next = now + 0.075;
+      // Drain jitter bursts without cutting off words. This is only the
+      // transcription stream, never the user's playback device.
+      const speed = lead > 0.055 && quietSeconds >= 0.12 ? 3 :
+        1 + Math.min(0.05, Math.max(0, lead - 0.04) * 0.5);
+      node.playbackRate.value = speed;
       scheduled.add(node);
       node.onended = () => scheduled.delete(node);
       node.start(next);
-      next += buffer.duration;
+      next += buffer.duration / speed;
     }
     return { stream: dest.stream, clear, push, enable() { online = true; flush(); } };
   }
