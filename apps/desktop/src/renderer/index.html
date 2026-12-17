@@ -669,6 +669,21 @@
         <option value="external" data-i18n="External speaker">External speaker</option>
         <option value="phone" data-i18n="Meeting on this computer">Meeting on this computer</option>
       </select>
+      <div class="lv-devices">
+      <section id="liveMic">
+        <button class="lv-icon" aria-pressed="false" data-label="Mute microphone"><svg class="lucide lucide-mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/></svg></button>
+        <div><strong data-i18n="Microphone">Microphone</strong><meter min="0" max="1" value="0" data-label="Microphone"></meter><select data-label="Microphone"></select></div>
+      </section>
+      <section id="liveSystem" hidden>
+        <button class="lv-icon" aria-pressed="false" data-label="Mute system capture"><svg class="lucide lucide-volume-2" viewBox="0 0 24 24"><path d="M11 4 5 9H2v6h3l6 5zM15 9a4 4 0 0 1 0 6M18 5a10 10 0 0 1 0 14"/></svg></button>
+        <div><strong data-i18n="System audio">System audio</strong><meter min="0" max="1" value="0" data-label="System audio"></meter><select data-label="System audio"></select></div>
+      </section>
+      </div>
+      <div class="lv-size" role="group" data-label="Caption size">
+        <button id="liveSmaller" class="lv-icon" data-label="Smaller captions"><svg class="lucide lucide-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+        <output id="liveSize" data-label="Caption size"></output>
+        <button id="liveLarger" class="lv-icon" data-label="Larger captions"><svg class="lucide lucide-plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg></button>
+      </div>
       <select id="liveLanguage" data-label="Caption language">
         <option value="both" data-i18n="Bilingual">Bilingual</option>
         <option value="original" data-i18n="Original">Original</option>
@@ -676,28 +691,15 @@
       </select>
       <button id="liveCopy" class="lv-icon" data-label="Copy transcript" disabled><svg class="lucide lucide-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2"/></svg></button>
     </header>
-    <div class="lv-devices">
-      <section id="liveMic">
-        <button class="lv-icon" aria-pressed="false" data-label="Mute microphone"><svg class="lucide lucide-mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/></svg></button>
-        <div><strong data-i18n="Microphone">Microphone</strong><select data-label="Microphone"></select></div>
-        <meter min="0" max="1" value="0" data-label="Microphone"></meter>
-      </section>
-      <section id="liveSystem" hidden>
-        <button class="lv-icon" aria-pressed="false" data-label="Mute system capture"><svg class="lucide lucide-volume-2" viewBox="0 0 24 24"><path d="M11 4 5 9H2v6h3l6 5zM15 9a4 4 0 0 1 0 6M18 5a10 10 0 0 1 0 14"/></svg></button>
-        <div><strong data-i18n="System audio">System audio</strong><select data-label="System audio"></select></div>
-        <meter min="0" max="1" value="0" data-label="System audio"></meter>
-      </section>
-      <button id="liveRefresh" class="lv-icon" data-label="Refresh devices"><svg class="lucide lucide-refresh-cw" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 15-6l3 3m0-6v6h-6m6 3a9 9 0 0 1-15 6l-3-3m0 6v-6h6"/></svg></button>
-    </div>
-    <div class="lv-status">
-      <strong id="liveStatus" role="status"></strong><time id="liveTime">00:00</time>
-      <span id="liveNotice" role="status"></span>
-    </div>
     <div id="liveScroll" tabindex="0">
       <div id="liveEmpty"><img src="./galaxyssi-mark.png" alt="GalaxySSI"><p></p></div>
       <div id="liveRows" role="log"></div>
     </div>
     <footer>
+      <div class="lv-status">
+        <strong id="liveStatus" role="status"></strong><time id="liveTime">00:00</time>
+      </div>
+      <span id="liveNotice" role="status"></span>
       <span id="livePrivate" data-i18n="Captions only">Captions only</span>
       <label id="liveVolume"><span data-i18n="Reply volume">Reply volume</span><input type="range" min="0" max="100" value="75"></label>
       <button id="liveLatest" hidden data-i18n="Latest caption">Latest caption</button>

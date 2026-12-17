@@ -18,6 +18,17 @@ async function prepare(locale) {
   document.querySelector("#startupConnecting").hidden = true;
   const peers = new Map();
   let push, output, muted, mixer;
+  let failing = false;
+  const beats = new Map();
+  const tick = window.setInterval.bind(window);
+  window.setInterval = (fn, delay, ...args) => {
+    if (delay !== 15000) return tick(fn, delay, ...args);
+    const handle = tick(fn, 120000, ...args);
+    beats.set(handle, fn);
+    return handle;
+  };
+  const cancel = window.clearInterval.bind(window);
+  window.clearInterval = handle => { beats.delete(handle); cancel(handle); };
   const tracks = [], operations = [];
   Object.defineProperty(navigator, "mediaDevices", { value: {
     enumerateDevices: async () => [{ kind: "audioinput", deviceId: "usb", label: "USB Microphone" }],
@@ -33,9 +44,11 @@ async function prepare(locale) {
   } });
   window.galaxyssi = {
     onSensitiveStateClear(fn) { window.clearVoice = fn; },
+    onSensitiveStateResume(fn) { window.unlockVoice = fn; },
     onDesktopAudio(fn) { push = fn; return () => { push = null; }; },
     async desktopVoice(req) {
       operations.push(req.op + "-" + req.source);
+      if (req.op === "alive" && failing) return { error: "backend" };
       if (req.op === "outputs") return { devices: [{ name: "USB Headphones", id: "output" }] };
       if (req.op === "capture") {
         const samples = Int16Array.from({ length: 1920 }, (_, i) => Math.sin(i * Math.PI / 40) * 22000);
@@ -93,7 +106,7 @@ async function prepare(locale) {
     change("Scene", "phone");
     await until(() => !el("Start").disabled);
     el("Start").click();
-    await until(() => el("Status").textContent === "正在转写");
+    await until(() => el("Status").textContent === "正在转写" && peers.get("system")?.channel?.readyState === "open");
     for (const source of ["mic", "system"]) {
       const stats = async () => [...(await peers.get(source).getStats()).values()].find(stat => stat.type === "inbound-rtp");
       try {
@@ -118,20 +131,71 @@ async function prepare(locale) {
     await until(() => el("Rows").innerText.includes("研究结果") && el("Rows").innerText.includes("hear you"));
     return { lines: el("Rows").children.length, translated: el("Rows").innerText, operations };
   };
+  window.exerciseRecovery = async () => {
+    const system = peers.get("system"), mic = peers.get("mic");
+    const original = el("Rows").innerText;
+    el("Larger").click();
+    const larger = getComputedStyle(el("Rows").querySelector("p:last-child")).fontSize;
+    el("Smaller").click();
+    const height = el("Scroll").clientHeight;
+    const beat = () => Promise.all([...beats.values()].map(fn => fn()));
+    if (beats.size !== 2) throw new Error("Missing heartbeat");
+    failing = true;
+    await beat();
+    failing = false;
+    await beat();
+    if (operations.some(s => s.startsWith("stop-"))) throw new Error("Single heartbeat ended a track");
+    await until(() => el("Time").textContent !== "00:00");
+    system.channel.close();
+    await until(() => el("Notice").textContent.includes("系统声音重连"));
+    say("mic", "during", "恢复时我还在说话。");
+    await until(() => el("Rows").innerText.includes("恢复时我还在说话"));
+    if (peers.get("mic") !== mic || !tracks[0].enabled) throw new Error("Unaffected mic restarted");
+    await until(() => peers.get("system") !== system && peers.get("system").channel?.readyState === "open" && !el("Notice").textContent);
+    say("system", "1", "Output recovered.");
+    await until(() => el("Rows").innerText.includes("Output recovered."));
+    const kept = el("Rows").innerText.startsWith(original) && el("Time").textContent >= "00:02";
+    const other = peers.get("system");
+    mic.channel.close();
+    await until(() => el("Notice").textContent.includes("麦克风重连"));
+    say("system", "during", "Still on the call.");
+    await until(() => el("Rows").innerText.includes("Still on the call."));
+    await until(() => peers.get("mic") !== mic && peers.get("mic").channel?.readyState === "open" && !el("Notice").textContent);
+    if (peers.get("system") !== other) throw new Error("Unaffected loopback restarted");
+    say("mic", "1", "麦克风已恢复。");
+    await until(() => el("Rows").innerText.includes("麦克风已恢复"));
+    const snapshot = el("Rows").children.length;
+    const since = el("Time").textContent;
+    failing = true;
+    await beat();
+    await beat();
+    if (beats.size !== 2) throw new Error("Unexpected early reconnect");
+    await beat();
+    if (beats.size || el("Status").textContent !== "正在重连") throw new Error("Both sources must retry");
+    failing = false;
+    await until(() => beats.size === 2 && el("Status").textContent === "正在转写" && !el("Notice").textContent);
+    if (el("Time").textContent < since || el("Rows").children.length !== snapshot) throw new Error("Lost call on retry");
+    window.clearVoice();
+    if (beats.size || el("Rows").children.length || el("Voice").open) throw new Error("Capture active while locked");
+    window.unlockVoice();
+    await until(() => beats.size === 2 && el("Voice").open && !el("Notice").textContent);
+    if (el("Rows").children.length !== snapshot) throw new Error("Lost captions on unlock");
+    return { larger, height, kept };
+  };
   window.exerciseControls = async () => {
     el("Mic").querySelector("button").click();
-    muted = !tracks[0].enabled;
+    muted = !tracks.at(-1).enabled;
     el("Start").click();
     const paused = el("Status").textContent;
     el("Start").click();
-    const stillMuted = !tracks[0].enabled;
+    const stillMuted = !tracks.at(-1).enabled;
     change("Language", "original");
     const original = el("Rows").innerText;
     el("Back").click();
     const active = el("VoiceButton").classList.contains("active");
     el("VoiceButton").click();
     for (let n = 0; n < 20; n++) say("system", "line-" + n, "A longer caption that wraps across multiple lines. ".repeat(3));
-    await until(() => el("Rows").children.length === 22);
+    await until(() => el("Rows").children.length === 26);
     const clipped = el("Rows").lastElementChild.getBoundingClientRect().bottom > el("Scroll").getBoundingClientRect().bottom;
     change("Scene", "chat");
     await until(() => !el("Start").disabled);
@@ -139,7 +203,12 @@ async function prepare(locale) {
     await until(() => el("Status").textContent === "正在聆听");
     say("mic", "ai", "Hello", true);
     await until(() => el("Rows").innerText.includes("GalaxySSI"));
+    peers.get("mic").channel.close();
+    await until(() => el("Status").textContent === "正在重连");
     el("Stop").click();
+    const lastOp = operations.length;
+    await new Promise(resolve => setTimeout(resolve, 1300));
+    if (lastOp !== operations.length || beats.size) throw new Error("Manual stop did not cancel retries");
     const ended = tracks.every(t => t.readyState === "ended") && !push;
     window.clearVoice();
     return { muted, paused, stillMuted, original, active, clipped, ended, cleared: !el("Rows").children.length, operations };
@@ -169,12 +238,16 @@ app.whenReady().then(async () => {
   const image = path.join(temp, "meeting.png");
   fs.writeFileSync(image, (await win.webContents.capturePage()).toPNG());
   console.log(image);
+  const recovery = await run("exerciseRecovery()");
+  assert.equal(recovery.larger, "19px");
+  assert.ok(recovery.kept && recovery.height > 460);
+  console.log("Each track recovered separately; time and captions preserved, caption area height:", recovery.height);
   const controls = await run("exerciseControls()");
   assert.equal(controls.paused, "已暂停");
   assert.ok(controls.muted && controls.stillMuted && controls.active && controls.ended && controls.cleared);
   assert.equal(controls.clipped, false);
   assert.ok(!controls.original.includes("研究结果"));
-  assert.equal(controls.operations.filter(s => s === "capture-system").length, 1);
+  assert.equal(controls.operations.filter(s => s === "capture-system").length, 4);
   console.log("Two-way synthetic media, captions, translation, pause, mute, minimize, switch, stop and clear passed");
   app.exit(0);
 }).catch(e => { console.error(e); app.exit(1); });

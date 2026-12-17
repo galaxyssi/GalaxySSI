@@ -50,7 +50,7 @@
     return { stream: dest.stream, clear, push };
   }
 
-  function createTrack({ source, chat, device, api, onText, onLevel, onError }) {
+  function createTrack({ source, chat, device, api, onText, onLevel, onError, onNetwork }) {
     const id = crypto.randomUUID().replaceAll("-", "");
     const send = (op, fields) => api.desktopVoice({ id, source, op, ...fields });
     const pc = new RTCPeerConnection();
@@ -58,7 +58,7 @@
     const context = new AudioContext({ sampleRate: 48000, sinkId: { type: "none" } });
     const audio = new Audio();
     let stream, receiver, player, unsubscribe, timer, heartbeat, disconnect, timeout, ready;
-    let stopped = false, muted = false, online = false;
+    let stopped = false, muted = false, online = false, misses = 0;
     const connected = new Promise(resolve => { ready = resolve; });
     function fail(reason) {
       if (!stopped) onError(reason);
@@ -69,7 +69,7 @@
       for (const track of stream?.getAudioTracks() || []) track.enabled = online && !muted;
       if (muted) onLevel(0);
     }
-    function stop() {
+    function stop(reason) {
       if (stopped) return;
       stopped = true;
       ready();
@@ -86,14 +86,16 @@
       pc.close();
       context.close().catch(() => {});
       onLevel(0);
-      return send("stop").catch(() => {});
+      return send("stop", { reason }).catch(() => {});
     }
     function check() {
       if (stopped) return;
-      if (["failed", "closed"].includes(pc.connectionState)) return fail("closed");
+      if (["failed", "closed"].includes(pc.connectionState)) return fail("peer");
       if (pc.connectionState === "disconnected") {
-        disconnect ??= setTimeout(() => fail("closed"), 8000);
+        if (!disconnect) onNetwork(false);
+        disconnect ??= setTimeout(() => fail("disconnected"), 8000);
       } else if (pc.connectionState === "connected" && events.readyState === "open") {
+        if (disconnect) onNetwork(true);
         clearTimeout(disconnect);
         disconnect = null;
         clearTimeout(timeout);
@@ -111,7 +113,7 @@
       audio.play().catch(() => fail("playback"));
     };
     events.onopen = check;
-    events.onclose = () => fail("closed");
+    events.onclose = () => fail("channel");
     events.onmessage = ({ data }) => {
       if (stopped) return;
       let event;
@@ -141,8 +143,8 @@
           if (stopped) return;
           if (!result.rate) return fail("device");
         }
-      } catch {
-        return fail(source === "system" ? "device" : "mic");
+      } catch (error) {
+        return fail(source === "system" ? "device" : error.name === "NotAllowedError" ? "permission" : "mic");
       }
       try {
         const track = stream.getAudioTracks()[0];
@@ -169,7 +171,10 @@
         if (stopped) return;
         heartbeat = setInterval(async () => {
           const response = await send("alive").catch(() => null);
-          if (!response?.ok) fail("closed");
+          if (stopped) return;
+          if (response?.ok) misses = 0;
+          else if (response?.error === "closed") fail("expired");
+          else if (++misses >= 3) fail("heartbeat");
         }, 15000);
         await connected;
       } catch { fail("unavailable"); }
@@ -179,7 +184,82 @@
       setVolume(value) { audio.volume = value; } };
   }
 
-  const api = { createTrack, caption, loopbackPlayer };
+  // A lane outlives its WebRTC peers. Never let a late answer, error or timer
+  // from a retired peer replace its successor or stop the other source.
+  function createLane(options, factory = createTrack) {
+    let { device, muted, volume } = options;
+    let generation = 0, failures = 0, connected = false, stopped = false, suspended = false;
+    let track, retry, stable, closing = Promise.resolve();
+    function release(reason) {
+      generation++;
+      clearTimeout(retry);
+      clearTimeout(stable);
+      connected = false;
+      if (track) {
+        const old = track;
+        track = null;
+        closing = Promise.resolve(old.stop(reason)).catch(() => {});
+      }
+      options.onLevel(0);
+      return closing;
+    }
+    async function connect() {
+      if (stopped || suspended) return;
+      const attempt = ++generation;
+      await closing;
+      if (attempt !== generation) return;
+      const failed = reason => {
+        if (attempt !== generation) return;
+        release(reason);
+        options.onState(reason);
+        const delay = ["permission", "login", "unsupported"].includes(reason)
+          ? 30000 : Math.min(15000, 1000 * 2 ** Math.min(failures, 4));
+        failures++;
+        retry = setTimeout(connect, delay);
+      };
+      try {
+        track = factory({ ...options, device, onError: failed,
+          onLevel: level => { if (attempt === generation) options.onLevel(level); },
+          onText: item => { if (attempt === generation && connected) options.onText(item, attempt); },
+          onNetwork: online => {
+            if (attempt === generation && connected) options.onState(online ? "live" : "unstable");
+          }
+        });
+        track.setVolume(volume);
+        track.setMuted(muted);
+        await track.start();
+        if (attempt !== generation) return;
+        connected = true;
+        track.enable();
+        stable = setTimeout(() => { failures = 0; }, 30000);
+        options.onState("live");
+      } catch { failed("unavailable"); }
+    }
+    return {
+      start: connect,
+      get ready() { return connected; },
+      send(op, fields) { return track?.send(op, fields); },
+      setMuted(value) { muted = value; track?.setMuted(value); },
+      setVolume(value) { volume = value; track?.setVolume(value); },
+      select(id) {
+        if (stopped || device === id || !id) return;
+        device = id;
+        release("switching");
+        failures = 0;
+        options.onState("switching");
+        connect();
+      },
+      suspend() { suspended = true; release("suspend"); },
+      resume() {
+        if (!suspended || stopped) return;
+        suspended = false;
+        connect();
+      },
+      stop() { stopped = true; return release(); }
+    };
+  }
+
+  const api = { createTrack, createLane, caption, loopbackPlayer };
   if (typeof module !== "undefined") module.exports = api;
   else window.galaxyssiLiveAudio = api;
 })();

@@ -21,7 +21,7 @@ function installDesktopVoice({ ipcMain, contents, entry, findPython, backend, or
     return { error: "backend" };
   }
 
-  function stop(source, id) {
+  function stop(source, id, reason) {
     if (source === "system" && capture?.id === id) {
       const old = capture;
       capture = null;
@@ -31,7 +31,7 @@ function installDesktopVoice({ ipcMain, contents, entry, findPython, backend, or
     if (sessions.get(source) !== id) return { ok: true };
     sessions.delete(source);
     if (!sessions.size && !contents.isDestroyed()) contents.setBackgroundThrottling(true);
-    return signal({ op: "stop", source, id });
+    return signal({ op: "stop", source, id, reason });
   }
 
   function startLoopback(id, device) {
@@ -47,7 +47,7 @@ function installDesktopVoice({ ipcMain, contents, entry, findPython, backend, or
       const failed = () => {
         clearTimeout(timer);
         if (capture?.child === child) {
-          stop("system", id);
+          stop("system", id, "device");
           if (!contents.isDestroyed()) contents.send("desktop-audio", { id, error: "device" });
         }
         resolve({ error: "device" });
@@ -86,7 +86,7 @@ function installDesktopVoice({ ipcMain, contents, entry, findPython, backend, or
       });
     }
     if (!["mic", "system"].includes(source) || !/^[a-f0-9]{32}$/.test(id)) return { error: "invalid" };
-    if (op === "stop") return stop(source, id);
+    if (op === "stop") return stop(source, id, request.reason);
     if (op === "capture" && source === "system") return startLoopback(id, request.device);
     if (op === "start") {
       if (sessions.has(source) || (source === "system" && (capture?.id !== id || request.mode !== "meeting"))) {
