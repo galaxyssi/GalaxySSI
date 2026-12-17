@@ -20,6 +20,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+import runtime_test_isolation  # Before gateway configuration and pairing stores.
 import paho.mqtt.client as mqtt
 
 from api_response import api_error, api_ok

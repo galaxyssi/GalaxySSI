@@ -19,6 +19,7 @@ from urllib.parse import quote
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field
 
+import runtime_test_isolation  # Must precede app storage singletons.
 from models import init_db, get_session, Contact, Message, ContactType, MessageType, SenderType
 from agent_gateway import (
     acp_runtime_manifest,
@@ -205,7 +206,14 @@ async def lifespan(app: FastAPI):
     instance_lock = BackendInstanceLock() if external_services_enabled else None
     if instance_lock is not None:
         instance_lock.acquire()
-    init_db()
+    try:
+        if instance_lock is not None:
+            agent_task_manager.recover_at_startup()
+        init_db()
+    except BaseException:
+        if instance_lock is not None:
+            instance_lock.release()
+        raise
     try:
         run_database_keepalive = open_run_database_keepalive(run_kernel_database_path())
     except Exception as exc:
