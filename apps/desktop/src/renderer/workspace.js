@@ -4876,6 +4876,7 @@ async function openPanel(name) {
     if (panelName === "capabilities") await refreshCapabilities();
     if (panelName === "commands") await Promise.all([refreshCommands(), refreshCommandRuns()]);
     if (panelName === "settings") {
+      window.GalaxySSIVoiceProjects?.refresh();
       await Promise.all([
         refreshBackend(),
         refreshAgents(),

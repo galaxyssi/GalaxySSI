@@ -108,7 +108,7 @@ internal class CodexVoiceLink(
                 if (meeting) data.put("mode", "meeting")
                 if (op == "start" && !meeting) {
                     data.put("display_text", true).put("agent_tasks", true).put("language", language)
-                    if (projectChat != null) data.put("project_chat_v1", projectChat)
+                    if (projectChat != null) data.put("project_chat_v1", projectChat).put("project_only_v2", true)
                     data.put("task_control_v1", true).put("direct_codex_v1", true).put("caller_questions_v1", true)
                         .put("direct_revisions_v1", true)
                         .put("agent_refs_v1", true).put("reply_context_v1", true)

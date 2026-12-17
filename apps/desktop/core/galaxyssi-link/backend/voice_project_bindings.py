@@ -4,11 +4,14 @@ from contextlib import closing
 from dataclasses import dataclass
 from functools import lru_cache
 import hashlib
+import json
 from pathlib import Path
+import re
 import secrets
 import sqlite3
 import threading
 import time
+import unicodedata
 
 from codex_voice_project import (Project, ProjectStop, continue_project, pending_reply, project_directory,
                                  project_server, require, saved_reply)
@@ -23,6 +26,13 @@ class VoiceOwner:
 
 def _label(value):
     return " ".join("".join(c for c in str(value or "") if c.isprintable()).split())[:110]
+
+
+def _spoken(value):
+    value = unicodedata.normalize("NFKC", value).casefold()
+    value = re.sub(r"第?([一二三四五六七八九十]|\d+)号", lambda m:
+                   m[1] if m[1].isdigit() else str("零一二三四五六七八九十".index(m[1])), value)
+    return "".join(c for c in value if c.isalnum())
 
 
 def eligible_owner(route, pairing, chat):
@@ -64,22 +74,52 @@ class VoiceProjects:
         db = sqlite3.connect(self.path, isolation_level=None)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
-        db.execute("""CREATE TABLE IF NOT EXISTS projects (
-            id TEXT PRIMARY KEY, route TEXT, pairing TEXT, chat TEXT, phone TEXT,
-            thread TEXT UNIQUE, cwd TEXT, directory_id TEXT, created INTEGER, title TEXT,
-            UNIQUE(route, pairing, chat))""")
-        db.execute("""CREATE TABLE IF NOT EXISTS document_access (
-            project TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE)""")
+        if db.execute("PRAGMA user_version").fetchone()[0] < 5:
+            # SQLite cannot drop the old single-chat UNIQUE constraint in place.
+            try:
+                db.execute("BEGIN IMMEDIATE")
+                old = db.execute("PRAGMA table_info(projects)").fetchall()
+                if old and "alias" not in {r["name"] for r in old}:
+                    grants = db.execute("SELECT project FROM document_access").fetchall()
+                    db.execute("DROP TABLE document_access")
+                    db.execute("ALTER TABLE projects RENAME TO single_projects")
+                else:
+                    old = None
+                db.execute("""CREATE TABLE IF NOT EXISTS projects (
+                    id TEXT PRIMARY KEY, route TEXT, pairing TEXT, chat TEXT, phone TEXT,
+                    thread TEXT UNIQUE, cwd TEXT, directory_id TEXT, created INTEGER, title TEXT,
+                    alias TEXT NOT NULL DEFAULT '')""")
+                db.execute("""CREATE TABLE IF NOT EXISTS document_access (
+                    project TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE)""")
+                if old:
+                    db.execute("INSERT INTO projects SELECT *, '' FROM single_projects")
+                    db.execute("DROP TABLE single_projects")
+                    db.executemany("INSERT INTO document_access VALUES (?)", grants)
+                db.execute("""CREATE TABLE IF NOT EXISTS local_access (
+                    project TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE)""")
+                # Receipt recovery needs an exact destination, not a permanent access grant.
+                db.execute("""CREATE TABLE IF NOT EXISTS voice_receipt_targets (
+                    id TEXT PRIMARY KEY, pairing TEXT, thread TEXT, cwd TEXT, directory_id TEXT, created INTEGER)""")
+                if "previous_cwd" not in {r["name"] for r in db.execute("PRAGMA table_info(voice_receipt_targets)")}:
+                    db.execute("ALTER TABLE voice_receipt_targets ADD COLUMN previous_cwd TEXT")
+                db.execute("PRAGMA user_version=5")
+                db.commit()
+            except Exception:
+                db.rollback()
+                db.close()
+                raise
         return db
 
     def bindings(self):
         if not self.path.exists():
             return []
         with self.changed, closing(self._db()) as db:
-            return [dict(id=row["id"], phone=row["phone"], cwd=row["cwd"], title=row["title"],
+            return [dict(id=row["id"], phone=row["phone"], cwd=row["cwd"], title=row["title"], alias=row["alias"],
                          suffix=row["thread"][-8:], state=self.states.get(row["id"], "idle"),
-                         documents=row["project"] is not None, pending=len(self.queues.get(row["thread"], ())))
-                    for row in db.execute("SELECT * FROM projects LEFT JOIN document_access ON project=id ORDER BY phone")]
+                         documents=bool(row["docs"]), local_access=bool(row["native"]),
+                         pending=len(self.queues.get(row["thread"], ())))
+                    for row in db.execute("""SELECT *, id IN (SELECT project FROM document_access) AS docs,
+                        id IN (SELECT project FROM local_access) AS native FROM projects ORDER BY phone""")]
 
     def _choice(self, value):
         key = secrets.token_hex(16)
@@ -91,7 +131,7 @@ class VoiceProjects:
         require(phones, "project_no_phone")
         with self.server() as server:
             response = server._request("thread/list", {
-                "archived": False, "limit": 80, "sortKey": "updated_at",
+                "archived": False, "limit": 80, "sortKey": "updated_at", "useStateDbOnly": True,
                 "sourceKinds": ["cli", "vscode", "appServer"],
                 **({"searchTerm": query} if query else {})}, 20)
         with self.changed:
@@ -108,7 +148,7 @@ class VoiceProjects:
             return {"phones": [{"choice": self._choice(key), "label": name} for key, name in phones.items()],
                     "projects": options, "more": bool(response.get("nextCursor"))}
 
-    def bind(self, phone, target, *, documents=False):
+    def bind(self, phone, target, *, documents=False, alias="", local_access=False):
         # The renderer can only submit opaque choices from this process's current inventory.
         with self.changed:
             deadline, peer = self._options.pop(phone, (0, None))
@@ -116,6 +156,8 @@ class VoiceProjects:
         require(isinstance(peer, VoiceOwner) and isinstance(selection, tuple)
                 and min(deadline, expires) > time.monotonic(), "project_stale")
         project, title = selection
+        alias = alias.strip()
+        require(not alias or len(alias) <= 40 and alias.isprintable() and _spoken(alias), "project_alias")
         with self.server() as server:
             project.check(server._request("thread/read", {"threadId": project.thread, "includeTurns": False}, 20))
         phones = self.phones()
@@ -124,15 +166,80 @@ class VoiceProjects:
             require(not self.queues.get(project.thread), "project_in_use")
             key = secrets.token_hex(16)
             try:
-                db.execute("BEGIN")
-                db.execute("INSERT INTO projects VALUES (?,?,?,?,?,?,?,?,?,?)",
+                db.execute("BEGIN IMMEDIATE")
+                existing = self._owned(db, peer)
+                if alias:
+                    require(all(_spoken(alias) not in (_spoken(r["alias"]), _spoken(r["title"]))
+                                for r in existing), "project_alias")
+                # Document search has no thread selector. Never silently widen its scope.
+                if documents:
+                    require(not any(r["documents"] for r in existing), "project_documents_in_use")
+                db.execute("INSERT INTO projects VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                            (key, peer.route, peer.pairing, peer.chat, phones[peer],
-                            project.thread, project.cwd, project.directory_id, project.created, title))
+                            project.thread, project.cwd, project.directory_id, project.created, title, alias))
                 if documents is True:
                     db.execute("INSERT INTO document_access VALUES (?)", (key,))
+                if local_access is True:
+                    db.execute("INSERT INTO local_access VALUES (?)", (key,))
                 db.commit()
             except sqlite3.IntegrityError:
                 raise ProjectStop("project_in_use") from None
+
+    @staticmethod
+    def _owned(db, peer):
+        return db.execute("""SELECT p.*, d.project IS NOT NULL AS documents FROM projects p
+            LEFT JOIN document_access d ON p.id=d.project WHERE route=? AND pairing=? AND chat=?
+            ORDER BY p.rowid""", (peer.route, peer.pairing, peer.chat)).fetchall()
+
+    def targets(self, peer):
+        if not self.path.exists() or not peer.chat:
+            return []
+        with self.changed, closing(self._db()) as db:
+            return [dict(key=r["id"], alias=r["alias"], title=r["title"], suffix=r["thread"][-8:],
+                         folder=Path(r["cwd"]).name, state=self.states.get(r["id"], "linked"),
+                         pending=len(self.queues.get(r["thread"], ()))) for r in self._owned(db, peer)]
+
+    def select(self, peer, target, *, focus=None):
+        rows = self.targets(peer)
+        require(rows, "project_not_linked")
+        name = _spoken(target)
+        if target.strip():
+            require(name, "project_not_linked")
+            exact = [r for r in rows if name in {_spoken(r[f]) for f in ("alias", "title", "suffix")}]
+            if name.isdigit():
+                exact = [r for r in rows if r in exact or re.search(r"[#＃]\s*" + re.escape(name) + r"$", r["title"])]
+            rows = exact or [r for r in rows if name == _spoken(r["folder"])]
+        elif focus:
+            rows = [r for r in rows if r["key"] == focus]
+        require(rows, "project_not_linked")
+        require(len(rows) == 1, "project_ambiguous")
+        return rows[0]
+
+    def latest(self, peer, key):
+        # Do not resume, steer, subscribe to or write a turn when the caller asks for status.
+        project = self.pinned(key, peer.pairing)
+        require(project and any(r["key"] == key for r in self.targets(peer)), "project_stale")
+        with self.server() as server:
+            row = project.check(server._request("thread/read", {"threadId": project.thread, "includeTurns": False}, 20))
+            require(not row.get("archived"), "project_changed")
+            turns = server._request("thread/turns/list", {"threadId": project.thread, "limit": 1,
+                                    "sortDirection": "desc", "itemsView": "summary"}, 20).get("data")
+        require(isinstance(turns, list), "project_unavailable")
+        target = next((r for r in self.targets(peer) if r["key"] == key), None)
+        require(target and self.pinned(key, peer.pairing) == project, "project_stale")
+        turn = turns[0] if turns else {}
+        snapshot = {"updated_at": row.get("updatedAt"), "last_turn": turn.get("status", "unknown"),
+                    "server_state": (row.get("status") or {}).get("type", "unknown")}
+        # A second App Server may see an interrupted persisted turn while the owner is still running.
+        snapshot["activity_evidence"] = ("active" if snapshot["server_state"] == "active"
+                                         else "last_saved_only")
+        if turn.get("status") == "completed":
+            text = "\n".join(item["text"] for item in turn.get("items", [])
+                             if item.get("type") == "agentMessage" and item.get("phase") in (None, "final_answer")
+                             and isinstance(item.get("text"), str))
+            if text:
+                snapshot.update(last_reply=text[:4000], excerpt=len(text) > 4000)
+        return {**target, **snapshot}
 
     def document_access(self, peer, expected=None):
         """Opaque binding only on the phone. Resolve the actual root again for each native step."""
@@ -151,6 +258,10 @@ class VoiceProjects:
         require(info.st_ino and f"{info.st_dev}:{info.st_ino}" == row["directory_id"])
         return path
 
+    def revoke_documents(self, key):
+        with self.changed, closing(self._db()) as db:
+            db.execute("DELETE FROM document_access WHERE project=?", (key,))
+
     def revoke(self, key):
         with self.changed, closing(self._db()) as db:
             db.execute("DELETE FROM projects WHERE id=?", (key,))
@@ -158,28 +269,43 @@ class VoiceProjects:
             self.tickets = {token: row for token, row in self.tickets.items() if row[1] != key}
             self.changed.notify_all()
 
-    def ticket(self, peer, proposal, goal):
+    def ticket(self, peer, proposal, goal, *, key=None):
         if not self.path.exists() or not peer.chat:
             return None
         with self.changed, closing(self._db()) as db:
-            row = db.execute("SELECT id FROM projects WHERE route=? AND pairing=? AND chat=?",
-                             (peer.route, peer.pairing, peer.chat)).fetchone()
-            if not row:
+            rows = [row for row in self._owned(db, peer) if key is None or row["id"] == key]
+            if len(rows) != 1:
                 return None
-            now = time.monotonic()
-            self.tickets = {k: v for k, v in self.tickets.items() if v[0] > now}
-            if len(self.tickets) >= 256 or any(v[2:4] == (peer, proposal) for v in self.tickets.values()):
-                return None
-            ticket = secrets.token_hex(32)
-            self.tickets[ticket] = (now + 90, row["id"], peer, proposal, hashlib.sha256(goal.encode()).digest())
-            return ticket
+            row = rows[0]
+            return self._issue(peer, proposal, goal, row["id"], None)
+
+    def continuation_ticket(self, peer, proposal, goal, project):
+        require(peer.chat and isinstance(project, Project), "project_stale")
+        identity = (peer.route, peer.pairing, peer.chat, project.thread, project.cwd,
+                    project.directory_id, project.created, project.previous_cwd)
+        key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:32]
+        with self.changed:
+            return self._issue(peer, proposal, goal, key, project)
+
+    def _issue(self, peer, proposal, goal, key, project):
+        now = time.monotonic()
+        self.tickets = {k: v for k, v in self.tickets.items() if v[0] > now}
+        if len(self.tickets) >= 256 or any(v[2:4] == (peer, proposal) for v in self.tickets.values()):
+            return None
+        ticket = secrets.token_hex(32)
+        self.tickets[ticket] = (now + 90, key, peer, proposal, hashlib.sha256(goal.encode()).digest(), project)
+        return ticket
 
     def pinned(self, key, pairing):
         if self.path.exists():
             with self.changed, closing(self._db()) as db:
                 row = db.execute("SELECT * FROM projects WHERE id=? AND pairing=?", (key, pairing)).fetchone()
+                if not row:
+                    row = db.execute("SELECT * FROM voice_receipt_targets WHERE id=? AND pairing=?",
+                                     (key, pairing)).fetchone()
                 if row:
-                    return Project(row["thread"], row["cwd"], row["directory_id"], row["created"])
+                    return Project(row["thread"], row["cwd"], row["directory_id"], row["created"],
+                                   row["previous_cwd"] if "previous_cwd" in row.keys() else None)
         return None
 
     def recover(self, locator, pairing):
@@ -210,14 +336,23 @@ class VoiceProjects:
         with self.changed, closing(self._db()) as db:
             grant = self.tickets.get(ticket)
             require(grant and grant[0] > time.monotonic()
-                    and grant[2:] == (peer, proposal, hashlib.sha256(goal.encode()).digest()), "project_stale")
+                    and grant[2:5] == (peer, proposal, hashlib.sha256(goal.encode()).digest()), "project_stale")
             key = grant[1]
-            row = db.execute("SELECT * FROM projects WHERE id=?", (key,)).fetchone()
-            require(row, "project_stale")
-            project = Project(row["thread"], row["cwd"], row["directory_id"], row["created"])
+            project = grant[5]
+            if project is not None:
+                local_access = True
+                db.execute("""INSERT OR IGNORE INTO voice_receipt_targets
+                           (id,pairing,thread,cwd,directory_id,created,previous_cwd) VALUES (?,?,?,?,?,?,?)""",
+                           (key, pairing, project.thread, project.cwd, project.directory_id,
+                            project.created, project.previous_cwd))
+            else:
+                row = db.execute("SELECT * FROM projects WHERE id=?", (key,)).fetchone()
+                require(row, "project_stale")
+                local_access = bool(db.execute("SELECT 1 FROM local_access WHERE project=?", (key,)).fetchone())
+                project = Project(row["thread"], row["cwd"], row["directory_id"], row["created"])
             del self.tickets[ticket]
             fifo = self.queues.setdefault(project.thread, deque())
-            fifo.append(ticket)
+            fifo.append((ticket, key))
             self.states.setdefault(key, "queued")
             self.changed.notify_all()
 
@@ -254,7 +389,7 @@ class VoiceProjects:
 
         try:
             with self.changed:
-                while fifo[0] != ticket:
+                while fifo[0][0] != ticket:
                     authorize()
                     queued("ahead")
                     self.changed.wait(0.5)
@@ -262,7 +397,7 @@ class VoiceProjects:
             while True:
                 authorize()
                 try:
-                    with self.server() as server:
+                    with (self.server(local_access=True) if local_access else self.server()) as server:
                         return continue_project(server, project, goal, authorize, on_start, verified=verified,
                                                 work=work, checkpoint=stage if checkpoint is not None else None)
                 except ProjectStop as error:
@@ -280,13 +415,14 @@ class VoiceProjects:
                         delay = min(delay * 2, 20)
         finally:
             with self.changed:
-                head = fifo[0] == ticket
-                fifo.remove(ticket)
+                head = fifo[0][0] == ticket
+                fifo.remove((ticket, key))
                 if not fifo:
                     self.queues.pop(project.thread, None)
+                if not any(owner == key for _, owner in fifo):
                     self.states.pop(key, None)
-                elif head and key in self.states:
-                    self.states[key] = "queued"
+                if head and fifo and fifo[0][1] in self.states:
+                    self.states[fifo[0][1]] = "queued"
                 self.changed.notify_all()
 
 

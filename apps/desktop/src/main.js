@@ -2949,9 +2949,9 @@ ipcMain.handle("pairing:rename", (_event, clientRouteId, displayName) =>
 ipcMain.handle("agents:detect", detectAgents);
 ipcMain.handle("agents:diagnostics", getAgentDiagnostics);
 ipcMain.handle("agents:codex:limits", () => fetchJson("/api/agents/codex/limits", { cache: "no-store" }));
-ipcMain.handle("agents:codex:voice-projects", (_event, { operation, phone, target, search, documents }) =>
+ipcMain.handle("agents:codex:voice-projects", (_event, { operation, target }) =>
   fetchJson("/api/agents/codex/voice-projects", {
-    method: "POST", cache: "no-store", body: JSON.stringify({ operation, phone, target, search, documents })
+    method: "POST", cache: "no-store", body: JSON.stringify({ operation, target })
   }));
 ipcMain.handle("link:transport-diagnostics", getLinkTransportDiagnostics);
 ipcMain.handle("agents:execution-log", (_event, limit) => getAgentExecutionLog(limit));

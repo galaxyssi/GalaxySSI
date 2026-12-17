@@ -292,11 +292,11 @@
     <string name="voice_project_active">正在等 Codex 完成当前一轮</string>
     <string name="voice_project_occupied">其他客户端正占用 Codex 原对话，等待释放</string>
     <string name="voice_project_capacity">电脑上的项目任务已满，这条请求未启动。</string>
-    <string name="voice_project_folder_missing">这条对话没有可查找的项目目录。请在电脑绑定项目时开启文档查找。本次没有搜索。</string>
+    <string name="voice_project_folder_missing">没有可供文档搜索的目录，本次没有搜索。</string>
     <string name="voice_project_folder_repeat">没能核对你指定的范围。请再说一次，要在项目目录查找哪份文档？</string>
     <string name="voice_phone_result_previous">上次记录的结果是：%1$s</string>
     <string name="voice_project_folder">已绑定项目</string>
-    <string name="voice_project_link_missing">无法接续 Codex 原对话，请在 Desktop 设置中检查绑定。没有另开对话。</string>
+    <string name="voice_project_link_missing">未能核对 Codex 原会话。可以先问有哪些会话，再说出标题或编号。没有新建会话。</string>
     <string name="voice_project_repeat">没能核对这次编程请求，请用一句话重新说明。</string>
     <string name="voice_project_blocked">项目任务未启动，请检查电脑上的项目和执行权限。</string>
     <string name="voice_project_incomplete">Codex 没有完成这次任务，请在原对话中查看已经做出的修改。</string>

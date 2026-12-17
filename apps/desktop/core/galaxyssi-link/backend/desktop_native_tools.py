@@ -407,7 +407,7 @@ def _specs() -> tuple[DesktopToolSpec, ...]:
         ),
         DesktopToolSpec(
             VOICE_PROJECT,
-            "Continue a linked Codex project",
+            "Continue an existing Codex conversation",
             "Only for a linked phone chat with a single-use voice ticket. Not a new Codex conversation.",
             _object_schema({"ticket": _string(max_length=64), "proposal": _string(max_length=32),
                             "goal": _string(max_length=480)}, ("ticket", "proposal", "goal")),

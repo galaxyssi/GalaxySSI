@@ -1143,7 +1143,18 @@ internal class VoiceTaskHandoff(
                 return rejectProposal(item, R.string.voice_task_route_lost)
             val request = item.copy(target = "desktop")
             if (blockedByPairing(request, null)) return
-            if (ticket != null && projectAdmission.applies(request)) return offerProject(request, ticket)
+            val existingChat = payload.opt("project_only_v2") == true
+            if (existingChat || projectAdmission.applies(request) || projectAdmission.query(request)) {
+                if (!existingChat || ticket == null || projectAdmission.query(request))
+                    return rejectProposal(request, R.string.voice_project_link_missing)
+                if (pending != null) return rejectProposal(request, R.string.voice_project_repeat)
+                val target = payload.optString("project_target")
+                val answer = payload.opt("project_answer") == true
+                if (projectAdmission.awaitingFinal)
+                    return waitForFinal(request, { rejectProposal(request, R.string.voice_project_repeat) },
+                        { offerProject(request, ticket, target, answer) }, proposal = true)
+                return offerProject(request, ticket, target, answer)
+            }
             if (!link.directCodex) return rejectProposal(request, R.string.voice_desktop_upgrade)
             // The live result reader handles questions locally to the call. Never
             // turn a stale legacy result lookup into a fresh computer execution.
@@ -1356,7 +1367,7 @@ internal class VoiceTaskHandoff(
         }
     }
 
-    private fun offerProject(item: VoiceProposal, ticket: String?) {
+    private fun offerProject(item: VoiceProposal, ticket: String?, target: String? = null, answer: Boolean = false) {
         fun reject(reason: Int) = rejectProposal(item, reason)
         val route = link.projectRoute ?: return reject(R.string.voice_project_link_missing)
         if (ticket == null || !ticket.matches(Regex("[0-9a-f]{64}"))) return reject(R.string.voice_project_link_missing)
@@ -1366,7 +1377,8 @@ internal class VoiceTaskHandoff(
         if (!available() || liveQuestion != null || meeting.microphoneOff || awaitingNewSpeech || !link.desktopExecutorGranted ||
             meeting.window?.decorView?.hasWindowFocus() != true || !VoicePriorTask.allowed(chat) ||
             AgentTaskExecutionModePolicy.resolve(item.goal, mode).mode != AgentTaskExecutionMode.AUTO_COMPLETE ||
-            !projectAdmission.take(item, now) ||
+            !(if (target != null) projectAdmission.takeIntent(item, now, target, answer)
+              else projectAdmission.take(item, now)) ||
             admission.decide(item, now, link.draft.isNotEmpty(), true) != VoiceTaskAdmission.Decision.DIRECT)
             return reject(R.string.voice_project_repeat)
         val turn = VoiceProjectTask.PREFIX + UUID.randomUUID()
