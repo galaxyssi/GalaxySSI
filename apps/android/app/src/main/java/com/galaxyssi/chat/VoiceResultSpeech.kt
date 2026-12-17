@@ -7,6 +7,7 @@ import android.speech.tts.UtteranceProgressListener
 import android.view.ViewTreeObserver
 import android.webkit.WebView
 import android.widget.Toast
+import com.galaxyssi.chat.voice.modelstream.SpeechTextNormalizer
 import java.io.File
 import java.io.RandomAccessFile
 import java.util.UUID
@@ -18,11 +19,13 @@ import kotlinx.coroutines.withContext
 internal interface VoiceTaskReadout {
     fun offer(token: String, body: String, replay: Boolean = false, review: VoiceTurnQuestion? = null,
               stillAllowed: () -> Boolean = { true }): Boolean
+    fun codexReply(token: String, body: String, replay: Boolean = false) = offer(token, body, replay)
+    fun stopReply(token: String): Boolean = false
     fun releaseReview(review: VoiceTurnQuestion)
     fun supersedeTimer(key: String) = Unit
 }
 
-/** One call, one pending WAV. Never expose task text to the WebView or a network voice. */
+/** One call, one playback path. Only Codex replies use Xiaoxiao; prompts stay offline. */
 internal class VoiceResultSpeech(
     private val host: MainActivity,
     private val meeting: MeetingCaptionsDialog,
@@ -30,8 +33,9 @@ internal class VoiceResultSpeech(
     private val permitted: () -> Boolean
 ) : VoiceTaskReadout {
     private val offered = mutableSetOf<String>()
-    private val pending = VoiceReadoutQueue()
+    private val pending = VoiceReadoutQueue(meeting::replyPlayback)
     private val audio = AtomicReference<Pair<String, ByteArray>?>()
+    private var cancelSynthesis: (() -> Unit)? = null
     private var engine: TextToSpeech? = null
     private var engineEpoch = 0L
     private var ready = false
@@ -56,8 +60,8 @@ internal class VoiceResultSpeech(
         }
     }
     private val timeout = Runnable {
-        if (current != null && ready) {
-            engine?.stop()
+        if (current != null) {
+            if (pending.currentReply == null) engine?.stop()
             skipResult("synthesis_timeout")
         } else unavailable()
     }
@@ -94,6 +98,32 @@ internal class VoiceResultSpeech(
         review?.timing?.mark(VoiceMailReview.Stage.QUEUED)
         pending.add(parts, review, urgent = token.startsWith("timer-finished:"),
             automaticKey = token.takeUnless { replay }, stillAllowed = stillAllowed)
+        next()
+        return true
+    }
+
+    override fun codexReply(token: String, body: String, replay: Boolean): Boolean {
+        if (closed || body.isBlank()) return false
+        if (!eligible()) {
+            pending.skipAutomatic(token)
+            if (replay) Toast.makeText(host, R.string.voice_readout_unavailable, Toast.LENGTH_SHORT).show()
+            return false
+        }
+        val text = codexText(AgentObservationRedaction.redact(body), host.getString(R.string.voice_result_link))
+        if (!pending.addReply(token, segments(text), replay)) return false
+        next()
+        return true
+    }
+
+    override fun stopReply(token: String): Boolean {
+        if (pending.removeWaitingReply(token)) return true
+        if (pending.currentReply != token) return false
+        current?.let(::cancelPlayback)
+        skipResult("superseded")
+        return true
+    }
+
+    private fun startOfflineEngine() {
         if (engine == null) {
             val epoch = ++engineEpoch
             host.handler.postDelayed(timeout, 12_000)
@@ -109,28 +139,37 @@ internal class VoiceResultSpeech(
                 }
             } catch (_: Exception) {
                 unavailable()
-                return false
             }
-        } else if (ready && current == null) next()
-        return true
+        }
     }
 
     private fun next() {
-        host.handler.removeCallbacks(timeout)
         if (current != null || pending.empty || listening != null) return
         if (!eligible()) return stop()
         if (!pending.allowed()) return skipResult()
-        val tts = engine ?: return unavailable()
+        if (pending.currentReply == null && !ready) return startOfflineEngine()
+        host.handler.removeCallbacks(timeout)
         val text = pending.segment()
+        val id = UUID.randomUUID().toString().replace("-", "")
+        current = id
+        host.handler.postDelayed(timeout, 20_000)
+        if (pending.currentReply != null) {
+            try {
+                cancelSynthesis = host.microsoftTts.synthesizeReadout(id, text) { data ->
+                    host.handler.post { play(id, data) }
+                }
+            } catch (_: Exception) {
+                skipResult("synthesis_start")
+            }
+            return
+        }
+        val tts = engine ?: return unavailable()
         // A long address or English filter must not change the language of a private question.
         val lang = pending.currentReview?.phraseLanguage ?: when (MeetingTranscript.chineseSource(text)) {
             true -> "zh"
             false -> "en"
             null -> host.resources.configuration.locales[0].language
         }
-        val id = UUID.randomUUID().toString().replace("-", "")
-        current = id
-        host.handler.postDelayed(timeout, 20_000)
         runCatching {
             val voices = tts.voices.orEmpty().filter { voice ->
                 languageMatches(lang, voice.locale.language) && !voice.isNetworkConnectionRequired &&
@@ -168,19 +207,24 @@ internal class VoiceResultSpeech(
                             }
                         }.getOrNull()
                     }
-                    if (current != id) return@launch
-                    if (!eligible()) return@launch stop()
-                    if (bytes == null) return@launch skipResult("audio_data")
-                    if (!pending.allowed()) return@launch skipResult()
-                    host.handler.removeCallbacks(timeout)
-                    pending.currentReview?.timing?.mark(VoiceMailReview.Stage.AUDIO_READY)
-                    audio.set(id to bytes)
-                    host.handler.postDelayed(handoffTimeout, 4_000)
-                    runCatching { peer.evaluateJavascript("readResult('$id')", null) }
-                        .onFailure { if (id == current) skipResult("bridge") }
+                    play(id, bytes)
                 }
             }
         }
+    }
+
+    private fun play(id: String, bytes: ByteArray?) {
+        if (current != id) return
+        cancelSynthesis = null
+        if (!eligible()) return stop()
+        if (bytes == null || bytes.size !in 45..8_388_608) return skipResult("audio_data")
+        if (!pending.allowed()) return skipResult()
+        host.handler.removeCallbacks(timeout)
+        pending.currentReview?.timing?.mark(VoiceMailReview.Stage.AUDIO_READY)
+        audio.set(id to bytes)
+        host.handler.postDelayed(handoffTimeout, 4_000)
+        runCatching { peer.evaluateJavascript("readResult('$id')", null) }
+            .onFailure { if (id == current) skipResult("bridge") }
     }
 
     /** WebView resource requests run off the main thread. */
@@ -256,7 +300,7 @@ internal class VoiceResultSpeech(
     override fun releaseReview(review: VoiceTurnQuestion) {
         if (listening === review) {
             disarm(review)
-            if (ready && !closed) next()
+            if (!closed) next()
         } else if (current != null && pending.currentReview === review) {
             // Do not cancel a different task's readout when the waiting invocation expires.
             engine?.stop()
@@ -275,6 +319,8 @@ internal class VoiceResultSpeech(
         host.handler.removeCallbacks(handoffTimeout)
         host.handler.removeCallbacks(timeout)
         current = null
+        cancelSynthesis?.invoke()
+        cancelSynthesis = null
         audio.set(null)
         runCatching { source?.close() }
         source = null
@@ -282,7 +328,7 @@ internal class VoiceResultSpeech(
         if (review == null && stage != "superseded")
             Toast.makeText(host, R.string.voice_readout_unavailable, Toast.LENGTH_SHORT).show()
         // A missing voice for one language must not discard unrelated jobs or recursively retry synthesis.
-        if (!pending.empty) host.handler.post { if (!closed && ready && current == null) next() }
+        if (!pending.empty) host.handler.post { if (!closed) next() }
     }
 
     private fun unavailable() {
@@ -311,6 +357,8 @@ internal class VoiceResultSpeech(
             disarm(it)
         }
         pending.clear(reason)
+        cancelSynthesis?.invoke()
+        cancelSynthesis = null
         val playing = current
         current = null
         audio.set(null)
@@ -349,6 +397,18 @@ internal class VoiceResultSpeech(
             }.trim()
         }
 
+        private val symbols = Regex("""[\x60\\/*_#~|<>{}\[\]•·—–－-]+""")
+        private val strayAngle = Regex("""<(?!/?[a-zA-Z][^<>\r\n]{0,200}>)""")
+        private val tableRule = Regex("""(?m)^\s*\|?[\-: |]{3,}\|?\s*$""")
+
+        internal fun codexText(body: String, linkLabel: String): String {
+            val spoken = spokenText(body, linkLabel)
+            val clean = tableRule.replace(strayAngle.replace(spoken, " "), " ").replace('|', ' ')
+            val normalized = SpeechTextNormalizer.normalize(clean)
+            return symbols.replace(normalized, " ").replace(Regex("""\s+"""), " ").trim()
+                .takeIf { line -> line.any { it.isLetterOrDigit() } }.orEmpty()
+        }
+
         internal fun segments(text: String): List<String> = buildList {
             var start = 0
             while (start < text.length) {
@@ -366,13 +426,34 @@ internal class VoiceResultSpeech(
 }
 
 /** The first segment remains owned by its result until playback acknowledges it. */
-internal class VoiceReadoutQueue {
+internal class VoiceReadoutQueue(private val playback: (String, Boolean) -> Unit = { _, _ -> }) {
     private class Job(val parts: ArrayDeque<String>, val review: VoiceTurnQuestion?, val automaticKey: String?,
-                      val urgent: Boolean, val stillAllowed: () -> Boolean)
+                      val urgent: Boolean, val stillAllowed: () -> Boolean, val reply: String? = null)
     private val jobs = ArrayDeque<Job>()
+    private val offeredReplies = mutableSetOf<String>()
     private var inFlight = false
     val empty get() = jobs.isEmpty()
     val currentReview get() = jobs.firstOrNull()?.review
+    val currentReply get() = jobs.firstOrNull()?.reply
+
+    fun skipAutomatic(token: String) { offeredReplies.add(token) }
+
+    fun addReply(token: String, parts: List<String>, replay: Boolean): Boolean {
+        if (parts.isEmpty() || jobs.any { it.reply == token }) return false
+        if (!offeredReplies.add(token) && !replay) return false
+        jobs.addLast(Job(ArrayDeque(parts), null, null, false, { true }, token))
+        playback(token, true)
+        return true
+    }
+
+    fun removeWaitingReply(token: String): Boolean {
+        val index = jobs.indexOfFirst { it.reply == token }
+        if (index < 0 || index == 0 && inFlight) return false
+        jobs.removeAt(index)
+        playback(token, false)
+        return true
+    }
+
     fun add(segments: List<String>, review: VoiceTurnQuestion? = null, urgent: Boolean = false, automaticKey: String? = null,
             stillAllowed: () -> Boolean = { true }) {
         if (segments.isEmpty()) return
@@ -411,12 +492,16 @@ internal class VoiceReadoutQueue {
             return null
         }
         jobs.removeFirst()
+        job.reply?.let { playback(it, false) }
         if (!completed) job.review?.abort()
         return if (completed) job.review else null
     }
     fun clear(reason: VoiceMailReview.Decision = VoiceMailReview.Decision.UNAVAILABLE) {
         inFlight = false
-        jobs.forEach { it.review?.abort(reason) }
+        jobs.forEach { job ->
+            job.reply?.let { playback(it, false) }
+            job.review?.abort(reason)
+        }
         jobs.clear()
     }
 }

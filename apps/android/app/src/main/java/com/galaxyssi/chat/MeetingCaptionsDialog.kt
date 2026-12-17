@@ -562,6 +562,8 @@ internal class MeetingCaptionsDialog(
 
     fun conversationChanged(id: String): Boolean = journal != null && id != journal.conversationId
 
+    fun replyPlayback(token: String, enabled: Boolean) = rows.replyPlayback(token, enabled)
+
     fun showTaskStatus(token: String, title: String, message: Int, teamChat: String? = null,
                        attachments: List<AgentRichBlock> = emptyList(), replay: (() -> Unit)? = null,
                        stop: (() -> Unit)? = null, fileStatus: String? = null, desktopReply: Boolean = false,

@@ -3,86 +3,62 @@ const path = require("node:path");
 const test = require("node:test");
 const { chromium } = require("playwright");
 
-test("late computer replies add complete, ordered assistant context without requesting another response", () => {
-  const html = require("node:fs").readFileSync(path.resolve(__dirname,
-    "../../apps/android/app/src/main/res/raw/codex_realtime.html"), "utf8");
-  const events = [], frames = [], pending = new Map(), clock = new Map();
-  const scope = {
-    ended:false, meeting:false, localSpeech:true, serverSpeech:true,
-    GalaxyVoice:{takeDesktopReply(id) { const value = pending.get(id); pending.delete(id); return value; }},
-    channel:{readyState:"open", bufferedAmount:0, send(json) { frames.push(JSON.parse(json)); }},
-    send:(name, data)=>events.push([name, data]), fail:()=>assert.fail("context rejection must not hang up"),
-    setTimeout(fn) { clock.set(fn, fn); return fn; }, clearTimeout(id) { clock.delete(id); },
-  };
-  require("node:vm").runInNewContext(
-    html.slice(html.indexOf("const contextItems"), html.indexOf("function checkConnection(")), scope);
-  const first = "1".repeat(32), second = "2".repeat(32);
-  const input = JSON.stringify({task:"第一条指令\n", reply:"中文🙂".repeat(3800) + "\n最后一项是 657。"});
-  pending.set(first, input);
-  scope.rememberDesktopReply(first);
-  scope.rememberDesktopReply(first);
-  const a = frames.slice();
-  assert.ok(a.length > 1);
-  assert.equal(a.map(f=>f.item.content[0].text.split("\n").slice(1).join("\n")).join(""), input);
-  for (const frame of a) {
-    assert.equal(frame.type, "conversation.item.create");
-    assert.equal(frame.item.role, "assistant");
-    assert.equal(frame.item.content[0].type, "output_text");
-    assert.ok(Buffer.byteLength(JSON.stringify(frame)) < 16384);
-    scope.receive({data:JSON.stringify({type:"conversation.item.added",item:frame.item})});
-    scope.receive({data:JSON.stringify({type:"output_transcript.added",item:frame.item})});
-  }
-  assert.deepEqual(events, []);
-  assert.equal(clock.size, 0);
-  pending.set(second, "next");
-  scope.rememberDesktopReply(second);
-  scope.receive({data:JSON.stringify({type:"error",error:{event_id:frames.at(-1).event_id}})});
-  assert.deepEqual(events, [["reply_context_failed",second]]);
-  assert.equal(clock.size, 0);
-  scope.ended = true;
-  scope.rememberDesktopReply("3".repeat(32));
-  assert.equal(frames.length, a.length + 1);
+test("late result playback and follow-up never inject an assistant turn into the WebRTC peer", async t => {
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROMIUM_EXECUTABLE || undefined,
+    args: ["--autoplay-policy=no-user-gesture-required", "--mute-audio"],
+  });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(15000);
+  await serveVoice(page);
+  await page.addInitScript(() => {
+    window.events = [];
+    window.frames = [];
+    window.GalaxyVoice = {event:(name, value) => events.push([name, value])};
+    navigator.mediaDevices.getUserMedia = async () => context.createMediaStreamDestination().stream;
+    RTCDataChannel.prototype.send = frame => {
+      frames.push(frame);
+      throw Error("unsupported data channel write");
+    };
+  });
+  await page.goto("https://codex-voice.galaxyssi.invalid/call");
+  await page.waitForFunction(() => events.some(([name]) => name === "offer"));
+  const observed = await page.evaluate(async () => {
+    const original = pc;
+    const output = text => receive({data:JSON.stringify({
+      type:"output_transcript.added", item:{text, id:text}
+    })});
+    output("好的，我们继续聊。");
+    // An unavailable local WAV must not take down the original WebRTC session.
+    await readResult("a".repeat(32));
+    receive({data:JSON.stringify({type:"conversation.item.input_audio_transcription.completed",
+      item_id:"caller", transcript:"他说了什么？"})});
+    output("清单的最后一项是 657。");
+    return {alive:!ended && pc === original && sender.track.enabled,
+      writer:typeof rememberDesktopReply, frames, failed:events.some(([n]) => n === "failed"),
+      captions:events.filter(([n]) => n === "input" || n === "output").map(([,v]) => JSON.parse(v)[0])};
+  });
+  assert.deepEqual(observed, {alive:true, writer:"undefined", frames:[], failed:false,
+    captions:["好的，我们继续聊。", "他说了什么？", "清单的最后一项是 657。"]});
 });
 
-test("backpressure preserves result order; a missing receipt never triggers redispatch or leaks to meetings", () => {
+test("real transport failures still end the call once without exposing raw event content", () => {
   const html = require("node:fs").readFileSync(path.resolve(__dirname,
     "../../apps/android/app/src/main/res/raw/codex_realtime.html"), "utf8");
-  const frames = [], events = [], pending = new Map(), timers = new Map();
-  const scope = {
-    ended:false, meeting:false,
-    GalaxyVoice:{takeDesktopReply(id) { const body = pending.get(id); pending.delete(id); return body; }},
-    channel:{readyState:"open", bufferedAmount:100000, send(frame) { frames.push(JSON.parse(frame)); }},
-    send:(name, id)=>events.push([name, id]),
-    setTimeout(fn, ms) { timers.set(fn, ms); return fn; }, clearTimeout(fn) { timers.delete(fn); },
-  };
-  require("node:vm").runInNewContext(
-    html.slice(html.indexOf("const contextItems"), html.indexOf("function checkConnection(")), scope);
-  const first = "a".repeat(32), second = "b".repeat(32);
-  function tick(ms) {
-    const [fn] = Array.from(timers).find(([,delay])=>delay === ms);
-    timers.delete(fn);
-    fn();
+  for (const cause of ["event_error", "peer_lost"]) {
+    const events = [];
+    const scope = {ended:false, meeting:false, serverSpeech:false, pc:{connectionState:"failed"},
+      closeVoice() { scope.ended = true; }, send:(name, data) => events.push([name, data])};
+    require("node:vm").runInNewContext(
+      html.slice(html.indexOf("function fail("), html.indexOf("function muteVoice(")) +
+      html.slice(html.indexOf("function receive("), html.indexOf("async function voiceAnswer(")), scope);
+    if (cause === "event_error")
+      scope.receive({data:JSON.stringify({type:"error", error:{message:"private synthetic body"}})});
+    scope.checkConnection();
+    scope.checkConnection();
+    assert.deepEqual(events, [["failed",cause]]);
   }
-  for (const id of [first, second]) {
-    pending.set(id, JSON.stringify({task_id:id, reply:"x".repeat(2200)}));
-    scope.rememberDesktopReply(id);
-  }
-  assert.equal(frames.length, 0);
-  scope.channel.bufferedAmount = 0;
-  tick(30);
-  assert.deepEqual(frames.map(f=>f.item.content[0].text.split(" ")[1]), [first,first,second,second]);
-  for (const frame of frames.slice(2).reverse())
-    scope.receive({data:JSON.stringify({type:"conversation.item.done",item:frame.item})});
-  tick(15000);
-  assert.deepEqual(events, [["reply_context_failed",first]]);
-  scope.receive({data:JSON.stringify({type:"conversation.item.created",item:frames[0].item})});
-  assert.equal(events.length, 1);
-  assert.equal(timers.size, 0);
-  scope.meeting = true;
-  pending.set(first, "unrelated");
-  scope.rememberDesktopReply(first);
-  assert.equal(pending.size, 1);
-  assert.equal(frames.length, 4);
 });
 
 async function serveVoice(page) {
@@ -134,6 +110,9 @@ test("an assistant overlap yields the same private readout; only the final sourc
   };
   const id = "1".repeat(32);
   await scope.readResult(id);
+  await scope.readResult(id);
+  assert.equal(sources.length, 1);
+  assert.equal(sources[0].loop, false);
   const lateEnded = sources[0].onended;
   scope.context.currentTime = 2;
   scope.remoteSpeech = true;
@@ -145,7 +124,7 @@ test("an assistant overlap yields the same private readout; only the final sourc
   scope.activityChanged();
   for (let i = 0; i < 12 && sources.length === 1; i++) step();
   assert.equal(sources[1].buffer, sources[0].buffer);
-  assert.ok(sources[1].offset > 1.8 && sources[1].offset <= 2);
+  assert.equal(sources[1].offset, 2);
   lateEnded();
   assert.deepEqual(events, [["readout_yielded", id], ["readout_resumed", id]]);
   sources[1].onended();
@@ -671,6 +650,9 @@ test("voice metering separates ASR, ignores duplicate IDs and sends only reporte
       item_id: "private", content_index: 2, transcript: "not usage", usage: { type: "duration", seconds: 1.21 } }) });
   }
   assert.deepEqual(samples, [[false, 10, 6, 7, 0, 17, 6, null], [true, null, null, null, null, null, null, 1210]]);
+  scope.meeting = false;
+  scope.reportUsage({type: "response.done", response: {id: "conversation", usage: {input_tokens: 5}}});
+  assert.equal(samples.length, 2);
 });
 
 test("microphone loss keeps the same processed sender through delayed recovery and respects mute", async () => {

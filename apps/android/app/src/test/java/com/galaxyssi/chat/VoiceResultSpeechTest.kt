@@ -4,6 +4,65 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class VoiceResultSpeechTest {
+    @Test fun codexAutoplayIsOncePerReplyNotOncePerAttachmentRefreshOrTap() {
+        val states = mutableListOf<Pair<String, Boolean>>()
+        val q = VoiceReadoutQueue { key, enabled -> states.add(key to enabled) }
+        val parts = listOf("第一句", "第二句")
+        assertTrue(q.addReply("r", parts, replay = false))
+        assertFalse(q.addReply("r", parts, replay = false))
+        assertEquals("第一句", q.segment())
+        assertFalse(q.addReply("r", parts, replay = true))
+        q.finishSegment(true)
+        assertEquals("第二句", q.segment())
+        q.finishSegment(true)
+        assertTrue(q.empty)
+        assertFalse(q.addReply("r", parts, replay = false))
+        assertTrue(q.addReply("r", parts, replay = true))
+        assertTrue(q.removeWaitingReply("r"))
+        assertTrue(q.empty)
+        assertEquals(listOf("r" to true, "r" to false, "r" to true, "r" to false), states)
+    }
+
+    @Test fun stoppingOneCodexReplyDropsItsTailWithoutCancellingTheNextReply() {
+        val q = VoiceReadoutQueue()
+        q.addReply("one", listOf("head", "tail"), replay = false)
+        assertEquals("head", q.segment())
+        q.addReply("two", listOf("independent"), replay = false)
+        q.addReply("three", listOf("withdrawn"), replay = false)
+        assertTrue(q.removeWaitingReply("three"))
+        assertFalse(q.removeWaitingReply("one"))
+        assertEquals("one", q.currentReply)
+        q.finishSegment(false)
+        assertEquals("independent", q.segment())
+        q.finishSegment(true)
+        assertTrue(q.empty)
+        assertFalse(q.addReply("one", listOf("refresh"), replay = false))
+    }
+
+    @Test fun mutingNeverRestartsOldRepliesAndDoesNotConvertPrivatePromptsToOnlineSpeech() {
+        val q = VoiceReadoutQueue()
+        q.skipAutomatic("muted")
+        assertFalse(q.addReply("muted", listOf("late"), replay = false))
+        q.addReply("r", listOf("visible"), replay = false)
+        q.add(listOf("offline"), urgent = true)
+        assertNull(q.currentReply)
+        assertEquals("offline", q.segment())
+        q.finishSegment(true)
+        assertEquals("r", q.currentReply)
+        q.clear()
+        assertFalse(q.addReply("r", listOf("late"), replay = false))
+        assertTrue(q.addReply("muted", listOf("explicit"), replay = true))
+    }
+
+    @Test fun codexSpeechSkipsFormattingNotMeaningOrNaturalRepetitions() {
+        val markdown = "**构建通过**\n- [项目报告](https://example.org/a/b)\n< / - 请继续。你好，你好"
+        assertEquals("构建通过 项目报告 请继续。你好，你好", VoiceResultSpeech.codexText(markdown, "链接"))
+        assertEquals("版本 0.20.57 已完成", VoiceResultSpeech.codexText("### 版本 0.20.57 <br/>已完成", "链接"))
+        assertEquals("", VoiceResultSpeech.codexText("** < / - | # >", "链接"))
+        assertEquals("甲 乙", VoiceResultSpeech.codexText("甲/乙", "链接"))
+        assertTrue(markdown.startsWith("**"))
+    }
+
     @Test fun matchMandarinAndEnglishLocaleVariantsWithoutSwitchingLanguages() {
         for (lang in listOf("zh", "cmn", "zho")) {
             assertTrue(VoiceResultSpeech.languageMatches("zh", lang))

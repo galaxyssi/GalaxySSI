@@ -111,17 +111,7 @@ internal class CodexRealtimeCall(
                     !activity.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked
             }
             readout = speech
-            handoff = VoiceTaskHandoff(activity, conversation, meeting, client, speech) { token, task, reply ->
-                if (connected && !ended && peer === view && !activity.runtimePlaintextCleared && client.current()) {
-                    val id = java.util.UUID.randomUUID().toString().replace("-", "")
-                    replyContext[id] = JSONObject().put("task_id", token).put("task", task)
-                        .put("reply", reply).toString()
-                    // Only the opaque one-shot handle crosses the JavaScript source boundary.
-                    view.evaluateJavascript("rememberDesktopReply('$id')") {
-                        if (replyContext.remove(id) != null && !ended) contextFailed()
-                    }
-                }
-            }
+            handoff = VoiceTaskHandoff(activity, conversation, meeting, client, speech)
         }
         view.settings.apply {
             javaScriptEnabled = true
@@ -302,7 +292,9 @@ internal open class CodexVoicePage(private val pageUrl: String = URL) : WebViewC
             request.url.toString().startsWith("$ORIGIN/readout/")) {
             val bytes = readoutBytes(request.url.toString().removePrefix("$ORIGIN/readout/"))
             if (bytes == null) WebResourceResponse("text/plain", "UTF-8", 404, "Not found", emptyMap(), null)
-            else WebResourceResponse("audio/wav", null, 200, "OK", mapOf("Cache-Control" to "no-store"),
+            else WebResourceResponse(if (bytes.size >= 4 && bytes[0] == 'R'.code.toByte() &&
+                bytes[1] == 'I'.code.toByte() && bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte())
+                "audio/wav" else "audio/mpeg", null, 200, "OK", mapOf("Cache-Control" to "no-store"),
                 bytes.inputStream())
         } else if (!request.isForMainFrame && request.method == "GET" && pageUrl == URL &&
             request.url.toString() in echoResources) {

@@ -60,6 +60,13 @@ function signal(size, seed) {
     return data;
 }
 
+test("early local readout with a digitally silent microphone is not an interruption", () => {
+    const mic = new Float32Array(128 * 384);
+    const readout = mic.map((_, i) => 0.125 * Math.sin(2 * Math.PI * 550 * i / hz));
+    const { events } = runWorklet(mic, readout);
+    assert.deepEqual(events.filter(event => event.voice), []);
+});
+
 function rms(data) {
     return Math.sqrt(data.reduce((sum, x) => sum + x*x, 0) / data.length);
 }

@@ -43,11 +43,18 @@ internal class MeetingCaptionRows(private val host: MainActivity, private val tr
         RecyclerView.ViewHolder(root)
 
     // Tasks already have Agent entries. Keep them out of the journal, translation and export inputs.
-    private data class Task(val line: MeetingTranscript.Line,
+    private data class Task(val token: String, val desktopReply: Boolean, val line: MeetingTranscript.Line,
                             val files: List<AgentRichBlock>, val replay: (() -> Unit)?, val stop: (() -> Unit)?,
                             val open: () -> Unit)
     private val tasks = mutableMapOf<Int, Task>()
     private val slots = MeetingTaskSlots(transcript)
+    private val textPayload = Any()
+    private val playingReplies = mutableSetOf<String>()
+
+    fun replyPlayback(token: String, enabled: Boolean) {
+        val changed = if (enabled) playingReplies.add(token) else playingReplies.remove(token)
+        if (changed) slots.position(token, true)?.let { notifyItemChanged(it) }
+    }
     private val artifacts by lazy {
         AgentRichContentView(host, {}, { action ->
             when (action.verb) {
@@ -60,6 +67,13 @@ internal class MeetingCaptionRows(private val host: MainActivity, private val tr
     override fun getItemCount() = slots.size
 
     fun captionPosition(index: Int) = slots.captionPosition(index)
+
+    fun textChanged(index: Int) = notifyItemChanged(captionPosition(index), textPayload)
+
+    fun endsWithSpeech(): Boolean {
+        val last = transcript.lines.lastOrNull() ?: return false
+        return !last.written && captionPosition(transcript.lines.lastIndex) == itemCount - 1
+    }
 
     fun task(token: String, heading: String, text: String, files: List<AgentRichBlock>,
              replay: (() -> Unit)? = null, stop: (() -> Unit)? = null, desktopReply: Boolean = false,
@@ -76,7 +90,7 @@ internal class MeetingCaptionRows(private val host: MainActivity, private val tr
         val position = slots.put(token, desktopReply)
         val speaker = if (desktopReply) "Codex" else host.getString(R.string.app_name)
         val line = MeetingTranscript.Line(heading, text, 0L, speaker, written = true)
-        val previous = tasks.put(position, Task(line, files, replay, stop, open))
+        val previous = tasks.put(position, Task(token, desktopReply, line, files, replay, stop, open))
         if (previous == null) {
             if (position > 0) notifyItemChanged(position - 1)
             notifyItemInserted(position)
@@ -160,6 +174,12 @@ internal class MeetingCaptionRows(private val host: MainActivity, private val tr
         return Row(root, bar, avatar, time, sub, main, files, replay)
     }
 
+    override fun onBindViewHolder(holder: Row, position: Int, payloads: MutableList<Any>) {
+        if (payloads.isNotEmpty() && payloads.all { it === textPayload } && position !in tasks) {
+            bindText(holder, transcript.lines[slots.captionIndex(position)], position == itemCount - 1)
+        } else onBindViewHolder(holder, position)
+    }
+
     override fun onBindViewHolder(holder: Row, position: Int) {
         val task = tasks[position]
         val action = task?.stop ?: task?.replay
@@ -168,9 +188,19 @@ internal class MeetingCaptionRows(private val host: MainActivity, private val tr
             setOnClickListener(action?.let { invoke -> View.OnClickListener { invoke() } })
             if (action != null) {
                 val stop = task?.stop != null
-                setImageResource(if (stop) R.drawable.ic_agent_progress_close else R.drawable.ic_voice_call_speaker)
-                setColorFilter(if (stop) ink else accent)
-                contentDescription = host.getString(if (stop) R.string.voice_desktop_stop else R.string.voice_readout_replay)
+                val codex = !stop && task?.desktopReply == true
+                val playing = codex && task != null && task.token in playingReplies
+                setImageResource(when {
+                    stop -> R.drawable.ic_agent_progress_close
+                    codex && !playing -> R.drawable.ic_voice_call_speaker_off
+                    else -> R.drawable.ic_voice_call_speaker
+                })
+                setColorFilter(if (stop) ink else if (codex && !playing) muted else accent)
+                contentDescription = host.getString(when {
+                    stop -> R.string.voice_desktop_stop
+                    playing -> R.string.voice_readout_stop
+                    else -> R.string.voice_readout_replay
+                })
                 tooltipText = contentDescription
             }
         }
@@ -185,7 +215,6 @@ internal class MeetingCaptionRows(private val host: MainActivity, private val tr
                 topMargin = host.dp(6)
             })
         }
-        holder.main.visibility = if (caption.original.isBlank()) View.GONE else View.VISIBLE
         val recent = position == itemCount - 1
         holder.itemView.background = if (!recent) null else GradientDrawable().apply {
             setColor((accent and 0xffffff) or 0x19000000)
@@ -213,17 +242,27 @@ internal class MeetingCaptionRows(private val host: MainActivity, private val tr
             recent -> caption.time + " · " + host.getString(R.string.meeting_recent)
             else -> caption.time
         }
-        val translated = caption.translation?.takeIf {
-            mode != 0 && it.isNotBlank() && it != caption.original &&
-                (mode != 2 || MeetingTranscript.chineseSource(caption.original) != true)
-        }
-        holder.sub.visibility = if (mode == 1 && translated != null) View.VISIBLE else View.GONE
         holder.sub.textSize = maxOf(11f, size * 0.8f)
-        holder.sub.text = caption.original
         holder.main.textSize = size.toFloat()
         holder.main.setTypeface(Typeface.DEFAULT, if (recent && !caption.written) Typeface.BOLD else Typeface.NORMAL)
         holder.main.setTextIsSelectable(caption.written)
         holder.main.setLineSpacing(if (caption.written) host.dp(4).toFloat() else 0f, 1.1f)
-        holder.main.text = translated ?: caption.original
+        bindText(holder, caption, recent)
+    }
+
+    private fun bindText(holder: Row, caption: MeetingTranscript.Line, recent: Boolean) {
+        val language = if (mode == 0 || caption.written) null else MeetingTranscript.chineseSource(caption.original)
+        val bilingual = mode == 1 && language != null
+        val translated = if (bilingual || mode == 2 && language == false) caption.displayTranslation else null
+        // Keep the source in its own slot from the first fragment, reserving one line for the translation.
+        holder.sub.visibility = if (bilingual) View.VISIBLE else View.GONE
+        if (bilingual && holder.sub.text.toString() != caption.original) holder.sub.text = caption.original
+        val main = translated ?: if (bilingual) "" else caption.original
+        holder.main.visibility = when {
+            main.isNotBlank() -> View.VISIBLE
+            bilingual && recent && caption.translation == null -> View.INVISIBLE
+            else -> View.GONE
+        }
+        if (holder.main.text.toString() != main) holder.main.text = main
     }
 }
