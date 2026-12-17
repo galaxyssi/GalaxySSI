@@ -39,6 +39,7 @@
     "smoke:e2e": "node scripts/smoke-e2e.js",
     "smoke:packaged": "node scripts/smoke-packaged.js",
     "package:win": "node scripts/package-win.js",
+    "install:win": "pwsh.exe -NoProfile -File scripts/install-local-win.ps1",
     "package:win:python": "node scripts/package-win.js --bundle-python"
   },
   "devDependencies": {
