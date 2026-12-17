@@ -21,17 +21,25 @@ internal object AgentDeviceIntent {
         var total = 0.0
         for (match in matches) {
             val number = number(match.groupValues[1]) ?: return null
-            val unit = match.groupValues[2].lowercase()
-            val multiplier = when {
-                unit.startsWith("\u5c0f") || unit.startsWith("h") -> 3600
-                unit.startsWith("\u5206") || unit.startsWith("m") -> 60
-                else -> 1
-            }
+            val multiplier = unitSeconds(match)
             total += (number + if (match.groupValues[3].isNotEmpty()) 0.5 else 0.0) * multiplier
         }
         // Never silently clamp a requested duration to a different one.
         return total.takeIf { it.isFinite() && it >= 1 && it <= Int.MAX_VALUE && it % 1.0 == 0.0 }?.toInt()
     }
+
+    private fun unitSeconds(match: MatchResult): Int = when (match.groupValues[2].lowercase().first()) {
+        '\u5c0f', 'h' -> 3600
+        '\u5206', 'm' -> 60
+        else -> 1
+    }
+
+    // Repetition or self-correction is not permission to sum two requests. A compound
+    // selector such as "1 minute 30 seconds" can have each unit once, in descending order.
+    private fun orderedUnits(text: String): Boolean =
+        duration.findAll(text.trim().lowercase()).map(::unitSeconds).zipWithNext().all { (a, b) -> a > b }
+
+    fun timerDurationSeconds(text: String): Int? = if (orderedUnits(text)) completeDurationSeconds(text) else null
 
     fun completeDurationSeconds(text: String): Int? {
         val remainder = duration.replace(text.trim(), "")
@@ -62,7 +70,7 @@ internal object AgentDeviceIntent {
             Regex("[\u8ba1\u8a08][\u65f6\u6642]|\u5206\u949f|\u5206\u9418|seconds?|minutes?", RegexOption.IGNORE_CASE).containsMatchIn(text))
 
     fun exactTimerSeconds(text: String): Int? {
-        if (!isTimerRequest(text) || !timer.containsMatchIn(text)) return null
+        if (!isTimerRequest(text) || !timer.containsMatchIn(text) || !orderedUnits(text)) return null
         val rest = duration.replace(timer.replace(text.trim().lowercase(), ""), "")
             .replace(Regex("^(\u8bf7|\u8acb|\u5e2e\u6211|\u5e6b\u6211|\u7ed9\u6211|\u7d66\u6211|please\\s+)*"), "")
             .replace(Regex("^(\u8bbe\u7f6e|\u8a2d\u7f6e|\u8bbe\u5b9a|\u8a2d\u5b9a|\u5f00\u59cb|\u958b\u59cb|\u542f\u52a8|\u555f\u52d5|set|start)\\s*"), "")
@@ -92,7 +100,8 @@ internal object AgentDeviceIntent {
 
     private fun exactReplacement(text: String): Boolean {
         val command = Regex("^(\u6539\u6210|\u6539\u4e3a|\u6539\u70ba|\u6362\u6210|\u63db\u6210|change to |make it )", RegexOption.IGNORE_CASE)
-        if (!command.containsMatchIn(text.trim()) || seconds(text) == null || recurring.containsMatchIn(text)) return false
+        if (!command.containsMatchIn(text.trim()) || seconds(text) == null ||
+            recurring.containsMatchIn(text) || !orderedUnits(text)) return false
         val remainder = duration.replace(timer.replace(command.replaceFirst(text.trim(), ""), ""), "")
             .replace(Regex("[\\s\u7684。.!！]"), "")
         return remainder.isEmpty()

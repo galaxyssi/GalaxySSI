@@ -20,6 +20,19 @@ class AgentDeviceOperationCheckpointTest {
         assertTrue(AgentDeviceOperationCheckpoint.isSnapshot(checkpoint()))
     }
 
+    @Test fun independentClocksMustMatchTheAuthenticatedSlotAndConversation() {
+        val primary = checkpoint()
+        val key = AgentDeviceOperationCheckpoint.runId(primary.conversationId, 1)
+        val secondary = primary.copy(runId = key, taskId = key,
+            payload = primary.payload + mapOf("kind" to "timer", "timer_slot" to 1L))
+        assertTrue(AgentDeviceOperationCheckpoint.isSnapshot(secondary))
+        assertFalse(AgentDeviceOperationCheckpoint.isSnapshot(primary.copy(payload = secondary.payload)))
+        assertFalse(AgentDeviceOperationCheckpoint.isSnapshot(secondary.copy(payload = secondary.payload - "timer_slot")))
+        assertFalse(AgentDeviceOperationCheckpoint.isSnapshot(secondary.copy(payload = secondary.payload + ("kind" to "agent"))))
+        for (slot in listOf(-1, 4, "1", 1.5, 2))
+            assertFalse(AgentDeviceOperationCheckpoint.isSnapshot(secondary.copy(payload = secondary.payload + ("timer_slot" to slot))))
+    }
+
     @Test fun recognizesNewObservationOnlySnapshots() {
         assertTrue(AgentDeviceOperationCheckpoint.isSnapshot(checkpoint().copy(
             payload = checkpoint().payload + ("recovery_mode" to "observation_only"))))

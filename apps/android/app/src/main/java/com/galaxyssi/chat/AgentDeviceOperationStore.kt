@@ -21,7 +21,10 @@ internal data class AgentDeviceOperation(
     val dispatchedAt: Long = 0,
     val durationVerified: Boolean = false,
     val sourceTurnId: String = "",
-    val sourceSessionId: String = ""
+    val sourceSessionId: String = "",
+    val timerBoot: Int = -1,
+    val timerEarliestElapsed: Long = 0L,
+    val timerSlot: Int = 0
 ) {
     val label: String get() = "GalaxySSI-${id.take(8)}"
     fun context(): String = if (kind != "timer") "Scoped executable goal: $goal\n" +
@@ -46,10 +49,46 @@ internal class AgentDeviceOperationStore(
         return AgentOperationRuntimeProjection.project(saved, runCatching { lookup(saved.sourceTurnId) }.getOrNull())
     }
 
-    private fun checkpoint(conversationId: String): AgentDeviceOperation? {
+    fun timer(conversationId: String, slot: Int = 0): AgentDeviceOperation? =
+        checkpoint(conversationId, timerOnly = true, slot = slot)
+
+    fun timers(conversationId: String): List<AgentDeviceOperation> = synchronized(checkpointLock) {
+        AgentDeviceOperationCheckpoint.timerSlots.mapNotNull { timer(conversationId, it) }
+    }
+
+    // A clock alert can wake a new app process. Resolve its hashed label, then re-read the latest
+    // authenticated checkpoint rather than relying on a cached projection as completion evidence.
+    fun alertTimer(label: String): AgentDeviceOperation? {
+        val snapshot = ledger.findSnapshot(AgentRunSnapshotContract.TIMER, AgentRunSnapshotLookup.REQUEST, label)
+            ?: return null
+        val slot = AgentDeviceOperationCheckpoint.slot(snapshot.payload) ?: return null
+        return timer(snapshot.conversationId, slot)?.takeIf { it.label == label }
+    }
+
+    // An unrelated task may own the top-level snapshot when the Clock alert arrives.
+    fun finishTimer(expected: AgentDeviceOperation): Boolean = synchronized(checkpointLock) {
+        val event = ledger.latestEvent(runId(expected.conversationId, expected.timerSlot))
+            ?.takeIf(AgentDeviceOperationCheckpoint::isSnapshot) ?: return false
+        val timer = AgentDeviceOperationCheckpoint.timer(event.payload) ?: return false
+        if (timer["operation_id"] != expected.id || timer["source_turn_id"] != expected.sourceTurnId ||
+            timer["status"] != "running" || timer["duration_verified"] != true ||
+            ((timer["timer_boot"] as? Number)?.toInt() ?: -1) != expected.timerBoot ||
+            ((timer["timer_earliest"] as? Number)?.toLong() ?: 0L) != expected.timerEarliestElapsed ||
+            timer["dispatched"] != true || (timer["seconds"] as? Number)?.toInt() != expected.seconds) return false
+        val end = mapOf("status" to "finished", "updated_at" to System.currentTimeMillis(),
+            "evidence" to "Clock alert matched the verified timer label")
+        val payload = if (event.payload["kind"] == "timer") event.payload + end
+            else event.payload + ("last_timer" to (timer.entries.associate { it.key as String to it.value } + end))
+        ledger.appendRecoveryIfCurrent(event.copy(eventId = UUID.randomUUID().toString(),
+            idempotencyKey = "", actionId = "", sequence = 0, timestampMillis = System.currentTimeMillis(),
+            payload = payload), event.sequence) != null
+    }
+
+    private fun checkpoint(conversationId: String, timerOnly: Boolean = false, slot: Int = 0): AgentDeviceOperation? {
         if (conversationId.isBlank()) return null
-        val p = ledger.latestEvent(runId(conversationId))
+        val snapshot = ledger.latestEvent(runId(conversationId, slot))
             ?.takeIf(AgentDeviceOperationCheckpoint::isSnapshot)?.payload ?: return null
+        val p = if (timerOnly) AgentDeviceOperationCheckpoint.timer(snapshot) ?: return null else snapshot
         return AgentDeviceOperation(conversationId, p["operation_id"] as? String ?: return null,
             p["kind"] as? String ?: return null, (p["seconds"] as? Number)?.toInt() ?: return null,
             p["desired"] as? String ?: "start", p["status"] as? String ?: "unknown",
@@ -58,34 +97,48 @@ internal class AgentDeviceOperationStore(
             p["goal"] as? String ?: "", p["completion_json"] as? String ?: "",
             (p["replacement_seconds"] as? Number)?.toInt()?.takeIf { it > 0 },
             (p["dispatched_at"] as? Number)?.toLong() ?: 0, p["duration_verified"] == true,
-            p["source_turn_id"] as? String ?: "", p["source_session_id"] as? String ?: "")
+            p["source_turn_id"] as? String ?: "", p["source_session_id"] as? String ?: "",
+            (p["timer_boot"] as? Number)?.toInt() ?: -1, (p["timer_earliest"] as? Number)?.toLong() ?: 0L, slot)
     }
 
-    fun save(value: AgentDeviceOperation): AgentDeviceOperation {
+    fun save(value: AgentDeviceOperation): AgentDeviceOperation = synchronized(checkpointLock) {
         require(value.conversationId.isNotBlank() && (value.kind != "timer" || value.seconds > 0))
+        require(value.timerSlot == 0 || value.kind == "timer")
         val record = value.copy(updatedAt = System.currentTimeMillis())
-        val prior = ledger.latestEvent(runId(record.conversationId))
-        check(ledger.appendNext(AgentRunControlEvent(
-            conversationId = record.conversationId, messageId = "", taskId = runId(record.conversationId),
-            runId = runId(record.conversationId), agentId = "phone-operation", deviceId = "local",
-            // Repair only the old generic recovery misclassification, never an actual task cancellation.
-            type = if (prior?.let(AgentDeviceOperationCheckpoint::isMisclassifiedFailure) == true)
-                AgentRunControlEventType.RUN_RECOVERED else AgentRunControlEventType.CHECKPOINT_SAVED,
-            sequence = 0,
-            payload = mapOf("snapshot_kind" to "device_operation", "recovery_mode" to "observation_only",
-                "operation_id" to record.id,
+        val key = runId(record.conversationId, record.timerSlot)
+        val prior = ledger.latestEvent(key)
+        val current = prior?.takeIf(AgentDeviceOperationCheckpoint::isSnapshot)?.payload
+        val timer = current?.let(AgentDeviceOperationCheckpoint::timer)
+        val updated = mapOf("snapshot_kind" to "device_operation", "recovery_mode" to "observation_only",
+                "operation_id" to record.id, "timer_slot" to record.timerSlot,
                 "kind" to record.kind, "seconds" to record.seconds, "desired" to record.desired,
                 "status" to record.status, "dispatched" to record.dispatched,
                 "evidence" to record.evidence, "updated_at" to record.updatedAt,
                 "goal" to record.goal, "completion_json" to record.completionJson,
                 "replacement_seconds" to (record.replacementSeconds ?: 0),
                 "dispatched_at" to record.dispatchedAt, "duration_verified" to record.durationVerified,
+                "timer_boot" to record.timerBoot, "timer_earliest" to record.timerEarliestElapsed,
                 "source_turn_id" to record.sourceTurnId, "source_session_id" to record.sourceSessionId)
+        val snapshot = when {
+            record.kind != "timer" && timer != null -> updated + ("last_timer" to timer)
+            record.kind == "timer" && current != null && current["kind"] == "agent" &&
+                timer?.get("operation_id") == record.id && VoiceTaskRoute.owns(record.sourceTurnId) ->
+                    current + ("last_timer" to requireNotNull(AgentDeviceOperationCheckpoint.timer(updated)))
+            else -> updated
+        }
+        check(ledger.appendNext(AgentRunControlEvent(
+            conversationId = record.conversationId, messageId = "", taskId = key,
+            runId = key, agentId = "phone-operation", deviceId = "local",
+            // Repair only the old generic recovery misclassification, never an actual task cancellation.
+            type = if (prior?.let(AgentDeviceOperationCheckpoint::isMisclassifiedFailure) == true)
+                AgentRunControlEventType.RUN_RECOVERED else AgentRunControlEventType.CHECKPOINT_SAVED,
+            sequence = 0, payload = snapshot
         )) != null) { "The phone operation checkpoint could not be saved" }
-        return record
+        record
     }
 
     fun claimContinuation(value: AgentDeviceOperation): Boolean {
+        if (value.timerSlot != 0) return false
         val event = ledger.latestEvent(runId(value.conversationId)) ?: return false
         if (event.payload["operation_id"] != value.id || event.payload["status"] != "waiting_accessibility") return false
         return ledger.appendRecoveryIfCurrent(event.copy(eventId = UUID.randomUUID().toString(),
@@ -95,9 +148,12 @@ internal class AgentDeviceOperationStore(
     }
 
     fun recordPlan(conversationId: String, goal: String, requirements: AgentCompletionRequirements?,
-        sourceTurnId: String = "", sourceSessionId: String = "", timerAction: Boolean = false) {
+        sourceTurnId: String = "", sourceSessionId: String = "", timerAction: Boolean = false): Unit = synchronized(checkpointLock) {
         if (conversationId.isBlank()) return
         val prior = checkpoint(conversationId)
+        // Planning a follow-up must not transfer the Clock alert to the observer's turn.
+        if (timerAction && prior?.kind == "timer" && VoiceTaskRoute.owns(prior.sourceTurnId) &&
+            prior.sourceTurnId != sourceTurnId) return
         val current = if (prior?.kind == "timer" &&
             (AgentTimerIdentity.belongsToTurn(prior, sourceTurnId) || timerAction)) prior else
             prior?.takeIf { it.kind == "agent" && it.goal == goal && it.sourceTurnId == sourceTurnId &&
@@ -108,19 +164,44 @@ internal class AgentDeviceOperationStore(
             status = if (current.kind == "agent") "prepared" else current.status))
     }
 
-    private fun runId(conversationId: String) = AgentDeviceOperationCheckpoint.runId(conversationId)
+    private fun runId(conversationId: String, slot: Int = 0) = AgentDeviceOperationCheckpoint.runId(conversationId, slot)
+    private companion object { val checkpointLock = Any() }
 }
 
 /** Device-operation snapshots are context, not executable Runs for the generic recovery coordinator. */
 internal object AgentDeviceOperationCheckpoint {
-    fun runId(conversationId: String) = "device-operation:" + AgentNativeJsonCodec.sha256(conversationId)
+    // Keep one bounded binding through unrelated plans, never a chain of earlier snapshots.
+    fun timer(snapshot: Map<String, Any?>): Map<*, *>? {
+        val candidate = if (snapshot["kind"] == "timer") snapshot else snapshot["last_timer"] as? Map<*, *>
+        return candidate?.takeIf { it["kind"] == "timer" }?.filterKeys {
+            it is String && it !in setOf("last_timer", "completion_json", "goal")
+        }
+    }
 
-    fun isSnapshot(event: AgentRunControlEvent): Boolean =
-        event.payload["snapshot_kind"] == "device_operation" &&
+    // Keep legacy slot zero and its nested last_timer readable. Additional clocks use
+    // independent bounded observation streams, never a list copied into every plan.
+    val timerSlots = 0..3
+
+    fun runId(conversationId: String, slot: Int = 0): String {
+        require(slot in timerSlots)
+        val base = "device-operation:" + AgentNativeJsonCodec.sha256(conversationId)
+        return if (slot == 0) base else "$base:timer:$slot"
+    }
+
+    fun slot(payload: Map<String, Any?>): Int? {
+        if ("timer_slot" !in payload) return 0
+        val slot = (payload["timer_slot"] as? Number)?.toString()?.toIntOrNull() ?: return null
+        return slot.takeIf { it in timerSlots && (it == 0 || payload["kind"] == "timer") }
+    }
+
+    fun isSnapshot(event: AgentRunControlEvent): Boolean {
+        val slot = slot(event.payload) ?: return false
+        return event.payload["snapshot_kind"] == "device_operation" &&
             event.agentId == "phone-operation" && event.deviceId == "local" &&
-            event.conversationId.isNotBlank() && event.runId == runId(event.conversationId) &&
+            event.conversationId.isNotBlank() && event.runId == runId(event.conversationId, slot) &&
             event.taskId == event.runId && event.messageId.isBlank() &&
             (event.payload["operation_id"] as? String)?.isNotBlank() == true
+    }
 
     fun isMisclassifiedFailure(event: AgentRunControlEvent): Boolean = isSnapshot(event) &&
         event.type == AgentRunControlEventType.RUN_FAILED && event.payload["replay_safe"] == false &&
