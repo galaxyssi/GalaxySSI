@@ -330,6 +330,226 @@ class DesktopControlTests(unittest.TestCase):
         provider.capture.assert_not_called()
         return provider, send, token
 
+    def named_window_fixture(self):
+        from unittest.mock import Mock
+        from desktop_window_review import WINDOW_REVIEW, Window
+        from desktop_surfaces import window_identity
+
+        auth = self.authorize()
+        view = self.manager._window_review.provider = Mock()
+        view.foreground.return_value = Window(12, 29, "WeChat - Client A", (0, 0, 320, 240))
+        view.process.side_effect = lambda pid: {27: ("chrome.exe", 40), 29: ("weixin.exe", 42)}.get(pid)
+        view.capture.return_value = self.manager._screenshot_provider()
+        rows = [{"title": "Unrelated notes", "window_id": window_identity(10, 27), "process_id": 27, "foreground": True},
+                {"title": "WeChat - Client A", "window_id": window_identity(12, 29), "process_id": 29, "foreground": False},
+                {"title": "微信 - Client B", "window_id": window_identity(13, 29), "process_id": 29, "foreground": False}]
+        self.surfaces.windows = Mock(return_value=rows)
+        self.surfaces.activate_window = Mock(return_value=True)
+
+        def send(stage="locate", query="微信", token=None, revision=""):
+            args = {"stage": stage, "query": query} if token is None else {
+                "stage": stage, "window": token, "revision": revision}
+            result = self.manager.execute_request(self.request(auth, WINDOW_REVIEW, args), self.client)
+            self.assertTrue(self.identity.verify(result))
+            return result
+
+        return send, rows, view, auth["authorization_id"]
+
+    def test_locate_returns_only_matches_and_switches_once_after_selection(self):
+        send, rows, view, _ = self.named_window_fixture()
+        result = send()
+        options = result["output"]["choices"]
+        self.assertEqual([r["title"] for r in rows[1:]], [r["title"] for r in options])
+        self.assertNotIn("Unrelated notes", str(result))
+        self.assertNotIn(rows[1]["window_id"], str(result))
+        view.capture.assert_not_called()
+        self.surfaces.activate_window.assert_not_called()
+        self.assertEqual("succeeded", send("open_preview", token=options[0]["window"])["status"])
+        for option in options:
+            self.assertEqual("failed", send("open_preview", token=option["window"])["status"])
+        self.surfaces.activate_window.assert_called_once_with(rows[1]["window_id"])
+        view.capture.assert_called_once_with(view.foreground.return_value)
+        view.wheel.assert_not_called()
+        self.assertNotIn("Client A", self.decrypted_state_text())
+
+    def test_wechat_day_is_scoped_to_the_signed_frame_and_omitted_at_midnight(self):
+        from datetime import date
+        from unittest.mock import patch
+
+        send, _, _, _ = self.named_window_fixture()
+        for after in (16, 17):
+            choice = send()["output"]["choices"][0]
+            with patch("desktop_window_review.date") as clock:
+                clock.today.side_effect = [date(2026, 12, 16), date(2026, 12, after)]
+                preview = send("open_preview", token=choice["window"])["output"]
+            self.assertEqual("wechat", preview["checked_source_v1"])
+            if after == 16:
+                self.assertEqual("2026-12-16", preview["capture_day_v1"])
+            else:
+                self.assertNotIn("capture_day_v1", preview)
+
+    def test_source_excludes_unrelated_processes_and_pins_the_client_instance(self):
+        send, rows, view, _ = self.named_window_fixture()
+        rows[0]["title"] = "WeChat - Notes"
+        view.process.side_effect = lambda pid: ("notepad.exe", 3) if pid == 27 else ("wechat.exe", 1)
+        result = send()["output"]
+        self.assertEqual("wechat", result["source_check_v1"])
+        self.assertNotIn("Notes", str(result))
+        self.assertEqual(2, len(result["choices"]))
+        view.process.side_effect = lambda pid: ("wechat.exe", 2)
+        result = send("open_preview", token=result["choices"][0]["window"])
+        self.assertEqual("window_selection_changed", result["error"]["code"])
+        self.surfaces.activate_window.assert_not_called()
+        view.capture.assert_not_called()
+
+    def tab_fixture(self):
+        from unittest.mock import Mock
+        from desktop_browser_tabs import BrowserTab
+        from desktop_window_review import Window
+
+        send, rows, view, auth = self.named_window_fixture()
+        rows[0]["title"] = "Unrelated notes - Google Chrome"
+        before = Window(10, 27, rows[0]["title"], (0, 0, 320, 240))
+        after = Window(10, 27, "Taobao orders - Google Chrome", before.bounds)
+        view.foreground.return_value = before
+        tabs = self.manager._window_review.tabs = Mock()
+        tabs.candidate.side_effect = lambda row: row is rows[0]
+        tabs.page_identity.return_value = "f" * 64
+        tabs.locate.return_value = [
+            BrowserTab(rows[0]["window_id"], "chrome", "Taobao orders", (1, 7)),
+            BrowserTab(rows[0]["window_id"], "chrome", "Taobao delivery", (1, 8))]
+        def select(*args):
+            view.foreground.return_value = after
+        tabs.select.side_effect = select
+        miss = send(query="Taobao")["output"]
+        self.assertEqual("not_found", miss["outcome"])
+        self.assertNotIn("Unrelated", str(miss))
+        tabs.locate.assert_not_called()
+        return send, tabs, view, auth, miss["tab_search_v1"]
+
+    def test_tab_lookup_and_open_require_distinct_single_use_handles(self):
+        send, tabs, view, _, key = self.tab_fixture()
+        result = send("locate_tabs", token=key)
+        self.assertEqual("succeeded", result["status"])
+        self.assertNotIn("Unrelated", str(result))
+        self.assertNotIn("runtime", str(result))
+        choices = result["output"]["choices"]
+        self.assertEqual(["Taobao orders", "Taobao delivery"], [t["title"] for t in choices])
+        self.assertEqual("failed", send("locate_tabs", token=key)["status"])
+        self.assertEqual("failed", send("open_preview", token=choices[0]["window"])["status"])
+        tabs.select.assert_not_called()
+        view.capture.assert_not_called()
+        preview = send("open_tab", token=choices[0]["window"])
+        self.assertEqual("succeeded", preview["status"])
+        self.assertEqual("open_tab", preview["output"]["stage"])
+        self.assertEqual("taobao", preview["output"]["checked_source_v1"])
+        self.assertNotIn("capture_day_v1", preview["output"])
+        self.assertEqual(("chrome", "taobao", (1, 7)), tabs.page_identity.call_args.args[2:])
+        self.assertNotIn("f" * 64, str(preview))
+        for choice in choices:
+            self.assertEqual("failed", send("open_tab", token=choice["window"])["status"])
+        tabs.locate.assert_called_once()
+        tabs.select.assert_called_once()
+        view.capture.assert_called_once()
+        self.assertNotIn("Taobao orders", self.decrypted_state_text())
+
+    def test_active_browser_title_alone_never_proves_the_site(self):
+        from unittest.mock import Mock
+        from desktop_browser_tabs import TabUnavailable
+        from desktop_window_review import Window
+        send, rows, view, _ = self.named_window_fixture()
+        rows[0]["title"] = "Taobao - Orders - Google Chrome"
+        view.foreground.return_value = Window(10, 27, rows[0]["title"], (0, 0, 320, 240))
+        tabs = self.manager._window_review.tabs = Mock()
+        tabs.candidate.side_effect = lambda row: row is rows[0]
+        tabs.page_identity.side_effect = TabUnavailable("Private URL")
+        choice, = send(query="淘宝")["output"]["choices"]
+        result = send("open_preview", token=choice["window"])
+        self.assertEqual("window_source_unverified", result["error"]["code"])
+        self.assertNotIn("Private URL", str(result))
+        view.capture.assert_not_called()
+        tabs.select.assert_not_called()
+
+    def test_same_title_navigation_during_preview_discards_the_entire_frame(self):
+        send, tabs, view, _, key = self.tab_fixture()
+        token = send("locate_tabs", token=key)["output"]["choices"][0]["window"]
+        tabs.page_identity.side_effect = ["a" * 64, "b" * 64]
+        response = send("open_tab", token=token)
+        self.assertEqual("window_source_unverified", response["error"]["code"])
+        self.assertNotIn("image_base64", str(response))
+        self.assertNotIn(token, self.manager._window_review.pending)
+        view.capture.assert_called_once()
+
+    def test_same_title_navigation_invalidates_a_reviewed_scroll(self):
+        send, tabs, view, _, key = self.tab_fixture()
+        token = send("locate_tabs", token=key)["output"]["choices"][0]["window"]
+        frame = send("open_tab", token=token)["output"]
+        tabs.page_identity.return_value = "a" * 64
+        result = send("scroll_down", token=token, revision=frame["revision"])
+        self.assertEqual("window_preview_stale", result["error"]["code"])
+        self.assertNotIn(token, self.manager._window_review.pending)
+        view.wheel.assert_not_called()
+        view.capture.assert_called_once()
+
+    def test_stale_tab_title_does_not_capture_a_similarly_named_page(self):
+        from desktop_window_review import Window
+        send, tabs, view, _, key = self.tab_fixture()
+        token = send("locate_tabs", token=key)["output"]["choices"][0]["window"]
+        def wrong(*args):
+            view.foreground.return_value = Window(10, 27, "Taobao orders draft - Google Chrome", (0, 0, 320, 240))
+        tabs.select.side_effect = wrong
+        self.assertEqual("window_switch_uncertain", send("open_tab", token=token)["error"]["code"])
+        self.assertEqual("failed", send("open_tab", token=token)["status"])
+        tabs.select.assert_called_once()
+        view.capture.assert_not_called()
+
+    def test_browser_permission_loss_prevents_selection(self):
+        from desktop_control import WINDOW_SWITCH
+        send, tabs, view, auth, key = self.tab_fixture()
+        token = send("locate_tabs", token=key)["output"]["choices"][0]["window"]
+        self.manager._state["authorizations"][auth]["allowed_tools"].remove(WINDOW_SWITCH)
+        self.assertEqual("failed", send("open_tab", token=token)["status"])
+        tabs.select.assert_not_called()
+        view.capture.assert_not_called()
+
+    def test_tab_search_never_extends_an_expired_window_lookup(self):
+        send, tabs, view, _, key = self.tab_fixture()
+        self.clock.value += 46
+        self.assertEqual("window_selection_expired", send("locate_tabs", token=key)["error"]["code"])
+        tabs.locate.assert_not_called()
+        view.capture.assert_not_called()
+
+    def test_locate_no_matches_scope_limit_and_duplicate_title_are_not_authority(self):
+        send, rows, view, _ = self.named_window_fixture()
+        self.assertEqual("not_found", send(query="Taobao")["output"]["outcome"])
+        self.assertEqual("failed", send(query=".*")["status"])
+        token = send()["output"]["choices"][0]["window"]
+        rows[1]["title"] = "WeChat - Another account"
+        self.assertEqual("window_selection_changed", send("open_preview", token=token)["error"]["code"])
+        rows.extend([dict(rows[1]) for _ in range(5)])
+        self.assertEqual({"stage": "locate", "outcome": "narrow", "choices": []}, send()["output"])
+        self.surfaces.activate_window.assert_not_called()
+        view.capture.assert_not_called()
+
+    def test_switch_requires_fresh_selection_and_separate_activation_permission(self):
+        send, _, view, auth = self.named_window_fixture()
+        token = send()["output"]["choices"][0]["window"]
+        self.clock.value += 61
+        self.assertEqual("window_selection_expired", send("open_preview", token=token)["error"]["code"])
+        token = send()["output"]["choices"][0]["window"]
+        tools = self.manager._state["authorizations"][auth]["allowed_tools"]
+        self.manager._state["authorizations"][auth]["allowed_tools"] = [t for t in tools if t != WINDOW_ACTIVATE]
+        self.assertEqual("failed", send("open_preview", token=token)["status"])
+        self.surfaces.activate_window.assert_not_called()
+        view.capture.assert_not_called()
+
+    def test_switch_ack_is_not_proof_that_the_matching_window_is_in_front(self):
+        send, rows, view, _ = self.named_window_fixture()
+        token = send()["output"]["choices"][1]["window"]
+        self.assertEqual("window_switch_uncertain", send("open_preview", token=token)["error"]["code"])
+        self.surfaces.activate_window.assert_called_once_with(rows[2]["window_id"])
+        view.capture.assert_not_called()
+
     def test_window_review_one_use_signed_images_and_no_persistence(self):
         provider, send, token = self.window_fixture()
         preview = send("preview", token)
@@ -351,7 +571,49 @@ class DesktopControlTests(unittest.TestCase):
         digest = send("preview", token)["output"]["revision"]
         result = send("scroll_up", token, digest)
         self.assertFalse(result["output"]["frame_changed"])
+        self.assertNotIn("next_window", result["output"])
         provider.wheel.assert_called_once_with(provider.foreground.return_value, 120)
+
+    def test_window_scroll_chain_rotates_after_each_verified_change_and_refuses_duplicate(self):
+        provider, send, token = self.window_fixture()
+        images = iter((b"abcd", b"abcde"))
+        def change_frame(*_):
+            frame = next(images)
+            provider.capture.return_value = dict(provider.capture.return_value,
+                image_base64=base64.b64encode(frame).decode("ascii"), bytes=len(frame))
+        provider.wheel.side_effect = change_frame
+        start = send("preview", token)["output"]
+        self.assertEqual(token, start["next_window"])
+        page = send("scroll_down", token, start["revision"])["output"]
+        self.assertNotEqual(token, page["next_window"])
+        self.assertEqual("failed", send("scroll_down", token, start["revision"])["status"])
+        following = send("scroll_down", page["next_window"], page["revision"])["output"]
+        self.assertNotIn(following["next_window"], (token, page["next_window"]))
+        self.assertNotEqual(following["revision"], page["revision"])
+        self.assertEqual(2, provider.wheel.call_count)
+        self.assertNotIn(following["next_window"], self.decrypted_state_text())
+
+    def test_same_title_on_another_window_cannot_receive_followup(self):
+        from desktop_window_review import Window
+        provider, send, token = self.window_fixture()
+        preview = send("preview", token)["output"]
+        target = provider.foreground.return_value
+        provider.foreground.return_value = Window(11, target.pid, target.title, target.bounds)
+        failed = send("scroll_down", token, preview["revision"])
+        self.assertEqual("window_preview_stale", failed["error"]["code"])
+        provider.foreground.return_value = target
+        self.assertEqual("failed", send("scroll_down", token, preview["revision"])["status"])
+        provider.wheel.assert_not_called()
+
+    def test_focus_lost_after_gesture_is_not_reported_as_no_input(self):
+        provider, send, token = self.window_fixture()
+        preview = send("preview", token)["output"]
+        provider.wheel.side_effect = lambda *_: setattr(provider.foreground, "return_value", None)
+        failed = send("scroll_down", token, preview["revision"])
+        self.assertEqual("failed", failed["status"])
+        self.assertNotEqual("window_preview_stale", failed["error"]["code"])
+        self.assertEqual("failed", send("scroll_down", token, preview["revision"])["status"])
+        provider.wheel.assert_called_once()
 
     def test_window_review_rejects_changed_pixels_and_focus(self):
         provider, send, token = self.window_fixture()

@@ -726,6 +726,7 @@ class DesktopControlManager:
         paired_client: Mapping[str, Any],
         *,
         on_running: Callable[[dict[str, Any]], None] | None = None,
+        window_owner_active: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         (
             action_id,
@@ -828,19 +829,39 @@ class DesktopControlManager:
                 screenshot = None
                 output: dict[str, Any] = {}
                 if tool_id == WINDOW_REVIEW:
+                    tab_permissions = {SURFACE_LIST, PERCEIVE, WINDOW_ACTIVATE, WINDOW_SWITCH}
+                    def authorize(tool: str) -> None:
+                        self._revalidate_authorization(
+                            str(authorization["authorization_id"]), paired_client, desktop_session_id, tool
+                        )
+
+                    def authorize_browser() -> None:
+                        for permission in tab_permissions:
+                            authorize(permission)
+
                     def guard() -> None:
+                        if window_owner_active is not None and not window_owner_active():
+                            raise DesktopControlError("authorization_required", "Window review pairing changed")
                         if int(self.now() * 1000) >= int(payload["expires_at"]):
                             raise DesktopControlError("message_expired", "Window request expired")
                         if not self.settings().get("enabled") or self._input.is_locked():
                             raise DesktopControlError("desktop_locked", "Window review requires an unlocked PC")
-                        self._revalidate_authorization(
-                            str(authorization["authorization_id"]), paired_client, desktop_session_id, tool_id
-                        )
+                        authorize(tool_id)
+                        if arguments.get("stage") in ("locate", "open_preview"):
+                            authorize(SURFACE_LIST)
+                        if arguments.get("stage") in ("locate_tabs", "open_tab"):
+                            authorize_browser()
 
                     try:
-                        output = self._window_review.execute(desktop_session_id, arguments, guard)
+                        output = self._window_review.execute(desktop_session_id, arguments, guard,
+                            surfaces=self._surfaces.provider, authorize_activation=lambda: authorize(WINDOW_ACTIVATE),
+                            authorize_browser=authorize_browser,
+                            allow_tabs=tab_permissions.issubset(authorization.get("allowed_tools") or ()),
+                            until=int(payload["expires_at"]) / 1000)
+                    except DesktopSurfaceError as exc:
+                        raise DesktopControlError("window_review_failed", "Window switching unavailable") from exc
                     except ReviewError as exc:
-                        raise DesktopControlError("window_review_failed", str(exc)) from exc
+                        raise DesktopControlError(exc.code, str(exc)) from exc
                 elif tool_id == SURFACE_LIST:
                     output = {
                         "surface_catalog": self._surface_result(
