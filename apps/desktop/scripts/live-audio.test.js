@@ -7,12 +7,18 @@ function renderEndpoint(online = true) {
   const context = {
     currentTime: 0,
     createMediaStreamDestination: () => ({ stream: {} }),
+    createConstantSource: () => ({
+      offset: { value: 1 },
+      connect(dest) { this.dest = dest; },
+      start() { assert.equal(this.offset.value, 0); context.clock = this; }
+    }),
     createBuffer(_, size, rate) {
       const pcm = new Float32Array(size);
       return { duration: size / rate, getChannelData: () => pcm };
     },
     createBufferSource() {
       return {
+        playbackRate: { value: 1 },
         connect() {},
         start(at) { this.at = at; frames.push(this); },
         stop() { this.stopped = true; }
@@ -20,10 +26,19 @@ function renderEndpoint(online = true) {
     }
   };
   const player = loopbackPlayer(context, online);
-  function packet(id) { player.push(new Int16Array(1920).fill(id), 48000); }
+  function packet(id, ms = 40) { player.push(new Int16Array(ms * 48).fill(id), 48000); }
   const audible = () => frames.filter(frame => !frame.stopped).map(frame => frame.buffer.getChannelData()[0] * 32768);
   return { context, packet, player, frames, audible };
 }
+
+test("the system track has a continuous silent source even between WASAPI bursts", () => {
+  const { context, player, packet } = renderEndpoint();
+  assert.equal(context.clock.dest.stream, player.stream);
+  packet(500);
+  player.clear();
+  assert.equal(context.clock.offset.value, 0);
+  assert.equal(context.clock.dest.stream, player.stream);
+});
 
 test("a render burst after each pause retains the first phoneme in order", () => {
   const { context, packet, frames, audible } = renderEndpoint();
@@ -37,7 +52,7 @@ test("a render burst after each pause retains the first phoneme in order", () =>
     }
     assert.deepEqual(audible(), expected);
     for (let i = frames.length - 11; i < frames.length; i++)
-      assert.ok(Math.abs(frames[i].at - frames[i - 1].at - 0.04) < 1e-6);
+      assert.ok(Math.abs(frames[i].at - frames[i - 1].at - 0.04 / frames[i - 1].playbackRate.value) < 1e-6);
     for (const node of frames.slice(-12)) node.onended();
   }
 });
@@ -49,10 +64,10 @@ const turn = (type, id, transcript, role = "user") => ({ type: "turn." + type, t
 
 test("connection lead-in is bounded, flushed once and discarded on mute", () => {
   const { packet, player, audible } = renderEndpoint(false);
-  for (let i = 0; i < 50; i++) packet(i);
+  for (let i = 0; i < 50; i++) packet(100 + i);
   assert.deepEqual(audible(), []);
   player.enable();
-  assert.deepEqual(audible(), Array.from({ length: 37 }, (_, i) => i + 13));
+  assert.deepEqual(audible(), Array.from({ length: 37 }, (_, i) => i + 113));
   player.clear();
   packet(50);
   assert.deepEqual(audible(), [50]);
@@ -71,6 +86,38 @@ test("silence can absorb a backlog without suppressing soft consonants", () => {
   packet(2);
   assert.ok(audible().length < 17);
   assert.deepEqual(audible().slice(-2), [1, 2]);
+});
+
+test("connection noise does not impose a permanent delay on the next speaker", () => {
+  const { packet, player, frames, context, audible } = renderEndpoint(false);
+  for (let i = 0; i < 72; i++) packet(7, 20);
+  player.enable();
+  packet(1500, 20);
+  assert.ok(frames.at(-1).at <= 0.101);
+  assert.deepEqual(audible().slice(-3), [7, 7, 1500]);
+  for (let i = 1; i <= 250; i++) {
+    context.currentTime = i / 50;
+    packet(1500, 20);
+  }
+  assert.ok(frames.at(-1).at - context.currentTime < 0.05);
+});
+
+test("voiced pre-roll catches up without dropping any speech or changing live playback", () => {
+  const { packet, player, frames, context, audible } = renderEndpoint(false);
+  for (let i = 0; i < 72; i++) packet(1200, 20);
+  player.enable();
+  for (let i = 0; i < 400; i++) {
+    context.currentTime = i / 50;
+    packet(i % 200 < 150 ? 1200 : 7, 20);
+  }
+  assert.equal(audible().filter(value => value === 1200).length, 372);
+  assert.ok(frames.every(frame => frame.buffer.getChannelData()[0] * 32768 !== 1200 || frame.playbackRate.value <= 1.05));
+  assert.ok(frames.at(-1).at - context.currentTime < 0.06);
+  player.clear();
+  context.currentTime += 2;
+  packet(1200, 20);
+  assert.ok(frames.at(-1).at - context.currentTime <= 0.021);
+  assert.equal(frames.at(-1).playbackRate.value, 1);
 });
 
 test("a revision to the first word does not erase the rest of the sentence or its translation", () => {
