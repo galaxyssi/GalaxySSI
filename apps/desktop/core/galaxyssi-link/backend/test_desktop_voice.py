@@ -3,6 +3,7 @@ import queue
 import threading
 from array import array
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
@@ -41,6 +42,23 @@ class SyntheticServer:
         self.finished.set()
 
 
+def test_meeting_requests_both_languages_on_one_silent_realtime_session():
+    server = DesktopVoiceServer.__new__(DesktopVoiceServer)
+    server._ensure_started = Mock()
+    server._request = Mock(side_effect=[{"thread": {"id": "live"}}, {}])
+    server.negotiate("offer", "temporary", meeting=True, display=True, tasks=True)
+    thread, live = server._request.call_args_list
+    assert thread.args[0] == "thread/start" and "dynamicTools" not in thread.args[1]
+    assert live.args[0] == "thread/realtime/start"
+    params = live.args[1]
+    assert params["threadId"] == "live" and params["outputModality"] == "audio" and params["version"] == "v3"
+    assert params["transport"] == {"type": "webrtc", "sdp": "offer"}
+    assert "ONLY with the translation" in params["prompt"]
+    assert params["initialItems"][0] == {"role": "developer", "text": params["prompt"]}
+    assert [item["role"] for item in params["initialItems"]] == ["developer", "user", "assistant"]
+    assert params["clientManagedHandoffs"] and not params["delegationAckFiller"]
+
+
 def test_two_sources_and_stale_stop_isolation():
     servers = []
 
@@ -65,6 +83,7 @@ def test_two_sources_and_stale_stop_isolation():
         assert dispatch(dict(output, op="alive"), pool)["error"] == "closed"
         assert dispatch(dict(mic, op="alive"), pool)["ok"]
         assert dispatch(dict(mic, op="translate", lines=[{"text": "Hi", "target": "fr"}]), pool)["error"] == "invalid"
+        assert dispatch(dict(mic, op="translate", lines=[{"text": "Hi", "target": "zh"}]), pool)["error"] == "invalid"
     finally:
         pool.stop()
     assert all(s.finished.wait(2) for s in servers)
