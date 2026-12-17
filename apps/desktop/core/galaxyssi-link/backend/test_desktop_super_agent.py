@@ -203,6 +203,23 @@ class DesktopSuperAgentTest(unittest.TestCase):
         self.assertEqual(outcome.reply, "Launched Notepad.")
         self.assertEqual(registry.calls[0][1], {"name": "Notepad"})
 
+    def test_verified_context_does_not_replace_an_unverified_launch(self):
+        launch = "galaxyssi.desktop.windows.app.launch"
+        requested = succeeded({"name": "Notepad", "launch_requested": True})
+        requested["verification"] = {"status": "skipped"}
+        registry = FakeRegistry({WEB_FETCH: succeeded({"text": "context"}), launch: requested})
+        coordinator = DesktopSuperAgent(
+            task_manager=FakeTaskManager(), diagnostics=lambda quick=True: {"agents": []},
+            deliver=lambda *args, **kwargs: self.fail("Do not delegate a pending action"),
+            registry=registry, memory=FakeMemory(), skills=FakeSkills(), mcp=FakeMcp(),
+        )
+        prompt = "Read https://example.com then open Notepad"
+        outcome = coordinator.run(task_id="task-pending", conversation_id="conversation-pending",
+                                  prompt=prompt, compiled_prompt=prompt, attachments=[])
+        self.assertEqual([WEB_FETCH, launch], [call[0] for call in registry.calls])
+        self.assertIn("Launch requested", outcome.reply)
+        self.assertNotIn("retry", outcome.reply)
+
     def test_plan_only_filters_mutating_tools_and_skips_learning(self):
         manager = FakeTaskManager()
         registry = FakeRegistry({

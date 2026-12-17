@@ -28,7 +28,8 @@ from agent_execution_harness import (
 from latency_feature_flags import agent_output_delta_enabled
 from codex_generated_images import capture_run_image, finalize_run_images, is_generated_image
 from codex_notification_batch import CodexNotificationBatcher, QueuedNotification
-from codex_phone_policy import is_phone_planner, is_private_report, permits_host_tool, thread_config, thread_policy, thread_sandbox, thread_tools
+from codex_phone_policy import (VOICE_EXECUTOR_PREFIX, VOICE_QUESTION_TOOL, is_phone_planner, is_private_report, is_result_question, is_voice_executor, isolated_read,
+                                permits_host_tool, thread_config, thread_policy, thread_sandbox, thread_tools)
 from model_directed_search import (
     CODEX_DYNAMIC_FETCH_TOOL,
     CODEX_DYNAMIC_SEARCH_TOOL,
@@ -208,6 +209,7 @@ class CodexRun:
     generated_images: dict[str, dict] = field(default_factory=dict)
     generated_image_errors: dict[str, str] = field(default_factory=dict)
     host_config_guard: object | None = field(default=None, repr=False)
+    voice_start_lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False)
     turn_started_event: threading.Event = field(
         default_factory=threading.Event,
         repr=False,
@@ -215,12 +217,13 @@ class CodexRun:
 
 
 class CodexAppServer:
-    def __init__(self, executable: str, env: dict[str, str], on_event: TaskEvent, *, collaboration_recall=None, collaboration_publish=None, collaboration_file=None, collaboration_test=None, experiment_boundary=None, member_binding=None, member_authorize=None) -> None:
+    def __init__(self, executable: str, env: dict[str, str], on_event: TaskEvent, *, collaboration_recall=None, collaboration_publish=None, collaboration_file=None, collaboration_test=None, experiment_boundary=None, member_binding=None, member_authorize=None, voice_question=None) -> None:
         self.executable = executable
         self.env = dict(env)
         self._desired_proxy_env: dict[str, str] | None = None
         self.on_event = on_event
         self._experiment_boundary = experiment_boundary
+        self._voice_question = voice_question
         self._collaboration_recall = collaboration_recall
         self._member_binding = member_binding
         self._member_authorize = member_authorize
@@ -266,6 +269,7 @@ class CodexAppServer:
             self._collaboration_file = None
             self._collaboration_test = None
         self._write_lock = threading.Lock()
+        self._inbox_threads: dict[str, threading.Event] = {}
 
     def warm(self) -> dict[str, object]:
         """Start and initialize the official Codex App Server without creating a task."""
@@ -276,6 +280,49 @@ class CodexAppServer:
             "pid": self.process.pid if self.process is not None else 0,
             "elapsed_ms": round((time.perf_counter() - started) * 1000, 1),
         }
+
+    def read_rate_limits(self):
+        if self._experiment_boundary is not None or not self.is_ready():
+            raise RuntimeError("No connected Codex account service")
+        return self._rpc_request("account/rateLimits/read", None, timeout=8)
+
+    def read_connected_inbox(self, arguments, cancelled):
+        from desktop_connected_mail import MailUnavailable, read_inbox
+
+        if self._experiment_boundary is not None or not self.is_ready():
+            raise MailUnavailable("mail_service_unavailable", "Desktop Codex is not ready for connected apps.")
+        denied = threading.Event()
+
+        def check_interaction():
+            # Elicitation may request a choice or other input, not necessarily a login.
+            if denied.is_set():
+                raise MailUnavailable("mail_interaction_required",
+                                      "The mail connector requested additional interaction.") from None
+
+        def request(method, params, timeout):
+            try:
+                if method == "mcpServer/tool/call":
+                    check_interaction()
+                    try:
+                        return self._request(method, params, timeout)
+                    finally:
+                        check_interaction()
+                result = self._request(method, params, timeout)
+                if method == "thread/start":
+                    thread = result["thread"]
+                    key = thread["id"]
+                    with self._lock:
+                        if (not key or thread.get("ephemeral") is False or key in self._loaded_thread_ids
+                                or key in self._conversation_threads.values() or key in self._inbox_threads):
+                            raise MailUnavailable("mail_session_unavailable", "No isolated inbox session available.")
+                        self._inbox_threads[key] = denied
+                return result
+            finally:
+                if method == "thread/unsubscribe":
+                    with self._lock:
+                        self._inbox_threads.pop(params["threadId"], None)
+
+        return read_inbox(request, arguments, cancelled)
 
     def refresh_proxy_environment(self, env: Mapping[str, str]) -> None:
         if self._experiment_boundary is not None:
@@ -439,6 +486,9 @@ class CodexAppServer:
         )
         if planner_evidence and (not phone_planner or self._experiment_boundary is not None or isolate_member):
             raise ValueError("Reviewed phone evidence requires an isolated phone planner")
+        question = is_result_question(clean_conversation_id)
+        if question and (not planner_evidence.strip() or local_images or restored_images):
+            raise ValueError("A result question requires reviewed text only")
         run.host_config_guard = None if fast_chat or phone_planner or private_report else self._begin_host_config_guard(run)
         run.member_isolated = isolate_member is True and clean_conversation_id.startswith("client:")
         if run.member_isolated:
@@ -508,19 +558,22 @@ class CodexAppServer:
             raise RuntimeError("Codex App Server did not return a thread id")
         self.on_event(task_id, {"status": "starting", "thread_id": run.thread_id, "current_step": "Starting Codex turn"})
         base_turn_prompt = prompt if reused_thread else (fresh_thread_prompt or prompt)
-        if not reused_thread and self._experiment_boundary is None and not private_report and not run.member_isolated:
+        if (not reused_thread and self._experiment_boundary is None and not isolated_read(clean_conversation_id)
+                and not is_voice_executor(clean_conversation_id) and not run.member_isolated):
             store = self._research_store()
             store.bind_task(run.task_id, self._research_scope(run))
             base_turn_prompt = with_handoff(base_turn_prompt, store.handoff(self._research_scope(run)))
         turn_prompt = (
             base_turn_prompt
-            if fast_chat or phone_planner or private_report
+            if fast_chat or phone_planner or private_report or is_voice_executor(clean_conversation_id)
             else self._with_execution_contract(base_turn_prompt, run.execution_policy)
         )
         turn_images = local_images if reused_thread else restored_images
         planner_receipt = None
         try:
-            if clean_conversation_id.startswith("phone-planner-v1:") and self._experiment_boundary is None:
+            if question:
+                turn_prompt = planner_evidence + turn_prompt
+            elif clean_conversation_id.startswith("phone-planner-v1:") and self._experiment_boundary is None:
                 from codex_planner_continuation import PlannerContinuations
                 with self._lock:
                     if not hasattr(self, "_planner_continuations"):
@@ -550,7 +603,7 @@ class CodexAppServer:
                     include_task_policy=False,
                 )
             except RuntimeError as exc:
-                if (pinned or run.member_isolated or private_report or self._experiment_boundary is not None
+                if (pinned or run.member_isolated or is_voice_executor(clean_conversation_id) or isolated_read(clean_conversation_id) or self._experiment_boundary is not None
                         or not run.thread_id or not self._is_thread_not_found_error(exc)):
                     raise
                 if clean_conversation_id:
@@ -587,13 +640,24 @@ class CodexAppServer:
         except Exception:
             self._discard_run(run)
             raise
-        if pinned and run.finished:
+        if is_voice_executor(clean_conversation_id):
+            try:
+                turn = response.get("turn")
+                turn = turn if isinstance(turn, dict) else {}
+                self._accept_voice_turn(run, turn.get("id"), running=turn.get("status") == "inProgress")
+            except Exception:
+                self._discard_run(run)
+                raise
+            if run.finished:
+                return run
+        elif pinned and run.finished:
             return run
-        run.turn_id = str((response.get("turn") or {}).get("id") or "")
-        if run.turn_id:
-            if planner_receipt is not None:
-                self._planner_continuations.commit(run.thread_id, planner_receipt)
-            self._turn_tasks[run.turn_id] = task_id
+        else:
+            run.turn_id = str((response.get("turn") or {}).get("id") or "")
+            if run.turn_id:
+                if planner_receipt is not None:
+                    self._planner_continuations.commit(run.thread_id, planner_receipt)
+                self._turn_tasks[run.turn_id] = task_id
         threading.Thread(
             target=self._watch_run,
             args=(task_id,),
@@ -601,6 +665,36 @@ class CodexAppServer:
             name=f"codex-watch-{task_id[:8]}",
         ).start()
         return run
+
+    def _accept_voice_turn(self, run: CodexRun, turn_id: object, *, running: bool, notification=False) -> None:
+        # RPC acknowledgements and notifications arrive on different threads. Persist the first
+        # verified identity even if no notification follows. Never hold the server lock across I/O.
+        with run.voice_start_lock:
+            with self._lock:
+                if run.finished or self._runs.get(run.task_id) is not run:
+                    return
+                if not isinstance(turn_id, str) or not turn_id.strip() or turn_id != turn_id.strip():
+                    if notification or run.turn_id:
+                        return
+                    raise RuntimeError("Codex did not confirm the voice turn ID; the request was not repeated")
+                if ((run.turn_id and run.turn_id != turn_id)
+                        or self._turn_tasks.get(turn_id, run.task_id) != run.task_id):
+                    if notification:
+                        return
+                    raise RuntimeError("Codex voice turn identity conflict; the request was not repeated")
+                if run.turn_started_event.is_set():
+                    return
+                run.turn_id = turn_id
+                self._turn_tasks[turn_id] = run.task_id
+                if running:
+                    run.turn_started_event.set()
+            self.on_event(run.task_id, {
+                "thread_id": run.thread_id, "turn_id": turn_id,
+                "status": "running" if running else "starting",
+                "current_step": "Codex is working" if running else "Codex accepted the task",
+            })
+            if running:
+                self._capture_provider_usage({"threadId": run.thread_id, "turnId": turn_id}, kind="turn_started")
 
     @staticmethod
     def _resolved_path(value: str) -> str:
@@ -659,6 +753,9 @@ class CodexAppServer:
         clean_thread_id = str(thread_id or "").strip()
         clean_turn_id = str(turn_id or "").strip()
         conversation = str(conversation_id or "").strip()
+        voice = is_voice_executor(conversation)
+        if voice and (conversation != VOICE_EXECUTOR_PREFIX + task_id or isolate_member):
+            raise RuntimeError("Cannot recover a different voice task")
         with self._lock:
             previous_member = self._member_threads.get(clean_thread_id)
         if previous_member is not None and (isolate_member is not True or previous_member != (task_id, conversation)):
@@ -697,7 +794,7 @@ class CodexAppServer:
             last_event_monotonic=now,
             prefers_chinese=self._contains_chinese(original_prompt),
             execution_policy=execution_policy or execution_policy_for(original_prompt),
-            verifying_recovered_pin=bool(pinned),
+            verifying_recovered_pin=bool(pinned or voice),
             provider_recovery=ProviderRecovery(history_ready=False),
             working_directory=str(Path(cwd).expanduser().resolve()) if cwd else "",
             sandbox=sandbox,
@@ -745,6 +842,8 @@ class CodexAppServer:
                 }, timeout=30)
                 if pinned and (response.get("model") != pinned or (response.get("thread") or {}).get("id") != clean_thread_id):
                     raise RuntimeError(f"Codex did not confirm the recovered thread and pinned model {pinned}")
+                if voice and (response.get("thread") or {}).get("id") != clean_thread_id:
+                    raise RuntimeError("Codex did not confirm the original voice thread")
                 run.verifying_recovered_pin = False
                 with self._lock:
                     self._mark_thread_loaded_locked(clean_thread_id)
@@ -752,13 +851,24 @@ class CodexAppServer:
                 return run
             thread = response.get("thread") or {}
             turns = thread.get("turns") or []
-            if pinned or not turns:
-                response = self._request("thread/read", {
-                    "threadId": clean_thread_id,
-                    "includeTurns": True,
-                }, timeout=30)
+            if pinned or voice or not turns:
+                read = {"threadId": clean_thread_id, "includeTurns": True}
+                try:
+                    response = self._request("thread/read", read, timeout=15 if voice else 30)
+                except TimeoutError:
+                    if not voice:
+                        raise
+                    with self._lock:
+                        if run.finished:
+                            return run
+                        if (self._runs.get(task_id) is not run or run.thread_id != clean_thread_id
+                                or run.turn_id != clean_turn_id):
+                            raise
+                    response = self._request("thread/read", read, timeout=15)
                 if run.finished:
                     return run
+                if voice and (response.get("thread") or {}).get("id") != clean_thread_id:
+                    raise RuntimeError("Codex did not return the original voice thread")
                 thread = response.get("thread") or thread
                 turns = thread.get("turns") or []
             turn = next((
@@ -766,7 +876,7 @@ class CodexAppServer:
                 if str(candidate.get("id") or "") == clean_turn_id
             ), None)
             if turn is None:
-                if cwd:
+                if cwd and not voice:
                     return self._continue_recovered_turn(
                         run,
                         original_prompt=original_prompt,
@@ -838,7 +948,7 @@ class CodexAppServer:
                 return run
             if turn_status in {"failed", "interrupted"}:
                 reason = self._turn_error(turn)
-                if cwd:
+                if cwd and not voice:
                     return self._continue_recovered_turn(
                         run,
                         original_prompt=original_prompt,
@@ -853,7 +963,7 @@ class CodexAppServer:
                 self.on_event(task_id, {
                     "thread_id": clean_thread_id,
                     "turn_id": clean_turn_id,
-                    "status": "failed",
+                    "status": "cancelled" if voice and turn_status == "interrupted" and not host_config_failure else "failed",
                     "current_step": "",
                     "result": host_config_failure or "",
                     "error": host_config_failure or reason or f"Codex turn {turn_status}",
@@ -922,6 +1032,8 @@ class CodexAppServer:
             from codex_experiment_boundary import reject
             reject("checkpoint_not_reusable")
         clean_conversation_id = str(conversation_id or "").strip()
+        if is_voice_executor(clean_conversation_id):
+            raise RuntimeError("Could not verify the original Codex turn; the task was not repeated.")
         if clean_conversation_id and not (execution_policy and execution_policy.pinned_codex_model):
             with self._lock:
                 self._conversation_threads.pop(
@@ -1078,7 +1190,7 @@ class CodexAppServer:
                 continue
             # The caller owns bounded retries and provider failover. Steering this
             # silent turn renews its deadline without evidence and hides failure.
-            if not is_private_report(run.conversation_id):
+            if not isolated_read(run.conversation_id):
                 try:
                     self._emit_research_packet(run, self._research_store().handoff(self._research_scope(run)))
                 except Exception:
@@ -1430,35 +1542,37 @@ class CodexAppServer:
     ) -> str:
         with self._thread_lifecycle_lock:
             self._make_loaded_thread_room()
-            private_report = is_private_report(conversation_id)
+            isolated = isolated_read(conversation_id)
             config = thread_config(conversation_id, CODEX_THREAD_CONFIG)
             if exact_model:
                 config = {**config, **PINNED_MEMBER_CONFIG}
             inventory = thread_tools(conversation_id, self._dynamic_tools)
+            if is_voice_executor(conversation_id) and self._voice_question is not None:
+                inventory = [*inventory, VOICE_QUESTION_TOOL]
             if member_run is not None:
                 config = {**config, "features.multi_agent": False, "features.multi_agent_v2": False}
                 member_run.member_recall_authorized = member_run.member_recall_authorized and self._member_active(member_run)
                 if member_run.member_recall_authorized:
                     inventory = [*inventory, *(spec for spec in self._dynamic_tools if spec.get("name") == "collaboration_recall")]
-            if private_report:
+            if isolated:
                 current = self._request("config/read", {"cwd": self._resolved_path(cwd), "includeLayers": False}, timeout=30)
                 servers = (current.get("config") or {}).get("mcp_servers") or {}
                 if not isinstance(servers, dict):
-                    raise RuntimeError("Cannot isolate private report MCP configuration")
+                    raise RuntimeError("Cannot isolate read-only MCP configuration")
                 config = {**config, "mcp_servers": {name: {"enabled": False} for name in servers}}
             response = self._request("thread/start", {
-                "cwd": self._resolved_path(cwd), "model": model, "ephemeral": private_report or member_run is not None,
+                "cwd": self._resolved_path(cwd), "model": model, "ephemeral": isolated or member_run is not None,
                 "approvalPolicy": approval_policy, "sandbox": thread_sandbox(conversation_id, sandbox),
                 "config": config,
                 "developerInstructions": thread_policy(conversation_id, CODEX_TASK_POLICY),
                 "dynamicTools": inventory,
                 **({"allowProviderModelFallback": False} if exact_model else {}),
-                **({"environments": [], "runtimeWorkspaceRoots": []} if private_report else {}),
+                **({"environments": [], "runtimeWorkspaceRoots": []} if isolated else {}),
             }, timeout=30)
             thread_id = str((response.get("thread") or {}).get("id") or "")
             if exact_model and response.get("model") != model:
                 raise RuntimeError(f"Codex did not confirm the pinned model {model}")
-            if thread_id and private_report:
+            if thread_id and isolated:
                 inventory = self._request("mcpServerStatus/list", {"threadId": thread_id}, timeout=30)
                 rows = inventory.get("data")
                 if not isinstance(rows, list) or inventory.get("nextCursor") or any(
@@ -1466,10 +1580,10 @@ class CodexAppServer:
                     or row.get("tools") or row.get("resources") or row.get("resourceTemplates")
                     for row in rows
                 ):
-                    raise RuntimeError("Private report thread has external MCP capabilities")
+                    raise RuntimeError("Isolated read-only thread has external MCP capabilities")
             if thread_id:
                 with self._lock:
-                    if thread_id in self._member_threads or (member_run is not None and
+                    if thread_id in self._member_threads or ((member_run is not None or isolated) and
                             (thread_id in self._conversation_threads.values() or thread_id in self._loaded_thread_ids)):
                         raise RuntimeError("Provider returned a reused isolated thread")
                     self._mark_thread_loaded_locked(thread_id)
@@ -1616,7 +1730,7 @@ class CodexAppServer:
     @staticmethod
     def _conversation_key(conversation_id: str) -> str:
         value = str(conversation_id or "").strip()
-        return f"{CONVERSATION_THREAD_VERSION}:{value}" if value and not is_private_report(value) else ""
+        return f"{CONVERSATION_THREAD_VERSION}:{value}" if value and not isolated_read(value) else ""
 
     def _active_run_locked(
         self,
@@ -1664,9 +1778,18 @@ class CodexAppServer:
         prompt: str,
         image_paths: list[str] | None = None,
         wait_for_turn_seconds: float = 15.0,
+        *,
+        voice_control_id: str = "",
+        voice_active=None,
     ) -> CodexRun | None:
         """Add user guidance to an active turn without creating a parallel thread."""
-        self._ensure_started()
+        if voice_control_id:
+            # Never bootstrap a missing provider, resume a thread or attach new material.
+            if voice_active is None or image_paths or not voice_active():
+                return None
+            wait_for_turn_seconds = 0
+        else:
+            self._ensure_started()
         deadline = time.monotonic() + max(0.0, float(wait_for_turn_seconds))
         run: CodexRun | None = None
         while True:
@@ -1675,6 +1798,12 @@ class CodexAppServer:
                 if run is not None and (run.finished or run.member_isolated):
                     return None
                 if run is not None and run.turn_id:
+                    if is_voice_executor(run.conversation_id) != bool(voice_control_id):
+                        return None
+                    if voice_control_id and (run.conversation_id != VOICE_EXECUTOR_PREFIX + task_id
+                            or not run.thread_id or run.execution_policy.execution_mode.value == "plan_only"):
+                        return None
+                    thread_id, turn_id = run.thread_id, run.turn_id
                     break
             if time.monotonic() >= deadline:
                 return None
@@ -1690,16 +1819,27 @@ class CodexAppServer:
             "Do not treat it as a separate request:\n"
             f"{str(prompt or '').strip()}"
         )
+        params = {"threadId": thread_id, "expectedTurnId": turn_id,
+                  "input": self._user_input(follow_up, local_images, include_task_policy=False,
+                                            include_response_policy=not voice_control_id)}
+        if voice_control_id:
+            params["clientUserMessageId"] = voice_control_id
+            if not voice_active():
+                return None
+            with self._lock:
+                if (self._runs.get(task_id) is not run or run.finished or run.thread_id != thread_id
+                        or run.turn_id != turn_id):
+                    return None
         try:
-            self._request("turn/steer", {
-                "threadId": run.thread_id,
-                "expectedTurnId": run.turn_id,
-                "input": self._user_input(follow_up, local_images, include_task_policy=False),
-            }, timeout=30)
+            result = self._request("turn/steer", params, timeout=5 if voice_control_id else 30)
+            if voice_control_id and result.get("turnId") != turn_id:
+                raise RuntimeError("No matching Codex correction receipt")
         except RuntimeError as exc:
             if self._is_not_steerable_error(exc):
                 return None
             raise
+        if voice_control_id and run.finished:
+            return run
         now = time.monotonic()
         run.last_event_monotonic = now
         run.last_meaningful_progress_monotonic = now
@@ -1763,7 +1903,7 @@ class CodexAppServer:
                     is_private_report(run.conversation_id) or run.conversation_id.startswith("phone-planner-v1:")
                     and run.execution_policy.execution_mode.value == "plan_only"
                 ),
-                include_orientation=not is_private_report(run.conversation_id),
+                include_orientation=not isolated_read(run.conversation_id),
             )
         except CodexAppServerRequestTimeout as exc:
             if exc.method != "turn/start":
@@ -1915,11 +2055,27 @@ class CodexAppServer:
                 self._save_conversation_threads()
             return removed is not None or legacy is not None
 
-    def interrupt(self, task_id: str) -> bool:
-        run = self._runs.get(task_id)
-        if not run or not run.thread_id or not run.turn_id:
-            return False
-        self._request("turn/interrupt", {"threadId": run.thread_id, "turnId": run.turn_id}, timeout=10)
+    def interrupt(self, task_id: str, *, expected_turn: tuple[str, str] | None = None) -> bool:
+        with self._lock:
+            run = self._runs.get(task_id)
+            if not run or not run.thread_id or not run.turn_id:
+                return False
+            thread, turn = run.thread_id, run.turn_id
+            if expected_turn is not None and (run.finished or expected_turn != (thread, turn)):
+                return False
+        params = {"threadId": thread, "turnId": turn}
+        if expected_turn is None:
+            self._request("turn/interrupt", params, timeout=10)
+            return True
+        # Only reissue the idempotent stop, never the original turn. Share the original RPC budget.
+        try:
+            self._request("turn/interrupt", params, timeout=5)
+        except TimeoutError:
+            with self._lock:
+                if (self._runs.get(task_id) is not run or run.finished
+                        or (run.thread_id, run.turn_id) != expected_turn):
+                    return False
+            self._request("turn/interrupt", params, timeout=5)
         return True
 
     def resolve_approval(
@@ -2000,6 +2156,9 @@ class CodexAppServer:
             process.kill()
             process.wait(timeout=3)
 
+    def _startup_config(self) -> list[str]:
+        return ["sandbox_workspace_write.network_access=true"]
+
     def _ensure_started(self) -> None:
         with self._process_start_lock:
             self._refresh_idle_proxy()
@@ -2010,7 +2169,7 @@ class CodexAppServer:
             if self.process is None or self.process.poll() is not None:
                 command = [
                     self.executable,
-                    "-c", "sandbox_workspace_write.network_access=true",
+                    *(arg for item in self._startup_config() for arg in ("-c", item)),
                     "app-server", "--listen", "stdio://",
                 ]
                 if self._experiment_boundary is not None:
@@ -2066,7 +2225,7 @@ class CodexAppServer:
                 raise
         return response
 
-    def _rpc_request(self, method: str, params: dict, timeout: int) -> dict:
+    def _rpc_request(self, method: str, params: dict | None, timeout: int) -> dict:
         started = time.perf_counter()
         written = None
         outcome = "failed"
@@ -2076,7 +2235,10 @@ class CodexAppServer:
             response_queue: queue.Queue = queue.Queue(maxsize=1)
             self._pending[request_id] = response_queue
         try:
-            self._write({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
+            payload = {"jsonrpc": "2.0", "id": request_id, "method": method}
+            if params is not None:
+                payload["params"] = params
+            self._write(payload)
             written = time.perf_counter()
             response = response_queue.get(timeout=timeout)
             outcome = "failed" if "error" in response else "completed"
@@ -2212,6 +2374,13 @@ class CodexAppServer:
             return
         turn_id = str(params.get("turnId") or (params.get("turn") or {}).get("id") or "")
         thread_id = str(params.get("threadId") or "")
+        if "id" in message and method == "mcpServer/elicitation/request":
+            with self._lock:
+                denied = self._inbox_threads.get(thread_id)
+            if denied is not None:
+                denied.set()
+                self._write_server_response(message["id"], {"action": "decline", "content": None})
+                return
         task_id = self._turn_tasks.get(turn_id, "")
         if not task_id:
             # A reused model thread is not a turn identity. Only bootstrap a
@@ -2271,9 +2440,27 @@ class CodexAppServer:
         elif "id" in message:
             approval = self._pending_approval(task_id, message)
             if approval is not None:
+                if (is_voice_executor(run.conversation_id) and run.execution_policy.execution_mode.value != "plan_only"
+                        and run.thread_id and run.turn_id and params.get("threadId") == run.thread_id
+                        and params.get("turnId") == run.turn_id):
+                    # The user delegated the task, not every operation Codex may later request.
+                    # Only a real App Server approval enters the existing bound decision path.
+                    with self._lock:
+                        if run.finished or self._runs.get(task_id) is not run:
+                            self._write_server_response(approval.request_id, self._approval_result(approval, approved=False))
+                            return
+                        if approval.approval_id in run.pending_requests:
+                            return
+                        run.pending_requests[approval.approval_id] = approval
+                    self.on_event(task_id, {
+                        **common, "status": "waiting_approval", "current_step": "Codex requested permission",
+                        "approval_request": approval.public(),
+                    })
+                    return
                 approved = (
                     run.execution_policy.execution_mode.value != "plan_only"
                     and not is_phone_planner(run.conversation_id)
+                    and not is_voice_executor(run.conversation_id)
                 )
                 self._write_server_response(
                     approval.request_id,
@@ -2285,10 +2472,18 @@ class CodexAppServer:
                     "current_step": (
                         "Codex is working"
                         if approved else
-                        "Desktop tool blocked; requesting a phone ActionPlan"
+                        "Additional permission required" if is_voice_executor(run.conversation_id)
+                        else "Desktop tool blocked; requesting a phone ActionPlan"
                     ),
                     "approval_request": {},
                 })
+            elif is_voice_executor(run.conversation_id) and method == "item/tool/requestUserInput":
+                # Keep the event reader free for interrupts, cancellation and other turns.
+                threading.Thread(target=self._answer_voice_input, args=(task_id, run, message["id"], params),
+                                 daemon=True, name=f"codex-caller-{task_id[:8]}").start()
+            elif is_voice_executor(run.conversation_id):
+                # Unattended voice runs have no interactive CLI. Never leave a request hanging.
+                self._write_server_response(message["id"], {"action": "decline", "content": None})
             else:
                 self.on_event(task_id, {
                     **common,
@@ -2296,6 +2491,11 @@ class CodexAppServer:
                     "current_step": self._request_label(method),
                 })
         elif method == "turn/started":
+            if is_voice_executor(run.conversation_id):
+                nested = (params.get("turn") or {}).get("id")
+                if thread_id == run.thread_id and (nested is None or nested == turn_id):
+                    self._accept_voice_turn(run, params.get("turnId") or nested, running=True, notification=True)
+                return
             if turn_id:
                 run.turn_id = turn_id
                 self._turn_tasks[turn_id] = task_id
@@ -2590,6 +2790,48 @@ class CodexAppServer:
             "progress_event": progress,
         })
 
+    def _ask_voice_caller(self, task_id, owner, params, call_id, question):
+        def same_turn():
+            with self._lock:
+                return (owner is not None and self._runs.get(task_id) is owner and not owner.finished
+                        and owner.conversation_id == VOICE_EXECUTOR_PREFIX + task_id and not owner.member_isolated
+                        and owner.thread_id and owner.turn_id
+                        and params.get("threadId") == owner.thread_id and params.get("turnId") == owner.turn_id
+                        and owner.execution_policy.execution_mode.value != "plan_only")
+
+        if self._voice_question is None or not same_turn():
+            return None
+        answer = self._voice_question(task_id, call_id, question, same_turn)
+        return answer if answer and same_turn() else None
+
+    def _answer_voice_input(self, task_id, owner, request_id, params):
+        answers = {}
+        try:
+            # No automatic selections, secret inputs or partially answered questionnaires.
+            questions = params.get("questions")
+            if not isinstance(questions, list) or len(questions) != 1 or params.get("autoResolutionMs") is not None:
+                return
+            field = questions[0]
+            if not isinstance(field, dict) or field.get("isSecret", False) is not False:
+                return
+            key, prompt, item = field.get("id"), field.get("question"), params.get("itemId")
+            if not all(isinstance(value, str) and value.strip() for value in (key, prompt, item)):
+                return
+            options = field.get("options")
+            if options is not None:
+                if not isinstance(options, list) or not all(isinstance(option, dict)
+                        and isinstance(option.get("label"), str) and option["label"].strip() for option in options):
+                    return
+                prompt = " ".join([prompt, *(option["label"] for option in options)])
+            reply = self._ask_voice_caller(task_id, owner, params, "input:" + item, prompt)
+            if reply:
+                answers[key] = {"answers": [reply]}
+        except Exception:
+            # Unavailable caller. Never echo the private payload in an exception or choose a default.
+            pass
+        finally:
+            self._write_server_response(request_id, {"answers": answers})
+
     def _handle_dynamic_tool_call(
         self,
         task_id: str,
@@ -2641,7 +2883,14 @@ class CodexAppServer:
                                and owner.thread_id and owner.turn_id and params.get("turnId") == owner.turn_id)
                 if owner is not None and not member_read and not permits_host_tool(owner.conversation_id, tool_name):
                     raise ValueError("Phone-owned task: return an Android tool action; Desktop execution is unavailable")
-            if tool_name in {"collaboration_recall", "collaboration_publish", "collaboration_text_artifact", "collaboration_file_artifact", "collaboration_test_tool", "collaboration_run_tool"}:
+            if tool_name == VOICE_QUESTION_TOOL["name"]:
+                if not isinstance(arguments, dict) or set(arguments) != {"question"}:
+                    raise ValueError("Caller unavailable")
+                answer = self._ask_voice_caller(task_id, owner, params, params.get("callId"), arguments["question"])
+                text = json.dumps({"clarification_only": answer}, ensure_ascii=False) if answer else None
+                result = {"success": bool(text), "contentItems": [{"type": "inputText", "text": text or
+                    "No verified caller answer. Do not retry, infer consent, or repeat actions. Report the blocker."}]}
+            elif tool_name in {"collaboration_recall", "collaboration_publish", "collaboration_text_artifact", "collaboration_file_artifact", "collaboration_test_tool", "collaboration_run_tool"}:
                 callback = (self._collaboration_test if tool_name in {"collaboration_test_tool", "collaboration_run_tool"} else
                             self._collaboration_file if tool_name == "collaboration_file_artifact" else
                             self._collaboration_recall if tool_name == "collaboration_recall" else self._collaboration_publish)
@@ -2751,6 +3000,11 @@ class CodexAppServer:
                     }],
                 }
         except Exception as exc:
+            if tool_name == VOICE_QUESTION_TOOL["name"]:
+                # Never echo a private prompt, reply or transport exception into progress.
+                self._write_server_response(message.get("id"), {"success": False, "contentItems": [{
+                    "type": "inputText", "text": "Caller unavailable. Do not retry or infer consent. Report the blocker."}]})
+                return
             log.exception("GalaxySSI dynamic tool failed task_id=%s tool=%s", task_id, tool_name)
             from collaboration_transport_feedback import model_failure_result
             structured = model_failure_result(exc) if tool_name in {"collaboration_recall", "collaboration_publish", "collaboration_text_artifact", "collaboration_file_artifact", "collaboration_test_tool", "collaboration_run_tool"} else None
@@ -2807,6 +3061,8 @@ class CodexAppServer:
                 else:
                     run.research_output_digests.add(digest)
         self._write_server_response(message.get("id"), result)
+        if tool_name == VOICE_QUESTION_TOOL["name"]:
+            return
         if tool_name in {"collaboration_test_tool", "collaboration_run_tool"}:
             self.on_event(task_id, {**dict(common), "status": "running",
                 "current_step": "Saved tool execution status returned" if result.get("success") else "Saved tool execution needs attention",
@@ -2895,7 +3151,10 @@ class CodexAppServer:
             quality=run.research_quality, citation_integrity=validation.status))
         if not validation.requires_repair and not quality_failed:
             return False
-        if (validation.requires_repair and validation.verified_evidence_item_count <= 0) or run.citation_repair_attempted:
+        # A voice completion (including one read on reconnect) must not start
+        # another tool-capable turn. Keep the existing verified-only fallback.
+        if (is_voice_executor(run.conversation_id) or run.citation_repair_attempted
+                or (validation.requires_repair and validation.verified_evidence_item_count <= 0)):
             run.research_quality["outcome"] = "partial"
             run.final_text = self._verified_web_evidence_fallback(run)
             return False

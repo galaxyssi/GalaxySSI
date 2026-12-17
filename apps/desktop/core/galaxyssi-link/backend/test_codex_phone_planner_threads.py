@@ -28,6 +28,32 @@ class PhonePlannerThreadTests(unittest.TestCase):
         self.image.write_bytes(b"public image fixture")
         self.prefix = "Stable phone goal and tool inventory.\n" * 120
 
+    def test_inbox_elicitation_is_not_proof_of_a_login_failure(self):
+        from desktop_connected_mail import MailUnavailable
+        from test_desktop_connected_mail import ConnectedInboxTests
+
+        for rpc_error in (False, True):
+            peer = ConnectedInboxTests()
+            peer.setUp()
+            def respond(method, params, timeout):
+                if method == "mcpServer/tool/call":
+                    self.server._handle_event({"id": 27, "method": "mcpServer/elicitation/request",
+                                               "params": {"threadId": "isolated", "message": "private"}})
+                    if rpc_error:
+                        raise RuntimeError("private service detail")
+                return peer.rpc(method, params, timeout)
+            with self.subTest(rpc_error=rpc_error), patch.object(self.server, "is_ready", return_value=True), \
+                    patch.object(self.server, "_request", side_effect=respond), \
+                    patch.object(self.server, "_write_server_response") as reply:
+                with self.assertRaises(MailUnavailable) as failure:
+                    self.server.read_connected_inbox(peer.args, lambda: False)
+                self.assertEqual("mail_interaction_required", failure.exception.code)
+                self.assertNotIn("private", str(failure.exception))
+                reply.assert_called_once_with(27, {"action": "decline", "content": None})
+                self.assertFalse(self.server._inbox_threads)
+                self.assertEqual("thread/unsubscribe", peer.calls[-1][0])
+                self.assertFalse(any(p.get("tool") == "gmail_search_emails" for _, p in peer.calls))
+
     def request(self, method, params, timeout):
         self.calls.append((method, params))
         if method == "config/read":
@@ -47,6 +73,85 @@ class PhonePlannerThreadTests(unittest.TestCase):
 
     def turns(self):
         return [params for method, params in self.calls if method == "turn/start"]
+
+    def voice_start(self, receipt, *, notify=None):
+        self.events = []
+        self.server.on_event = lambda _, event: self.events.append(event)
+
+        def respond(method, params, timeout):
+            if method != "turn/start":
+                return self.request(method, params, timeout)
+            self.calls.append((method, params))
+            if notify:
+                notify(params["threadId"])
+            return receipt
+
+        with patch.object(self.server, "_request", side_effect=respond):
+            return self.server.start_task("voice", "Summarize the selected text", self.directory,
+                conversation_id=codex_app_server.VOICE_EXECUTOR_PREFIX + "voice")
+
+    def started(self, thread, turn="real-turn"):
+        self.server._handle_event({"method": "turn/started", "params": {
+            "threadId": thread, "turn": {"id": turn, "status": "inProgress"}}})
+
+    def test_voice_clarification_uses_the_same_tool_format_as_the_rest_of_the_thread(self):
+        self.server._voice_question = lambda *_: None
+        self.voice_start({"turn": {"id": "real-turn"}})
+        inventory, = [params["dynamicTools"] for method, params in self.calls if method == "thread/start"]
+        self.assertIn("galaxyssi_ask_caller", [tool["name"] for tool in inventory])
+        self.assertGreater(len(inventory), 1)
+        self.assertEqual({"function"}, {tool.get("type") for tool in inventory})
+
+    def test_voice_ack_persists_identity_without_claiming_progress_until_started(self):
+        run = self.voice_start({"turn": {"id": "real-turn"}})
+        self.assertEqual((run.thread_id, "real-turn", "starting"),
+                         tuple(self.events[-1].get(k) for k in ("thread_id", "turn_id", "status")))
+        self.started(run.thread_id)
+        self.started(run.thread_id)
+        self.assertEqual(1, sum(event.get("status") == "running" for event in self.events))
+        self.assertEqual(1, len(self.turns()))
+
+    def test_voice_ack_alone_survives_restart_without_replaying_the_goal(self):
+        from agent_task_manager import AgentTaskManager
+        db = Path(self.directory) / "voice.sqlite3"
+        manager = AgentTaskManager(state_path=db)
+        task = manager.create_external("codex", "codex", "42", "Synthetic request", lambda _: None,
+            task_id="voice", client_route_id="fixture", conversation_id="client:fixture:chat",
+            client_conversation_id="chat", client_turn_id="rtvoice-direct-fixture")
+        run = self.voice_start({"turn": {"id": "real-turn", "status": "inProgress"}})
+        for event in self.events:
+            if "status" in event:
+                manager.update(task.task_id, event["status"], thread_id=event.get("thread_id"),
+                               turn_id=event.get("turn_id"))
+        self.assertEqual("running", task.status)
+        recovered, = AgentTaskManager(state_path=db).drain_recovered()
+        self.assertEqual((run.thread_id, run.turn_id), (recovered["thread_id"], recovered["turn_id"]))
+        self.assertEqual(1, len(self.turns()))
+
+    def test_voice_late_ack_cannot_replace_a_confirmed_turn_or_reopen_a_finished_run(self):
+        def finish(thread):
+            self.started(thread)
+            run = self.server._runs["voice"]
+            run.finished = True
+            self.server._remove_turn_mapping(run)
+
+        run = self.voice_start({"turn": {"id": "other"}}, notify=finish)
+        self.assertEqual("real-turn", run.turn_id)
+        self.assertNotIn("other", self.server._turn_tasks)
+        self.assertNotIn("real-turn", self.server._turn_tasks)
+        self.assertEqual(1, len(self.turns()))
+
+    def test_voice_conflicting_ack_never_binds_a_second_turn(self):
+        with self.assertRaisesRegex(RuntimeError, "conflict"):
+            self.voice_start({"turn": {"id": "other"}}, notify=self.started)
+        self.assertNotIn("other", self.server._turn_tasks)
+        self.assertEqual(1, len(self.turns()))
+
+    def test_voice_incomplete_ack_keeps_an_earlier_matching_notification(self):
+        run = self.voice_start({"turn": {}}, notify=self.started)
+        self.assertEqual("real-turn", run.turn_id)
+        self.assertEqual(1, sum(event.get("status") == "running" for event in self.events))
+        self.assertEqual(1, len(self.turns()))
 
     def test_checkpoint_batches_return_small_receipts_and_preserve_explicit_reads(self):
         run = self.start(1, images=False)
@@ -233,6 +338,44 @@ class PhonePlannerThreadTests(unittest.TestCase):
         self.start(1, scope="ordinary-chat")
         initial = next(params for method, params in self.calls if method == "thread/start")
         self.assertEqual(codex_app_server.CODEX_TASK_POLICY, initial["developerInstructions"])
+
+    def test_result_excerpt_never_reuses_a_thread_or_research_and_requires_text(self):
+        scope = "phone-planner-v1:answer:example"
+        policy = replace(execution_policy_for("Explain"), execution_mode=AgentExecutionMode.PLAN_ONLY)
+        def ask(number, text="checked excerpt\n", images=None):
+            return self.server.start_task(f"question-{number}", "Explain", self.directory, conversation_id=scope,
+                execution_policy=policy, planner_evidence=text, image_paths=images)
+
+        with self.assertRaises(ValueError):
+            ask(1, "")
+        with self.assertRaises(ValueError):
+            ask(2, images=[str(self.image)])
+        self.assertFalse(self.turns())
+        first = ask(3)
+        first.finished = True
+        second = ask(4)
+        self.assertNotEqual(first.thread_id, second.thread_id)
+        self.assertEqual({}, self.server._conversation_threads)
+        for method, params in self.calls:
+            if method == "thread/start":
+                self.assertTrue(params["ephemeral"])
+                self.assertEqual([], params["dynamicTools"])
+                self.assertEqual([], params["environments"])
+                self.assertEqual("disabled", params["config"]["web_search"])
+                self.assertEqual({"fixture": {"enabled": False}}, params["config"]["mcp_servers"])
+        self.assertEqual(["checked excerpt\nExplain"] * 2, [t["input"][0]["text"] for t in self.turns()])
+
+    def test_result_question_refuses_live_mcp_before_sending_text(self):
+        def request(method, params, timeout):
+            if method == "mcpServerStatus/list":
+                return {"data": [{"runtimeStatus": "ready", "tools": {"fixture": {}}}]}
+            return self.request(method, params, timeout)
+        self.server._request = request
+        policy = replace(execution_policy_for("Explain"), execution_mode=AgentExecutionMode.PLAN_ONLY)
+        with self.assertRaisesRegex(RuntimeError, "external MCP capabilities"):
+            self.server.start_task("question", "Explain", self.directory, execution_policy=policy,
+                conversation_id="phone-planner-v1:answer:example", planner_evidence="excerpt")
+        self.assertFalse(self.turns())
 
     def test_private_report_has_one_image_no_history_tools_or_persistent_thread(self):
         from codex_phone_policy import HEALTH_REPORT_POLICY, PRIVATE_REPORT_PREFIX, permits_host_tool

@@ -272,7 +272,8 @@ class DesktopSuperAgent:
             observations.append(observation)
 
         successful = [item for item in observations if item.verified]
-        if direct_kind and successful:
+        # Earlier observations can supply context, but cannot verify the requested action.
+        if direct_kind and observations and observations[-1].verified:
             artifact_observation = self._verify_required_artifacts(
                 task_id=task_id,
                 prompt=prompt,
@@ -1041,6 +1042,13 @@ class DesktopSuperAgent:
         chinese = bool(re.search(r"[\u4e00-\u9fff]", str(prompt or "")))
         last = observations[-1] if observations else None
         failure = last.failure_kind if last else AgentLoopFailureKind.AGENT_UNAVAILABLE
+        if last and last.status == "succeeded" and last.verification.get("status") == "skipped":
+            if last.actor_id == APP_LAUNCH and last.output.get("launch_requested"):
+                return ("\u5df2\u63d0\u4ea4\u542f\u52a8\u8bf7\u6c42\uff0c\u5c1a\u672a\u6838\u5b9e\u5e94\u7528\u7a97\u53e3\u662f\u5426\u6253\u5f00\u3002"
+                        if chinese else "Launch requested. I could not verify that the application window opened.")
+            if last.actor_id == BROWSER_OPEN and last.output.get("open_requested"):
+                return ("\u6d4f\u89c8\u5668\u5df2\u63a5\u6536\u8bf7\u6c42\uff0c\u5c1a\u672a\u6838\u5b9e\u7f51\u9875\u662f\u5426\u52a0\u8f7d\u3002"
+                        if chinese else "The browser accepted the request. I could not verify that the page loaded.")
         if chinese:
             messages = {
                 AgentLoopFailureKind.PERMISSION_REQUIRED: "\u8fd9\u4e00\u6b65\u9700\u8981\u6388\u6743\uff0c\u5c1a\u672a\u6267\u884c\u3002",

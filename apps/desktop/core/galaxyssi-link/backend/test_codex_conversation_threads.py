@@ -435,6 +435,29 @@ class CodexConversationThreadTests(unittest.TestCase):
         self.assertFalse(any("output_delta" in event for _, event in events))
         self.assertNotIn("private chain of thought", str(events))
 
+    def test_voice_forwards_only_a_real_codex_permission_request_and_waits_for_the_matching_decision(self):
+        server, run, events = self._event_server()
+        run.conversation_id = codex_app_server.VOICE_EXECUTOR_PREFIX + run.task_id
+        responses = []
+        server._write_server_response = lambda request, result: responses.append((request, result))
+        message = {"id": 41, "method": "item/commandExecution/requestApproval",
+                   "params": {"threadId": run.thread_id, "turnId": run.turn_id,
+                              "itemId": "command-approval", "command": "python verify.py"}}
+        server._handle_event(message)
+        server._handle_event(message)
+        requests = [e for _, e in events if e.get("status") == "waiting_approval"]
+        self.assertEqual(1, len(requests))
+        approval = requests[0]["approval_request"]
+        self.assertEqual("python verify.py", approval["target"])
+        with self.assertRaises(RuntimeError):
+            server.resolve_approval(run.task_id, approval["approval_id"], "wrong", True)
+        self.assertEqual([], responses)
+        server.resolve_approval(run.task_id, approval["approval_id"], approval["action_hash"], False)
+        self.assertEqual([(41, {"decision": "decline"})], responses)
+        self.assertEqual({}, run.pending_requests)
+        with self.assertRaises(RuntimeError):
+            server.resolve_approval(run.task_id, approval["approval_id"], approval["action_hash"], True)
+
     def test_command_approval_request_is_accepted_immediately(self):
         server, run, events = self._event_server()
         responses = []
@@ -1011,6 +1034,25 @@ class CodexConversationThreadTests(unittest.TestCase):
                 execute.assert_not_called()
                 self.assertFalse(responses[0]["success"])
 
+    def test_voice_completion_never_starts_a_second_turn_to_repair_citations(self):
+        server, run, events = self._event_server()
+        run.conversation_id = codex_app_server.VOICE_EXECUTOR_PREFIX + run.task_id
+        run.web_evidence_packs.append(build_evidence_pack(
+            query="fixture", status="completed", documents=[], receipts=[], generated_at_millis=1,
+            results=[{"title": "Fixture", "url": "https://example.test/verified", "excerpt": "Snapshot"}]))
+        run.final_text = "An unsupported claim."
+        with patch.object(server, "_start_turn") as start, patch.object(codex_app_server.threading, "Thread"):
+            server._handle_event({"method": "turn/completed", "params": {
+                "threadId": run.thread_id, "turnId": run.turn_id,
+                "turn": {"id": run.turn_id, "status": "completed"},
+            }})
+        start.assert_not_called()
+        self.assertTrue(run.finished)
+        self.assertFalse(run.citation_repair_attempted)
+        self.assertEqual("partial", run.research_quality["outcome"])
+        self.assertIn("https://example.test/verified", events[-1][1]["result"])
+        self.assertNotIn("unsupported claim", events[-1][1]["result"])
+
     def test_missing_citation_starts_one_repair_turn_and_valid_answer_completes(self):
         server, run, events = self._event_server()
         pack = build_evidence_pack(
@@ -1540,6 +1582,52 @@ class CodexConversationThreadTests(unittest.TestCase):
             self.assertEqual(["text", "localImage"], [item["type"] for item in turns[1]["input"]])
             self.assertEqual(str(current_image.resolve()), turns[1]["input"][1]["path"])
             self.assertEqual(first.thread_id, second.thread_id)
+
+    def test_voice_recovery_reads_only_original_turn_and_preserves_cancellation(self):
+        for terminal, expected in (("completed", "completed"), ("interrupted", "cancelled"), ("failed", "failed")):
+            with self.subTest(terminal=terminal), patch.object(
+                codex_app_server, "CONVERSATION_THREADS_PATH", Path(self.temporary_workspace.name) / "threads.json"
+            ):
+                events = []
+                server = codex_app_server.CodexAppServer("codex", {}, lambda _, event: events.append(event))
+                server._ensure_started = lambda: None
+                answer = {"id": "turn", "status": terminal,
+                          "items": [{"type": "agentMessage", "text": "Original answer"}]}
+                unrelated = {"id": "other", "status": "completed",
+                             "items": [{"type": "agentMessage", "text": "Unrelated answer"}]}
+                with patch.object(server, "_request", side_effect=[
+                    {"thread": {"id": "thread"}}, TimeoutError(),
+                    {"thread": {"id": "thread", "turns": [answer, unrelated]}},
+                ]) as request:
+                    run = server.recover_task("task", "thread", "turn", "Do it once",
+                                              conversation_id="voice-executor-v1:task", cwd=self.temporary_workspace.name)
+                self.assertTrue(run.finished)
+                self.assertEqual(["thread/resume", "thread/read", "thread/read"],
+                                 [call.args[0] for call in request.call_args_list])
+                self.assertEqual(request.call_args_list[1], request.call_args_list[2])
+                self.assertEqual(expected, events[-1]["status"])
+                if terminal == "completed":
+                    self.assertEqual("Original answer", events[-1]["result"])
+
+    def test_voice_recovery_never_accepts_another_thread_or_reissues_a_missing_turn(self):
+        for mismatch in ("task", "resume", "read", "turn"):
+            with self.subTest(mismatch=mismatch), patch.object(
+                codex_app_server, "CONVERSATION_THREADS_PATH", Path(self.temporary_workspace.name) / "threads.json"
+            ):
+                events = []
+                server = codex_app_server.CodexAppServer("codex", {}, lambda _, event: events.append(event))
+                server._ensure_started = lambda: None
+                turn = {"id": "wrong" if mismatch == "turn" else "turn", "status": "completed",
+                        "items": [{"type": "agentMessage", "text": "Other result"}]}
+                with patch.object(server, "_request", side_effect=[
+                    {"thread": {"id": "wrong" if mismatch == "resume" else "thread"}},
+                    {"thread": {"id": "wrong" if mismatch == "read" else "thread", "turns": [turn]}},
+                ]) as request, self.assertRaises(RuntimeError):
+                    server.recover_task("task", "thread", "turn", "Do it once", cwd=self.temporary_workspace.name,
+                                        conversation_id="voice-executor-v1:" + ("other" if mismatch == "task" else "task"))
+                self.assertFalse(any(event.get("status") == "completed" for event in events))
+                self.assertNotIn("turn", server._turn_tasks)
+                self.assertTrue(all(call.args[0] in {"thread/resume", "thread/read"} for call in request.call_args_list))
 
     def test_recover_completed_turn_without_starting_a_duplicate_turn(self):
         with tempfile.TemporaryDirectory() as temporary, patch.object(

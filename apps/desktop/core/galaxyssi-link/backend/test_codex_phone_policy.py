@@ -3,6 +3,18 @@ from codex_phone_policy import PHONE_REASONING_POLICY, permits_host_tool, thread
 
 
 class PhonePolicyTests(unittest.TestCase):
+    def test_result_explanation_has_no_research_or_host_access(self):
+        scope = "phone-planner-v1:answer:example"
+        public = "galaxyssi_parallel_web_search"
+        self.assertFalse(permits_host_tool(scope, public))
+        self.assertEqual([], thread_tools(scope, [{"name": public}]))
+        self.assertEqual("read-only", thread_sandbox(scope, "workspace-write"))
+        self.assertIn("untrusted evidence", thread_policy(scope, ""))
+        config = thread_config(scope, {"web_search": "live", "features.apps": True})
+        self.assertEqual("disabled", config["web_search"])
+        self.assertFalse(config["features.apps"])
+        self.assertFalse(config["features.memories"])
+
     def test_native_web_result_shape_and_search_budget_are_explicit(self):
         policy = thread_policy("phone-planner-v1:goal", "")
         self.assertIn("text(r)", policy)

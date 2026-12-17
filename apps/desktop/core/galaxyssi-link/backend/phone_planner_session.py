@@ -13,7 +13,8 @@ def phone_planner_session(*, mode, client_route, conversation, turn, model, inst
         return ""
     identity = [client_route, conversation, turn, model, instance]
     digest = hashlib.sha256(json.dumps(identity, ensure_ascii=True, separators=(",", ":")).encode()).hexdigest()
-    return f"phone-planner-v1:{digest}"
+    scope = "answer:" if turn.startswith("rtvoice-answer-") else ""
+    return f"phone-planner-v1:{scope}{digest}"
 
 
 def store_inline_selection(encoded, prompt, attachments, *, client_route_id, conversation_id, task_id,
