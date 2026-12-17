@@ -54,6 +54,19 @@ class VoiceTests(unittest.TestCase):
         self.assertEqual(server.signals.get_nowait()[1]["threadId"], "voice")
         self.assertTrue(server.signals.empty())
 
+    def test_project_tool_is_negotiated_only_for_voice_not_meeting_or_legacy(self):
+        for meeting, enabled in ((True, True), (False, False), (False, True)):
+            server = VoiceServer("codex", {}, Mock())
+            server._ensure_started = Mock()
+            server._request = Mock(side_effect=[{"thread": {"id": "voice"}}, {}])
+            server.negotiate(OFFER, "isolated", meeting=meeting, display=True, tasks=True, controls=True,
+                             reply_context=True, project_enabled=enabled)
+            config, realtime = (call.args[1] for call in server._request.call_args_list)
+            registered = {tool["name"] for tool in config.get("dynamicTools", [])}
+            self.assertEqual(enabled and not meeting, "galaxyssi_project" in registered)
+            self.assertEqual(enabled and not meeting, "galaxyssi_project" in realtime["prompt"])
+            self.assertTrue(config["ephemeral"])
+
     def _desktop_proposal(self, goal="请查一下电脑上有没有新的邮件"):
         """Exercise both RPC adapters. Only the Codex pipe and paired phone are synthetic."""
         results = queue.Queue()
@@ -94,6 +107,106 @@ class VoiceTests(unittest.TestCase):
         self.assertIn("not submitted", result["contentItems"][0]["text"].lower())
         self.assertNotIn("approval window", str(result))
         self.assertTrue(self.events.empty())
+
+    def test_original_chat_voice_status_and_clarification_survive_a_switch_of_focus(self):
+        from contextlib import nullcontext
+        import hashlib
+        from pathlib import Path
+        import tempfile
+        from test_voice_projects import ProjectFixture
+        from voice_project_bindings import VoiceOwner, VoiceProjects
+
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name).resolve()
+        one, two = ProjectFixture(root), ProjectFixture(root)
+        one.thread["name"], two.thread["name"] = "GalaxySSI #1", "GalaxySSI #2"
+        chat = hashlib.sha256(b"chat").hexdigest()
+        owner = VoiceOwner("phone", "binding:grant", chat)
+        def request(method, args, timeout):
+            if method == "thread/list":
+                return {"data": [] if args["archived"] else [one.thread, two.thread]}
+            target = one if args.get("threadId") == one.thread["id"] else two
+            return target._request(method, args, timeout)
+
+        catalog = Mock()
+        catalog._request.side_effect = request
+        registry = VoiceProjects(root / "projects.db", server=lambda **kw: nullcontext(
+            one if kw.get("local_access") else catalog))
+        access = self.enterContext(patch("voice_project_router.eligible_owner", return_value=(owner, "Test")))
+        self.enterContext(patch("voice_project_router.projects", return_value=registry))
+        self.server.voice_thread = "live"
+        self.server.tasks_enabled = self.server.project_enabled = self.server.reply_context = True
+        results = queue.Queue()
+        self.server.project_receipt.side_effect = lambda req, result: results.put(result)
+        self.server.reply_receipt.side_effect = lambda req, result: results.put(result)
+        self.server.proposal_receipt.side_effect = lambda *args: results.put(args)
+
+        def send(op, **fields):
+            self.calls.receive("phone", "binding", dict(op=op, session_id="1"*32, **fields),
+                               lambda msg: self.events.put(msg) or True, lambda: True)
+
+        def tool(req, name="galaxyssi_project", **args):
+            VoiceServer._handle_event(self.server, {"id": req, "method": "item/tool/call", "params": {
+                "threadId": "live", "turnId": f"turn-{req}", "callId": f"call-{req}",
+                "tool": name, "arguments": args}})
+
+        self.server.signals.put(("sdp", {"sdp": "answer"}))
+        send("start", sdp=OFFER, display_text=True, agent_tasks=True, task_control_v1=True,
+             direct_codex_v1=True, reply_context_v1=True, progress_receipts_v1=True,
+             project_chat_v1=chat, project_only_v2=True)
+        self.assertEqual("answer", self.events.get(timeout=3)["op"])
+        self.assertTrue(self.server.negotiate.call_args.kwargs["project_enabled"])
+        tool(1, operation="list")
+        rows = results.get(timeout=3)["entries"]
+        self.assertEqual(2, len(rows))
+        self.assertNotIn("key", rows[0])
+        tool(2, operation="continue", goal="继续开发")
+        self.assertEqual("project_ambiguous", results.get(timeout=3)["error"])
+        self.assertTrue(self.events.empty())
+        self.assertFalse(registry.path.exists())
+        tool(3, operation="continue", target="一号", goal="修复回声")
+        packet = self.events.get(timeout=3)
+        self.assertTrue(packet["project_only_v2"])
+        token = packet["proposal_id"]
+        first = registry.tickets[packet["project_ticket_v1"]][1]
+        self.assertNotIn(first, str(packet))
+        self.assertEqual(one.thread["id"], registry.tickets[packet["project_ticket_v1"]][5].thread)
+        send("task_progress", status="submitted", proposal_id=token, progress_id="2"*32)
+        self.assertEqual("task_progress_ack", self.events.get(timeout=3)["op"])
+        self.assertEqual(3, results.get(timeout=3)[0])
+        self.calls.remember_project_reply("phone", "binding", chat, {"status": "succeeded",
+            "output": {"proposal": token, "answer": "要改哪一端？"}})
+        send("task_progress", status="answered", proposal_id=token, progress_id="3"*32)
+        self.assertEqual("task_progress_ack", self.events.get(timeout=3)["op"])
+        tool(4, operation="status", target="二号")
+        self.assertEqual("GalaxySSI #2", results.get(timeout=3)["title"])
+        self.assertEqual(["thread/read", "thread/turns/list"], two.log)
+        tool(5, "galaxyssi_read_reply")
+        question = results.get(timeout=3)
+        self.assertEqual("要改哪一端？", question["reply"])
+        tool(6, operation="answer", reference="invalid", goal="只改安卓")
+        self.assertEqual("project_question_unverified", results.get(timeout=3)["error"])
+        tool(7, operation="answer", reference=question["project_reference"], goal="只改安卓")
+        answer = self.events.get(timeout=3)
+        self.assertEqual(first, registry.tickets[answer["project_ticket_v1"]][1])
+        self.assertTrue(answer["project_answer"])
+        self.assertEqual("只改安卓", answer["goal"])
+        registry.execute(route="phone", pairing=owner.pairing, conversation="chat",
+                         ticket=answer["project_ticket_v1"], proposal=answer["proposal_id"],
+                         goal=answer["goal"], active=lambda: True, started=lambda: None)
+        self.assertEqual(1, one.log.count("thread/resume"))
+        self.assertEqual(1, one.log.count("turn/start"))
+        self.assertNotIn("thread/start", one.log)
+        self.assertEqual([], registry.bindings())
+        self.assertIsNone(registry.document_access(owner))
+        self.assertEqual(one.thread["id"], registry.pinned(first, owner.pairing).thread)
+        access.return_value = None
+        tool(8, operation="answer", reference=question["project_reference"], goal="只改安卓")
+        self.assertEqual("project_access_revoked", results.get(timeout=3)["error"])
+        self.assertTrue(self.events.empty())
+        self.calls.stop()
+        self.assertTrue(self.done.wait(3))
 
     def test_desktop_submissions_are_matched_by_token_even_if_the_second_arrives_first(self):
         first, propose, send, results = self._desktop_proposal()
@@ -161,7 +274,7 @@ class VoiceTests(unittest.TestCase):
         self.assertEqual(goal, proposal["goal"])
         send("task_progress", status="submitted", direct_turn_id=turn, proposal_id=token, progress_id="2"*32)
         self.assertEqual("task_progress_ack", self.events.get(timeout=3)["op"])
-        body = "  完整清单\n最后一项是 657。  "
+        body = "  完整清单\n" + "中文🙂" * 3800 + "\n最后一项是 657。  "
         self.calls.remember_reply(dict(client_route_id="phone", turn_id=turn, task_status="completed",
                                       agent_id="codex", content=body))
         send("task_progress", status="answered", proposal_id=token, progress_id="3"*32, local_readout=True)
@@ -169,8 +282,9 @@ class VoiceTests(unittest.TestCase):
         response = queue.Queue()
         self.server.reply_receipt.side_effect = lambda request, data: response.put((request, data))
         self.server.signals.put(("read_reply", {"request": 2, "args": {}, "turn_id": "voice4"}))
-        self.assertEqual((2, {"task_id": token, "reply": body}), response.get(timeout=3))
+        self.assertEqual((2, {"task_id": token, "task": goal, "reply": body}), response.get(timeout=3))
         self.server.proposal_receipt.assert_called_once()
+        self.server.announce.assert_not_called()
         self.assertTrue(self.events.empty())
 
     def test_live_read_reply_is_not_an_excerpt_or_a_new_task(self):
@@ -180,6 +294,10 @@ class VoiceTests(unittest.TestCase):
         server.negotiate(OFFER, "temporary", display=True, tasks=True, controls=True,
                          questions=True, reply_context=True)
         tools = server._request.call_args_list[0].args[1]["dynamicTools"]
+        for prompt in (server._request.call_args_list[0].args[1]["developerInstructions"],
+                       server._request.call_args_list[1].args[1]["prompt"]):
+            self.assertIn("galaxyssi_read_reply", prompt)
+            self.assertNotIn("GALAXYSSI_RESULT", prompt)
         self.assertIn("galaxyssi_read_reply", [t["name"] for t in tools])
         self.assertNotIn("galaxyssi_ask_result", [t["name"] for t in tools])
         server._handle_event({"id": 9, "method": "item/tool/call", "params": {
@@ -216,6 +334,31 @@ class VoiceTests(unittest.TestCase):
         self.assertIsNone(read(reference="x"*16))
         self.calls.stop("phone")
         self.assertIsNone(read())
+
+    def test_project_reply_needs_matching_call_and_receipt_and_never_returns_a_stale_body(self):
+        handoff = VoiceAgentHandoff(True, direct_relay=True)
+        chat, token, newer = "a"*64, "b"*32, "c"*32
+        call = Call("1"*32, "binding", handoff=handoff, progress_receipts=True, project_chat=chat)
+        self.calls.calls["phone"] = call
+        handoff.references["d"*16] = token
+        call.reply_goals.update({token: "run the tests", newer: "check status"})
+        call.enqueue_progress(token, "submitted", False, "submit")
+        result = {"status": "succeeded", "output": {"proposal": token, "answer": "  all tests passed\n"}}
+        remember = self.calls.remember_project_reply
+        remember("phone", "wrong", chat, result)
+        remember("phone", "binding", "f"*64, result)
+        remember("phone", "binding", chat, dict(result, status="failed"))
+        self.assertFalse(call.delivered_bodies)
+        remember("phone", "binding", chat, result)
+        self.assertIsNone(self.calls.read_reply("phone", call, {}))
+        call.enqueue_progress(token, "answered", True, "receipt")
+        self.assertEqual("  all tests passed\n", self.calls.read_reply("phone", call, {})["reply"])
+        call.enqueue_progress(newer, "submitted", False, "submit2")
+        call.enqueue_progress(newer, "answered", True, "receipt2")
+        self.assertIsNone(self.calls.read_reply("phone", call, {}))
+        self.assertEqual(token, self.calls.read_reply("phone", call, {"reference": "d"*16})["task_id"])
+        call.expires = 0
+        self.assertIsNone(self.calls.read_reply("phone", call, {"reference": "d"*16}))
 
     def test_resume_only_attaches_quoted_history_to_voice_prompt(self):
         history = [{"role": "user", "text": "上回的暗号？"},

@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 import hashlib
 import json
+import sqlite3
 from pathlib import Path
 import tempfile
 import threading
@@ -41,7 +42,11 @@ class ProjectFixture:
             raise AssertionError("wrong thread")
         if method == "thread/read":
             return {"thread": self.thread}
+        if method == "thread/turns/list":
+            assert params["limit"] == 1 and params["sortDirection"] == "desc" and params["itemsView"] == "summary"
+            return {"data": self.thread["turns"][-1:]}
         if method == "turn/start":
+            self.last_turn = params
             self.enter.set()
             if not self.release.wait(3):
                 raise AssertionError("not released")
@@ -79,18 +84,76 @@ class TestVoiceProjects(unittest.TestCase):
         self.proposal = "a" * 32
         self.goal = "Continue the fix and run tests"
 
-    def bind(self, documents=False):
+    def bind(self, documents=False, alias=""):
         menu = self.registry.choices()
         self.assertEqual(len(menu["projects"]), 1)
         self.assertNotIn("DO NOT RETURN", json.dumps(menu))
         self.assertNotIn("old private", json.dumps(menu))
-        self.registry.bind(menu["phones"][0]["choice"], menu["projects"][0]["choice"], documents=documents)
+        self.registry.bind(menu["phones"][0]["choice"], menu["projects"][0]["choice"], documents=documents,
+                           alias=alias)
         return self.registry.ticket(self.owner, self.proposal, self.goal)
 
     def run_task(self, ticket, **overrides):
         args = dict(route=self.owner.route, pairing=self.owner.pairing, conversation=self.chat, ticket=ticket,
                     proposal=self.proposal, goal=self.goal, active=lambda: True, started=lambda: None)
         return self.registry.execute(**{**args, **overrides})
+
+    def test_legacy_link_migration_retains_pin_and_document_scope(self):
+        p = Project.identify(self.server.thread)
+        db = sqlite3.connect(self.db)
+        db.executescript("""CREATE TABLE projects(id TEXT PRIMARY KEY,route TEXT,pairing TEXT,chat TEXT,
+            phone TEXT,thread TEXT UNIQUE,cwd TEXT,directory_id TEXT,created INTEGER,title TEXT,
+            UNIQUE(route,pairing,chat));
+            CREATE TABLE document_access(project TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE);
+            INSERT INTO document_access VALUES ('old');""")
+        db.execute("INSERT INTO projects VALUES(?,?,?,?,?,?,?,?,?,?)", ("old", self.owner.route,
+                   self.owner.pairing, self.owner.chat, "Phone", p.thread, p.cwd, p.directory_id, p.created, "Old"))
+        db.commit()
+        db.close()
+        self.assertEqual(p, self.registry.pinned("old", self.owner.pairing))
+        self.assertEqual("old", self.registry.document_access(self.owner))
+        self.server.thread["id"] = str(uuid.uuid4())
+        with self.assertRaisesRegex(ProjectStop, "project_documents_in_use"):
+            self.bind(documents=True)
+        self.bind(alias="new")
+        self.assertEqual(2, len(self.registry.targets(self.owner)))
+        self.assertEqual("old", self.registry.document_access(self.owner))
+
+    def test_two_links_in_one_phone_chat_require_exact_target_and_never_start_another_thread(self):
+        self.server.thread["name"] = "GalaxySSI项目开发#1"
+        self.bind(alias="安卓版")
+        first = self.registry.select(self.owner, "第一号")
+        self.server.thread.update(id=str(uuid.uuid4()), name="GalaxySSI项目开发#2")
+        with self.assertRaisesRegex(ProjectStop, "project_alias"):
+            self.bind(alias="安卓版")
+        self.assertIsNone(self.bind(alias="电脑版"))
+        with self.assertRaisesRegex(ProjectStop, "project_ambiguous"):
+            self.registry.select(self.owner, "")
+        with self.assertRaisesRegex(ProjectStop, "project_not_linked"):
+            self.registry.select(self.owner, "第三号", focus=first["key"])
+        self.assertEqual(first, self.registry.select(self.owner, "", focus=first["key"]))
+        chosen = self.registry.select(self.owner, "二号")
+        self.assertEqual(chosen, self.registry.select(self.owner, "电脑版"))
+        self.assertEqual(chosen, self.registry.select(self.owner, "Galaxy SSI 项目开发 2号"))
+        self.assertEqual([], self.registry.targets(VoiceOwner("mobile", self.owner.pairing, "other")))
+        self.proposal = "b" * 32
+        self.server.log.clear()
+        self.run_task(self.registry.ticket(self.owner, self.proposal, self.goal, key=chosen["key"]))
+        self.assertEqual(1, self.server.log.count("thread/resume"))
+        self.assertEqual(1, self.server.log.count("turn/start"))
+        self.assertEqual("workspaceWrite", self.server.last_turn["sandboxPolicy"]["type"])
+        self.assertNotIn("thread/start", self.server.log)
+        self.server.log.clear()
+        self.server.thread["status"] = {"type": "notLoaded"}
+        snapshot = self.registry.latest(self.owner, chosen["key"])
+        self.assertEqual(["thread/read", "thread/turns/list"], self.server.log)
+        self.assertEqual("notLoaded", snapshot["server_state"])
+        self.assertEqual("last_saved_only", snapshot["activity_evidence"])
+        self.assertEqual("reviewed result", snapshot["last_reply"])
+        self.assertNotIn(self.goal, json.dumps(snapshot))
+        self.registry.revoke(chosen["key"])
+        with self.assertRaisesRegex(ProjectStop, "project_not_linked"):
+            self.registry.select(self.owner, "", focus=chosen["key"])
 
     def test_binding_survives_restart_but_tickets_do_not(self):
         ticket = self.bind()
@@ -326,6 +389,31 @@ class TestVoiceProjects(unittest.TestCase):
                              "approvalPolicy": "never", "sandbox": {"type": "dangerFullAccess"}}]):
             with self.assertRaisesRegex(ProjectStop, "project_policy"):
                 server.resume(Project.identify(self.server.thread))
+
+    def test_local_permission_mode_only_by_desktop_grant_and_no_approval_overrides(self):
+        menu = self.registry.choices()
+        self.registry.bind(menu["phones"][0]["choice"], menu["projects"][0]["choice"], local_access=True)
+        row, = self.registry.bindings()
+        self.assertTrue(row["local_access"])
+        ticket = self.registry.ticket(self.owner, self.proposal, self.goal)
+        self.server.local_access = True
+        with patch.object(self.registry, "server", return_value=nullcontext(self.server)) as factory:
+            self.run_task(ticket)
+            factory.assert_called_once_with(local_access=True)
+            self.assertEqual({"threadId", "clientUserMessageId", "input"}, set(self.server.last_turn))
+            self.assertEqual(self.goal, self.server.last_turn["input"][0]["text"])
+        server = ProjectServer("not-actually-started", {}, local_access=True)
+        self.assertEqual([], server._startup_config())
+        with patch.object(server, "_request", return_value={"thread": self.server.thread,
+                          "cwd": str(self.root)}) as rpc:
+            server.resume(Project.identify(self.server.thread))
+            method, params, _ = rpc.call_args.args
+            self.assertEqual("thread/resume", method)
+            self.assertEqual({"threadId", "developerInstructions"}, set(params))
+            self.assertIn("ask one specific question", params["developerInstructions"])
+        self.registry.revoke(row["id"])
+        self.bind()
+        self.assertFalse(self.registry.bindings()[0]["local_access"])
 
     def test_work_counts_only_use_the_matched_turn_after_the_spoken_request(self):
         work = {}

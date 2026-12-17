@@ -102,6 +102,52 @@ class VoiceProjectTaskTest {
         assertFalse(VoiceDesktopPlan.permitsFolder(AgentDesktopRemoteNativeTools.FILE_COMPARE, mapOf("files" to mixed), true))
     }
 
+    @Test fun projectDevelopmentAndReadOnlyRequestsNeverBecomeOrdinaryTasks() {
+        for (goal in listOf("请继续请让Codex继续开发Galaxy SI的项目开发,请他继续",
+            "接着开发一号项目", "Continue development in project two")) {
+            val gate = VoiceProjectAdmission()
+            val input = task.copy(goal = goal)
+            assertTrue(gate.applies(input))
+            gate.reset(1)
+            gate.finish(goal)
+            assertTrue(gate.take(input, 2, linked = true))
+            assertFalse(gate.take(input, 3, linked = true))
+        }
+        for (goal in listOf("一号项目现在什么状态", "查一下Codex项目最新进度", "project status")) {
+            val gate = VoiceProjectAdmission()
+            gate.reset(1)
+            gate.finish(goal)
+            val input = task.copy(goal = goal)
+            assertTrue(gate.query(input))
+            assertFalse(gate.take(input, 2, linked = true))
+        }
+        val gate = VoiceProjectAdmission()
+        gate.reset(1)
+        gate.finish("继续一号")
+        assertTrue(gate.applies(task.copy(goal = "继续一号")))
+        assertTrue(gate.applies(task.copy(goal = "继续")))
+        assertFalse(gate.take(task.copy(goal = "继续二号"), 2, linked = true))
+        assertFalse(gate.take(task.copy(goal = "继续一号"), 2))
+        assertTrue(gate.take(task.copy(goal = "继续一号"), 2, linked = true))
+    }
+
+    @Test fun summarizedIntentAndShortAnswersStillRequireNewSpeechAndMatchingProject() {
+        val gate = VoiceProjectAdmission()
+        val next = task.copy(goal = "修复回声并回归测试")
+        assertFalse(gate.takeIntent(next, 1, "一号", false))
+        gate.reset(10)
+        gate.finish("帮我让一号接着修刚才那个回声问题，跑一下测试")
+        assertFalse(gate.takeIntent(next, 11, "二号", false))
+        assertTrue(gate.takeIntent(next, 11, "GalaxySSI项目开发#1", false))
+        assertFalse(gate.takeIntent(next, 12, "#1", false))
+        gate.reset(13)
+        gate.finish("只改安卓")
+        assertTrue(gate.takeIntent(next.copy(goal = "只修改 Android 端"), 14, "", true))
+        gate.reset(15)
+        gate.finish("查询项目进度")
+        assertFalse(gate.takeIntent(next, 16, "", false))
+    }
+
     @Test fun projectRequiresAnExactFinalAndCannotConsumeTheSameSpeechTwice() {
         val gate = VoiceProjectAdmission()
         assertTrue(gate.applies(task))

@@ -13,7 +13,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
-/** Only compare the final spoken command with a proposal. Never execute a caption or model-supplied path. */
+/** Require a fresh speech turn. Project identity is resolved by the paired Desktop, never from a path. */
 internal class VoiceProjectAdmission {
     private var spoken: Long? = null
     private var final: String? = null
@@ -30,11 +30,24 @@ internal class VoiceProjectAdmission {
         if (spoken != null && final == null && text.length in 1..480) final = text.trim()
     }
 
+    private val continuation = Regex("继续|接着|接续|恢复开发|\\b(continue|resume)\\b", RegexOption.IGNORE_CASE)
+    private val project = Regex("开发|编程|项目|原会话|原对话|codex|\\b(project|coding|development|thread)\\b",
+        RegexOption.IGNORE_CASE)
+    private val inspection = Regex("进度|状态|到哪里了|到哪了|做到哪|有没有出错|是否完成|最新回复|\\b(status|progress|latest reply)\\b",
+        RegexOption.IGNORE_CASE)
+
     private fun coding(text: String) = VoiceDelegationLexicon.projectReference.containsMatchIn(text) &&
-        VoiceDelegationLexicon.projectWork.containsMatchIn(text)
+        VoiceDelegationLexicon.projectWork.containsMatchIn(text) ||
+        continuation.containsMatchIn(text) && project.containsMatchIn(text)
+
+    // A read-only query belongs to the Desktop status tool, never a generic coding turn.
+    fun query(item: VoiceProposal) = listOfNotNull(item.goal, final).any {
+        project.containsMatchIn(it) && inspection.containsMatchIn(it) && !coding(it)
+    }
 
     fun applies(item: VoiceProposal) = item.resultOf == null && item.target != "phone" &&
-        (coding(item.goal) || final?.let(::coding) == true)
+        listOfNotNull(item.goal, final).any { coding(it) ||
+            continuation.containsMatchIn(it) && number.containsMatchIn(it) }
 
     // A shortened proposal can arrive before ASR finishes. Missing final speech
     // cannot authorize a code action through a less restrictive executor.
@@ -45,10 +58,35 @@ internal class VoiceProjectAdmission {
     val hasInput get() = spoken != null
     val awaitingFinal get() = final == null && !consumed
 
-    fun take(item: VoiceProposal, now: Long): Boolean {
+    private val number = Regex("(?:[#＃]\\s*([0-9]+)|第?([一二三四五六七八九十]|[0-9]+)号)")
+    private fun numbers(value: String) = number.findAll(value).map {
+        val n = it.groupValues[1].ifEmpty { it.groupValues[2] }
+        n.toIntOrNull() ?: "零一二三四五六七八九十".indexOf(n)
+    }.toSet()
+
+    // A project task may summarize an utterance. A clarification is tied to a delivered
+    // reply by Desktop, so its answer need not repeat a project name or an action verb.
+    fun takeIntent(item: VoiceProposal, now: Long, target: String, answer: Boolean): Boolean {
+        val at = spoken ?: return false
+        val text = final?.takeIf { it.isNotBlank() } ?: return false
+        if (consumed || now - at !in 0L..30_000L || item.target != "desktop" || item.resultOf != null ||
+            item.needsDisplay || query(item) || item.goal.isBlank()) return false
+        if (!answer) {
+            val spokenNumbers = numbers(text)
+            val selected = target.toIntOrNull()?.let { setOf(it) } ?: numbers(target)
+            if (spokenNumbers.isNotEmpty() && (spokenNumbers.size != 1 ||
+                    selected != spokenNumbers || !spokenNumbers.containsAll(numbers(item.goal)))) return false
+        }
+        consumed = true
+        return true
+    }
+
+    fun take(item: VoiceProposal, now: Long, linked: Boolean = false): Boolean {
         val at = spoken ?: return false
         val text = final ?: return false
-        if (consumed || now - at !in 0L..30_000L || !applies(item) || !coding(text) || item.needsDisplay) return false
+        if (consumed || now - at !in 0L..30_000L || item.target == "phone" || item.resultOf != null ||
+            item.needsDisplay || query(item) ||
+            !(coding(text) || linked && continuation.containsMatchIn(text) && !inspection.containsMatchIn(text))) return false
         fun plain(value: String) = value.lowercase(Locale.ROOT).replace(separators, "")
         if (plain(text) != plain(item.goal) || listOf(text, item.goal).any {
             VoiceDelegationLexicon.scheduleRequest(it) != null ||
@@ -260,12 +298,12 @@ internal object VoiceProjectTask {
         if (!disclosure.allowed) return failure(R.string.voice_project_blocked)
         val descriptor = AgentNativeToolDescriptor(
             id = TOOL, version = AgentDesktopRemoteNativeTools.VERSION,
-            title = "Linked Codex conversation", description = "One scoped follow-up in an existing project",
+            title = "Existing Codex conversation", description = "One scoped follow-up in an existing project",
             location = AgentNativeToolLocation.DESKTOP, risk = AgentNativeToolRisk.HIGH,
             inputSchema = AgentNativeJsonSchema.objectSchema(additionalProperties = true),
             outputSchema = AgentNativeJsonSchema.objectSchema(additionalProperties = true),
             requiredConsents = listOf(AgentNativeConsentRequirement("galaxyssi.consent.desktop.project",
-                "Linked project", "Single-use ticket for an existing conversation")),
+                "Codex project", "Single-use ticket for an existing conversation")),
             timeoutMillis = 60_000L, effect = AgentNativeToolEffect.MUTATION,
             idempotency = AgentNativeToolIdempotency.IDEMPOTENCY_KEY_REQUIRED)
         val request = AgentNativeToolInvocationContext(invocationId = UUID.randomUUID().toString(), turnId = turn,

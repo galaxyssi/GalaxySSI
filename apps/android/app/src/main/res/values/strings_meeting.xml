@@ -292,11 +292,11 @@
     <string name="voice_project_active">Waiting for Codex to finish its current turn</string>
     <string name="voice_project_occupied">Waiting for another client to release this Codex chat</string>
     <string name="voice_project_capacity">Desktop has no free project slots. This request did not start.</string>
-    <string name="voice_project_folder_missing">This chat has no linked document folder. Enable document search when linking the project on Desktop. Nothing was searched.</string>
+    <string name="voice_project_folder_missing">No document folder is available for this search. Nothing was searched.</string>
     <string name="voice_project_folder_repeat">I couldn’t verify the folder in your voice request. Please name the project folder and the document you want.</string>
     <string name="voice_phone_result_previous">The last recorded result was: %1$s</string>
     <string name="voice_project_folder">linked project</string>
-    <string name="voice_project_link_missing">The original Codex chat is unavailable. Check the link in Desktop settings. No new chat was created.</string>
+    <string name="voice_project_link_missing">Could not verify the original Codex chat. Ask for the list of chats and specify the title or number. No new chat was created.</string>
     <string name="voice_project_repeat">I couldn’t verify the coding request. Please say it again as a single instruction.</string>
     <string name="voice_project_blocked">The project request was not started. Check access and the project on Desktop.</string>
     <string name="voice_project_incomplete">Codex did not finish this request. Check the original chat for changes already made.</string>

@@ -450,9 +450,6 @@ def api_codex_limits(request: Request):
 
 class VoiceProjectRequest(BaseModel):
     operation: str = Field(max_length=12)
-    documents: bool = Field(default=False, strict=True)
-    search: str = Field(default="", max_length=100)
-    phone: str = Field(default="", max_length=32)
     target: str = Field(default="", max_length=32)
 
 
@@ -463,15 +460,12 @@ def api_voice_projects(req: VoiceProjectRequest, request: Request, response: Res
     from voice_project_bindings import ProjectStop, projects
     registry = projects()
     try:
-        if req.operation == "choices":
-            return registry.choices(req.search.strip())
         if req.operation == "revoke":
-            registry.revoke(req.target)
-        elif req.operation == "bind":
-            registry.bind(req.phone, req.target, documents=req.documents)
+            registry.revoke_documents(req.target)
         elif req.operation != "list":
             return {"error": "project_stale"}
-        return {"bindings": registry.bindings()}
+        return {"folders": [{key: row[key] for key in ("id", "phone", "cwd")}
+                            for row in registry.bindings() if row["documents"]]}
     except ProjectStop as error:
         return {"error": str(error)}
     except Exception:

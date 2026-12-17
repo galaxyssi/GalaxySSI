@@ -1247,6 +1247,10 @@ def _execute_desktop_tool_request(
         finished.set()
         if pulse:
             pulse.cancel()
+    if tool_id == VOICE_PROJECT:
+        codex_voice_calls.remember_project_reply(
+            context["client_route_id"], _receipt_binding_for_client(paired_client),
+            hashlib.sha256(conversation_id.encode()).hexdigest(), result)
     response = {
         "type": DESKTOP_TOOL_CALL_RESULT_TYPE,
         "call_id": call_id,

@@ -1215,10 +1215,7 @@ button:disabled { cursor: default; opacity: 0.48; }
 .codex-limits { font-size: 0.85rem; min-width: 0; }
 .codex-limits summary { cursor: pointer; font-weight: 600; padding: 5px 0; }
 #voiceProjects { overflow-wrap: anywhere; }
-#voiceProjectChoices:not([hidden]), #voiceBoundProjects section { display: grid; gap: 8px; min-width: 0; }
-#voiceProjectChoices select { width: 100%; min-width: 0; text-overflow: ellipsis; }
-#voiceProjectChoices .voice-project-documents { display: flex; align-items: center; gap: 8px; }
-#voiceProjectChoices #voiceProjectDocuments { width: 16px; height: 16px; flex: none; margin: 0; }
+#voiceBoundProjects section { display: grid; gap: 8px; min-width: 0; }
 #voiceBoundProjects section { padding: 10px 0; border-bottom: 1px solid var(--line); }
 #voiceProjects small, #voiceProjectStatus { color: var(--muted); }
 #codexLimitsRows { color: var(--muted); overflow-wrap: anywhere; margin: 6px 0 10px; }
