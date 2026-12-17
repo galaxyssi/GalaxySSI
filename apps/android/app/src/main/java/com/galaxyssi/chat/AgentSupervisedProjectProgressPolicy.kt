@@ -263,10 +263,24 @@ internal object AgentSupervisedProjectProgressPolicy {
         append('\n')
     }
 
+    // Keep the first handoff and later replans consistent. A generic character
+    // cut can lose a citation or half a candidate ID in the first handoff.
+    fun desktopObservation(action: AgentAction, limit: Int): String? {
+        if (action.status != AgentActionStatus.COMPLETED || action.kind != AgentActionKind.CALL_NATIVE_TOOL) return null
+        return when (action.toolId()) {
+            AgentDesktopRemoteNativeTools.CONNECTED_INBOX -> DesktopInboxQuery.observation(
+                action.evidence, minOf(limit, DesktopInboxQuery.OBSERVATION_LIMIT))
+            AgentDesktopRemoteNativeTools.FILE_SEARCH, AgentDesktopRemoteNativeTools.MAIL_DOCUMENTS,
+            AgentDesktopRemoteNativeTools.FILE_COMPARE -> DesktopFileObservation.forPlanner(action, minOf(limit, 8_000))
+            else -> null
+        }
+    }
+
     private fun compactVisibleLedger(actions: List<AgentAction>): List<LedgerEntry> {
         val compactedByIdentity = linkedMapOf<ObservationEquivalenceKey, LedgerEntry>()
         actions.forEachIndexed { index, action ->
-            val observation = AgentPlannerObservation.from(action,
+            val desktop = desktopObservation(action, DesktopInboxQuery.OBSERVATION_LIMIT)
+            val observation = desktop ?: AgentPlannerObservation.from(action,
                 if (index >= actions.size - RECENT_FULL_OBSERVATIONS) MAX_RECENT_OBSERVATION_CHARACTERS
                 else MAX_ACTION_OBSERVATION_CHARACTERS)
             val identity = ObservationEquivalenceKey(
@@ -278,7 +292,7 @@ internal object AgentSupervisedProjectProgressPolicy {
             compactedByIdentity[identity] = LedgerEntry(
                 action = action,
                 observation = observation,
-                outputFields = if (index >= actions.size - RECENT_FULL_OBSERVATIONS)
+                outputFields = if (desktop == null && index >= actions.size - RECENT_FULL_OBSERVATIONS)
                     AgentObservedOutputFields.promptIndex(action) else null,
                 repeatCount = (previous?.repeatCount ?: 0) + 1
             )

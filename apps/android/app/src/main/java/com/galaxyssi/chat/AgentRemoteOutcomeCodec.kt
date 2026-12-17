@@ -51,6 +51,9 @@ internal object AgentRemoteOutcomeCodec {
         val status = payload.optString("task_status").lowercase()
         if (status.isNotBlank() && status !in TERMINAL) return null
         return identity.copy(content = content, richOutputJson = richOutputJson, taskStatus = status,
+            taskDisposition = payload.optString("task_disposition").takeIf {
+                VoiceDesktopStop.direct(identity.turnId, status, it) != null
+            }.orEmpty(),
             success = if (status.isBlank()) payload.optBoolean("success", true) else status == "completed")
     }
 
@@ -65,6 +68,8 @@ internal object AgentRemoteOutcomeCodec {
         if (status in FAILURES) {
             val actual = payload.optString("error").ifBlank { supplied.ifBlank { payload.optString("content") } }
             if (actual.isNotBlank()) return actual
+            VoiceDesktopStop.direct(payload.optString("turn_id"), status, payload.optString("task_disposition"))
+                ?.let { return context.getString(it.label) }
             return context.getString(when (status) {
                 "cancelled" -> R.string.agent_task_status_cancelled
                 "timed_out" -> R.string.agent_task_status_timed_out

@@ -220,6 +220,7 @@ internal fun MobileNativeAgent.buildReplannedPlan(plan: AgentPlan, reason: Strin
 
 @Synchronized
 internal fun MobileNativeAgent.assessLivenessWithModel(reason: String): AgentUiState {
+    holdInterruptedDesktopStep()?.let { return it }
     if (AgentTeamParentRecoveryPolicy.isTeamWait(phase, lastActionResult?.metadata.orEmpty())) {
         return reconcileSavedAgentTeam() ?: snapshot()
     }

@@ -20,7 +20,8 @@ class AgentGoalExecutionDeviceTest {
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
     private val context get() = instrumentation.targetContext
     private fun scope() = "goal-execution-fixture-${UUID.randomUUID()}"
-    private fun clean(id: String) = AgentRunEventStore(context).removeRuns(setOf("device-operation:" + AgentNativeJsonCodec.sha256(id)))
+    private fun clean(id: String) = AgentRunEventStore(context).removeRuns(
+        AgentDeviceOperationCheckpoint.timerSlots.map { AgentDeviceOperationCheckpoint.runId(id, it) }.toSet())
     private fun action(id: String, seconds: Int?, operation: String = "start") = AgentDeviceIntent.action(seconds, operation)
         .copy(id = UUID.randomUUID().toString(), parameters = AgentDeviceIntent.action(seconds, operation).parameters +
             mapOf(INTERNAL_CONVERSATION_ID to id))
@@ -128,6 +129,118 @@ class AgentGoalExecutionDeviceTest {
             image.writeText("not an image")
             assertEquals("unverified", inspect(image)["status"])
         } finally { directory.deleteRecursively() }
+    }
+
+    @Test fun clockAlertOnlyRecoversAnUnambiguousVerifiedLabelOnTheSameBoot() {
+        val first = scope()
+        val second = scope()
+        val store = AgentDeviceOperationStore(context)
+        try {
+            val owner = store.save(AgentDeviceOperation(first, seconds = 30, dispatched = true,
+                sourceTurnId = "rtvoice-recover", status = "running", durationVerified = true,
+                timerBoot = 30, timerEarliestElapsed = 40_000L))
+            store.recordPlan(first, "Unrelated task", null, "other")
+            val recovered = requireNotNull(AgentDeviceOperationStore(context).alertTimer(owner.label))
+            assertEquals(owner.id, recovered.id)
+            assertFalse(VoiceTimerSignal.eligible(recovered, owner.label, 39_999, 30, false))
+            assertFalse(VoiceTimerSignal.eligible(recovered, owner.label, 40_000, 31, false))
+            assertFalse(VoiceTimerSignal.eligible(recovered, owner.label, 40_000, -1, false))
+            assertTrue(VoiceTimerSignal.eligible(recovered, owner.label, 40_000, 30, false))
+            val collision = store.save(owner.copy(conversationId = second, id = owner.id.take(8) + "-second",
+                sourceTurnId = "rtvoice-second"))
+            assertEquals(null, store.alertTimer(owner.label))
+            store.save(collision.copy(status = "cancelled"))
+            assertEquals(first, store.alertTimer(owner.label)?.conversationId)
+            assertFalse(store.finishTimer(recovered.copy(timerEarliestElapsed = 12_000L)))
+            assertTrue(store.finishTimer(recovered))
+            assertEquals(null, store.alertTimer(owner.label))
+            assertEquals("Unrelated task", store.get(first)?.goal)
+        } finally { clean(first); clean(second) }
+    }
+
+    @Test fun twoClocksInOneConversationKeepSeparateExpiryClaimsAndRejectStaleControls() {
+        val id = scope()
+        val store = AgentDeviceOperationStore(context)
+        try {
+            val first = store.save(AgentDeviceOperation(id, seconds = 30, dispatched = true,
+                sourceTurnId = "rtvoice-first", status = "running", durationVerified = true,
+                timerBoot = 3, timerEarliestElapsed = 40_000L))
+            val oldControl = VoiceTimerIntent("cancel").bind(first)
+            val second = store.save(first.copy(id = UUID.randomUUID().toString(), seconds = 120,
+                timerSlot = 1, timerEarliestElapsed = 130_000L, sourceTurnId = "rtvoice-second"))
+            store.recordPlan(id, "Check a timer", null, "rtvoice-inspect", timerAction = true)
+            store.recordPlan(id, "Separate project", null, "unrelated")
+            val reopened = AgentDeviceOperationStore(context)
+            assertEquals(listOf(first, second), reopened.timers(id))
+            assertEquals(second, reopened.alertTimer(second.label))
+            assertEquals(first, reopened.alertTimer(first.label))
+            val guarded = object : ContextWrapper(context) {
+                override fun startActivity(intent: Intent) = error("Ambiguous control opened Clock")
+            }
+            val rejected = AgentTimerExecutor(guarded).execute(oldControl.copy(parameters = oldControl.parameters +
+                mapOf(INTERNAL_CONVERSATION_ID to id, INTERNAL_TURN_ID to "rtvoice-control")))
+            assertEquals("blocked", rejected.metadata["timer_selection"])
+            assertFalse(reopened.finishTimer(first.copy(timerSlot = 1)))
+            assertTrue(reopened.finishTimer(second))
+            assertNull(reopened.alertTimer(second.label))
+            assertFalse(reopened.finishTimer(second))
+            assertEquals(first, reopened.alertTimer(first.label))
+            assertTrue(reopened.finishTimer(first))
+            assertEquals("Separate project", reopened.get(id)?.goal)
+            assertEquals(listOf("finished", "finished"), reopened.timers(id).map { it.status })
+        } finally { clean(id) }
+    }
+
+    @Test fun verifiedTimerFinishesOnceWithoutReplacingTheOtherTask() {
+        val id = scope()
+        val store = AgentDeviceOperationStore(context)
+        try {
+            val owner = store.save(AgentDeviceOperation(id, seconds = 30, dispatched = true,
+                sourceTurnId = "rtvoice-test", status = "running", durationVerified = true))
+            store.recordPlan(id, "Parallel task", null, "unrelated")
+            assertFalse(store.finishTimer(owner.copy(id = "wrong")))
+            assertFalse(store.finishTimer(owner.copy(sourceTurnId = "rtvoice-wrong")))
+            assertTrue(store.finishTimer(owner))
+            assertFalse(store.finishTimer(owner))
+            val reopened = AgentDeviceOperationStore(context)
+            assertEquals("finished", reopened.timer(id)?.status)
+            assertEquals("Parallel task", reopened.get(id)?.goal)
+            val inspect = VoiceTimerIntent("inspect").bind(owner)
+            val result = AgentTimerExecutor(context).execute(inspect.copy(parameters = inspect.parameters +
+                mapOf(INTERNAL_CONVERSATION_ID to id, INTERNAL_TURN_ID to "rtvoice-query")))
+            assertEquals("finished", result.metadata["timer_state"])
+            assertEquals("0", result.metadata["remaining_seconds"])
+            for (state in listOf("paused", "cancelled", "unknown")) {
+                store.save(owner.copy(status = state))
+                assertFalse(store.finishTimer(owner))
+            }
+        } finally { clean(id) }
+    }
+
+    @Test fun voiceTimerSurvivesOtherPlansAndRejectsStaleControlsWithoutLaunchingClock() {
+        val id = scope()
+        try {
+            val store = AgentDeviceOperationStore(context)
+            val operation = store.save(AgentDeviceOperation(id, seconds = 30, status = "running",
+                sourceTurnId = "rtvoice-test", dispatched = true))
+            repeat(3) { store.recordPlan(id, "Unrelated task $it", null, "other-$it") }
+            assertEquals("agent", store.get(id)?.kind)
+            assertEquals(operation, AgentDeviceOperationStore(context).timer(id))
+            assertNull(store.timer("other-$id"))
+            val executor = AgentTimerExecutor(context)
+            fun blocked(intent: VoiceTimerIntent, prior: AgentDeviceOperation?) {
+                val action = intent.bind(prior)
+                val result = executor.execute(action.copy(parameters = action.parameters +
+                    mapOf(INTERNAL_CONVERSATION_ID to id, INTERNAL_TURN_ID to "rtvoice-check")))
+                assertEquals("blocked", result.metadata["goal_status"])
+            }
+            blocked(VoiceTimerIntent("start", 30), operation)
+            blocked(VoiceTimerIntent("cancel"), null)
+            blocked(VoiceTimerIntent("restart"), operation.copy(id = "stale"))
+            store.save(operation.copy(status = "cancelled"))
+            blocked(VoiceTimerIntent("resume"), operation)
+            assertEquals("cancelled", store.timer(id)?.status)
+        } finally { clean(id) }
     }
 
     @Test fun operationAndGenericContractSurviveReloadWithoutCrossConversationBinding() {
@@ -280,6 +393,53 @@ class AgentGoalExecutionDeviceTest {
             assertEquals(identity, AgentDeviceOperationStore(context).get(id)?.id)
             assertEquals(1, launches)
         } finally { clean(id) }
+    }
+
+    @Test fun liveVoiceTimerThirtySecondsCheckAndCancel() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("live_voice_timer_30") == "true")
+        val ready = SystemClock.elapsedRealtime() + 15_000
+        while (!GalaxySSIAccessibilityService.isActive() && SystemClock.elapsedRealtime() < ready) SystemClock.sleep(100)
+        assertTrue("Screen access unavailable", GalaxySSIAccessibilityService.isActive())
+        val id = scope()
+        val store = AgentDeviceOperationStore(context)
+        val executor = AndroidAgentActionExecutor(context)
+        fun perform(text: String, bound: AgentDeviceOperation?): AgentActionResult {
+            val request = requireNotNull(VoiceTimerIntent.parse("phone", text, false)).bind(bound)
+            return executor.execute(request.copy(parameters = request.parameters + mapOf(
+                INTERNAL_CONVERSATION_ID to id, INTERNAL_TURN_ID to "rtvoice-" + UUID.randomUUID()
+            )), ScreenContext(foregroundApp = "", pageTitle = ""))
+        }
+        assertNull(store.timer(id))
+        try {
+            val start = perform("再帮我设置一个30秒倒计时。", null)
+            assertEquals(start.toString(), "verified", start.metadata["goal_status"])
+            val owned = requireNotNull(store.timer(id))
+            assertEquals(30, owned.seconds)
+            assertEquals(owned.id, start.metadata["operation_id"])
+            assertEquals("running", start.metadata["timer_state"])
+            val repeated = perform("设置30秒倒计时", owned)
+            assertEquals("blocked", repeated.metadata["goal_status"])
+            store.recordPlan(id, "Another independent task", null, "unrelated")
+            SystemClock.sleep(1100)
+            val inspect = perform("倒计时还剩多久？", owned)
+            assertEquals(inspect.toString(), "verified", inspect.metadata["goal_status"])
+            assertEquals(owned.id, inspect.metadata["operation_id"])
+            val first = start.metadata.getValue("remaining_seconds").toInt()
+            val next = inspect.metadata.getValue("remaining_seconds").toInt()
+            assertTrue(next in 1 until first)
+            assertEquals(30 - next, inspect.metadata.getValue("elapsed_seconds").toInt())
+            println("VOICE_TIMER duration=30 remaining=$first->$next duplicate=blocked")
+        } finally {
+            val owned = store.timer(id)
+            if (owned != null && owned.seconds == 30 && owned.sourceTurnId.startsWith("rtvoice-")) {
+                val cancelled = perform("取消这个倒计时", owned)
+                assertEquals(cancelled.toString(), "verified", cancelled.metadata["goal_status"])
+                assertEquals(owned.id, cancelled.metadata["operation_id"])
+                assertEquals("cancelled", store.timer(id)?.status)
+                println("VOICE_TIMER cancelled=verified")
+                clean(id)
+            }
+        }
     }
 
     @Test fun realTimerStartRepeatChangePauseResumeCancel() {

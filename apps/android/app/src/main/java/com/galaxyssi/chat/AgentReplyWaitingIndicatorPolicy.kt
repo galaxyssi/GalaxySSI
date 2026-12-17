@@ -21,7 +21,7 @@ internal object AgentReplyWaitingIndicatorPolicy {
     ): AgentReplyWaitingRenderResult {
         val assistantTurnIds = entries.asSequence()
             .filter { entry ->
-                entry.role == AgentTranscriptRole.ASSISTANT && !isIndicator(entry)
+                entry.role == AgentTranscriptRole.ASSISTANT && !entry.isDesktopStorageReceipt && !isIndicator(entry)
             }
             .flatMap { entry -> sequenceOf(entry.turnId, entry.taskId) }
             .filter(String::isNotBlank)

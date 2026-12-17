@@ -3,9 +3,28 @@ package com.galaxyssi.chat
 import android.content.Context
 import android.util.Base64
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 
 internal object GalaxySSIMqttAttachmentEncoder {
+    fun encodeForDesktop(
+        context: Context, payload: JSONObject, scope: AgentAttachmentTransferScope,
+        attachments: List<AgentInputAttachment>, mediaProfile: AgentMediaDeliveryProfile,
+        mode: String, prompt: String, onInline: () -> Unit
+    ): List<AgentPreparedOutboundAttachment> {
+        val question = VoiceTaskRoute.isQuestion(scope.turnId)
+        if (question) require(VoiceInlineInput.supportsQuestions(scope.clientRouteId))
+        if (VoiceInlineInput.attach(payload, scope, attachments, mode, prompt, context.filesDir)) {
+            onInline()
+            return emptyList()
+        }
+        // An excerpt must travel with its question, never as an independent upload.
+        require(!question)
+        val prepared = AgentOutboundAttachmentTransferStore.prepare(context, scope, attachments, mediaProfile)
+        if (prepared.isNotEmpty()) payload.put("attachments", JSONArray(prepared.map(AgentPreparedOutboundAttachment::descriptor)))
+        return prepared
+    }
+
     fun linkHistory(encoded: JSONArray?, attachments: List<AgentInputAttachment>) {
         if (encoded == null) return
         val references = attachments.filter { it.isHistoricalReference }.associateBy { it.id }

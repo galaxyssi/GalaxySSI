@@ -49,8 +49,11 @@ internal object AgentRunSnapshotIndex {
         if (kind.isBlank() || value.isBlank()) return null
         val column = lookup?.column ?: "run_key"
         val key = if (lookup == null) AgentRunSnapshotContract.digest(value) else hash(kind, lookup, value)
+        val unambiguous = kind == AgentRunSnapshotContract.TIMER && lookup == AgentRunSnapshotLookup.REQUEST
         return db.query(TABLE, arrayOf("run_key", "sequence", "event_ordinal"),
-            "kind=? AND $column=?", arrayOf(kind, key), null, null, "event_ordinal DESC", "1").use {
+            "kind=? AND $column=?", arrayOf(kind, key), null, null, "event_ordinal DESC",
+            if (unambiguous) "2" else "1").use {
+            if (unambiguous && it.count != 1) return@use null
             if (!it.moveToFirst()) null else AgentRunSnapshotPointer(it.getString(0), it.getLong(1), it.getLong(2))
         }
     }

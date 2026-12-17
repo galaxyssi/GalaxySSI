@@ -12,10 +12,15 @@ internal fun MainActivity.handleConversationDeviceOperation(goal: String, conver
         PhoneAssistantTaskControl.isReadOnly(turnId) ||
         AgentTaskExecutionModePolicy.resolve(goal, mobileNativeAgent.safetySettings().taskExecutionMode).mode == AgentTaskExecutionMode.PLAN_ONLY) return false
     val store = AgentDeviceOperationStore(applicationContext)
-    val prior = store.get(conversationId)?.takeIf { it.kind == "timer" && it.status != "cancelled" }
+    val timers = store.timers(conversationId)
+    val active = AgentTimerIdentity.active(timers)
+    val prior = active.singleOrNull() ?: timers.singleOrNull()?.takeIf { it.status == "finished" }
     val seconds = AgentDeviceIntent.exactTimerSeconds(goal)
     val followup = AgentDeviceIntent.followup(goal)
+    val qualified = VoiceTimerIntent.qualifiedControl(goal)
     val action = when {
+        qualified != null -> qualified.bindText(timers)
+        active.size > 1 && followup != null -> AgentDeviceIntent.action(null, followup)
         seconds != null -> AgentDeviceIntent.action(seconds,
             if (prior != null && prior.seconds != seconds) "replace" else "start", prior?.id.orEmpty())
         prior != null && followup != null -> AgentDeviceIntent.action(
@@ -60,11 +65,13 @@ internal fun MainActivity.offerPendingDeviceOperationAccess(conversationId: Stri
 
 internal fun MainActivity.recoverDeviceOperation(action: AgentAction, conversationId: String,
     turnId: String, result: AgentActionResult): Boolean {
-    if (action.kind != AgentActionKind.SET_ALARM || result.metadata["goal_status"] != "unknown" ||
+    if (action.kind != AgentActionKind.SET_ALARM || VoiceTimerIntent.textControl(action) ||
+        result.metadata["goal_status"] != "unknown" ||
         !GalaxySSIAccessibilityService.isActive()) return false
     agentRoutingExecutor.execute {
         val store = AgentDeviceOperationStore(applicationContext)
-        val op = store.get(conversationId) ?: return@execute
+        val op = store.get(conversationId)?.takeIf { it.kind == "timer" &&
+            it.id == result.metadata["operation_id"] } ?: return@execute
         store.save(op.copy(status = "model_recovery"))
         val goal = "Continue the pending phone timer. Requested operation=${op.desired}; duration=${op.seconds}s. " +
             "Inspect the actual UI for ${op.label}, repair missing steps and verify the outcome. Never blindly create a duplicate."

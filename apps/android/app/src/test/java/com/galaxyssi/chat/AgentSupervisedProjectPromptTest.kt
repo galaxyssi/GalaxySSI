@@ -3,6 +3,7 @@ package com.galaxyssi.chat
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -1619,6 +1620,56 @@ class AgentSupervisedProjectPromptTest {
             adapterType = "hermes-cli"
         )
     )
+
+    @Test fun pairedComputerMustAdvertiseACompatibleAvailableTool() {
+        val id = AgentDesktopRemoteNativeTools.FILE_LIST
+        val status = org.json.JSONObject().put("status", "available")
+        val entry = org.json.JSONObject().put("id", id).put("version", "1.2.0").put("availability", status)
+        assertEquals(id, DesktopToolCapabilityStore.supportedToolId(entry))
+        assertEquals(null, DesktopToolCapabilityStore.supportedToolId(entry.put("version", "1.1.0")))
+        entry.put("version", "1.2.0")
+        status.put("status", "unavailable")
+        assertEquals(null, DesktopToolCapabilityStore.supportedToolId(entry))
+    }
+
+    @Test fun resultQuestionCanOnlyFinishWithOneAnswer() {
+        val question = request("Explain this line").copy(executionTurnId = "rtvoice-answer-test")
+        val prompt = AgentSupervisedProjectLoop.planningPrompt(question)
+        assertTrue(prompt.contains("Explain this line"))
+        assertFalse(prompt.contains("CALL_NATIVE_TOOL"))
+        val marker = AgentAction(id = "answer", kind = AgentActionKind.DRAFT_PLAN, target = "task-complete",
+            description = "Explanation", risk = AgentRisk.LOW, status = AgentActionStatus.PENDING_CONFIRMATION,
+            parameters = mapOf("node_ref" to "answer"), requiresConfirmation = false)
+        assertTrue(VoiceDesktopPlan.accepts(question, listOf(marker)))
+        assertFalse(VoiceDesktopPlan.accepts(question, listOf(marker, marker)))
+        assertFalse(VoiceDesktopPlan.accepts(question, listOf(marker.copy(kind = AgentActionKind.CALL_NATIVE_TOOL))))
+    }
+
+    @Test fun ordinaryDesktopTaskHasOnePairedDestinationAndNoPhoneToolPlan() {
+        val route = VoiceTaskRoute("paired", "original", "desktop", "pinned-codex")
+        val turn = route.newTurn()
+        assertTrue(VoiceTaskRoute.isDirect(turn))
+        assertTrue(VoiceTaskRoute.owns(turn))
+        assertFalse(VoiceTaskRoute.isQuestion(turn))
+        assertFalse(route.allowsTool("galaxyssi.tools.discover"))
+        assertTrue(AgentDesktopRemoteNativeTools.toolIds.none(route::allowsTool))
+        assertFalse(VoiceTaskRoute.isDirect(route.copy(answerOnly = true).newTurn()))
+        assertFalse(VoiceTaskRoute.isDirect(route.copy(target = "phone").newTurn()))
+        assertFalse(VoiceTaskRoute.isDirect("rtvoice-old"))
+    }
+
+    @Test fun inboxContentsCannotTriggerASecondToolOrARepeatedQuery() {
+        val id = AgentDesktopRemoteNativeTools.CONNECTED_INBOX
+        val query = AgentAction("mail", AgentActionKind.CALL_NATIVE_TOOL, id, AgentRisk.HIGH,
+            AgentActionStatus.PENDING_CONFIRMATION, "Inbox", mapOf("tool_id" to id))
+        val shell = query.copy(parameters = mapOf("tool_id" to AgentDesktopRemoteNativeTools.TERMINAL_RUN))
+        val before = request("Summarize inbox")
+        val after = before.copy(executionHistory = listOf(query))
+        assertTrue(VoiceDesktopPlan.permitsInboxStep(before, listOf(query)))
+        assertFalse(VoiceDesktopPlan.permitsInboxStep(before, listOf(query, shell)))
+        assertFalse(VoiceDesktopPlan.permitsInboxStep(after, listOf(query)))
+        assertFalse(VoiceDesktopPlan.permitsInboxStep(after, listOf(shell)))
+    }
 
     private fun request(goal: String): AgentRequest {
         val screen = ScreenContext(

@@ -303,6 +303,9 @@ open class MainActivity : Activity(), GalaxySSIMqttClient.Listener {
     internal lateinit var agentComposerRow: LinearLayout
     internal lateinit var agentPrimaryActionSlot: FrameLayout
     internal var agentVoiceConversation: AgentVoiceConversation? = null
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean =
+        agentVoiceConversation?.handleMinimizedVolume(event) == true || super.dispatchKeyEvent(event)
     internal var contactReminderComposer: ContactReminderComposer? = null
     internal var voicePlaybackEpoch = 0L
     internal lateinit var agentActionTray: LinearLayout
@@ -1166,6 +1169,7 @@ open class MainActivity : Activity(), GalaxySSIMqttClient.Listener {
             restoreHiddenConversationHub = null
         }
         setIntent(intent)
+        agentVoiceConversation?.handleVoiceReturn(intent)
         intent?.putExtra(AgentConversationWindows.WINDOW_KEY, conversationWindow.key)
         if (intent?.getBooleanExtra("galaxyssi_open_agent", false) == true) {
             requestedGlobalInsightConversationId = intent
@@ -1704,6 +1708,12 @@ open class MainActivity : Activity(), GalaxySSIMqttClient.Listener {
             try {
                 val envelope = runCatching { JSONObject(payload) }.getOrNull()
                 envelope?.optString("desktop_id")?.takeIf(String::isNotBlank)?.let(::markDesktopDomainAvailableById)
+                // Both chunked and blob deliveries reach here. This is a wake-up, not proof of storage.
+                if (envelope?.optString("type") == "artifact_available" && !envelope.optBoolean("peer_chat")) {
+                    VoiceDesktopProgress.artifactListeners.forEach {
+                        it(envelope.optString("task_id"), envelope.optString("artifact_uri"))
+                    }
+                }
                 if (envelope != null && handleBlobArtifactPresentation(envelope)) {
                     return@runOnUiThread
                 }

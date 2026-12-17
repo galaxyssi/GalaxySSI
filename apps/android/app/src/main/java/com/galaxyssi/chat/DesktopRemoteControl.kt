@@ -563,6 +563,7 @@ internal object DesktopControlReceiptProtocol {
         if (!validDigest(requestSha256) || !validDigest(inputSha256)) return false
         if (pendingRequest != null && (
                 pendingRequest.actionId != payload.optString("action_id") ||
+                    pendingRequest.toolId != toolId ||
                     pendingRequest.desktopSessionId != payload.optString("desktop_session_id") ||
                     pendingRequest.requestSha256 != requestSha256 ||
                     pendingRequest.inputSha256 != inputSha256
@@ -799,7 +800,8 @@ object DesktopRemoteControl {
                 if (payload.optString("tool_id") == AgentWindowReview.WIRE_TOOL &&
                     pending?.toolId != AgentWindowReview.WIRE_TOOL) return true
                 if (pending != null && pending.desktopId != desktopId) return true
-                pendingActions.remove(actionId)
+                val windowReview = pending?.toolId == AgentWindowReview.WIRE_TOOL
+                if (!windowReview) pendingActions.remove(actionId)
                 pending?.takeIf { it.toolId == SCREENSHOT }?.let {
                     screenshotRequestGate.release(it.desktopId, actionId)
                 }
@@ -825,6 +827,14 @@ object DesktopRemoteControl {
                         )
                     }
                 )
+                if (pending?.toolId == AgentWindowReview.WIRE_TOOL) {
+                    // An unrelated or malformed packet must not consume a later signed preview.
+                    if (verified && pending.desktopSessionId == currentSession &&
+                        pending.expiresAt >= System.currentTimeMillis() && pendingActions.remove(actionId, pending)) {
+                        AgentWindowReview.receive(actionId, payload)
+                    }
+                    return true
+                }
                 if (!verified) {
                     if (pending == null) return true
                     inputMailbox.record(desktopId, DesktopInputResult(actionId, false, null, "unverified"))
@@ -834,12 +844,6 @@ object DesktopRemoteControl {
                     state.at = System.currentTimeMillis()
                     state.errorCode = "desktop_action_receipt_unverified"
                     state.desktopSessionId = pending?.desktopSessionId.orEmpty()
-                    return true
-                }
-                if (pending?.toolId == AgentWindowReview.WIRE_TOOL) {
-                    if (pending.desktopSessionId == currentSession) {
-                        AgentWindowReview.receive(actionId, payload)
-                    }
                     return true
                 }
                 inputMailbox.record(desktopId, DesktopInputResult.fromReceipt(payload))
@@ -1199,9 +1203,16 @@ object DesktopRemoteControl {
         return sent
     }
 
-    internal fun reviewWindow(desktopId: String, actionId: String, input: JSONObject, session: String): Boolean =
+    internal fun reviewWindow(desktopId: String, actionId: String, input: JSONObject, session: String,
+                              route: String): Boolean =
         requestAction(desktopId, AgentWindowReview.WIRE_TOOL, input, durable = false,
-            actionId = actionId, expectedSession = session)
+            actionId = actionId, expectedSession = session, expectedRoute = route)
+
+    internal fun finishWindowReview(action: String) {
+        pendingActions[action]?.takeIf { it.toolId == AgentWindowReview.WIRE_TOOL }?.let {
+            pendingActions.remove(action, it)
+        }
+    }
 
     private fun requestAction(
         desktopId: String,
@@ -1209,10 +1220,13 @@ object DesktopRemoteControl {
         input: JSONObject,
         durable: Boolean = true,
         actionId: String = UUID.randomUUID().toString(),
-        expectedSession: String? = null
+        expectedSession: String? = null,
+        expectedRoute: String? = null
     ): Boolean {
         val context = GalaxySSIMqttClient.applicationContext() ?: return false
         val link = GalaxySSILinkProtocol.serverLink(context, desktopId) ?: return false
+        if (toolId == AgentWindowReview.WIRE_TOOL && (expectedRoute.isNullOrBlank() ||
+                link.routes.clientRouteId != expectedRoute || !link.paired || !link.fullDesktopExecutor)) return false
         val authorization = snapshot(context, desktopId).currentAuthorization
             ?.takeIf { it.status == "active" } ?: return false
         if (expectedSession != null && (authorization.desktopSessionId != expectedSession ||
@@ -1257,11 +1271,10 @@ object DesktopRemoteControl {
                 at = now
             }
         }
-        val published = GalaxySSIMqttClient.publishDesktopExecutorRequest(
-            desktopId,
-            payload,
-            durable = durable
-        )
+        val published = if (toolId == AgentWindowReview.WIRE_TOOL) {
+            GalaxySSIMqttClient.publishDesktopControlPayload(desktopId, payload, durable = false,
+                clientRouteId = link.routes.clientRouteId, transient = true)
+        } else GalaxySSIMqttClient.publishDesktopExecutorRequest(desktopId, payload, durable = durable)
         if (!published) {
             pendingActions.remove(actionId)
             if (toolId == SCREENSHOT) screenshotRequestGate.release(desktopId, actionId)

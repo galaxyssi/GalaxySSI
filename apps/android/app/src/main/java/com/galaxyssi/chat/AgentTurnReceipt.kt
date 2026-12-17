@@ -5,15 +5,21 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONObject
 
 /** Only observations about this turn. Never store message text, endpoint names or tool arguments. */
 internal object AgentTurnReceipt {
-    private val io = Executors.newSingleThreadExecutor { r -> Thread(r, "turn-receipts").apply { isDaemon = true } }
+    private val io = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "turn-receipts").apply { isDaemon = true } }
+    private val scanQueued = AtomicBoolean()
+    private var nextScan: ScheduledFuture<*>? = null
     private val sequence = AtomicLong()
     private data class Key(val chat: String, val turn: String)
-    private data class Live(val start: Long, val voice: Boolean, var painted: Boolean = false)
+    private data class Live(val start: Long, val voice: Boolean, var painted: Boolean = false,
+                            var lastVoicePhase: AgentPhase? = null)
     private val live = LinkedHashMap<Key, Live>()
     private val identifier = Regex("[A-Za-z0-9][A-Za-z0-9_./:+@-]{0,119}")
     private fun id(value: Any?) = (value as? String)?.takeIf(identifier::matches).orEmpty()
@@ -39,7 +45,7 @@ internal object AgentTurnReceipt {
     }
 
     fun begin(c: Context, chat: String, turn: String, choice: AgentModelSelection, voice: Boolean = false,
-              voiceRoute: VoiceTaskRoute? = null) {
+              voiceRoute: VoiceTaskRoute? = null, allowVoiceRecall: Boolean = false, projectProposal: String? = null) {
         val key = Key(chat, turn)
         val wall = System.currentTimeMillis()
         synchronized(live) {
@@ -48,9 +54,56 @@ internal object AgentTurnReceipt {
             live[key] = Live(SystemClock.elapsedRealtime(), voice)
         }
         change(c, chat, turn, create = true) { row ->
-            if (voiceRoute != null) row.put("voice_route", voiceRoute.toJson())
+            if (voiceRoute != null && !row.has("sent")) {
+                row.put("voice_route", voiceRoute.toJson())
+                if (turn.startsWith(VoiceProjectTask.PREFIX) && projectProposal != null)
+                    row.put("project_proposal_digest", AgentNativeJsonCodec.sha256(projectProposal))
+                if (voiceRoute.target == "desktop" && !voiceRoute.answerOnly) {
+                    row.put("voice_recall", voice && allowVoiceRecall)
+                    VoiceDesktopRevision.begin(row)
+                }
+                if (voiceRoute.target == "phone" && !voiceRoute.answerOnly && voice && allowVoiceRecall)
+                    row.put("voice_timer_alert_v1", true)
+            }
             if (!row.has("sent")) row.put("sent", wall).put("voice_input", voice).put("mode", choice.mode.name)
                 .put("request", id(choice.modelId)).put("effort", choice.reasoningEffort.wireValue)
+        }
+    }
+
+    internal fun voiceNotDispatched(context: Context, chat: String, turn: String) {
+        if (!VoiceTaskRoute.isDirect(turn)) return
+        change(context, chat, turn) { row ->
+            if (row.opt("voice_recall") == true && !VoiceDesktopRevision.retired(row) &&
+                !row.has("voice_withdrawal") && VoiceDirectObservation.read(row) == null)
+                row.put("voice_withdrawal", "withdrawn_before_dispatch")
+        }
+    }
+
+    internal fun voiceObservation(context: Context, response: AgentConnectorResponse,
+                                  disposition: String = response.taskDisposition): VoiceDirectObservation? {
+        val observation = VoiceDirectObservation.from(response, disposition) ?: return null
+        val expected = VoiceTaskRoute.delivery(response.conversationId, response.turnId, response.contactId)
+        if (response.taskId != expected.taskId || response.sourceMessageId != expected.sourceMessageId) return null
+        change(context, response.conversationId, response.turnId) { row ->
+            if (row.opt("voice_recall") == true && !VoiceDesktopRevision.retired(row) &&
+                row.optJSONObject("voice_route")?.optString("contact") == response.contactId)
+                observation.record(row)
+        }
+        return observation
+    }
+
+    internal fun voicePhase(context: Context, chat: String, turn: String, phase: AgentPhase) {
+        if (!VoiceTaskRoute.owns(turn) || VoiceTaskRoute.isQuestion(turn)) return
+        if (phase == AgentPhase.COMPLETED || phase == AgentPhase.CANCELLED ||
+            phase == AgentPhase.FAILED || phase == AgentPhase.BLOCKED) VoiceWindowFrames.shared.forget(turn)
+        synchronized(live) {
+            val current = live[Key(chat, turn)]
+            if (current?.lastVoicePhase == phase) return
+            current?.lastVoicePhase = phase
+            change(context, chat, turn) { row ->
+                if (row.opt("voice_recall") == true && !VoiceDesktopRevision.retired(row))
+                    row.put("voice_phase", phase.name)
+            }
         }
     }
 
@@ -71,6 +124,7 @@ internal object AgentTurnReceipt {
 
     fun isReplyText(entry: AgentTranscriptEntry) = entry.role == AgentTranscriptRole.ASSISTANT &&
         entry.text.isNotBlank() && !AgentReplyWaitingIndicatorPolicy.isIndicator(entry) &&
+        !entry.isDesktopStorageReceipt &&
         !entry.id.startsWith("agent-stream-preview-") && !entry.dedupeKey.startsWith("delivery-failed:")
 
     fun painted(c: Context, chat: String, turn: String) {
@@ -178,6 +232,188 @@ internal object AgentTurnReceipt {
         change(c, ctx.conversationId, ctx.turnId) { it.put(key, true) }
     }
 
+    // Commit permission before publishing. A concurrent edit either wins the turn or is refused.
+    private fun updateDispatch(app: Context, chat: String, turn: String, recovery: DesktopReceiptRecovery? = null,
+                               tool: String = "", edit: (JSONObject) -> Boolean): Boolean {
+        if (chat.isBlank() || !VoiceTaskRoute.owns(turn)) return false
+        val db = database(app)
+        val key = prefix(chat) + AgentNativeJsonCodec.sha256(turn)
+        val before = db.readString(key, "")
+        if (before.isEmpty()) return false
+        val row = JSONObject(before)
+        if (!edit(row)) return false
+        if (recovery != null && row.opt("voice_recall") == true && row.opt("voice_input") == true &&
+            row.optJSONObject("voice_route")?.has("peer_digest") == true) {
+            require(recovery.turn == turn && recovery.chat == chat)
+            DesktopStepReceipt.add(row, recovery.callKey, tool, DesktopStepReceipt.Event.DISPATCH,
+                recovery.created, recovery.binding)
+            if (DesktopStepReceipt.pendingTool(row, recovery.callKey, recovery.binding, recovery.created) != tool)
+                return false
+            // If Android exits immediately after dispatch, the query and its binding survive together.
+            db.mutateStrings(mapOf(key to row.toString(), recovery.key to recovery.encode()))
+            return true
+        }
+        val after = row.toString()
+        if (after != before) db.writeString(key, after)
+        return true
+    }
+
+    internal fun allowDesktopDispatch(context: Context, chat: String, turn: String, desktop: String,
+                                     route: String, tool: String, stage: String? = null,
+                                     recovery: DesktopReceiptRecovery? = null): Boolean {
+        if (!VoiceTaskRoute.owns(turn)) return true
+        check(Looper.myLooper() != Looper.getMainLooper())
+        val app = context.applicationContext
+        return io.submit<Boolean> {
+            updateDispatch(app, chat, turn, recovery, tool) { VoiceDesktopRevision.dispatch(it, desktop, route, tool, stage) }
+        }.get(5, java.util.concurrent.TimeUnit.SECONDS)
+    }
+
+    internal fun releaseDesktopRecovery(context: Context, ticket: DesktopReceiptRecovery, detached: Boolean = false) {
+        val app = context.applicationContext
+        later {
+            val db = database(app)
+            val next = if (detached) ticket.detach(System.currentTimeMillis()) else null
+            if (next == null) db.remove(ticket.key)
+            else if (DesktopReceiptRecovery.decode(ticket.key, db.readString(ticket.key, "")) == ticket) {
+                // Never resurrect a ticket settled, cancelled or deleted while the waiter was unwinding.
+                db.mutateStrings(mapOf(ticket.key to next.encode()))
+                recoverDesktop(app)
+            }
+        }
+    }
+
+    internal fun stopDetachedProject(context: Context, chat: String, turn: String) {
+        if (!turn.startsWith(VoiceProjectTask.PREFIX)) return
+        val app = context.applicationContext
+        later {
+            val db = database(app)
+            val prefix = prefix(chat)
+            val key = prefix + AgentNativeJsonCodec.sha256(turn)
+            if (db.contains(prefix + "deleted")) return@later
+            val ticket = db.keysAfter(DesktopReceiptRecovery.prefix(chat), "", 64)
+                .mapNotNull { DesktopReceiptRecovery.decode(it, db.readString(it, "")) }
+                .singleOrNull { it.chat == chat && it.turn == turn && !it.live } ?: return@later
+            val now = System.currentTimeMillis()
+            val stopKey = prefix + "stop:" + ticket.callKey
+            if (ticket.expired(now) || db.contains(stopKey) || DesktopReceiptReconciler.owner(app, chat, turn) == null)
+                return@later
+            val row = JSONObject(db.readString(key, "{}"))
+            val route = row.getJSONObject("voice_route")
+            val desktop = route.getString("desktop")
+            val channel = route.getString("route")
+            val peer = GalaxySSILinkProtocol.serverLink(app, desktop, channel) ?: return@later
+            if (!peer.paired || !peer.fullDesktopExecutor || peer.desktopId != desktop ||
+                peer.routes.clientRouteId != channel || peer.desktopFingerprint.isBlank() ||
+                ticket.pending(row, InboxDestination(desktop, channel, peer.desktopFingerprint)) != VoiceProjectTask.TOOL)
+                return@later
+            // Serialize with lateDesktopStep. A stop supersedes readback but does not prove an interruption.
+            VoiceDesktopStop.detached(app, db, stopKey, desktop, channel, ticket)
+            DesktopStepReceipt.add(row, ticket.callKey, VoiceProjectTask.TOOL, DesktopStepReceipt.Event.STOP_REQUESTED, now)
+            db.mutateStrings(mapOf(key to row.toString()), listOf(ticket.key))
+            if (!GalaxySSIMqttClient.publishDesktopToolCancel(desktop, ticket.call, turn, chat, channel))
+                VoiceDesktopProgress.notify(chat, turn, R.string.voice_desktop_unknown)
+        }
+    }
+
+    internal fun recoverDesktop(context: Context) {
+        if (!scanQueued.compareAndSet(false, true)) return
+        val app = context.applicationContext
+        later {
+            scanQueued.set(false)
+            val wake = DesktopReceiptReconciler.scan(app, database(app))
+            nextScan?.cancel(false)
+            nextScan = if (wake == null) null else io.schedule({ recoverDesktop(app) },
+                (wake - System.currentTimeMillis()).coerceAtLeast(250L), TimeUnit.MILLISECONDS)
+        }
+    }
+
+    internal fun retireDesktopPlan(context: Context, chat: String, turn: String, destination: InboxDestination,
+                                   result: (Boolean) -> Unit) {
+        val app = context.applicationContext
+        io.execute {
+            val retired = runCatching {
+                updateDispatch(app, chat, turn) {
+                    VoiceTaskRoute.samePeer(it.getJSONObject("voice_route"), destination.fingerprint) &&
+                        VoiceDesktopRevision.retire(it, destination.desktop, destination.route)
+                }
+            }.getOrDefault(false)
+            Handler(Looper.getMainLooper()).post { result(retired) }
+        }
+    }
+
+    internal fun desktopDocuments(context: Context, chat: String, turn: String, call: String, tool: String,
+                                  expected: DesktopToolReply, docs: DesktopStepReceipt.Documents) {
+        if (!VoiceTaskRoute.owns(turn) || call.isBlank()) return
+        change(context, chat, turn) { row ->
+            DesktopStepReceipt.attach(row, AgentNativeJsonCodec.sha256(call), tool, expected.binding(), docs)
+        }
+    }
+
+    internal fun desktopStep(context: Context, chat: String, turn: String, call: String, tool: String,
+                             event: DesktopStepReceipt.Event, expected: DesktopToolReply? = null, replyMs: Long? = null,
+                             timing: DesktopStepTiming? = null) {
+        if (!VoiceTaskRoute.owns(turn) || call.isBlank()) return
+        val at = System.currentTimeMillis()
+        change(context, chat, turn) { row ->
+            if (row.has("voice_route"))
+                DesktopStepReceipt.add(row, AgentNativeJsonCodec.sha256(call), tool, event, at,
+                    expected?.binding().orEmpty(), replyMs, timing)
+        }
+    }
+
+    fun lateDesktopStep(context: Context, desktop: String, route: String, payload: JSONObject) {
+        val turn = payload.optString("task_id")
+        val chat = payload.optString("conversation_id")
+        val call = payload.optString("call_id")
+        if (!VoiceTaskRoute.owns(turn) || chat.isBlank() || call.isBlank()) return
+        val app = context.applicationContext
+        val at = System.currentTimeMillis()
+        later {
+            val db = database(app)
+            val key = prefix(chat) + AgentNativeJsonCodec.sha256(turn)
+            val before = db.readString(key, "")
+            if (before.isEmpty()) return@later
+            val row = JSONObject(before)
+            val binding = row.optJSONObject("voice_route") ?: return@later
+            val link = GalaxySSILinkProtocol.serverLink(app, desktop, route) ?: return@later
+            if (!link.paired || !link.fullDesktopExecutor || link.routes.clientRouteId != route ||
+                !VoiceTaskRoute.samePeer(binding, link.desktopFingerprint)) return@later
+            val callKey = AgentNativeJsonCodec.sha256(call)
+            val ticketKey = DesktopReceiptRecovery.prefix(chat) + callKey
+            val destination = InboxDestination(desktop, route, link.desktopFingerprint)
+            // The real result may reach a new process before its startup scan runs.
+            val cold = DesktopReceiptRecovery.decode(ticketKey, db.readString(ticketKey, ""))?.let {
+                !it.live && it.turn == turn && it.pending(row, destination) != null
+            } == true
+            val recovering = cold || DesktopStepReceipt.recovering(row, callKey)
+            val project = turn.startsWith(VoiceProjectTask.PREFIX) &&
+                !DesktopStepReceipt.settled(row, callKey) && VoicePriorTask.matches(row, destination) &&
+                !db.contains(prefix(chat) + "deleted") && !db.contains(prefix(chat) + "stop:" + callKey)
+            DesktopStepReceipt.reconcile(row, desktop, route, payload, at)
+            val label = DesktopStepReceipt.recoveryLabel(row, callKey)
+            val observedFailure = label == R.string.voice_desktop_failed &&
+                payload.optJSONObject("result")?.let(VoiceProjectTask::observedFailure) != null
+            if (project && (observedFailure || label in setOf(R.string.voice_desktop_returned, R.string.voice_desktop_replayed))) {
+                val result = payload.optJSONObject("result") ?: return@later
+                if (VoiceProjectTask.recordLate(app, chat, turn, row, result)) {
+                    row.put("voice_phase", if (observedFailure) AgentPhase.FAILED.name else AgentPhase.COMPLETED.name)
+                    db.mutateStrings(mapOf(key to row.toString()), listOf(ticketKey))
+                    VoiceDesktopProgress.notify(chat, turn, if (observedFailure) R.string.voice_desktop_failed
+                        else R.string.voice_desktop_late_result)
+                }
+                // An unverified or unsaved answer must not consume this locator.
+                return@later
+            }
+            val after = row.toString()
+            if (after == before) return@later
+            val settled = recovering && DesktopStepReceipt.settled(row, callKey)
+            db.mutateStrings(mapOf(key to after), if (settled) listOf(ticketKey) else emptyList())
+            if (settled && VoicePriorTask.matches(row, destination))
+                DesktopReceiptReconciler.report(app, chat, turn, row, callKey)
+        }
+    }
+
     fun read(context: Context, chat: String, turn: String, result: (JSONObject) -> Unit) {
         val c = context.applicationContext
         io.execute {
@@ -211,14 +447,29 @@ internal object AgentTurnReceipt {
             AgentNativeJsonCodec.sha256(turn), "{}")) }.get(5, java.util.concurrent.TimeUnit.SECONDS)
     }
 
+    // Use the same serial writer and deletion boundary as the originating conversation.
+    internal fun desktopStop(context: Context, chat: String, call: String,
+                             edit: (AgentEncryptedDatabase, String) -> Unit) {
+        if (chat.isBlank() || call.isBlank()) return
+        val app = context.applicationContext
+        later {
+            val db = database(app)
+            val prefix = prefix(chat)
+            if (!db.contains(prefix + "deleted")) edit(db, prefix + "stop:" + AgentNativeJsonCodec.sha256(call))
+        }
+    }
+
     fun delete(context: Context, chat: String) {
+        VoiceWindowFrames.shared.clear(chat)
         synchronized(live) { live.keys.removeAll { it.chat == chat } }
         val c = context.applicationContext
         later { val db = database(c); val prefix = prefix(chat)
-            db.mutateStrings(mapOf(prefix + "deleted" to "true"), db.keys(prefix)) }
+            db.mutateStrings(mapOf(prefix + "deleted" to "true"),
+                db.keys(prefix) + db.keys(DesktopReceiptRecovery.prefix(chat))) }
     }
 
     fun clear(context: Context) {
+        VoiceWindowFrames.shared.clear()
         synchronized(live) { live.clear() }
         val c = context.applicationContext
         later { database(c).clear() }

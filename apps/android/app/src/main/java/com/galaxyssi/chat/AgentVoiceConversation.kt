@@ -152,6 +152,11 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
             meeting?.refreshRoute()
         }
         panel.route.setOnClickListener {
+            if (communicationAudio.mediaOnly) {
+                if (!communicationAudio.showMediaOutputs()) Toast.makeText(activity,
+                    R.string.voice_control_route_failed, Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
             val devices = communicationAudio.choices()
             if (devices.isNotEmpty()) AlertDialog.Builder(externalSurface.get() ?: activity)
                 .setTitle(R.string.voice_control_audio_route)
@@ -290,15 +295,41 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
         )
         entry.visibility = if (composerState.showVoiceButton) View.VISIBLE else View.GONE
         activity.agentPrimaryActionSlot.visibility = if (composerState.showPrimaryActionSlot) View.VISIBLE else View.GONE
-        entry.isSelected = session.active || realtime != null
-        entry.imageTintList = ColorStateList.valueOf(activity.getColor(
-            R.color.agent_voice_transcript_dot
-        ))
+        updateVoiceIcon()
+    }
+
+    internal fun updateVoiceIcon() {
+        val live = inRealtimeChat()
+        val micOff = live && meeting?.microphoneOff == true
+        entry.isSelected = session.active || live
+        val label = when {
+            micOff -> R.string.voice_chat_return_muted
+            live -> R.string.voice_chat_return
+            else -> R.string.voice_call_start
+        }
+        val description = activity.getString(label)
+        if (entry.tag == label) return
+        entry.tag = label
+        entry.contentDescription = description
+        entry.tooltipText = description
+        entry.setImageResource(if (micOff) R.drawable.ic_voice_call_mic_off else R.drawable.ic_voice_call_wave)
+        entry.imageTintList = ColorStateList.valueOf(if (live) activity.getColor(R.color.surface_bg)
+            else activity.getColor(R.color.agent_voice_transcript_dot))
+        entry.background = if (live) {
+            val circle = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.OVAL
+                setColor(activity.getColor(R.color.agent_model_picker_accent))
+            }
+            android.graphics.drawable.InsetDrawable(circle, activity.dp(6), activity.dp(7), activity.dp(6), activity.dp(7))
+        } else null
+        entry.setPadding(activity.dp(14), activity.dp(12), activity.dp(14), activity.dp(12))
     }
 
     fun onForeground(value: Boolean) {
         foreground = value
         if (!value) {
+            meeting?.hideUsage()
+            meeting?.assistant?.dismiss()
             if (meeting?.chat != true) realtime?.finish()
             reminders.setActive(false)
             resumeAfterPageChange = session.active && !session.muted
@@ -338,9 +369,13 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
         }
         if (value) {
             onNavigationChanged()
-            if (RealtimeVoiceService.consumeReturn(activity.intent)) restoreChat()
+            handleVoiceReturn(activity.intent)
             realtime?.returned()
         }
+    }
+
+    fun handleVoiceReturn(intent: Intent?) {
+        if (foreground && RealtimeVoiceService.consumeReturn(intent)) restoreChat()
     }
 
     fun onNavigationChanged() {
@@ -365,6 +400,9 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
     }
 
     fun inRealtimeChat() = realtime != null && meeting?.chat == true
+
+    fun handleMinimizedVolume(event: android.view.KeyEvent) =
+        foreground && hasAgentSurface() && meeting?.takeIf { it.minimized }?.handleVolumeKey(event) == true
 
     fun closeCodex(): Boolean {
         val call = realtime ?: return false
@@ -403,7 +441,10 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
             if (foreground && !activity.isDestroyed && !activity.runtimePlaintextCleared &&
                 activity.agentTranscriptStore.activeConversation().id == id) activity.requestAgentTranscriptWindowRefresh(id)
         }
-        val dialog = MeetingCaptionsDialog(activity, ::startCodex, { realtime?.updateAudio() }, {
+        val dialog = MeetingCaptionsDialog(activity, ::startCodex, {
+            realtime?.updateAudio()
+            updateVoiceIcon()
+        }, {
             pendingCodex = null
             closeCodex()
         }, journal) {
@@ -439,7 +480,8 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
         activity.stopVoiceAssistant()
         AgentRichPlaybackCoordinator.pauseAudioVideo()
         stopReplySpeech()
-        if (!communicationAudio.acquire()) {
+        val audioReady = if (dialog.chat) communicationAudio.acquireMedia() else communicationAudio.acquire()
+        if (!audioReady) {
             dialog.disconnected(R.string.voice_call_audio_route_unavailable)
             Toast.makeText(activity, R.string.voice_call_audio_route_unavailable, Toast.LENGTH_LONG).show()
             refreshWake()
@@ -1097,11 +1139,25 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
             )) panel.transcript.text = text
     }
 
+    fun timerResult(conversation: String, turn: String, result: AgentActionResult) {
+        realtime?.takeIf { it.conversation == conversation }?.timerResult(turn, result)
+    }
+
+    internal fun askMail(conversation: String, review: VoiceMailReview): VoiceMailReview.Decision? {
+        val call = realtime?.takeIf { it.conversation == conversation }
+            ?: return VoiceMailReview.Decision.CALL_CHANGED
+        // The focused call dialog owns this prompt, not the tab underneath it.
+        if (!foreground) return VoiceMailReview.Decision.NOT_VISIBLE
+        return call.askMail(review)
+    }
+
     fun taskPhase(conversation: String, turn: String, phase: AgentPhase) {
+        meeting?.assistant?.phase(conversation, turn, phase)
         realtime?.takeIf { it.conversation == conversation }?.taskPhase(turn, phase)
     }
 
     fun onEntries(entries: List<AgentTranscriptEntry>) {
+        meeting?.assistant?.entries(entries)
         realtime?.taskEntries(entries)
         updateReminders(entries.isEmpty())
         if (newsPlayback.playing) return
@@ -1230,6 +1286,17 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
             setPadding(0, activity.dp(12), 0, activity.dp(12))
         }
         content.addView(label(R.string.voice_call_title, 18f))
+        VoiceUsage.decode(preferences.getString(VoiceUsage.LAST, null))?.let { usage ->
+            content.addView(label(R.string.voice_usage_previous).apply {
+                setTextColor(activity.getColor(R.color.agent_model_picker_accent))
+                setOnClickListener {
+                    AlertDialog.Builder(activity).setTitle(R.string.voice_usage_previous)
+                        .setMessage(android.text.format.DateUtils.formatElapsedTime(usage.durationMs / 1000) +
+                            "\n\n" + usage.summary(activity))
+                        .setPositiveButton(android.R.string.ok, null).show()
+                }
+            })
+        }
         content.addView(label(R.string.codex_voice_local).apply {
             setTextColor(activity.getColor(R.color.agent_voice_transcript_dot))
             setOnClickListener { dialog.dismiss(); start() }

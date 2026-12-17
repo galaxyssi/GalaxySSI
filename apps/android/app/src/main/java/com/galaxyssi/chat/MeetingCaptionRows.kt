@@ -12,6 +12,7 @@ import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
+import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -38,13 +39,15 @@ internal class MeetingCaptionRows(private val host: MainActivity, private val tr
     private val localIdentity by lazy { GalaxySSICrypto.localIdentitySha256() }
 
     class Row(root: LinearLayout, val bar: View, val avatar: ImageView, val time: TextView, val sub: TextView,
-              val main: TextView, val files: LinearLayout) :
+              val main: TextView, val files: LinearLayout, val replay: ImageButton) :
         RecyclerView.ViewHolder(root)
 
     // Tasks already have Agent entries. Keep them out of the journal, translation and export inputs.
-    private data class Task(val token: String, val line: MeetingTranscript.Line,
-                            val files: List<AgentRichBlock>, val open: () -> Unit)
-    private val tasks = sortedMapOf<Int, Task>()
+    private data class Task(val line: MeetingTranscript.Line,
+                            val files: List<AgentRichBlock>, val replay: (() -> Unit)?, val stop: (() -> Unit)?,
+                            val open: () -> Unit)
+    private val tasks = mutableMapOf<Int, Task>()
+    private val slots = MeetingTaskSlots(transcript)
     private val artifacts by lazy {
         AgentRichContentView(host, {}, { action ->
             when (action.verb) {
@@ -54,18 +57,27 @@ internal class MeetingCaptionRows(private val host: MainActivity, private val tr
         }, { _, _ -> })
     }
 
-    override fun getItemCount() = transcript.lines.size + tasks.size
+    override fun getItemCount() = slots.size
 
-    fun captionPosition(index: Int) = tasks.keys.fold(index) { position, task ->
-        if (task <= position) position + 1 else position
-    }
+    fun captionPosition(index: Int) = slots.captionPosition(index)
 
-    fun task(token: String, heading: String, text: String, files: List<AgentRichBlock>, open: () -> Unit): Int {
-        val position = tasks.entries.firstOrNull { it.value.token == token }?.key ?: itemCount
-        val line = MeetingTranscript.Line(heading, text, 0L, host.getString(R.string.app_name), written = true)
-        val previous = tasks.put(position, Task(token, line, files, open))
+    fun task(token: String, heading: String, text: String, files: List<AgentRichBlock>,
+             replay: (() -> Unit)? = null, stop: (() -> Unit)? = null, desktopReply: Boolean = false,
+             open: () -> Unit): Int {
+        if (desktopReply && slots.position(token, true) == null) {
+            slots.position(token)?.let { start ->
+                val request = tasks.getValue(start)
+                val done = MeetingTranscript.Line(host.getString(R.string.agent_task_status_completed),
+                    request.line.original, 0L, request.line.speaker, written = true)
+                tasks[start] = request.copy(line = done, stop = null, replay = null, files = emptyList())
+                notifyItemChanged(start)
+            }
+        }
+        val position = slots.put(token, desktopReply)
+        val speaker = if (desktopReply) "Codex" else host.getString(R.string.app_name)
+        val line = MeetingTranscript.Line(heading, text, 0L, speaker, written = true)
+        val previous = tasks.put(position, Task(line, files, replay, stop, open))
         if (previous == null) {
-            transcript.boundary()
             if (position > 0) notifyItemChanged(position - 1)
             notifyItemInserted(position)
         } else notifyItemChanged(position)
@@ -128,22 +140,41 @@ internal class MeetingCaptionRows(private val host: MainActivity, private val tr
             clipToOutline = true
         }
         val time = TextView(host).apply { textSize = 12f }
+        val replay = ImageButton(host).apply {
+            filterTouchesWhenObscured = true
+            val attr = android.util.TypedValue()
+            host.theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, attr, true)
+            setBackgroundResource(attr.resourceId)
+        }
         body.addView(LinearLayout(host).apply {
             gravity = Gravity.CENTER_VERTICAL
             addView(avatar, LinearLayout.LayoutParams(host.dp(22), host.dp(22)).apply { marginEnd = host.dp(7) })
-            addView(time)
+            addView(time, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(replay, host.dp(48), host.dp(48))
         }, -1, -2)
         fun line() = TextView(host).also { body.addView(it, -1, -2) }
         val sub = line().apply { setTextColor(muted) }
         val main = line().apply { setTextColor(ink); setLineSpacing(0f, 1.1f) }
         val files = LinearLayout(host).apply { orientation = LinearLayout.VERTICAL }
         body.addView(files, -1, -2)
-        return Row(root, bar, avatar, time, sub, main, files)
+        return Row(root, bar, avatar, time, sub, main, files, replay)
     }
 
     override fun onBindViewHolder(holder: Row, position: Int) {
         val task = tasks[position]
-        val caption = task?.line ?: transcript.lines[position - tasks.headMap(position).size]
+        val action = task?.stop ?: task?.replay
+        holder.replay.apply {
+            visibility = if (action == null) View.GONE else View.VISIBLE
+            setOnClickListener(action?.let { invoke -> View.OnClickListener { invoke() } })
+            if (action != null) {
+                val stop = task?.stop != null
+                setImageResource(if (stop) R.drawable.ic_agent_progress_close else R.drawable.ic_voice_call_speaker)
+                setColorFilter(if (stop) ink else accent)
+                contentDescription = host.getString(if (stop) R.string.voice_desktop_stop else R.string.voice_readout_replay)
+                tooltipText = contentDescription
+            }
+        }
+        val caption = task?.line ?: transcript.lines[slots.captionIndex(position)]
         val header = holder.time.parent as View
         header.setOnClickListener(task?.let { row -> View.OnClickListener { row.open() } })
         header.isClickable = task != null
@@ -169,6 +200,7 @@ internal class MeetingCaptionRows(private val host: MainActivity, private val tr
             holder.avatar.visibility = if (speaker.isEmpty()) View.GONE else View.VISIBLE
             when {
                 speaker.isEmpty() -> holder.avatar.setImageDrawable(null)
+                speaker == "Codex" -> holder.avatar.setImageResource(R.drawable.ic_avatar_codex)
                 reply -> holder.avatar.setImageResource(R.drawable.galaxyssi_mark)
                 else -> holder.avatar.setImageDrawable(GalaxySSIIdenticonDrawable(localIdentity))
             }
@@ -181,7 +213,10 @@ internal class MeetingCaptionRows(private val host: MainActivity, private val tr
             recent -> caption.time + " · " + host.getString(R.string.meeting_recent)
             else -> caption.time
         }
-        val translated = caption.translation?.takeIf { mode != 0 && it.isNotBlank() && it != caption.original }
+        val translated = caption.translation?.takeIf {
+            mode != 0 && it.isNotBlank() && it != caption.original &&
+                (mode != 2 || MeetingTranscript.chineseSource(caption.original) != true)
+        }
         holder.sub.visibility = if (mode == 1 && translated != null) View.VISIBLE else View.GONE
         holder.sub.textSize = maxOf(11f, size * 0.8f)
         holder.sub.text = caption.original

@@ -82,9 +82,14 @@ private fun MainActivity.showScheduledTaskMenu(anchor: View, task: AgentProactiv
         setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 1 -> showScheduledTaskEditor(task)
-                2 -> if (ConversationScheduleProvenance.requiresReview(task)) showScheduledTaskEditor(task) else navigationContentExecutor.execute {
-                    ConversationScheduledTasks.setEnabled(applicationContext, task.taskId, !task.enabled)
-                    runOnUiThread { showScheduledTasksPage() }
+                2 -> if (ConversationScheduleProvenance.requiresReview(task) ||
+                    !task.enabled && DesktopInboxSchedule.owns(task)) showScheduledTaskEditor(task) else navigationContentExecutor.execute {
+                    val saved = ConversationScheduledTasks.setEnabled(applicationContext, task.taskId, !task.enabled)
+                    runOnUiThread {
+                        if (saved == null && VoiceScheduleBinding.owns(task))
+                            Toast.makeText(this@showScheduledTaskMenu, R.string.voice_schedule_unavailable, Toast.LENGTH_LONG).show()
+                        showScheduledTasksPage()
+                    }
                 }
                 3 -> AlertDialog.Builder(this@showScheduledTaskMenu)
                     .setMessage(R.string.schedule_delete_confirm).setNegativeButton(android.R.string.cancel, null)
@@ -110,6 +115,7 @@ internal fun MainActivity.editScheduledTask(taskId: String, conversationId: Stri
 }
 
 internal fun MainActivity.showScheduledTaskEditor(task: AgentProactiveTask? = null, returnToList: Boolean = true) {
+    if (task != null && DesktopInboxSchedule.owns(task)) return editInboxDigest(task, returnToList)
     val conversationId = task?.action?.conversationId ?: agentTranscriptStore.activeConversation().id
     val content = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), dp(8))
@@ -128,7 +134,8 @@ internal fun MainActivity.showScheduledTaskEditor(task: AgentProactiveTask? = nu
     content.addView(TextView(this).apply { text = getString(R.string.schedule_time); setPadding(0, dp(16), 0, 0) })
     content.addView(time)
     content.addView(TextView(this).apply {
-        text = getString(R.string.schedule_execution_note); textSize = 12f
+        text = task?.let { VoiceScheduleBinding.label(context, it) } ?: getString(R.string.schedule_execution_note)
+        textSize = 12f
         setTextColor(getColorCompat(R.color.text_secondary)); setPadding(0, dp(12), 0, 0)
     })
     val dialog = AlertDialog.Builder(this).setTitle(if (task == null) R.string.schedule_new else R.string.schedule_edit)
@@ -146,7 +153,8 @@ internal fun MainActivity.showScheduledTaskEditor(task: AgentProactiveTask? = nu
         navigationContentExecutor.execute {
             val result = runCatching {
                 val saved = ConversationScheduledTasks.save(applicationContext, conversationId, command, task?.taskId)
-                agentTranscriptStore.append(AgentTranscriptRole.ASSISTANT, getString(R.string.schedule_saved),
+                agentTranscriptStore.append(AgentTranscriptRole.ASSISTANT,
+                    getString(if (VoiceScheduleBinding.owns(saved)) R.string.voice_schedule_saved else R.string.schedule_saved),
                     dedupeKey = "schedule-editor:${UUID.randomUUID()}", conversationId = conversationId,
                     richOutputJson = ConversationScheduledTasks.richCard(this, saved))
             }

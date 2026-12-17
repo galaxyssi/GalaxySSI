@@ -39,6 +39,9 @@ object AgentConnectorResponseStore {
     internal fun isCurrentExecution(context: Context, response: AgentConnectorResponse): Boolean =
         store(context).isCurrentExecution(response)
 
+    internal fun withdrawalGeneration(context: Context, response: AgentConnectorResponse): Long? =
+        if (superseded(context, response)) null else store(context).observedGeneration(response)
+
     internal fun memberGeneration(context: Context, response: AgentConnectorResponse): CollaborationMemberRecall.Generation =
         if (superseded(context, response)) CollaborationMemberRecall.Generation.UNAVAILABLE
         else store(context).memberGeneration(response)

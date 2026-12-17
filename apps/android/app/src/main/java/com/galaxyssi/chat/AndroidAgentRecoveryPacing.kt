@@ -5,6 +5,13 @@ import org.json.JSONObject
 
 /** Timing is durable across route renewals and process restarts, scoped to one task. */
 internal object AndroidAgentRecoveryPacing {
+    private var connectedAt = 0L
+
+    @Synchronized fun connectionChanged(ready: Boolean) {
+        if (!ready) connectedAt = 0L
+        else if (connectedAt == 0L) connectedAt = System.currentTimeMillis()
+    }
+
     private fun store(context: Context) = context.getSharedPreferences("agent_recovery_pacing_v1", Context.MODE_PRIVATE)
     private fun read(context: Context, key: String): AgentRecoveryPacing.State {
         val prefs = store(context)
@@ -15,10 +22,11 @@ internal object AndroidAgentRecoveryPacing {
         store(context).edit().putInt("$key:attempts", state.attempts).putLong("$key:next", state.nextAt)
             .putString("$key:progress", state.progress).apply()
     }
-    @Synchronized fun reserve(context: Context, source: Long, now: Long = System.currentTimeMillis()): Boolean {
+    @Synchronized fun reserve(context: Context, source: Long, now: Long = System.currentTimeMillis(),
+                              onReconnect: Boolean = false): Boolean {
         if (source <= 0) return false
         val key = source.toString()
-        val next = AgentRecoveryPacing.reserve(read(context, key), now) ?: return false
+        val next = AgentRecoveryPacing.reserve(read(context, key), now, if (onReconnect) connectedAt else 0L) ?: return false
         write(context, key, next)
         return true
     }

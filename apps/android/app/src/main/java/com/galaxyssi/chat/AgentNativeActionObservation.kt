@@ -42,6 +42,11 @@ internal object AgentNativeActionObservation {
     fun evidence(result: AgentActionResult, limit: Int): String {
         val observation = result.metadata[KEY].orEmpty()
         val output = result.metadata["native_tool_output"].orEmpty()
+        if (result.success && observation.isBlank() && output.length > limit &&
+            result.metadata["native_tool_id"] in setOf(AgentDesktopRemoteNativeTools.FILE_SEARCH,
+                AgentDesktopRemoteNativeTools.MAIL_DOCUMENTS)) {
+            return DesktopFileObservation.search(output, limit)
+        }
         val value = observation.ifBlank { output }
         return HealthCareHistoryObservation.compact(value, limit, preserveReceipt = true)
             ?: AgentWebObservation.compact(value, limit, preserveReceipt = true) ?: value.take(limit)

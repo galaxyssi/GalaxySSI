@@ -42,13 +42,9 @@ class GalaxySSIAccessibilityService : AccessibilityService() {
         screenAssistant?.onForegroundPackage(packageName)
         val root = targetRoot() ?: return
         val className = event?.className?.toString().orEmpty()
-        ScreenPerceptionState.update(
-            AccessibilityTreeReader.snapshot(
-                root = root,
-                packageName = root.packageName?.toString().orEmpty(),
-                className = className
-            )
-        )
+        val snapshot = AccessibilityTreeReader.snapshot(root, root.packageName?.toString().orEmpty(), className)
+        ScreenPerceptionState.update(snapshot)
+        if (packageName == AgentTimerObservation.PACKAGE) VoiceTimerAlerts.screen(applicationContext, snapshot)
         val now = System.currentTimeMillis()
         if (packageName != applicationContext.packageName &&
             AgentScreenCaptureService.isActive() &&

@@ -31,6 +31,7 @@ class DesktopRemoteControlReceiptTest {
             pending.requestSha256
         )
         assertTrue(verify(receipt, pending))
+        assertFalse(verify(receipt, pending.copy(toolId = "different-tool")))
         val parsed = requireNotNull(parseDesktopControlReceipt(receipt))
         assertEquals("galaxyssi:phone", parsed.controllerAppInstanceId)
         assertEquals("Test Phone", parsed.controllerName)

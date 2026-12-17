@@ -120,7 +120,8 @@ internal object AgentLateConnectorResponsePolicy {
         return conversationEntries.any { entry ->
             entry.role == AgentTranscriptRole.ASSISTANT &&
                 entry.conversationId == conversationId && entry.turnId == turnId &&
-                entry.taskId == taskId && entry.dedupeKey == key && entry.text == response.content.trim() &&
+                entry.taskId == taskId && entry.dedupeKey == key &&
+                (entry.text == response.content || entry.text == response.content.trim()) &&
                 !isApprovalEntry(entry)
         }
     }

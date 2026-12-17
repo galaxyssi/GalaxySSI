@@ -442,9 +442,9 @@ internal fun MainActivity.executeConcurrentAgentGoal(
         require(!phoneControl && confirmedGroupMembers.size >= 2 &&
             confirmedGroupMembers.all { it.collaborationGroupId == conversationId })
         requireNotNull(deterministicAction).also { require(PinnedDesktopTeam.PIN in it.parameters) }
-    } else if (approvedHealthDiscussion || isolatedFileRead) null
+    } else if (approvedHealthDiscussion || isolatedFileRead || voiceRoute?.target == "desktop") null
         else CollaborationRoutingPolicy.seed(turnId, AgentTurnMentionRegistry.peek(turnId))
-    val supervisedProject = phoneControl || groupSeed == null && AgentPhoneAgentLoopRoutingPolicy.shouldUseSupervisedLoop(
+    val supervisedProject = if (voiceRoute?.direct == true) false else voiceRoute?.target == "desktop" || phoneControl || groupSeed == null && AgentPhoneAgentLoopRoutingPolicy.shouldUseSupervisedLoop(
         goal = goal,
         conversationContext = conversationContext,
         selectedAction = deterministicAction,
@@ -495,7 +495,11 @@ internal fun MainActivity.executeConcurrentAgentGoal(
         AgentTaskPriority.FOREGROUND
     ) {
         if (isSubmissionCancelled()) {
-            cancellationSource.cancel("User stopped screen analysis before execution")
+            if (voiceRoute?.target == "desktop") {
+                AgentTurnAttachmentRegistry.remove(turnId)
+                VoiceDesktopStop.beforeDispatch(applicationContext, conversationId, turnId)
+            }
+            cancellationSource.cancel("User stopped task before execution")
             return@submit
         }
         Log.i(
@@ -509,6 +513,7 @@ internal fun MainActivity.executeConcurrentAgentGoal(
             "agent_runtime stage=planning_recorded turn=${turnId.take(8)} " +
                 "elapsed_ms=${SystemClock.elapsedRealtime() - submissionStartedAt}"
         )
+        val voiceTools = voiceRoute?.takeUnless { it.direct }?.let { DesktopToolCapabilityStore.forVoicePlan(applicationContext, it) }.orEmpty()
         lateinit var runtime: MobileNativeAgent
         val phoneExecutor = PhoneAssistantTaskControl.executor(turnId, directAgentActionExecutor)
         val sharedNativeToolRegistry by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
@@ -517,7 +522,10 @@ internal fun MainActivity.executeConcurrentAgentGoal(
                 screenProvider = { if (PhoneAssistantTaskControl.isBound(turnId)) AndroidScreenPerceptionProvider(applicationContext).capture() else runtime.currentScreen },
                 actionExecutor = phoneExecutor
             ).let { registry ->
-                if (voiceRoute != null) registry.subset { voiceRoute.allowsTool(it.id) }
+                if (voiceRoute != null) registry.subset { tool ->
+                    voiceRoute.allowsTool(tool.id) && (tool.id !in AgentDesktopRemoteNativeTools.toolIds ||
+                        tool.id == AgentDesktopRemoteNativeTools.WINDOW_REVIEW || tool.id in voiceTools)
+                }
                 else if (isolatedFileRead) registry.subset { it.id in setOf("galaxyssi.app.attachment_reading",
                     "galaxyssi.tools.discover", "galaxyssi.tools.describe") }
                 else if (!PhoneAssistantTaskControl.isReadOnly(turnId)) registry
@@ -559,6 +567,18 @@ internal fun MainActivity.executeConcurrentAgentGoal(
         agentRuntimeConversationIds[runtime] = conversationId
         agentRuntimeTurnIds[runtime] = turnId
         val voiceTraceId = voiceTraceIdsByTurn[turnId].orEmpty()
+        val direct = VoiceTaskRoute.isDirect(turnId)
+        if (direct) {
+            VoiceDesktopStop.submissions.begin(conversationId, turnId)
+            if (isSubmissionCancelled()) {
+                VoiceDesktopStop.submissions.finish(conversationId, turnId)
+                provisionalAgentTasks.remove(runtime)
+                AgentTurnAttachmentRegistry.remove(turnId)
+                VoiceDesktopStop.beforeDispatch(applicationContext, conversationId, turnId)
+                cancellationSource.cancel("User stopped task before execution")
+                return@submit
+            }
+        }
         val outcome = runCatching {
             VoiceLatencyTraceContext.withTrace(voiceTraceId) {
                 var state = runtime.submitGoal(
@@ -587,6 +607,7 @@ internal fun MainActivity.executeConcurrentAgentGoal(
                 state
             }
         }
+        val deferredStop = direct && VoiceDesktopStop.submissions.finish(conversationId, turnId)
         var state = outcome.getOrElse { failure ->
             if (cancellationSource.isCancellationRequested || isSubmissionCancelled()) {
                 runtime.snapshot()
@@ -595,11 +616,21 @@ internal fun MainActivity.executeConcurrentAgentGoal(
                 runtime.failSubmission(failure.message.orEmpty().ifBlank { "Agent submission failed" })
             }
         }
-        if (cancellationSource.isCancellationRequested || isSubmissionCancelled()) {
+        if (direct && deferredStop) {
+            val sent = runCatching {
+                VoiceDesktopStop.requestDirect(applicationContext, conversationId, turnId)
+            }.getOrDefault(false)
+            if (!sent) VoiceDesktopProgress.notify(conversationId, turnId, R.string.voice_desktop_unknown)
+        }
+        // A voice stop is a control request, not a terminal task result. The original
+        // runtime must still accept a completion that beats the interrupt.
+        if (!direct && (cancellationSource.isCancellationRequested || isSubmissionCancelled())) {
             publishRemoteAgentTaskCancellation(state)
             AgentCloudDispatchRegistry.cancel(state.lastActionResult)
             state = runtime.cancelCurrentTask()
         }
+        if (direct && state.phase in setOf(AgentPhase.FAILED, AgentPhase.BLOCKED))
+            VoiceDesktopProgress.failure(conversationId, turnId, state.lastActionResult?.message.orEmpty())
         state = finalizeAgentExecutionLoop(runtime, turnId, state)
         val coordinatorSessionId = voiceCoordinatorIdsByTurn[turnId]
             .orEmpty()
@@ -804,7 +835,7 @@ internal fun MainActivity.scheduleConnectorTimeout(
             val before = runtime.pendingConnectorMetadata(sourceMessageId)
             bindAgentExecutionLoop(runtime, turnId)
             var state = runtime.handleConnectorTimeout(sourceMessageId, stage,
-                recoveryExhausted = AndroidAgentRemoteSilence.expired(this, sourceMessageId, before)) ?: return@thread
+                recoveryExhausted = AndroidAgentRemoteSilence.expired(this, sourceMessageId, turnId, before)) ?: return@thread
             state = finalizeAgentExecutionLoop(runtime, turnId, state)
             persistAgentWorkspaceSnapshot(turnId, state, runtime)
             val remoteTaskId = before["remote_task_id"].orEmpty()
@@ -925,7 +956,12 @@ internal fun MainActivity.executeDirectSystemAction(
             val result = outcome.getOrElse { error ->
                 AgentActionResult(contextualAction.id, false, error.message ?: "Agent operation failed")
             }
-            if (recoverDeviceOperation(contextualAction, conversationId, turnId, result)) return@runOnUiThread
+            if (VoiceTaskRoute.owns(turnId) &&
+                (VoiceTimerIntent.owns(contextualAction) || VoiceClockIntent.owns(contextualAction))) {
+                pendingAgentReplyIndicators.remove(turnId)
+                agentVoiceConversation?.timerResult(conversationId, turnId, result)
+            } else if (!(turnId.startsWith("device-resume-") && contextualAction.parameters["timer_operation"] == "inspect") &&
+                recoverDeviceOperation(contextualAction, conversationId, turnId, result)) return@runOnUiThread
             appendDirectSystemResult(contextualAction, conversationId, turnId, result)
             offerDeviceOperationAccess(result, conversationId)
             if (result.metadata["awaiting_response"] != "true") {

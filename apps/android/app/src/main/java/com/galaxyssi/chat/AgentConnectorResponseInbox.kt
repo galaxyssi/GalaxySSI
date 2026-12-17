@@ -55,10 +55,13 @@ internal class AgentConnectorResponseInbox(
     }
 
     @Synchronized
-    fun isCurrentExecution(response: AgentConnectorResponse): Boolean {
+    fun observedGeneration(response: AgentConnectorResponse): Long {
         migrate()
-        return (currentVersion(helper.readableDatabase, response)?.generation ?: 1L) <= response.executionGeneration
+        return currentVersion(helper.readableDatabase, response)?.generation ?: 1L
     }
+
+    fun isCurrentExecution(response: AgentConnectorResponse): Boolean =
+        observedGeneration(response) <= response.executionGeneration
 
     @Synchronized
     internal fun memberGeneration(response: AgentConnectorResponse): CollaborationMemberRecall.Generation {

@@ -565,6 +565,10 @@ internal fun Context.persistAgentTranscript(
         Log.w("GalaxySSIAgent", "Rejected transcript projection with conflicting conversation ownership")
         return
     }
+    AgentTurnReceipt.voicePhase(this, conversationId, transcriptTurnId, state.phase)
+    // Retire the voice slot before an error transcript can be mistaken for its answer.
+    if (state.phase == AgentPhase.FAILED || state.phase == AgentPhase.BLOCKED || state.phase == AgentPhase.CANCELLED)
+        VoiceDesktopProgress.terminal(conversationId, transcriptTurnId, state.phase)
     state.plan?.selectedAgentOrModel
         ?.takeIf { it.isNotBlank() }
         ?.let(::agentTraceTargetLabel)
@@ -668,13 +672,13 @@ internal fun Context.persistAgentTranscript(
             }
         }
     }
-    val result = CodexStyleResponsePolicy.sanitizeAssistantText(
-        rawResult
-    )
+    val directReply = VoiceTaskRoute.isDirect(transcriptTurnId) && state.phase == AgentPhase.COMPLETED &&
+        state.lastActionResult?.success == true && connectorMetadata["awaiting_response"] == "false"
+    val result = if (directReply) rawResult else CodexStyleResponsePolicy.sanitizeAssistantText(rawResult)
     val settledConnectorResult = state.lastActionResult?.metadata?.get("awaiting_response") == "false"
     if (result.isNotBlank() && transcriptTurnId.isNotBlank() &&
-        !AgentSupervisedProjectControlPayload.isControlPayloadFragment(result) &&
-        (settledConnectorResult || terminal) && !isTransientAgentResult(result)
+        (settledConnectorResult || terminal) && (directReply ||
+            !AgentSupervisedProjectControlPayload.isControlPayloadFragment(result) && !isTransientAgentResult(result))
     ) {
         val finalKey = AgentFinalResponseIdentity.dedupeKey(
             turnId = transcriptTurnId,
@@ -696,6 +700,8 @@ internal fun Context.persistAgentTranscript(
                 )
             )
         )
+        if (state.phase == AgentPhase.COMPLETED)
+            VoiceDesktopProgress.terminal(conversationId, transcriptTurnId, state.phase)
         if (completedReview != null) {
             // A live UI projector may already have written this exact final row.
             val text = result.trim()
@@ -1501,7 +1507,9 @@ internal fun MainActivity.agentProcessTranscriptRow(entry: AgentTranscriptEntry)
                     contentDescription =
                         getString(R.string.agent_execution_cancel_description)
                     setOnClickListener {
-                        if (voiceRun != null) {
+                        if (VoiceTaskRoute.isDirect(entry.turnId)) {
+                            requestVoiceDesktopStop(entry.conversationId, entry.turnId)
+                        } else if (voiceRun != null) {
                             loadVoiceRunForAction(voiceRun, ::cancelVoiceAgentRun)
                         } else timelineRuntime?.let { runtime ->
                             runAgentTimelineAction(

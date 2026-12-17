@@ -82,7 +82,8 @@ internal object AgentResearchTraceStore {
         if (!AgentConnectorResponseStore.isCurrentExecution(context, identity) ||
             AgentPendingDeliveryStore.isSuperseded(context, identity.sourceMessageId,
                 identity.conversationId, identity.turnId)) return
-        if (CollaborationProgressStore.remote(context, identity.sourceMessageId, identity.conversationId,
+        val occurrence = VoiceScheduleBinding.isScope(identity.conversationId)
+        if (!occurrence && CollaborationProgressStore.remote(context, identity.sourceMessageId, identity.conversationId,
                 identity.turnId, payload)) return
         AgentTurnReceipt.authenticated(context, payload)
         checkpoint(context, identity.conversationId, identity.turnId, payload)
@@ -97,7 +98,9 @@ internal object AgentResearchTraceStore {
             trace = trace.merge(AgentResearchTrace.decode(events?.optJSONObject(index)
                 ?.optJSONObject("metadata")?.optJSONObject("research_trace")))
         }
-        merge(context, identity.conversationId, identity.turnId, trace.copy(remote = true))
+        // One transport scope per occurrence, independent of managed member turn IDs.
+        merge(context, identity.conversationId, if (occurrence) identity.conversationId else identity.turnId,
+            trace.copy(remote = true))
     }
 
     @Synchronized

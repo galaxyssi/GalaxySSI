@@ -53,6 +53,18 @@ class AgentConnectorInboxDeviceTest {
         assertFalse(inbox.receivedExecution(response, currentGeneration = true))
     }
 
+    @Test fun withdrawalGenerationIsBoundToTheOriginalScopeAcrossRestart() {
+        val original = reply(703).copy(turnId = "rtvoice-direct-observed")
+        assertEquals(1L, inbox.observedGeneration(original))
+        assertTrue(inbox.observeExecution(original.copy(executionGeneration = 3)))
+        reopen()
+        assertEquals(3L, inbox.observedGeneration(original))
+        assertFalse(inbox.observeExecution(original.copy(executionGeneration = 2)))
+        assertEquals(3L, inbox.observedGeneration(original))
+        assertEquals(1L, inbox.observedGeneration(original.copy(taskId = "another")))
+        assertEquals(1L, inbox.observedGeneration(original.copy(contactId = "another")))
+    }
+
     @Test fun localFailurePlaceholderDoesNotProveRemoteResultReceived() {
         val response = reply(702).copy(deliveryFailureCode = "transport_timeout")
         assertTrue(inbox.append(response))

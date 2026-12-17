@@ -26,6 +26,113 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class AgentVoiceConversationDeviceTest {
+    @Test fun onlyOwnerShowsCallBadgeAcrossReattachmentAndHangup() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val host = inst.startActivitySync(Intent(inst.targetContext, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        try {
+            inst.runOnMainSync {
+                val connected = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+                val rows = android.widget.LinearLayout(host)
+                host.addContentView(rows, android.view.ViewGroup.LayoutParams(-1, -2))
+                val first = ConversationCallBadge(host, "a", connected)
+                val second = ConversationCallBadge(host, "b", connected)
+                rows.addView(first)
+                rows.addView(second)
+                assertEquals(View.GONE, first.visibility)
+                connected.value = "b"
+                assertEquals(View.GONE, first.visibility)
+                assertEquals(View.VISIBLE, second.visibility)
+                rows.removeView(second)
+                connected.value = "a"
+                rows.addView(second)
+                assertEquals(View.GONE, second.visibility)
+                assertEquals(View.VISIBLE, first.visibility)
+                connected.value = null
+                assertEquals(View.GONE, first.visibility)
+            }
+        } finally { inst.runOnMainSync { host.finish() } }
+    }
+
+    @Test fun offlineRealtimeCaptureAndKeysLeaveSystemAudioAlone() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        assumeTrue(InstrumentationRegistry.getArguments().getString("offlineVoiceAudio") == "true")
+        val context = inst.targetContext
+        assumeTrue(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+        val audio = context.getSystemService(AudioManager::class.java)
+        assumeTrue(audio.mode == AudioManager.MODE_NORMAL)
+        fun volumes() = listOf(AudioManager.STREAM_VOICE_CALL, AudioManager.STREAM_MUSIC,
+            AudioManager.STREAM_ALARM).map { audio.getStreamVolume(it) }
+        val before = volumes()
+        val host = inst.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        val routes = requireNotNull(host.agentVoiceConversation).communicationAudio
+        val prefs = host.getSharedPreferences("galaxyssi_voice_conversation", 0)
+        val key = "speaker_reply_percent"
+        val saved = prefs.getInt(key, -1)
+        val captured = CountDownLatch(1)
+        var dialog: MeetingCaptionsDialog? = null
+        var peer: WebView? = null
+        try {
+            inst.runOnMainSync {
+                assertTrue(routes.acquireMedia())
+                val screen = MeetingCaptionsDialog(host, {}, {}, {}, null, {})
+                dialog = screen
+                screen.open(MeetingScene.CHAT)
+                screen.connecting()
+                val view = WebView(host)
+                peer = view
+                view.settings.javaScriptEnabled = true
+                view.settings.mediaPlaybackRequiresUserGesture = false
+                view.webViewClient = CodexVoicePage()
+                view.webChromeClient = object : WebChromeClient() {
+                    override fun onPermissionRequest(request: PermissionRequest) {
+                        if (request.origin.toString().trimEnd('/') == CodexVoicePage.ORIGIN &&
+                            request.resources.contentEquals(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE)))
+                            request.grant(request.resources) else request.deny()
+                    }
+                }
+                // Discard the local offer. No pairing, remote peer, recording or transmission.
+                view.addJavascriptInterface(object {
+                    @android.webkit.JavascriptInterface fun event(name: String, unused: String) {
+                        if (name == "captured") host.runOnUiThread { routes.onMediaCaptureStarted() }
+                        if (name == "offer") captured.countDown()
+                    }
+                }, "GalaxyVoice")
+                screen.attachPeer(view)
+                view.loadUrl(CodexVoicePage.URL)
+            }
+            assertTrue("No microphone offer", captured.await(12, TimeUnit.SECONDS))
+            SystemClock.sleep(600)
+            assertEquals("WebView changed system mode", AudioManager.MODE_NORMAL, audio.mode)
+            inst.runOnMainSync {
+                val screen = requireNotNull(dialog)
+                screen.connected()
+                for (code in listOf(KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_VOLUME_UP)) {
+                    repeat(20) {
+                        assertTrue(screen.handleVolumeKey(KeyEvent(KeyEvent.ACTION_DOWN, code)))
+                        assertTrue(screen.handleVolumeKey(KeyEvent(KeyEvent.ACTION_UP, code)))
+                    }
+                    assertEquals(if (code == KeyEvent.KEYCODE_VOLUME_DOWN) 0 else 100, screen.replyGain)
+                }
+                screen.minimize()
+            }
+            assertEquals(before, volumes())
+            assertEquals(AudioManager.MODE_NORMAL, audio.mode)
+        } finally {
+            inst.runOnMainSync {
+                peer?.let {
+                    (it.parent as? android.view.ViewGroup)?.removeView(it)
+                    it.destroy()
+                }
+                dialog?.dismiss()
+                routes.release()
+                prefs.edit().apply { if (saved < 0) remove(key) else putInt(key, saved) }.apply()
+                host.finish()
+            }
+        }
+    }
+
     @Test fun packagedCodexPageReachesAudioRequestWithoutGrantingCapture() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
@@ -39,6 +146,7 @@ class AgentVoiceConversationDeviceTest {
             instrumentation.runOnMainSync {
                 peer = WebView(activity)
                 peer.settings.javaScriptEnabled = true
+                peer.settings.mediaPlaybackRequiresUserGesture = false
                 peer.webViewClient = CodexVoicePage()
                 peer.webChromeClient = object : WebChromeClient() {
                     override fun onPermissionRequest(request: PermissionRequest) {

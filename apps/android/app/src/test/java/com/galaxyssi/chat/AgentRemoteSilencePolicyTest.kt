@@ -4,6 +4,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AgentRemoteSilencePolicyTest {
+    @Test fun directCodexCannotBeReissuedEvenIfThePromptLooksReadOnlyOrLockMetadataIsMissing() {
+        val turn = "rtvoice-direct-1"
+        val action = AgentAction("test", AgentActionKind.CALL_CONNECTOR, "Codex", AgentRisk.LOW,
+            AgentActionStatus.WAITING_RESPONSE, "hello", parameters = mapOf(INTERNAL_TURN_ID to turn))
+        assertTrue(AgentRemoteSilencePolicy.observationOnly(turn, emptyMap()))
+        assertTrue(AgentRemoteSilencePolicy.observationOnly("", mapOf("turn_id" to turn)))
+        assertTrue(AgentRemoteSilencePolicy.observationOnly("", emptyMap(), action))
+        assertFalse(AgentRemoteSilencePolicy.permitsReplay(action, "珠海今天的天气？"))
+        assertFalse(AgentRemoteSilencePolicy.observationOnly("ordinary", emptyMap()))
+    }
+
     @Test fun cloudLocalAndPeerRepliesAreNotDesktopRequestsEvenWithStaleTransportHints() {
         listOf("cloud", "local", "phone", "peer").forEach { location ->
             listOf(false, true).forEach { tunnel ->

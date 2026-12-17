@@ -13,6 +13,17 @@ import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.*
 import org.junit.Test
 
+// The main looper can be idle while WindowManager still owns a focus transfer.
+internal fun android.app.Instrumentation.awaitVoiceFocus(target: () -> android.app.Dialog?) {
+    val deadline = android.os.SystemClock.elapsedRealtime() + 5_000
+    var focused = false
+    while (!focused && android.os.SystemClock.elapsedRealtime() < deadline) {
+        runOnMainSync { focused = target()?.window?.decorView?.hasWindowFocus() == true }
+        if (!focused) android.os.SystemClock.sleep(50)
+    }
+    assertTrue("Voice window never received foreground focus", focused)
+}
+
 class MeetingCaptionsDeviceTest {
     @Test fun chatBackKeepsPeerAndPrivateTranscriptUntilStop() {
         val inst = InstrumentationRegistry.getInstrumentation()
@@ -263,14 +274,14 @@ class MeetingCaptionsDeviceTest {
                 choose(dialog, R.string.meeting_both, R.string.meeting_source)
                 assertFalse(visible().filterIsInstance<TextView>().any { it.text == host.getString(R.string.meeting_direction) })
                 choose(dialog, R.string.meeting_source, R.string.meeting_zh)
-                assertTrue(label(R.string.meeting_direction).isShown)
+                assertTrue(label(R.string.meeting_direction_zh).isShown)
                 choose(dialog, R.string.meeting_zh, R.string.meeting_both)
                 assertEquals(32, list.adapter!!.itemCount)
                 assertFalse(dialog.window!!.decorView.tree().any { it is SeekBar || it is TextView && it.text == "Aa" })
                 repeat(2) { pinch(list, expand = true) }
             }
             onMain {
-                val latest = visible().filterIsInstance<TextView>().first { it.text == "模拟会议第32段" }
+                val latest = (list.findViewHolderForAdapterPosition(31) as MeetingCaptionRows.Row).main
                 val expected = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP,
                     36f, host.resources.displayMetrics)
                 assertEquals(expected, latest.textSize, 0.5f)
@@ -413,11 +424,20 @@ class MeetingCaptionsDeviceTest {
                 assertEquals(4, journal.transcript.lines.size)
             }
             kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.Main) { assertTrue(journal.flush()) }
-            val entry = store.page(id).entries.single()
-            assertTrue(entry.isMeetingCaption)
+            val entries = store.page(id).entries
+            assertEquals(2, entries.size)
+            assertTrue(entries.all { it.isMeetingCaption })
+            val entry = entries.single { it.dedupeKey.startsWith("meeting-caption:chat:") }
             assertTrue(entry.text.contains(host.getString(R.string.meeting_you) + " · "))
             assertTrue(entry.text.contains(host.getString(R.string.app_name) + " · "))
-            assertTrue(entry.text.endsWith("继续会议"))
+            assertTrue(entries.last().text.contains("继续会议"))
+            assertNull(VoiceConversationHistory.snapshot(store, id))
+            // Exercise normal history on the same saved rows without persisting a non-private conversation.
+            val normal = requireNotNull(store.conversation(id)).copy(privateMode = false)
+            val history = VoiceConversationHistory.recent(normal, entries)
+            assertEquals("今天开会吗", history.first().text)
+            assertEquals("下午三点", history[1].text)
+            assertFalse(history.any { it.text.contains("继续会议") })
             assertTrue(entry.text.contains(written))
         } finally {
             prefs.edit().putString("meeting_scene", previous).apply()
@@ -494,7 +514,7 @@ class MeetingCaptionsDeviceTest {
         assertTrue(VoiceTaskRoute.owns(turn))
         assertFalse(VoiceTaskRoute.allowsPlanner(null, "demo", turn, "demo:codex"))
         assertTrue(VoiceTaskRoute.allowsPlanner(null, "demo", "ordinary", "other"))
-        assertTrue(route.allowsTool(AgentDesktopRemoteNativeTools.SYSTEM_STATUS))
+        assertFalse(route.allowsTool(AgentDesktopRemoteNativeTools.SYSTEM_STATUS))
         assertFalse(phone.allowsTool(AgentDesktopRemoteNativeTools.SYSTEM_STATUS))
         assertFalse(route.allowsTool(AgentPhoneUiNativeTools.CAPTURE))
         assertTrue(phone.allowsTool(AgentPhoneUiNativeTools.CAPTURE))
@@ -504,6 +524,170 @@ class MeetingCaptionsDeviceTest {
         assertFalse(provider.parameters.containsKey("agent_model_id"))
         assertTrue(VoiceProposal.parse(org.json.JSONObject().put("proposal_id", "c".repeat(32))
             .put("goal", "First\u2028hidden").put("target", "phone")) == null)
+    }
+
+    @Test fun spokenTasksStartWithoutConfirmationAndIgnoreUnrelatedDrafts() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val host = inst.startActivitySync(Intent(inst.targetContext, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        lateinit var dialog: MeetingCaptionsDialog
+        lateinit var handoff: VoiceTaskHandoff
+        val submitted = mutableListOf<String>()
+        val updates = mutableListOf<String>()
+        val synced = mutableListOf<Triple<String, String, String>>()
+        val client = object : VoiceTaskClient {
+            override val directCodex = true
+            override val replyContext = true
+            override val label = "Synthetic desktop"
+            override val draft = listOf(AgentInputAttachment("unused", android.net.Uri.EMPTY, "private.txt", "text/plain", 8))
+            override val desktopExecutorGranted = true
+            override fun current() = true
+            override fun taskStatus(token: String, status: String) { updates.add(status) }
+            override fun submit(item: VoiceProposal, files: List<AgentInputAttachment>, written: VoiceWrittenInput?,
+                                cancelled: () -> Boolean, admitted: (String) -> Unit) {
+                check(files.isEmpty() && written == null && !cancelled())
+                submitted.add(item.target)
+                admitted(if (item.target == "desktop") "rtvoice-direct-" + item.token else "test-" + submitted.size)
+            }
+        }
+        fun propose(id: String, target: String, goal: String) = handoff.offer(org.json.JSONObject()
+            .put("proposal_id", id.repeat(32)).put("target", target).put("goal", goal))
+        try {
+            inst.runOnMainSync {
+                dialog = MeetingCaptionsDialog(host, { dialog.connecting(); dialog.connected() }, {}, {}, null) {}
+                dialog.open(MeetingScene.CHAT)
+                handoff = VoiceTaskHandoff(host, "synthetic", dialog, client, syncReply = { token, goal, body ->
+                    synced.add(Triple(token, goal, body))
+                })
+                dialog.displayText("Unselected private note")
+            }
+            inst.awaitVoiceFocus { dialog }
+            inst.runOnMainSync {
+                assertTrue("Call never received foreground focus", dialog.window!!.decorView.hasWindowFocus())
+                assertFalse(dialog.microphoneOff)
+                handoff.spokenInput()
+                handoff.projectFinal("整理人工智能新闻，另外查看今天的邮件，同时设置30秒倒计时")
+                propose("a", "agent", "整理人工智能新闻")
+                assertNull(handoff.review)
+                propose("a", "agent", "整理人工智能新闻")
+                propose("b", "agent", "整理人工智能新闻")
+                propose("c", "desktop", "查看今天的邮件")
+                propose("d", "phone", "设置30秒倒计时")
+                assertNull(handoff.review)
+                assertEquals(listOf("desktop", "desktop", "desktop", "phone"), submitted)
+                assertEquals(List(4) { "submitted" }, updates)
+                handoff.pendingInput("2")
+                val goal = "  把今天已发送的邮件内容转发回来实时对话里\n" + "保留原文".repeat(150)
+                propose("3", "desktop", goal)
+                assertEquals(5, submitted.size)
+                handoff.spokenInput("2")
+                handoff.desktopCaption("把今天已发送的邮件内容转发回来实时对话里")
+                assertEquals(5, submitted.size)
+                handoff.pendingInput("3")
+                propose("4", "desktop", "Look up the first report")
+                handoff.spokenInput("4")
+                handoff.projectFinal("Different utterance")
+                assertEquals(6, submitted.size)
+                assertEquals("submitted", updates.last())
+                handoff.spokenInput()
+                propose("f", "desktop", "查看今天的邮件")
+                assertEquals(7, submitted.size)
+                handoff.desktopCaption("让电脑查一下今天的邮件")
+                assertEquals(7, submitted.size)
+                handoff.projectFinal("让电脑查一下今天的邮件")
+                propose("1", "agent", "查看今天的邮件")
+                assertEquals(8, submitted.size)
+                handoff.spokenInput()
+                handoff.desktopCaption("整理今天的新闻")
+                handoff.outputSilenced()
+                propose("2", "agent", "整理今天的新闻")
+                assertEquals(9, submitted.size)
+                handoff.projectFinal("整理今天的新闻")
+                propose("e", "desktop", "核对草稿里的附件")
+                assertNull(handoff.review)
+                assertEquals(10, submitted.size)
+                val list = dialog.window!!.decorView.tree().filterIsInstance<androidx.recyclerview.widget.RecyclerView>().first()
+                dialog.caption("""["我们继续聊",10,30,"user"]""")
+                dialog.caption("""["好的",31,60,"assistant"]""", reply = true)
+                val before = list.adapter!!.itemCount
+                val token = "3".repeat(32)
+                val turn = "rtvoice-direct-" + token
+                val body = "  完整回复\n最后一项是 657。  "
+                val result = AgentTranscriptEntry("result", AgentTranscriptRole.ASSISTANT, body, 1L,
+                    conversationId = "synthetic", turnId = turn, dedupeKey = AgentFinalResponseIdentity.dedupeKey(turn))
+                handoff.entries(listOf(result))
+                assertEquals(before + 1, list.adapter!!.itemCount)
+                dialog.caption("""["他说了什么？",61,90,"user2"]""")
+                handoff.entries(listOf(result))
+                assertEquals(before + 2, list.adapter!!.itemCount)
+                assertEquals(listOf(Triple(token, goal, body)), synced)
+            }
+        } finally {
+            inst.runOnMainSync { handoff.close(); dialog.dismiss(); host.finish() }
+        }
+    }
+
+    @Test fun spokenRevisionKeepsTheOriginalDirectTurnAndConsumesOnlyNewSpeech() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val host = inst.startActivitySync(Intent(inst.targetContext, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        lateinit var dialog: MeetingCaptionsDialog
+        lateinit var handoff: VoiceTaskHandoff
+        val original = "a".repeat(32)
+        val turn = "rtvoice-direct-" + java.util.UUID.randomUUID()
+        val updates = mutableListOf<String>()
+        val corrections = mutableListOf<String>()
+        val client = object : VoiceTaskClient {
+            override val directCodex = true
+            override val label = "Offline"
+            override val draft = emptyList<AgentInputAttachment>()
+            override val desktopExecutorGranted = true
+            override val teamContact = "fixture:codex"
+            override fun current() = true
+            override fun taskStatus(token: String, status: String) { updates.add(status) }
+            override fun submit(item: VoiceProposal, files: List<AgentInputAttachment>, written: VoiceWrittenInput?,
+                                cancelled: () -> Boolean, admitted: (String) -> Unit) {
+                check(item.token == original && files.isEmpty() && written == null)
+                admitted(turn)
+            }
+            override fun revise(control: String, token: String, delivery: AgentPendingDelivery, text: String,
+                                stopped: java.util.concurrent.atomic.AtomicBoolean): Boolean {
+                check(!stopped.get() && token == original && delivery.turnId == turn)
+                corrections.add(text)
+                return true
+            }
+        }
+        fun revise(key: String, target: String = turn) = handoff.control(org.json.JSONObject()
+            .put("control_id", key.repeat(32)).put("proposal_id", original).put("operation", "revise")
+            .put("direct_turn_id", target).put("goal", "untrusted restatement")) { _, result -> updates.add(result) }
+        try {
+            inst.runOnMainSync {
+                dialog = MeetingCaptionsDialog(host, { dialog.connecting(); dialog.connected() }, {}, {}, null) {}
+                dialog.open(MeetingScene.CHAT)
+                handoff = VoiceTaskHandoff(host, "synthetic", dialog, client)
+            }
+            inst.awaitVoiceFocus { dialog }
+            inst.runOnMainSync {
+                handoff.spokenInput()
+                handoff.projectFinal("整理今天的新闻")
+                handoff.offer(org.json.JSONObject().put("proposal_id", original).put("target", "desktop")
+                    .put("goal", "整理今天的新闻"))
+                revise("b")
+                handoff.spokenInput()
+                revise("c", "other")
+                revise("d")
+                assertTrue(corrections.isEmpty())
+                handoff.projectFinal("改成昨天的，只要三条。")
+                revise("d")
+                revise("e")
+                assertEquals(listOf("改成昨天的，只要三条。"), corrections)
+                assertEquals(listOf("submitted", "not_editable", "not_editable", "not_editable"), updates)
+                assertNull(handoff.controlReview)
+                assertNull(handoff.review)
+            }
+        } finally {
+            inst.runOnMainSync { handoff.close(); dialog.dismiss(); host.finish() }
+        }
     }
 
     @Test fun voiceExportRequiresCurrentReviewedTextAndTransfersOnlyThoseBytes() {
@@ -516,6 +700,7 @@ class MeetingCaptionsDeviceTest {
             .chunked(25).map { it.joinToString("\n") }
         var sent: VoiceWrittenInput? = null
         val client = object : VoiceTaskClient {
+            override val directCodex = true
             override val label = "Synthetic desktop"
             override val draft = emptyList<AgentInputAttachment>()
             override fun current() = true
@@ -589,7 +774,172 @@ class MeetingCaptionsDeviceTest {
         }
     }
 
-    @Test fun voiceTasksRequireConfirmationAndSurviveHangup() {
+    @Test fun followupReviewSendsOnlyCheckedLinesFromTheReferencedAnswer() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val host = inst.startActivitySync(Intent(inst.targetContext, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        val sent = mutableListOf<String?>()
+        val client = object : VoiceTaskClient {
+            override val directCodex = true
+            override val label = "Test PC"
+            override val desktopExecutorGranted = true
+            override val inboxDestination = InboxDestination("pc", "route", "fingerprint")
+            override val draft = listOf(AgentInputAttachment("private", android.net.Uri.EMPTY, "private.txt", "text/plain", 9))
+            override fun current() = true
+            override fun taskStatus(token: String, status: String) = Unit
+            override fun submit(item: VoiceProposal, files: List<AgentInputAttachment>, written: VoiceWrittenInput?,
+                                cancelled: () -> Boolean, admitted: (String) -> Unit) {
+                assertTrue(files.isEmpty())
+                assertFalse(cancelled())
+                sent.add(written?.open()?.bufferedReader()?.use { it.readText() })
+                admitted("rtvoice-" + sent.size)
+            }
+        }
+        lateinit var dialog: MeetingCaptionsDialog
+        lateinit var handoff: VoiceTaskHandoff
+        fun ui(action: () -> Unit) {
+            inst.runOnMainSync { action() }
+            inst.waitForIdleSync()
+        }
+        fun propose(id: String) = org.json.JSONObject().put("proposal_id", id.repeat(32))
+            .put("target", "desktop").put("goal", "Question " + id)
+        var answer = "手动选择"
+        val readout = object : VoiceTaskReadout {
+            override fun offer(token: String, body: String, replay: Boolean, review: VoiceTurnQuestion?,
+                               stillAllowed: () -> Boolean): Boolean {
+                if (review !is VoiceExcerptQuestion || !stillAllowed()) return false
+                assertFalse(body.contains("Reply 1 line"))
+                assertFalse(body.contains("Unrelated history"))
+                assertNull(handoff.review)
+                review.played(android.os.SystemClock.elapsedRealtime())
+                review.listenerReady(android.os.SystemClock.elapsedRealtime())
+                handoff.mailAnswer(org.json.JSONArray().put(review.id).put(answer).toString())
+                return true
+            }
+            override fun releaseReview(review: VoiceTurnQuestion) = Unit
+        }
+        val positive = android.content.DialogInterface.BUTTON_POSITIVE
+        try {
+            ui {
+                dialog = MeetingCaptionsDialog(host, { dialog.connecting(); dialog.connected() }, {}, {}, null) {}
+                dialog.open(MeetingScene.CHAT)
+                handoff = VoiceTaskHandoff(host, "synthetic", dialog, client, readout)
+            }
+            for (id in listOf("1", "2")) {
+                inst.awaitVoiceFocus { dialog }
+                ui {
+                    handoff.spokenInput()
+                    handoff.projectFinal("Question " + id)
+                    handoff.offer(propose(id))
+                    assertNull(handoff.review)
+                }
+                ui {
+                    val body = (1..12).joinToString("\n") { "Reply " + id + " line " + it }
+                    handoff.entries(listOf(AgentTranscriptEntry("answer-" + id, AgentTranscriptRole.ASSISTANT,
+                        body, 1L, conversationId = "synthetic", turnId = "rtvoice-" + id,
+                        dedupeKey = AgentFinalResponseIdentity.dedupeKey("rtvoice-" + id))))
+                }
+            }
+            ui {
+                dialog.displayText("Unrelated history")
+                handoff.spokenInput()
+                handoff.projectFinal("Explain the findings")
+                handoff.offer(propose("3").put("result_of", "1".repeat(32)))
+                assertNull(handoff.review)
+            }
+            ui {
+                val root = handoff.review!!.window!!.decorView
+                val boxes = root.tree().filterIsInstance<android.widget.CheckBox>().toList()
+                val editors = root.tree().filterIsInstance<android.widget.EditText>().toList()
+                val confirm = handoff.review!!.getButton(positive)
+                assertFalse(confirm.isEnabled)
+                assertEquals(12, boxes.size)
+                assertTrue(boxes.all { !it.isChecked && it.text.contains("Reply 1") })
+                boxes[1].performClick()
+                editors.first().setText("What changed?")
+                assertFalse(confirm.isEnabled)
+                boxes[2].performClick()
+                editors.last().setText("line 12")
+                assertEquals(listOf(boxes[2], boxes.last()), boxes.filter { it.visibility == android.view.View.VISIBLE })
+                boxes.last().performClick()
+                assertTrue(confirm.isEnabled)
+                confirm.performClick()
+                confirm.performClick()
+                assertEquals(listOf(null, null, "Reply 1 line 3\nReply 1 line 12"), sent)
+            }
+            inst.awaitVoiceFocus { dialog }
+            for ((id, words) in listOf("4" to "取消", "5" to "第二段")) {
+                ui {
+                    answer = words
+                    handoff.spokenInput()
+                    handoff.projectFinal("Explain the conclusion")
+                    val request = propose(id).put("result_of", "1".repeat(32))
+                    handoff.offer(request)
+                    handoff.offer(request)
+                    assertNull(handoff.review)
+                }
+                ui {
+                    assertNull(handoff.review)
+                    if (id == "4") assertEquals(3, sent.size)
+                    else assertEquals(listOf(null, null, "Reply 1 line 3\nReply 1 line 12", "Reply 1 line 2"), sent)
+                }
+            }
+        } finally {
+            inst.runOnMainSync { handoff.close(); dialog.dismiss(); host.finish() }
+        }
+    }
+
+    @Test fun runningCodexTaskIsNotReplacedByAnotherExecution() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val host = inst.startActivitySync(Intent(inst.targetContext, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        val token = "b".repeat(32)
+        val turns = mutableListOf<String>()
+        val client = object : VoiceTaskClient {
+            override val directCodex = true
+            override val label = "Test computer"
+            override val desktopExecutorGranted = true
+            override val draft = emptyList<AgentInputAttachment>()
+            override fun current() = true
+            override fun taskStatus(token: String, status: String) = Unit
+            override fun submit(item: VoiceProposal, files: List<AgentInputAttachment>, written: VoiceWrittenInput?,
+                                cancelled: () -> Boolean, admitted: (String) -> Unit) {
+                val turn = VoiceTaskRoute("pc", "test", item.target, "codex").newTurn()
+                check(VoiceTaskRoute.isDirect(turn))
+                turns.add(turn)
+                admitted(turn)
+            }
+        }
+        lateinit var meeting: MeetingCaptionsDialog
+        lateinit var handoff: VoiceTaskHandoff
+        try {
+            inst.runOnMainSync {
+                meeting = MeetingCaptionsDialog(host, { meeting.connecting(); meeting.connected() }, {}, {}, null) {}
+                meeting.open(MeetingScene.CHAT)
+                handoff = VoiceTaskHandoff(host, "synthetic", meeting, client)
+            }
+            inst.awaitVoiceFocus { meeting }
+            inst.runOnMainSync {
+                handoff.spokenInput()
+                handoff.projectFinal("Find quotes")
+                val offer = org.json.JSONObject().put("proposal_id", token).put("target", "desktop")
+                    .put("goal", "Find quotes")
+                handoff.offer(offer)
+                handoff.control(org.json.JSONObject().put("proposal_id", token).put("control_id", "a".repeat(32))
+                    .put("operation", "revise").put("goal", "Find only signed quotes")) { _, state ->
+                    assertEquals("not_editable", state)
+                }
+                handoff.offer(offer)
+                assertEquals(1, turns.size)
+                assertNull(handoff.controlReview)
+                assertNull(handoff.review)
+            }
+        } finally {
+            inst.runOnMainSync { handoff.close(); meeting.dismiss(); host.finish() }
+        }
+    }
+
+    @Test fun chosenAttachmentsRequireReviewAndSubmittedTasksSurviveHangup() {
         val inst = InstrumentationRegistry.getInstrumentation()
         val host = inst.startActivitySync(Intent(inst.targetContext, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
@@ -598,7 +948,9 @@ class MeetingCaptionsDeviceTest {
         val first = AgentInputAttachment("one", android.net.Uri.parse("content://synthetic/1"), "one.txt", "text/plain", 3)
         val second = first.copy(id = "two", displayName = "two.txt", uri = android.net.Uri.parse("content://synthetic/2"))
         val client = object : VoiceTaskClient {
+            override val directCodex = true
             override val label = "Demo desktop"
+            override var desktopExecutorGranted = true
             override var draft = listOf(first, second)
             var paired = true
             override fun current() = paired
@@ -609,7 +961,7 @@ class MeetingCaptionsDeviceTest {
                 assertFalse(cancelled())
                 assertEquals(if (tasks.isEmpty()) listOf(second) else emptyList(), files)
                 assertEquals("desktop", item.target)
-                assertEquals("Demo task", item.goal)
+                assertEquals(if (tasks.isEmpty()) "Only signed copies from yesterday" else "Review the attachment", item.goal)
                 tasks.add(cancelled)
                 admitted("test-" + tasks.size)
             }
@@ -617,9 +969,17 @@ class MeetingCaptionsDeviceTest {
         lateinit var dialog: MeetingCaptionsDialog
         lateinit var handoff: VoiceTaskHandoff
         fun propose(id: String) = handoff.offer(org.json.JSONObject().put("proposal_id", id.repeat(32))
-            .put("goal", "Demo task").put("target", "desktop"))
+            .put("goal", "Review the attachment").put("target", "desktop"))
+        fun revise(id: String): String? {
+            var receipt: String? = null
+            handoff.control(org.json.JSONObject().put("proposal_id", "d".repeat(32)).put("control_id", id.repeat(32))
+                .put("operation", "revise").put("goal", "Only signed copies from yesterday")) { _, state ->
+                receipt = state
+            }
+            return receipt
+        }
         fun click(which: Int) {
-            inst.waitForIdleSync()
+            inst.awaitVoiceFocus { handoff.review }
             inst.runOnMainSync {
                 assertTrue(handoff.review!!.isShowing)
                 assertTrue(handoff.review!!.getButton(which).performClick())
@@ -650,20 +1010,52 @@ class MeetingCaptionsDeviceTest {
                 handoff.pause(false)
                 propose("d")
             }
-            inst.waitForIdleSync()
+            inst.awaitVoiceFocus { handoff.review }
             inst.runOnMainSync {
                 val boxes = handoff.review!!.window!!.decorView.tree().filterIsInstance<android.widget.CheckBox>().toList()
                 assertEquals(2, boxes.size)
                 assertTrue(boxes.none { it.isChecked })
+                boxes.first().performClick()
+                val editor = handoff.review!!.window!!.decorView.tree().filterIsInstance<android.widget.EditText>().single()
+                assertEquals("Review the attachment", editor.text.toString())
+                editor.setText("   ")
+                handoff.review!!.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+                assertTrue(handoff.review!!.isShowing)
+                assertTrue(tasks.isEmpty())
+                assertTrue(boxes.none { it.isChecked })
+                boxes.first().performClick()
+                editor.setText("All copies from yesterday")
+                boxes.first().performClick()
+                assertEquals("edit_review", revise("1"))
+                assertNull(revise("1"))
+                assertEquals("All copies from yesterday", editor.text.toString())
+                assertTrue(boxes.first().isChecked)
+            }
+            inst.awaitVoiceFocus { handoff.controlReview }
+            inst.runOnMainSync {
+                handoff.controlReview!!.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+                assertTrue(tasks.isEmpty())
+            }
+            inst.awaitVoiceFocus { handoff.review }
+            inst.runOnMainSync {
+                val boxes = handoff.review!!.window!!.decorView.tree().filterIsInstance<android.widget.CheckBox>().toList()
+                assertTrue(boxes.none { it.isChecked })
                 boxes.last().performClick()
             }
-            click(android.content.DialogInterface.BUTTON_POSITIVE)
+            inst.runOnMainSync {
+                val confirm = handoff.review!!.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
+                confirm.performClick()
+                confirm.performClick()
+                assertEquals(1, tasks.size)
+            }
             inst.runOnMainSync {
                 propose("d")
                 assertTrue(handoff.review == null)
                 assertEquals(1, tasks.size)
+                assertEquals("not_editable", revise("2"))
+                assertNull(handoff.controlReview)
                 assertTrue(dialog.window!!.decorView.tree().filterIsInstance<TextView>()
-                    .any { it.isShown && it.text.endsWith("Demo task") })
+                    .any { it.isShown && it.text.endsWith("Only signed copies from yesterday") })
                 handoff.phase("test-1", AgentPhase.WAITING_CONFIRMATION)
                 val answer = AgentTranscriptEntry("final", AgentTranscriptRole.ASSISTANT,
                     "Synthetic reply", 1L, conversationId = "synthetic", turnId = "test-1")
@@ -716,14 +1108,33 @@ class MeetingCaptionsDeviceTest {
                     .filterIsInstance<TextView>()
                 assertTrue(row.any { it.text.toString() == "Late result" })
                 assertTrue(row.any { it.text.contains("one.txt") })
+                dialog.displayText("Unrelated private list")
+                assertTrue(dialog.taskMaterials().isNotEmpty())
+                client.desktopExecutorGranted = false
+                propose("7")
+                assertNull(handoff.review)
+                assertEquals("7:declined", events.last())
+                client.desktopExecutorGranted = true
+                propose("8")
+                client.desktopExecutorGranted = false
+            }
+            click(android.content.DialogInterface.BUTTON_POSITIVE)
+            inst.runOnMainSync {
+                assertEquals("8:declined", events.last())
+                assertNull(handoff.review)
+                assertEquals(2, tasks.size)
+                client.desktopExecutorGranted = true
                 propose("f")
+                val reviewRows = requireNotNull(handoff.review).window!!.decorView.tree()
+                assertFalse(reviewRows.filterIsInstance<TextView>().any { it.text.contains("Unrelated private list") })
+                assertEquals(1, reviewRows.filterIsInstance<android.widget.CheckBox>().size)
                 handoff.close()
                 dialog.dismiss()
                 assertEquals(2, tasks.size)
                 assertTrue(tasks.none { it() })
                 assertTrue(handoff.review == null)
                 handoff.phase("test-2", AgentPhase.FAILED)
-                assertEquals(listOf("e:submitted", "e:answered", "f:declined"), events.takeLast(3))
+                assertEquals(listOf("e:submitted", "e:answered", "7:declined", "8:declined", "f:declined"), events.takeLast(5))
             }
         } finally {
             inst.runOnMainSync { dialog.dismiss(); host.finish() }
@@ -770,6 +1181,7 @@ class MeetingCaptionsDeviceTest {
                 dialog.caption("""["Ignored",500,600,"b"]""")
                 tap(R.string.meeting_resume)
                 dialog.caption("""["Next meeting",700,800,"c"]""")
+                dialog.caption("""["今天开会。",2000,2200,"d"]""")
             }
             var translated = false
             for (i in 1..100) {
@@ -778,21 +1190,24 @@ class MeetingCaptionsDeviceTest {
                     // Pending rows also display the original, but only translated rows show both lines.
                     val list = dialog.window!!.decorView.tree().filterIsInstance<RecyclerView>()
                         .single { it.adapter is MeetingCaptionRows }
-                    translated = listOf("Hello everyone", "Next meeting").withIndex().all { (i, original) ->
+                    translated = listOf("Hello everyone", "Next meeting", "今天开会。").withIndex().all { (i, original) ->
                         val row = list.findViewHolderForAdapterPosition(i) as? MeetingCaptionRows.Row
                         row != null && row.sub.isShown && row.sub.text.toString() == original &&
-                            row.main.isShown && row.main.text.any { it in '\u4e00'..'\u9fff' }
+                            row.main.isShown && row.main.text.any {
+                                if (i == 2) it in 'A'..'Z' || it in 'a'..'z' else it in '\u4e00'..'\u9fff'
+                            }
                     }
                 }
                 if (translated) break
             }
             inst.runOnMainSync {
-                assertTrue("Expected two translations with the installed language pack", translated)
+                assertTrue("Expected translations in both directions with the installed language pack", translated)
                 choose(dialog, R.string.meeting_both, R.string.meeting_zh)
             }
             inst.waitForIdleSync()
             inst.runOnMainSync {
                 assertFalse(shown().any { it.text == "Hello everyone" || it.text == "Next meeting" })
+                assertTrue(shown().any { it.text == "今天开会。" })
                 choose(dialog, R.string.meeting_zh, R.string.meeting_both)
             }
             inst.waitForIdleSync()

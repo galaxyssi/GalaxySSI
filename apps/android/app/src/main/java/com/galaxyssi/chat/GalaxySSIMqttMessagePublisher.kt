@@ -79,8 +79,10 @@ internal object GalaxySSIMqttMessagePublisher {
         sourceMessageId: Long,
         conversationId: String,
         turnId: String,
-        topicOverride: String?
+        topicOverride: String?,
+        expectedGeneration: Long? = null
     ): Boolean {
+        if (expectedGeneration != null && !VoiceTaskRoute.isDirect(turnId)) return false
         if (taskId.isBlank() || conversationId.isBlank() || turnId.isBlank()) return false
         val payload = JSONObject()
             .put("type", "agent_task_cancel")
@@ -90,6 +92,14 @@ internal object GalaxySSIMqttMessagePublisher {
             .put("contact_id", contactId)
             .put("source_message_id", sourceMessageId)
             .put("time", System.currentTimeMillis())
+        if (VoiceTaskRoute.isDirect(turnId)) {
+            // Freeze the observed execution in the durable control, including offline retries.
+            val context = GalaxySSIMqttClient.applicationContext() ?: return false
+            val identity = AgentConnectorResponse(sourceMessageId, contactId, "", conversationId, turnId, taskId)
+            val generation = AgentConnectorResponseStore.withdrawalGeneration(context, identity) ?: return false
+            if (expectedGeneration != null && generation != expectedGeneration) return false
+            payload.put("execution_generation", generation)
+        }
         GalaxySSIMqttClient.applicationContext()?.let { context ->
             AppStore.contactById(context, contactId)?.let { contact ->
                 payload

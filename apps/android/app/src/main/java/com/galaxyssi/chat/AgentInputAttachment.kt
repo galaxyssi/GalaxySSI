@@ -73,6 +73,7 @@ object AgentTurnAttachmentRegistry {
 
     fun remove(turnId: String) {
         turns.remove(turnId)
+        if (VoiceTaskRoute.owns(turnId)) VoiceWindowFrames.shared.forget(turnId)
     }
 
     fun descriptors(turnId: String): JSONArray = JSONArray(get(turnId).map(AgentInputAttachment::descriptor))

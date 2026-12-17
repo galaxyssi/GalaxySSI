@@ -4,6 +4,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AgentRecoveryPacingTest {
+    @Test fun realReconnectCanAdvanceOneOldReadWithoutStartingAnUnboundedLoop() {
+        val last = 5_000L
+        val old = AgentRecoveryPacing.State(7, last + 3_600_000L, "2:3:running")
+        val now = last + 60_000L
+        assertNull(AgentRecoveryPacing.reserve(old, now))
+        assertNull(AgentRecoveryPacing.reserve(old, now, last))
+        assertNull(AgentRecoveryPacing.reserve(old, now, now + 1))
+        val renewed = requireNotNull(AgentRecoveryPacing.reserve(old, now, now))
+        assertEquals(old.progress, renewed.progress)
+        assertNull(AgentRecoveryPacing.reserve(renewed, now + 60_000L, now))
+        assertNull(AgentRecoveryPacing.reserve(renewed, now + 500L, now + 500L))
+        assertNotNull(AgentRecoveryPacing.reserve(renewed, now + 65_000L, now + 64_000L))
+    }
+
     @Test fun repeatedWakesCannotCreateUnboundedQueries() {
         var state = AgentRecoveryPacing.State()
         var requests = 0

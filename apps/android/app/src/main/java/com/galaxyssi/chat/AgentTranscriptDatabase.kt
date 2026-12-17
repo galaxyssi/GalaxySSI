@@ -426,6 +426,14 @@ internal class AgentTranscriptEntryDatabase(
         }
     }
 
+    /** Only indexed identifiers, ordered by submission rather than the last late task update. */
+    internal fun recentVoiceTurnIds(conversationId: String): List<String> =
+        readableDatabase.query(TABLE_ENTRIES, arrayOf("turn_id"),
+            "conversation_id = ? AND turn_id GLOB 'rtvoice-*' AND turn_id NOT GLOB 'rtvoice-answer-*'",
+            arrayOf(conversationId), "turn_id", null, "MIN(sequence) DESC", "32").use { cursor ->
+            buildList { while (cursor.moveToNext()) add(cursor.getString(0)) }
+        }
+
     fun firstEntryForTurn(conversationId: String, turnId: String): AgentTranscriptEntry? =
         readableDatabase.query(TABLE_ENTRIES, PAYLOAD_COLUMNS, "conversation_id=? AND turn_id=?",
             arrayOf(conversationId, turnId), null, null, "sequence ASC", "1")
@@ -475,6 +483,10 @@ internal class AgentTranscriptEntryDatabase(
 
     internal fun previewById(entryId: String): AgentTranscriptEntry? =
         queryStored("entry_id = ?", arrayOf(entryId))
+
+    internal fun previewByKey(conversationId: String, dedupeKey: String): AgentTranscriptEntry? =
+        if (dedupeKey.isBlank()) null else queryStored("conversation_id = ? AND dedupe_hash = ?",
+            arrayOf(conversationId, digest(dedupeKey)))
 
     fun findByDedupeKey(conversationId: String, dedupeKey: String): AgentTranscriptEntry? {
         if (dedupeKey.isBlank()) return null

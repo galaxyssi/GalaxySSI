@@ -130,7 +130,23 @@ internal fun MobileNativeAgent.continueObservedOutcomes(
 ): AgentPlan {
     val last = completed.lastOrNull()
     val continued = if (last == null) plan else ensureSupervisedProjectContinuation(plan, last.first, last.second)
-    if (continued.isSupervisedProjectPlan()) return continued
+    if (continued.isSupervisedProjectPlan()) {
+        if (!resumingPausedTask && completed.size == 1 && last != null &&
+            last.first.parameters["tool_id"] == AgentDesktopRemoteNativeTools.FILE_COMPARE) {
+            // Use the ordinary parser, scoped history, safety review and fresh receive approval.
+            // The unused supervisor stays superseded, not recorded as a successful connector call.
+            val local = VoicePickedDocument.next(continued.actions, last.second,
+                activeConversationContext.conversationId, activeConversationTurnId)
+            if (local != null) {
+                val decision = acceptSupervisedProjectPlan(continued, local.first, local.second)
+                if (decision.semanticallyExecutable) {
+                    recordAudit(AgentAuditEvent.PLAN_REPLANNED, "desktop_document_chosen_on_phone")
+                    return requireNotNull(decision.plan)
+                }
+            }
+        }
+        return continued
+    }
     val scope = AgentPlanContinuationScope.resolve(continued, activeConversationContext.conversationId,
         activeConversationTurnId, sessionId) ?: return continued
     val receipts = completed.associate { it.first.id to it.second }

@@ -153,6 +153,8 @@ internal object AndroidAgentResultRecovery {
             pending.recoverySuccessorSourceMessageId > 0) return false
         val currentGeneration = !fields.has("execution_generation")
         if (AgentPendingDeliveryStore.isSuperseded(context, source, pending.conversationId, pending.turnId)) return false
+        if (VoiceTaskRoute.isDirect(pending.turnId) &&
+            !VoiceTaskRoute.allowsPlanner(context, pending.conversationId, pending.turnId, pending.contactId)) return false
         if (!AgentConnectorResponseStore.receivedExecution(context, observation, currentGeneration) &&
             (ordinary == null || !AgentConnectorResponseStore.containsTurn(context, pending.conversationId, pending.turnId))) return true
         // A transport receipt or sibling reply isn't the missing child's supervisor result,

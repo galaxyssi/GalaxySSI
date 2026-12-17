@@ -255,9 +255,9 @@ class AgentLongTaskRecoveryWorker(
         val savedSource = savedMetadata["source_message_id"]?.toLongOrNull() ?: 0L
         val remoteExpired = savedSession?.phase == AgentPhase.WAITING_RESPONSE &&
             savedMetadata["resource_location"] == "desktop" && !workspace.status.isTerminal &&
-            AndroidAgentRemoteSilence.expired(applicationContext, savedSource, savedMetadata)
+            AndroidAgentRemoteSilence.expired(applicationContext, savedSource, workspaceId, savedMetadata)
         if (!remoteExpired && savedSession?.phase == AgentPhase.WAITING_RESPONSE &&
-            savedMetadata["resource_location"] == "desktop") {
+            (savedMetadata["resource_location"] == "desktop" || VoiceTaskRoute.isDirect(workspaceId))) {
             AndroidAgentRecoveryWake.request(applicationContext)
             return Result.success()
         }
@@ -304,7 +304,7 @@ class AgentLongTaskRecoveryWorker(
                                 runtime.reconcileSavedAgentTeam() ?: runtime.snapshot()
                             } else if (decision.mode == AgentLongTaskRecoveryMode.REMOTE_SILENCE) {
                                 val current = runtime.pendingConnectorMetadata(savedSource)
-                                if (AndroidAgentRemoteSilence.expired(context, savedSource, current)) {
+                                if (AndroidAgentRemoteSilence.expired(context, savedSource, workspaceId, current)) {
                                     runtime.handleConnectorTimeout(savedSource, AgentConnectorTimeoutStage.NOT_ACCEPTED,
                                         recoveryExhausted = true) ?: runtime.snapshot()
                                 } else runtime.snapshot()

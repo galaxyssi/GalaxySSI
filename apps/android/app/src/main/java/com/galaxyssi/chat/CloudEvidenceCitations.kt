@@ -17,7 +17,11 @@ internal object CloudEvidenceCitations {
 
     fun resolve(answer: String, evidence: List<Pair<String, String>>): Resolution {
         if (!answer.contains("[[cite:")) return Resolution(answer, emptyList())
-        val sources = AgentWebEvidenceVerification.citationSources(evidence)
+        return resolveSources(answer, AgentWebEvidenceVerification.citationSources(evidence))
+    }
+
+    fun resolveSources(answer: String, sources: List<Source>): Resolution {
+        if (!answer.contains("[[cite:")) return Resolution(answer, emptyList())
         val byId = sources.groupBy { it.id }.filterValues { values -> values.map { it.url }.distinct().size == 1 }
         val protected = mutableListOf<IntRange>()
         val offsets = mutableListOf(0)

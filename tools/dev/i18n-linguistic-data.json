@@ -2,6 +2,10 @@
   "schema": "galaxyssi.i18n-linguistic-data.v1",
   "files": [
     {
+      "path": "apps/android/app/src/main/java/com/galaxyssi/chat/VoiceDelegationLexicon.kt",
+      "reason": "Exact bilingual spoken mail answers, delegation grammar and risk-trigger vocabulary; never displayed or synthesized"
+    },
+    {
       "path": "apps/android/app/src/main/java/com/galaxyssi/chat/TeamClinicalFieldGrammar.kt",
       "reason": "Locale-independent patient identifier field names for collaboration privacy screening; not UI text"
     },

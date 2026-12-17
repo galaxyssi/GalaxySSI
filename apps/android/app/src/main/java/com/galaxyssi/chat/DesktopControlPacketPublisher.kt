@@ -15,6 +15,7 @@ internal object DesktopControlPacketPublisher {
         transient: Boolean,
         ready: (String) -> Boolean,
         scheduleRetries: () -> Unit,
+        trackDelivery: ((String) -> Unit)? = null,
         send: (String, String, String?, String, Boolean) -> Boolean
     ): Boolean {
         val link = if (clientRouteId.isBlank()) {
@@ -23,6 +24,12 @@ internal object DesktopControlPacketPublisher {
             GalaxySSILinkProtocol.serverLink(context, desktopId, clientRouteId)
         } ?: return false
         if (!connected || !link.paired || !GalaxySSICrypto.hasDesktopSession(context, desktopId)) return false
+        val review = payload.optString("type") == "desktop_executor_request" &&
+            payload.optString("tool_id") == AgentWindowReview.WIRE_TOOL
+        val lookup = payload.optString("type") == DesktopToolReply.LOOKUP
+        if ((review || lookup || payload.optString("type") == "desktop_tool_call_request") &&
+            (clientRouteId.isBlank() || !link.fullDesktopExecutor)) return false
+        if ((review || lookup) && (durable || !transient)) return false
         val transientQuery = transient || MqttQueryDeliveryPolicy.isTransient(payload.optString("type"))
         if (transientQuery && !ready(link.routes.control)) return false
         val durableDelivery = durable && !transientQuery
@@ -41,6 +48,7 @@ internal object DesktopControlPacketPublisher {
         if (transient && wirePayload.toByteArray(Charsets.UTF_8).size >
             GalaxySSIMqttWireChunking.DEFAULT_DIRECT_LIMIT_BYTES) return false
         if (durableDelivery) {
+            trackDelivery?.invoke(messageId)
             if (!GalaxySSILinkDeliveryStore.enqueue(context, messageId, link.routes.control, wirePayload,
                 receiptRoutes = link.routes, transportTraffic = MqttTrafficPolicy.classify(payload),
                 payloadType = payload.optString("type"))) return false

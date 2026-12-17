@@ -4,6 +4,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AgentTimerIdentityTest {
+    @Test fun cancelledIdentityCannotDispatchAgain() {
+        val timer = AgentDeviceOperation("chat", seconds = 30, status = "cancelled", dispatched = true)
+        val rejected = requireNotNull(AgentTimerIdentity.rejection(timer.id, timer))
+        assertEquals("timer_already_cancelled", rejected["error_code"])
+        assertEquals("false", rejected["dispatch_accepted"])
+        assertNull(AgentTimerIdentity.rejection("", timer))
+    }
+
     @Test fun newTimerOmitsIdentityAndGuessDoesNotDispatch() {
         assertNull(AgentTimerIdentity.rejection("", null))
         val rejected = requireNotNull(AgentTimerIdentity.rejection("timer-1min", null))
