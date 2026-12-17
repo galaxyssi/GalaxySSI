@@ -28,10 +28,12 @@
     if ([...scene.options].some(option => option.value === saved)) scene.value = saved;
   } catch { /* Keep the default mode when storage is unavailable. */ }
   const fontKey = "galaxyssi.liveCaptionSize";
+  const coach = window.createMeetingCoach(simplified, () => call?.tracks.system);
   let size = 18;
   function setSize(value) {
     size = Math.min(36, Math.max(12, Math.round(value)));
     rows.style.setProperty("--caption-size", size + "px");
+    get("Coach").style.setProperty("--caption-size", size + "px");
     get("Size").value = String(size);
     get("Smaller").disabled = size <= 12;
     get("Larger").disabled = size >= 36;
@@ -59,6 +61,7 @@
     const issues = Object.entries(call?.states || {}).filter(([, state]) => !["live", "connecting"].includes(state));
     const reconnecting = issues.length > 0 && !Object.values(call.states).includes("live");
     sources.system.hidden = !isPhone();
+    coach.render(isPhone(), isPhone() && !locked && !paused && !muted.system && call?.states.system === "live");
     mic.disabled = scanning && !call;
     system.disabled = (scanning && !call) || !system.options.length;
     get("Volume").hidden = !isChat();
@@ -216,6 +219,7 @@
       article.className = who;
       article.append(title, time, row.original, row.second);
       rows.append(article);
+      row.ordinal = entries.length;
       entries.push(row);
       empty.hidden = true;
       get("Copy").disabled = false;
@@ -226,6 +230,7 @@
       row.translation = item.translation;
       row.translatedTarget = /\p{Script=Han}/u.test(item.translation) ? "zh" : "en";
       updateRow(row);
+      coach.observe(row);
       follow();
       return;
     }
@@ -245,6 +250,7 @@
     follow();
   }
   function reset() {
+    coach.reset();
     entries.length = 0;
     byId.clear();
     rows.replaceChildren();
@@ -340,6 +346,7 @@
   api.onSensitiveStateClear(() => {
     if (locked) return;
     locked = true;
+    coach.lock();
     deviceScan++;
     if (call) call.reopen = dialog.open;
     dialog.close();

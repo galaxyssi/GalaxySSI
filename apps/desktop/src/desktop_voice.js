@@ -2,19 +2,47 @@ const { execFile, spawn } = require("node:child_process");
 const { createInterface } = require("node:readline");
 const { pathToFileURL } = require("node:url");
 const path = require("node:path");
+const fs = require("node:fs/promises");
+
+// Only the dedicated Windows store may retain a library between launches.
+// Neither paths from the renderer nor a plaintext fallback are accepted.
+async function meetingLibrary(op, text) {
+  const { app, safeStorage, powerMonitor } = require("electron");
+  const file = path.join(app.getPath("userData"), "meeting-notes.enc");
+  try {
+    if (process.platform !== "win32" || powerMonitor.getSystemIdleState(1) === "locked") return { error: "locked" };
+    if (op === "forgetNotes") {
+      await fs.rm(file, { force: true });
+      await fs.rm(file + ".tmp", { force: true });
+      return { ok: true };
+    }
+    if (!await safeStorage.isAsyncEncryptionAvailable()) return { error: "storage" };
+    if (op === "loadNotes") {
+      const decrypted = await safeStorage.decryptStringAsync(await fs.readFile(file));
+      return { text: decrypted.result };
+    }
+    if (typeof text !== "string" || !text.trim() || Buffer.byteLength(text) > 1024 * 1024) return { error: "invalid" };
+    await fs.writeFile(file + ".tmp", await safeStorage.encryptStringAsync(text), { mode: 0o600 });
+    await fs.rename(file + ".tmp", file);
+    return { ok: true };
+  } catch (error) {
+    return op === "loadNotes" && error.code === "ENOENT" ? { text: "" } : { error: "storage" };
+  }
+}
 
 function installDesktopVoice({ ipcMain, contents, entry, findPython, backend, origin, token, startBackend }) {
   const page = pathToFileURL(entry).href;
   const helper = path.join(backend, "desktop_loopback.py");
   const sessions = new Map();
   let capture;
+  let notesIdle = Promise.resolve();
 
   async function signal(request) {
     try {
       const response = await fetch(origin + "/api/desktop-voice", {
         method: "POST", body: JSON.stringify(request),
         headers: { "Content-Type": "application/json", "X-GalaxySSI-Token": token() },
-        signal: AbortSignal.timeout(["start", "translate"].includes(request.op) ? 45000 : 5000)
+        signal: AbortSignal.timeout(["start", "translate", "suggest"].includes(request.op) ? 45000 : 5000)
       });
       if (response.ok) return await response.json();
     } catch { /* keep backend errors and private data out of the renderer */ }
@@ -74,6 +102,11 @@ function installDesktopVoice({ ipcMain, contents, entry, findPython, backend, or
     if (event.sender !== contents || event.senderFrame !== contents.mainFrame ||
         event.senderFrame.url !== page) return { error: "invalid" };
     const { op, source, id } = request;
+    if (["loadNotes", "saveNotes", "forgetNotes"].includes(op)) {
+      const result = notesIdle.then(() => meetingLibrary(op, request.text));
+      notesIdle = result.then(() => {});
+      return result;
+    }
     if (op === "outputs") {
       if (process.platform !== "win32") return { error: "windows" };
       return new Promise(resolve => {
@@ -100,7 +133,8 @@ function installDesktopVoice({ ipcMain, contents, entry, findPython, backend, or
       if (reply.error) stop(source, id);
       return reply;
     }
-    if (sessions.get(source) !== id || !["translate", "alive"].includes(op)) return { error: "closed" };
+    if (sessions.get(source) !== id ||
+        !(["translate", "alive"].includes(op) || (source === "system" && op === "suggest"))) return { error: "closed" };
     return signal(request);
   });
   function release() {
