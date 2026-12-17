@@ -230,6 +230,10 @@ if (fs.existsSync(electronExe)) {
 requirePath(signalExe, "Packaged GalaxySSI executable");
 
 copyRecursive(path.join(root, "src"), path.join(appDir, "src"));
+for (const file of ["dist/umd/t2cn.js", "package.json", "LICENSE", "LICENSES", "THIRD_PARTY_LICENSES.md"]) {
+  const relative = path.join("node_modules", "opencc-js", file);
+  copyRecursive(path.join(root, relative), path.join(appDir, relative));
+}
 copyRecursive(path.join(root, "assets"), path.join(appDir, "assets"));
 copyRecursive(path.join(root, "scripts"), path.join(appDir, "scripts"), {
   ignore: (_full, entry) => entry === "package-win.js"

@@ -16,6 +16,17 @@
   let call, deviceScan = 0, scanning = false, paused = false, following = true, locked = false;
   let closing = Promise.resolve(), scanError = "", noticeTimer;
   const entries = [], byId = new Map();
+  const sceneKey = "galaxyssi.liveVoiceScene";
+  let convert;
+  function simplified(text) {
+    if (!/\p{Script=Han}/u.test(text)) return text;
+    convert ??= window.OpenCC.Converter({ from: "tw", to: "cn" });
+    return convert(text);
+  }
+  try {
+    const saved = localStorage.getItem(sceneKey);
+    if ([...scene.options].some(option => option.value === saved)) scene.value = saved;
+  } catch { /* Keep the default mode when storage is unavailable. */ }
   const fontKey = "galaxyssi.liveCaptionSize";
   let size = 18;
   function setSize(value) {
@@ -133,11 +144,12 @@
     row.target = zh && zh >= (row.text.match(/[a-z]+/gi) || []).length ? "en" : "zh";
     const both = language.value === "both";
     const show = both || (language.value === "zh" && row.target === "zh");
-    const translated = show && row.translation && row.target === row.translatedTarget && row.translation !== row.text
-      ? row.translation : "";
+    const original = simplified(row.text);
+    const target = show && row.translation && row.target === row.translatedTarget ? simplified(row.translation) : "";
+    const translated = target !== original ? target : "";
     row.original.classList.toggle("secondary", both);
     row.original.hidden = !both && Boolean(translated);
-    if (row.original.textContent !== row.text) row.original.textContent = row.text;
+    if (row.original.textContent !== original) row.original.textContent = original;
     if (row.second.textContent !== translated) row.second.textContent = translated;
     row.second.hidden = !translated;
     if (isChat() && show && row.sourceText !== row.text && /[\p{L}]/u.test(row.text) && call) {
@@ -296,6 +308,7 @@
   };
   get("Back").onclick = () => dialog.close();
   scene.onchange = () => {
+    try { localStorage.setItem(sceneKey, scene.value); } catch { /* session only */ }
     end();
     reset();
     muted.mic = muted.system = false;
@@ -319,8 +332,8 @@
   };
   stop.onclick = () => end();
   get("Copy").onclick = async () => {
-    const text = entries.map(row => [row.time + " " + row.title, row.text,
-      row.text === row.sourceText && !row.second.hidden ? row.translation : ""].filter(Boolean).join("\n")).join("\n\n");
+    const text = entries.map(row => [row.time + " " + row.title, row.original.textContent,
+      row.text === row.sourceText && !row.second.hidden ? row.second.textContent : ""].filter(Boolean).join("\n")).join("\n\n");
     try { await navigator.clipboard.writeText(text); message("Transcript copied", true); }
     catch { message("Copy failed", true); }
   };

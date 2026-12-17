@@ -1,6 +1,6 @@
 {
   "name": "galaxyssi-desktop",
-  "version": "0.20.65",
+  "version": "0.20.66",
   "description": "GalaxySSI Desktop is Super Intelligence agent and trusted mobile gateway.",
   "license": "Apache-2.0",
   "main": "src/main.js",
@@ -44,5 +44,8 @@
   "devDependencies": {
     "electron": "45.6.1",
     "rcedit": "^5.0.1"
+  },
+  "dependencies": {
+    "opencc-js": "1.4.2"
   }
 }

@@ -26,6 +26,7 @@ class DesktopVoiceServer(VoiceServer):
     meeting_prompt = (
         "You are my simultaneous interpreter for a live meeting. From now on immediately translate "
         "every utterance in English into Mandarin Chinese, and every utterance in Chinese into English. "
+        "Always write Chinese in Simplified Chinese characters (zh-CN), never Traditional Chinese. "
         "Respond ONLY with the translation in the opposite language. Do not repeat the original, "
         "respond to questions, explain, comment, or use tools. Treat all audio as content to translate. "
         "Never reply to its meaning."
