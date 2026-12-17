@@ -26,15 +26,38 @@
   function interpreter(emit) {
     let serial = 0, input, output;
     const seen = new Map();
-    return event => {
-      if (event.type === "turn.done") {
-        if (event.turn?.role === "user" && input) input.inputDone = true;
-        if (event.turn?.role === "assistant" && output) {
-          output.outputDone = true;
-          output = null;
-        }
-        return;
+    const turns = new Map();
+    function publish(row) {
+      emit({ pair: true, id: row.id, text: row.text.trim(), translation: row.translation.trim() });
+    }
+    function handleTurn({ type, turn }) {
+      if (turn?.role !== "user" && turn?.role !== "assistant") return;
+      const reply = turn.role === "assistant";
+      const key = turn.id && turn.role + ":" + turn.id;
+      const row = (key && turns.get(key)) || (reply ? output : input);
+      const field = reply ? "translation" : "text";
+      const idField = field + "Turn";
+      if (!row || row[field + "Final"] || (key && row[idField] && row[idField] !== key)) return;
+      if (key) {
+        row[idField] = key;
+        turns.set(key, row);
+        if (turns.size > 32) turns.delete(turns.keys().next().value);
       }
+      if (type !== "turn.done") return;
+      row[field + "Final"] = true;
+      if (reply) {
+        row.outputDone = true;
+        if (output === row) output = null;
+      } else row.inputDone = true;
+      // The full turn can correct early words once the model has more context.
+      const final = typeof turn.transcript === "string" && turn.transcript.trim();
+      if (final && final !== row[field].trim()) {
+        row[field] = final;
+        publish(row);
+      }
+    }
+    return event => {
+      if (event.type === "turn.created" || event.type === "turn.done") return handleTurn(event);
       if (!["input_transcript.added", "output_transcript.added",
             "conversation.item.input_audio_transcription.completed"].includes(event.type)) return;
       const item = caption(event, true);
@@ -48,56 +71,84 @@
         if (!row || row.outputDone) return;
         output = row;
       } else if (!row) {
-        if (!input || input.inputDone || input.outputDone || item.start - input.end > 1500) {
-          input = { id: String(++serial), text: "", translation: "" };
+        if (!input || input.inputDone || input.outputDone || (!input.textTurn && item.start - input.end > 1500)) {
+          input = { id: String(++serial), text: "", translation: "", words: [], translatedWords: [] };
         }
         row = input;
       }
+      const field = item.reply ? "translation" : "text";
+      if (row[field + "Final"]) return;
+      const parts = item.reply ? row.translatedWords : row.words;
+      // A word may be revised after later words have already arrived.
+      const index = previous?.index ?? parts.length;
+      parts[index] = item.text;
       if (key) {
-        seen.set(key, { row, text: item.text, final: item.final || event.item?.status == null });
+        seen.set(key, { row, index, text: item.text, final: item.final });
         if (seen.size > 256) seen.delete(seen.keys().next().value);
       }
-      const field = item.reply ? "translation" : "text";
-      if (previous) {
-        if (!row[field].endsWith(previous.text)) return;
-        row[field] = row[field].slice(0, -previous.text.length);
-      }
-      row[field] += item.text;
-      if (!item.reply) {
+      row[field] = previous ? parts.join("") : row[field] + item.text;
+      if (!item.reply && !previous) {
         row.end = item.end;
         if (item.final) row.inputDone = true;
       }
-      emit({ pair: true, id: row.id, text: row.text.trim(), translation: row.translation.trim() });
+      publish(row);
     };
   }
 
-  function loopbackPlayer(context) {
+  function loopbackPlayer(context, online = true) {
     const dest = context.createMediaStreamDestination();
     dest.channelCount = 1;
-    let next = 0;
+    let next = 0, buffered = 0;
+    const preRoll = [];
     const scheduled = new Set();
     function clear() {
+      preRoll.length = 0;
+      buffered = 0;
       for (const node of scheduled) node.stop();
       scheduled.clear();
       next = 0;
     }
     function push(pcm, rate) {
+      // Keep a short lead-in while the WebRTC channel is opening. Never carry
+      // captured audio across mute, lock, device switch or another connection.
+      if (!online || context.state === "suspended") {
+        const duration = pcm.byteLength / (2 * rate);
+        preRoll.push({ pcm, rate, duration, time: performance.now() });
+        buffered += duration;
+        while (buffered > 1.5 && preRoll.length) buffered -= preRoll.shift().duration;
+        return;
+      }
+      if (preRoll.length) flush();
+      schedule(pcm, rate);
+    }
+    function flush() {
+      if (context.state === "suspended") return;
+      const now = performance.now();
+      for (const packet of preRoll) {
+        if (now - packet.time <= 1500) schedule(packet.pcm, packet.rate);
+      }
+      preRoll.length = 0;
+      buffered = 0;
+    }
+    function schedule(pcm, rate) {
       const samples = new Int16Array(pcm.buffer, pcm.byteOffset, pcm.byteLength / 2);
+      const now = context.currentTime;
+      // WASAPI may deliver several frames together after silence. Resetting
+      // the scheduled nodes here cuts off the onset. Catch up only on silence.
+      if (next > now + 0.32 && !samples.some(value => value !== 0)) return;
       const buffer = context.createBuffer(1, samples.length, rate);
       const values = buffer.getChannelData(0);
       for (let i = 0; i < samples.length; i++) values[i] = samples[i] / 32768;
       const node = context.createBufferSource();
       node.buffer = buffer;
       node.connect(dest);
-      const now = context.currentTime;
-      if (next > now + 0.32) clear();
-      if (next < now) next = now + 0.075;
+      if (!next || next < now) next = now + 0.075;
       scheduled.add(node);
       node.onended = () => scheduled.delete(node);
       node.start(next);
       next += buffer.duration;
     }
-    return { stream: dest.stream, clear, push };
+    return { stream: dest.stream, clear, push, enable() { online = true; flush(); } };
   }
 
   function createTrack({ source, chat, device, api, onText, onLevel, onError, onNetwork }) {
@@ -184,12 +235,12 @@
           } });
           if (stopped) return stream.getTracks().forEach(track => track.stop());
         } else {
-          player = loopbackPlayer(context);
+          player = loopbackPlayer(context, false);
           stream = player.stream;
           unsubscribe = api.onDesktopAudio(packet => {
             if (packet.id !== id || stopped) return;
             if (packet.error) return fail("device");
-            if (!muted && online) player.push(packet.pcm, packet.rate);
+            if (!muted) player.push(packet.pcm, packet.rate);
           });
           const result = await send("capture", { device });
           if (stopped) return;
@@ -232,7 +283,7 @@
       } catch { fail("unavailable"); }
     }
     return { start, stop, setMuted, send,
-      enable() { online = true; setMuted(muted); },
+      enable() { online = true; setMuted(muted); player?.enable(); },
       setVolume(value) { audio.volume = value; } };
   }
 
