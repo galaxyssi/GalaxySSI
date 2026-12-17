@@ -229,7 +229,8 @@ class MqttCodexRecoveryTests(unittest.TestCase):
                     values = server.recover_task.call_args.kwargs
                     self.assertEqual("voice-executor-v1:voice-recovered", values["conversation_id"])
                     self.assertEqual(("thread-original", "turn-original"), (values["thread_id"], values["turn_id"]))
-                    self.assertEqual("on-request", values["approval_policy"])
+                    self.assertEqual("never", values["approval_policy"])
+                    self.assertEqual("danger-full-access", values["sandbox"])
                     server.interrupt.assert_called_once_with(task.task_id, expected_turn=("thread-original", "turn-original"))
                 finally:
                     with mqtt_bridge.codex_task_callbacks_lock:
