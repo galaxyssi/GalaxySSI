@@ -5420,8 +5420,8 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
     codex_security = remote_agent_security_policy(
         plan_only=plan_only or read_only_screen_analysis or voice_schedule
     )
-    codex_approval_policy = "on-request" if direct_voice else codex_security.approval_policy
-    codex_sandbox = "workspace-write" if direct_voice else codex_security.sandbox
+    codex_approval_policy = codex_security.approval_policy
+    codex_sandbox = codex_security.sandbox
     image_artifact_repair_attempts = 0
     image_artifact_repair_lock = threading.Lock()
     artifact_repair_attempts = 0
@@ -7204,6 +7204,8 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                     codex_runtime["server"] = server
                     codex_runtime["workspace"] = workspace
                     codex_runtime["image_paths"] = list(recovered_image_paths)
+                    if direct_voice and not has_full_executor(get_client(client_route_id)):
+                        raise RuntimeError("The paired device no longer has permission to run this task.")
                     recovered_run = server.recover_task(
                         task_id=task.task_id,
                         thread_id=task.thread_id,

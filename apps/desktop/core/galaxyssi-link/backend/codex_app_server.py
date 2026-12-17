@@ -184,6 +184,7 @@ class CodexRun:
     stall_replans: int = 0
     failure_counts: dict[str, int] = field(default_factory=dict)
     observed_failure_items: set[tuple[str, str]] = field(default_factory=set)
+    runtime_hint_turn: str = ""
     replan_inflight: bool = False
     verifying_recovered_pin: bool = False
     finished: bool = False
@@ -194,6 +195,7 @@ class CodexRun:
     last_output_delta_monotonic: float = 0.0
     working_directory: str = ""
     sandbox: str = "read-only"
+    approval_policy: str = "never"
     model: str = "gpt-5.6-sol"
     reasoning_effort: str = "medium"
     web_evidence_packs: list[dict[str, Any]] = field(default_factory=list)
@@ -475,6 +477,7 @@ class CodexAppServer:
             execution_harness=execution_harness,
             working_directory=str(Path(cwd).expanduser().resolve()),
             sandbox=sandbox,
+            approval_policy=approval_policy,
             model=model,
             reasoning_effort=resolved_policy.reasoning_effort.value,
         )
@@ -798,6 +801,7 @@ class CodexAppServer:
             provider_recovery=ProviderRecovery(history_ready=False),
             working_directory=str(Path(cwd).expanduser().resolve()) if cwd else "",
             sandbox=sandbox,
+            approval_policy=approval_policy,
             model=model,
         )
         run.execution_harness = AgentExecutionHarness(
@@ -1418,6 +1422,27 @@ class CodexAppServer:
         """The 180-second watchdog owns silence; do not steer or renew its lease."""
         return False
 
+    def _notify_voice_runtime_failure(self, run: CodexRun, thread_id: str, turn_id: str) -> None:
+        with self._lock:
+            if (self._runs.get(run.task_id) is not run or run.finished or run.pending_requests
+                    or not thread_id or not turn_id or (run.thread_id, run.turn_id) != (thread_id, turn_id)):
+                return
+        # Never forward command text or stderr as instructions, or retry the user's task.
+        note = (
+            "GalaxySSI runtime notice, not a user request or approval: the last shell process could not "
+            "start because the app runtime provisioning service was unavailable. Do not repeat that command. "
+            "For a combined read, try separate single-file reads. Otherwise use a different available "
+            "authorized tool if appropriate. Keep all permissions, required guidance and user constraints. "
+            "Never replay completed actions. If blocked, explain what could not run and what remains unverified."
+        )
+        try:
+            self._request("turn/steer", {
+                "threadId": thread_id, "expectedTurnId": turn_id,
+                "input": self._user_input(note, [], include_task_policy=False, include_response_policy=False),
+            }, timeout=5)
+        except Exception:
+            log.warning("Runtime notice was not accepted; leaving the original Codex turn unchanged")
+
     def _record_failed_item(self, run: CodexRun, item: dict) -> None:
         if run.finished:
             return
@@ -1439,8 +1464,13 @@ class CodexAppServer:
             run.observed_failure_items.add(identity)
         detail = self._item_detail(item, item_type) or raw_status or item_type
         native_recovery = item_type == "commandExecution"
+        runtime_unavailable = False
         if native_recovery:
             output = str(item.get("aggregatedOutput") or item.get("stderr") or "").strip()
+            runtime_unavailable = (
+                item.get("exitCode") == -1 and item.get("source") == "unifiedExecStartup"
+                and output.startswith("Failed to create unified exec process: app runtime provisioning service is unavailable")
+            )
             # A repaired script can use the same command but fail differently.
             # Put the error tail before the command so fingerprint truncation
             # does not conflate distinct native recovery attempts.
@@ -1460,6 +1490,13 @@ class CodexAppServer:
             run.failure_counts[signature] = count
         if can_replan:
             if native_recovery:
+                if (runtime_unavailable and run.conversation_id == VOICE_EXECUTOR_PREFIX + run.task_id
+                        and run.turn_id and run.runtime_hint_turn != run.turn_id and not run.pending_requests):
+                    run.runtime_hint_turn = run.turn_id
+                    threading.Thread(
+                        target=self._notify_voice_runtime_failure, args=(run, run.thread_id, run.turn_id),
+                        daemon=True, name=f"codex-runtime-notice-{run.task_id[:8]}",
+                    ).start()
                 # Codex already receives command output. Let that turn repair
                 # it without an extra steer or consuming the stall-replan budget.
                 return
@@ -1474,6 +1511,7 @@ class CodexAppServer:
         threading.Thread(
             target=self._stop_repeated_failure,
             args=(run, item_type, detail, count),
+            kwargs={"runtime_unavailable": runtime_unavailable},
             daemon=True,
             name=f"codex-failure-budget-{run.task_id[:8]}",
         ).start()
@@ -1484,6 +1522,8 @@ class CodexAppServer:
         item_type: str,
         detail: str,
         count: int,
+        *,
+        runtime_unavailable: bool = False,
     ) -> None:
         with self._lock:
             if run.finished:
@@ -1500,6 +1540,13 @@ class CodexAppServer:
             f"Codex stopped after the same {item_type} failure repeated {count} times. "
             "The latest verified workspace state was preserved."
         )
+        if runtime_unavailable:
+            message = (
+                "电脑已收到任务，但 Codex 的命令运行环境不可用，无法启动所需的命令。任务已停止，未能核实完成。"
+                if run.prefers_chinese else
+                "The computer received the task, but the Codex command runtime was unavailable. "
+                "The required command could not start. The task stopped without verifying completion."
+            )
         progress = self._narration_progress(
             f"failure-budget-{count}",
             message,
@@ -2440,7 +2487,8 @@ class CodexAppServer:
         elif "id" in message:
             approval = self._pending_approval(task_id, message)
             if approval is not None:
-                if (is_voice_executor(run.conversation_id) and run.execution_policy.execution_mode.value != "plan_only"
+                if (is_voice_executor(run.conversation_id) and run.approval_policy != "never"
+                        and run.execution_policy.execution_mode.value != "plan_only"
                         and run.thread_id and run.turn_id and params.get("threadId") == run.thread_id
                         and params.get("turnId") == run.turn_id):
                     # The user delegated the task, not every operation Codex may later request.
@@ -2457,6 +2505,8 @@ class CodexAppServer:
                         "approval_request": approval.public(),
                     })
                     return
+                # Unexpected permission requests on unattended voice turns must not
+                # become phone prompts or silently authorize additional capabilities.
                 approved = (
                     run.execution_policy.execution_mode.value != "plan_only"
                     and not is_phone_planner(run.conversation_id)

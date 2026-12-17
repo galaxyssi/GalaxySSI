@@ -54,7 +54,8 @@ class MqttPhonePlannerSessionTests(unittest.TestCase):
             args, options = self.server.start_calls[-1]
             self.assertEqual(goal, args[1])
             self.assertEqual(f"voice-executor-v1:phone-step-{number}", options["conversation_id"])
-            self.assertEqual("on-request", options["approval_policy"])
+            self.assertEqual("never", options["approval_policy"])
+            self.assertEqual("danger-full-access", options["sandbox"])
             self.assertNotIn("planner_evidence", options)
         self.assertFalse(self.server.steers)
 
@@ -114,6 +115,16 @@ class MqttPhonePlannerSessionTests(unittest.TestCase):
                 self.start_step(number, turn=f"rtvoice-direct-{number}", connector_task_mode=mode)
             self.assertFalse(self.server.start_calls)
             self.assertFalse(self.server.steers)
+
+    @patch.object(mqtt_bridge, "get_client", return_value={"paired": True})
+    def test_direct_voice_rechecks_executor_permission_after_warmup(self, _client):
+        self.server.warm = lambda: setattr(self.server, "revoked", True)
+        with patch.object(mqtt_bridge, "has_full_executor",
+                          side_effect=lambda _: not getattr(self.server, "revoked", False)):
+            self.start_step(1, turn="rtvoice-direct-1", connector_task_mode="")
+        self.assertTrue(self.server.revoked)
+        self.assertFalse(self.server.start_calls)
+        self.assertFalse(self.server.steers)
 
     def test_reviewed_voice_material_is_bound_to_transfer_and_not_in_the_task_goal(self):
         import input_attachment_transfer as transfer

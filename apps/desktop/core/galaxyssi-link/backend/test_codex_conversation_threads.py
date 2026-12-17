@@ -435,9 +435,29 @@ class CodexConversationThreadTests(unittest.TestCase):
         self.assertFalse(any("output_delta" in event for _, event in events))
         self.assertNotIn("private chain of thought", str(events))
 
+    def test_unattended_voice_uses_native_sandbox_and_never_prompts_or_grants_extra_permissions(self):
+        server, run, events = self._event_server()
+        run.conversation_id = codex_app_server.VOICE_EXECUTOR_PREFIX + run.task_id
+        with patch.object(server, "_request", return_value={"thread": {"id": "fixture"}}) as rpc:
+            server._start_thread(self.temporary_workspace.name, run.model, run.conversation_id,
+                                 approval_policy="never", sandbox="danger-full-access")
+        params = rpc.call_args.args[1]
+        self.assertEqual("never", params["approvalPolicy"])
+        self.assertIsNone(params["sandbox"])
+        self.assertEqual("workspace-write", codex_app_server.thread_sandbox(run.conversation_id, "workspace-write"))
+        self.assertEqual("read-only", codex_app_server.thread_sandbox(run.conversation_id, "read-only"))
+        with patch.object(server, "_write_server_response") as reply:
+            server._handle_event({"id": 42, "method": "item/commandExecution/requestApproval",
+                                  "params": {"threadId": run.thread_id, "turnId": run.turn_id,
+                                             "itemId": "request", "command": "python verify.py"}})
+        reply.assert_called_once_with(42, {"decision": "decline"})
+        self.assertFalse(run.pending_requests)
+        self.assertFalse(any(event.get("status") == "waiting_approval" for _, event in events))
+
     def test_voice_forwards_only_a_real_codex_permission_request_and_waits_for_the_matching_decision(self):
         server, run, events = self._event_server()
         run.conversation_id = codex_app_server.VOICE_EXECUTOR_PREFIX + run.task_id
+        run.approval_policy = "on-request"
         responses = []
         server._write_server_response = lambda request, result: responses.append((request, result))
         message = {"id": 41, "method": "item/commandExecution/requestApproval",
@@ -735,6 +755,81 @@ class CodexConversationThreadTests(unittest.TestCase):
 
         self.assertEqual(1, len(started))
         self.assertEqual(server._stop_repeated_failure, started[0][0])
+
+    @staticmethod
+    def _startup_failure():
+        return {
+            "id": "startup-1", "type": "commandExecution", "status": "failed",
+            "source": "unifiedExecStartup", "exitCode": -1, "durationMs": 0,
+            "command": "Get-Content -Raw private-a,private-b",
+            "aggregatedOutput": "Failed to create unified exec process: app runtime provisioning service "
+                                "is unavailable; refusing helper fallback",
+        }
+
+    def test_voice_startup_failure_notifies_original_turn_once_without_replaying_task(self):
+        server, run, _ = self._event_server()
+        run.conversation_id = codex_app_server.VOICE_EXECUTOR_PREFIX + run.task_id
+        item = self._startup_failure()
+        item["aggregatedOutput"] += "\nprivate-error-text"
+        with patch.object(codex_app_server.threading, "Thread") as worker:
+            server._record_failed_item(run, item)
+            server._record_failed_item(run, item)
+            server._record_failed_item(run, dict(item, id="other", command="Get-Location"))
+        worker.assert_called_once()
+        kwargs = worker.call_args.kwargs
+        with patch.object(server, "_request", return_value={"turnId": run.turn_id}) as rpc:
+            kwargs["target"](*kwargs["args"])
+        rpc.assert_called_once()
+        method, params = rpc.call_args.args
+        self.assertEqual("turn/steer", method)
+        self.assertEqual(run.thread_id, params["threadId"])
+        self.assertEqual(run.turn_id, params["expectedTurnId"])
+        self.assertIn("single-file reads", str(params["input"]))
+        self.assertNotIn("private-", str(params))
+        self.assertFalse(run.finished)
+        self.assertEqual(0, run.stall_replans)
+
+    def test_runtime_notice_does_not_cross_turns_or_pending_authorizations(self):
+        server, run, _ = self._event_server()
+        with patch.object(server, "_request") as rpc:
+            server._notify_voice_runtime_failure(run, run.thread_id, "stale")
+            run.pending_requests["approval"] = object()
+            server._notify_voice_runtime_failure(run, run.thread_id, run.turn_id)
+            run.pending_requests.clear()
+            run.finished = True
+            server._notify_voice_runtime_failure(run, run.thread_id, run.turn_id)
+        rpc.assert_not_called()
+
+    def test_runtime_notice_only_for_voice_process_creation_failure(self):
+        for voice, changes in ((False, {}), (True, {"exitCode": 1}), (True, {"source": "userShell"}),
+                               (True, {"aggregatedOutput": "permission denied"})):
+            server, run, _ = self._event_server()
+            if voice:
+                run.conversation_id = codex_app_server.VOICE_EXECUTOR_PREFIX + run.task_id
+            with patch.object(codex_app_server.threading, "Thread") as worker:
+                server._record_failed_item(run, {**self._startup_failure(), **changes})
+            worker.assert_not_called()
+
+    def test_recurring_runtime_error_returns_safe_reason_to_voice_and_interrupts_once(self):
+        server, run, events = self._event_server()
+        run.conversation_id = codex_app_server.VOICE_EXECUTOR_PREFIX + run.task_id
+        run.prefers_chinese = True
+        item = self._startup_failure()
+        with patch.object(codex_app_server.threading, "Thread") as worker:
+            server._record_failed_item(run, item)
+            server._record_failed_item(run, dict(item, id="startup-2"))
+        self.assertEqual(2, worker.call_count)
+        with patch.object(server, "_request", return_value={}) as rpc:
+            stop = worker.call_args.kwargs
+            stop["target"](*stop["args"], **stop["kwargs"])
+            notice = worker.call_args_list[0].kwargs
+            notice["target"](*notice["args"])
+        rpc.assert_called_once_with("turn/interrupt", {"threadId": run.thread_id, "turnId": run.turn_id}, timeout=10)
+        terminal = next(event for _, event in events if event.get("status") == "failed" and "error" in event)
+        self.assertIn("命令运行环境不可用", terminal["result"])
+        self.assertEqual(terminal["result"], terminal["error"])
+        self.assertNotIn("private-a", str(events))
+        self.assertNotIn("refusing helper", str(events))
 
     def test_terminal_failure_does_not_publish_command_or_output_details(self):
         server, run, events = self._event_server()
@@ -1600,7 +1695,11 @@ class CodexConversationThreadTests(unittest.TestCase):
                     {"thread": {"id": "thread", "turns": [answer, unrelated]}},
                 ]) as request:
                     run = server.recover_task("task", "thread", "turn", "Do it once",
+                                              approval_policy="never", sandbox="danger-full-access",
                                               conversation_id="voice-executor-v1:task", cwd=self.temporary_workspace.name)
+                resume = request.call_args_list[0].args[1]
+                self.assertIsNone(resume["sandbox"])
+                self.assertEqual("never", resume["approvalPolicy"])
                 self.assertTrue(run.finished)
                 self.assertEqual(["thread/resume", "thread/read", "thread/read"],
                                  [call.args[0] for call in request.call_args_list])
