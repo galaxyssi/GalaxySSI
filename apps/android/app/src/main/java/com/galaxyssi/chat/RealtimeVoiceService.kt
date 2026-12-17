@@ -11,7 +11,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import java.util.UUID
 
-/** Only an explicitly started live chat owns this service. Never resume recording on process restart. */
+/** Live chat and explicitly started speakerphone captions. Never restart capture after process death. */
 class RealtimeVoiceService : Service() {
     companion object {
         private const val CHANNEL = "realtime_voice"
@@ -26,9 +26,9 @@ class RealtimeVoiceService : Service() {
             if (owner != null) connected.value = id
         }
 
-        internal fun acquire(host: MainActivity, ready: () -> Unit, stop: () -> Unit): Boolean {
+        internal fun acquire(host: MainActivity, ready: () -> Unit, phone: Boolean, stop: () -> Unit): Boolean {
             if (owner != null) return false
-            val lease = Lease(UUID.randomUUID().toString(), host.javaClass, ready, stop)
+            val lease = Lease(UUID.randomUUID().toString(), host.javaClass, ready, phone, stop)
             owner = lease
             return try {
                 checkNotNull(host.startForegroundService(Intent(host, RealtimeVoiceService::class.java)
@@ -53,7 +53,8 @@ class RealtimeVoiceService : Service() {
         }
     }
 
-    private class Lease(val token: String, val screen: Class<out MainActivity>, var ready: (() -> Unit)?, val stop: () -> Unit)
+    private class Lease(val token: String, val screen: Class<out MainActivity>, var ready: (() -> Unit)?,
+                        val phone: Boolean, val stop: () -> Unit)
     private var current: Lease? = null
 
     override fun onBind(intent: Intent?) = null
@@ -70,9 +71,9 @@ class RealtimeVoiceService : Service() {
         }
         current = lease
         try {
-            val title = getString(R.string.meeting_chat)
+            val title = getString(if (lease.phone) R.string.meeting_phone else R.string.meeting_chat)
             getSystemService(NotificationManager::class.java).createNotificationChannel(
-                NotificationChannel(CHANNEL, title, NotificationManager.IMPORTANCE_LOW))
+                NotificationChannel(CHANNEL, getString(R.string.meeting_chat), NotificationManager.IMPORTANCE_LOW))
             val options = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_CANCEL_CURRENT
             val open = PendingIntent.getActivity(this, ID, Intent(this, lease.screen)
                 .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -81,7 +82,8 @@ class RealtimeVoiceService : Service() {
                 .setAction(STOP).putExtra(TOKEN, lease.token), options)
             val builder = Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_voice_call_wave).setContentTitle(title)
-                .setContentText(getString(R.string.voice_live_return)).setContentIntent(open)
+                .setContentText(getString(if (lease.phone) R.string.meeting_phone_return else R.string.voice_live_return))
+                .setContentIntent(open)
                 .setOngoing(true).setOnlyAlertOnce(true).setCategory(Notification.CATEGORY_CALL)
                 .setUsesChronometer(true)
             if (Build.VERSION.SDK_INT >= 31) {
@@ -95,7 +97,8 @@ class RealtimeVoiceService : Service() {
             }
             val notification = builder.build()
             if (Build.VERSION.SDK_INT >= 30) startForeground(ID, notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+                if (lease.phone) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                else ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
             else startForeground(ID, notification)
         } catch (_: RuntimeException) {
             lease.stop()

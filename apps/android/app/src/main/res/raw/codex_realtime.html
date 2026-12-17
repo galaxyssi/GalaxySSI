@@ -11,7 +11,10 @@ let inputLost = false, retryCapture;
 let context, canceller, inputNode, outputNode, playback, clean;
 let replyGate, duckTimer, releaseTimer, interruptedReply = false;
 const audio = document.querySelector("audio");
-const meeting = location.pathname === "/meeting";
+const speakerphone = location.pathname === "/speakerphone";
+const meeting = speakerphone || location.pathname === "/meeting";
+let phoneDestination, phoneNext = 0;
+const phoneSources = new Set();
 if (meeting) audio.muted = true;
 const streamed = new Set();
 const written = new Map();
@@ -304,6 +307,7 @@ function displayText(key, text) {
 function closeVoice() {
     if (ended) return;
     ended = true;
+    clearPhoneAudio();
     retryCapture?.();
     navigator.mediaDevices?.removeEventListener("devicechange", checkMicrophone);
     resetInterruption();
@@ -317,10 +321,10 @@ function closeVoice() {
     pc?.close();
     audio.srcObject = null;
 }
-function fail() {
+function fail(cause) {
     if (ended) return;
     closeVoice();
-    send("failed");
+    send("failed", typeof cause === "string" ? cause : "media");
 }
 function muteVoice(muted, silenceReplies = false, percent = 100) {
     if (paused !== muted) {
@@ -329,6 +333,7 @@ function muteVoice(muted, silenceReplies = false, percent = 100) {
         projectUtterance = projectSpeechId = committedInputId = null;
     }
     paused = muted;
+    if (muted) clearPhoneAudio();
     if (muted) resetInterruption();
     if (muted || (mailAnswer && (silenceReplies || !percent))) armMailAnswer("");
     audio.muted = true; // The element pulls the remote stream. Only the reference path plays it.
@@ -379,7 +384,49 @@ function bindMic(stream) {
     inputNode = source;
     source.connect(canceller, 0, 0);
 }
+// Native speakerphone pickup goes only to the outgoing meeting track, never to speakers.
+async function phoneTrack() {
+    // Use a silent clock rather than binding captions to the dialer's current output route.
+    context = new AudioContext({sampleRate:48000, latencyHint:"interactive", sinkId:{type:"none"}});
+    phoneDestination = context.createMediaStreamDestination();
+    phoneDestination.channelCount = 1;
+    await context.resume();
+    return phoneDestination.stream;
+}
+function clearPhoneAudio() {
+    for (const source of phoneSources) { source.stop(); source.disconnect(); }
+    phoneSources.clear();
+    phoneNext = 0;
+}
+function phoneFrame(base64) {
+    if (!speakerphone || !phoneDestination || ended || paused) return false;
+    if (context.state !== "running") {
+        clearPhoneAudio();
+        if (context.state !== "closed") context.resume().catch(() => {});
+        return false;
+    }
+    const bytes = atob(base64);
+    if (bytes.length !== 1280) return false;
+    const buffer = context.createBuffer(1, bytes.length / 2, 16000);
+    const samples = buffer.getChannelData(0);
+    for (let i = 0; i < samples.length; ++i) {
+        const bits = bytes.charCodeAt(2*i) | (bytes.charCodeAt(2*i+1) << 8);
+        samples[i] = ((bits << 16) >> 16) / 32768;
+    }
+    const now = context.currentTime;
+    if (phoneNext > now + 0.24) clearPhoneAudio();
+    if (phoneNext <= now) phoneNext = now + 0.06;
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    source.connect(phoneDestination);
+    source.onended = () => { phoneSources.delete(source); source.disconnect(); };
+    phoneSources.add(source);
+    source.start(phoneNext);
+    phoneNext += buffer.duration;
+    return true;
+}
 async function capture() {
+    if (speakerphone) throw new Error("Native capture already owns the microphone");
     // Run AEC3 before encoder input, not the device's global telephony processor.
     const stream = await navigator.mediaDevices.getUserMedia({
         audio: { noiseSuppression:meeting, autoGainControl:meeting, channelCount:1, echoCancellation:meeting }
@@ -546,7 +593,7 @@ function receive(event) {
     if (type === "input_transcript.added" || type === "output_transcript.added") {
         fragment(type.startsWith("input") ? "input" : "output", msg.item?.text, msg.item?.id || msg.item_id);
     } else if (type === "error") {
-        fail();
+        fail("event_error");
     } else if (type === "conversation.item.input_audio_transcription.completed") {
         fragment("input", msg.transcript, msg.item_id);
     } else if (!meeting && /^response\.(output_)?text\.done$/.test(type)) {
@@ -574,9 +621,9 @@ function receive(event) {
 }
 function checkConnection() {
     if (ended) return;
-    if (pc.connectionState === "failed" || pc.connectionState === "closed") return fail();
+    if (pc.connectionState === "failed" || pc.connectionState === "closed") return fail("peer_lost");
     if (pc.connectionState === "disconnected") {
-        disconnected ??= setTimeout(fail, 8000);
+        disconnected ??= setTimeout(() => fail("peer_lost"), 8000);
     } else if (pc.connectionState === "connected" && channel.readyState === "open") {
         clearTimeout(disconnected);
         disconnected = undefined;
@@ -605,11 +652,11 @@ async function startVoice() {
     channel = pc.createDataChannel("oai-events");
     channel.onmessage = receive;
     channel.onopen = checkConnection;
-    channel.onclose = fail;
+    channel.onclose = () => fail("channel_closed");
     pc.onconnectionstatechange = checkConnection;
     if (!meeting) await prepareEchoCancellation();
     if (ended) return;
-    mic = await capture();
+    mic = speakerphone ? await phoneTrack() : await capture();
     if (ended) return mic.getTracks().forEach(track => track.stop());
     const track = mic.getAudioTracks()[0];
     if (meeting) track.onended = fail;
