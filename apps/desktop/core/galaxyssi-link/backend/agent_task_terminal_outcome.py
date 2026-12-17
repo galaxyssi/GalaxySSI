@@ -6,7 +6,7 @@ import logging
 import json
 import uuid
 
-from agent_task_recovery_query import IDENTITY_FIELDS, TASK_FIELDS
+from agent_task_recovery_query import IDENTITY_FIELDS, TASK_FIELDS, voice_stop_metadata
 from agent_task_result_archive import execution_generation, identity
 from research_trace import replay_receipts
 from research_checkpoint import task_packets
@@ -35,6 +35,7 @@ def terminal_outcome(task: dict) -> dict | None:
             ["galaxyssi-terminal-outcome", *fields.values(), generation], ensure_ascii=False))),
         "sender": "other", "time": float(task.get("completed_at") or task.get("updated_at") or 0) / 1000,
     }
+    payload.update(voice_stop_metadata(fields["turn_id"], status, task))
     attach_turn_receipt(payload, task)
     trace = replay_receipts(task.get("events") or [])
     if trace:

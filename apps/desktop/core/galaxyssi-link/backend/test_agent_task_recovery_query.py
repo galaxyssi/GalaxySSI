@@ -29,6 +29,26 @@ class RecoveryQueryTest(unittest.TestCase):
         self.manager.recovery_snapshot.assert_called_once_with("task-a", client_route_id="route-a",
                                                       conversation_id="conversation-a", turn_id="turn-a")
 
+    def test_read_only_stop_receipt_is_typed_and_scoped_to_matching_direct_task(self):
+        self.task.update(task_disposition="stop_requested", status="cancelled")
+        self.assertNotIn("task_disposition", self.query()["items"][0])
+        self.item["turn_id"] = self.task["client_turn_id"] = "rtvoice-direct-test"
+        for status, value, expected in (
+            ("running", "stop_requested", "stop_requested"),
+            ("cancelled", "stop_requested", "stop_requested"),
+            ("cancelled", "withdrawn_before_dispatch", "withdrawn_before_dispatch"),
+            ("queued", "withdrawn_before_dispatch", None),
+            ("completed", "stop_requested", None),
+            ("failed", "stop_requested", None),
+            ("timed_out", "stop_requested", None),
+            ("cancelled", "private text", None),
+        ):
+            with self.subTest(status=status, disposition=value):
+                self.task.update(status=status, task_disposition=value)
+                self.assertEqual(expected, self.query()["items"][0].get("task_disposition"))
+        self.task.update(task_disposition="stop_requested", contact_id="other")
+        self.assertNotIn("task_disposition", self.query()["items"][0])
+
     def test_every_identity_component_must_match_the_saved_task(self):
         for field in TASK_FIELDS:
             with self.subTest(field=field):

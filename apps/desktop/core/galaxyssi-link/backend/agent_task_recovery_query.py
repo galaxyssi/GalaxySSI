@@ -25,6 +25,17 @@ STATUSES = frozenset({
 })
 
 
+def voice_stop_metadata(turn_id: str, status: str, task: dict) -> dict:
+    """Never expose free-form disposition text or treat a lost stop race as cancellation."""
+    if turn_id.startswith("rtvoice-direct-"):
+        value = task.get("task_disposition")
+        if status == "cancelled" and value in ("withdrawn_before_dispatch", "stop_requested"):
+            return {"task_disposition": value}
+        if status in STATUSES - {"completed", "failed", "timed_out", "cancelled"} and value == "stop_requested":
+            return {"task_disposition": value}
+    return {}
+
+
 def recovery_query(payload: dict, *, client_route_id: str, manager, result_archive=None) -> dict | None:
     request_id = payload.get("request_id")
     items = payload.get("items")
@@ -60,6 +71,7 @@ def recovery_query(payload: dict, *, client_route_id: str, manager, result_archi
                         status_sequence=max(0, int(task.get("status_seq") or 0)),
                         execution_generation=max(1, int(task.get("execution_generation") or 1)),
                     )
+                    observation.update(voice_stop_metadata(item["turn_id"], status, task))
                     measurement.completed = True
         observations.append(observation)
     response = {

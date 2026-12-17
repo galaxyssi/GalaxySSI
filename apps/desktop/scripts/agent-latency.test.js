@@ -29,15 +29,17 @@ test('empty and corrupt statistics remain unavailable', () => {
 
 test('inbound timings distinguish queue, wire preparation and authenticated acceptance', () => {
   const ids = ['ingress_queue', 'route_resolve', 'wire_open', 'wire_prepare',
-    'replay_lookup', 'signal_decrypt', 'inbound_accept'];
+    'replay_lookup', 'signal_decrypt', 'inbound_accept', 'inbound_validation',
+    'inbox_claim', 'inbox_prepare', 'receipt_handling', 'dispatch_to_task'];
   const metrics = Object.fromEntries(ids.map((id) => [`desktop_${id}_ms`,
     { count: 1, incomplete: 0, unsuccessful: 0, p50_ms: 7, p95_ms: 8, p99_ms: 9 }]));
   const html = render({ metrics }, { escapeHtml,
     t: (key) => require('../src/renderer/locales/zh-CN.json')[key] || key });
   for (const label of ['入口工作线程排队', '入口路由查找', '外层信封解密与解析',
     '分片与信封准备', '加密重复包查询', 'Signal 信封解密', '入站消息校验与接纳',
+    '解密完成至开始接收处理', '领取待处理消息', '保存输入并准备回执', '电脑本地回执处理', '分发至创建任务',
     '收包至开始 Signal 解密']) assert.ok(html.includes(label));
-  assert.equal((html.match(/<td>7<\/td><td>8<\/td><td>9<\/td>/g) || []).length, 7);
+  assert.equal((html.match(/<td>7<\/td><td>8<\/td><td>9<\/td>/g) || []).length, ids.length);
 });
 
 test('recovery stages render measured values and Chinese labels', () => {
@@ -50,4 +52,32 @@ test('recovery stages render measured values and Chinese labels', () => {
     assert.ok(html.includes(label));
   }
   assert.equal((html.match(/<td>2<\/td><td>3<\/td><td>4<\/td>/g) || []).length, 4);
+});
+test('mobile task execution is not evidence of reply delivery', () => {
+  const row = { created_at: Date.UTC(2026, 11, 16), status: 'completed' };
+  const html = render({}, { escapeHtml, voiceTasks: [
+    { ...row, delivery: 'pending' }, { ...row, delivery: 'received' }, row,
+    { ...row, status: 'running', delivery: 'received' },
+    { ...row, status: 'failed', delivery: 'pending' },
+  ], t: (key) => require('../src/renderer/locales/zh-CN.json')[key] || key });
+  assert.equal((html.match(/手机已回执/g) || []).length, 1);
+  assert.equal((html.match(/等待回执/g) || []).length, 2);
+  assert.equal((html.match(/已返回结果/g) || []).length, 3);
+  assert.match(html, /待核实/);
+  assert.match(html, /运行中/);
+  assert.match(html, /voice-task-error/);
+});
+
+test('only bounded, known voice task metadata renders, older reports still load', () => {
+  const row = { created_at: 2000, status: 'queued', prompt: 'private', task_id: 'private-id' };
+  const html = render({}, { escapeHtml, voiceTasks: [
+    null, { ...row, created_at: Number.MAX_SAFE_INTEGER }, { ...row, status: '<script>' },
+    { ...row, status: 'constructor' }, { ...row, status: 'completed', delivery: '<script>' }, row,
+  ] });
+  assert.doesNotMatch(html, /private|<script>|constructor|Invalid Date/);
+  assert.match(html, /Queued for execution/);
+  assert.match(html, /Unverified/);
+  assert.equal((html.match(/<time /g) || []).length, 2);
+  assert.doesNotMatch(render({}, { escapeHtml }), /voice-task-delivery/);
+  assert.doesNotMatch(render({}, { escapeHtml, voiceTasks: [] }), /voice-task-delivery/);
 });

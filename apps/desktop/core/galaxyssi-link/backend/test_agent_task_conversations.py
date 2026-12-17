@@ -691,6 +691,33 @@ class AgentTaskConversationTests(unittest.TestCase):
             restored.update("running-task", "completed", result="recovered")
             self.assertEqual("recovered", restored.get("running-task").result)
 
+    def test_direct_voice_survives_repeated_restarts_and_keeps_the_original_stop(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.object(
+            agent_task_manager, "TASKS_DB_PATH", Path(temporary) / "tasks.sqlite3"
+        ):
+            manager = agent_task_manager.AgentTaskManager()
+            manager.create_external(
+                "codex", "codex-contact", "3", "do this once", lambda _: None,
+                task_id="voice", client_route_id="client-1", client_turn_id="rtvoice-direct-task",
+            )
+            manager.update("voice", "running", thread_id="thread", turn_id="turn")
+            for restart in range(4):
+                if restart == 1:
+                    manager.request_voice_stop("voice")
+                manager = agent_task_manager.AgentTaskManager()
+                recovered, = manager.drain_recovered()
+                self.assertEqual("recovering", recovered["status"])
+                self.assertEqual(restart + 2, recovered["execution_generation"])
+                task = manager.resume_external("voice", lambda _: None)
+                self.assertEqual(("thread", "turn"), (task.thread_id, task.turn_id))
+                if restart >= 1:
+                    self.assertEqual("stop_requested", task.task_disposition)
+                manager.update("voice", "running")
+            manager.update("voice", "completed", result="Already done")
+            manager = agent_task_manager.AgentTaskManager()
+            self.assertEqual([], manager.drain_recovered())
+            self.assertEqual("Already done", manager.get("voice").result)
+
     def test_second_interruption_stops_automatic_recovery(self):
         with tempfile.TemporaryDirectory() as temporary, patch.object(
             agent_task_manager, "TASKS_DB_PATH", Path(temporary) / "tasks.sqlite3"
@@ -771,6 +798,46 @@ class AgentTaskConversationTests(unittest.TestCase):
                 turn_id="turn-a",
             )
             self.assertEqual("cancelled", cancelled.status)
+
+    def test_running_voice_stop_does_not_destroy_the_result_that_won_the_race(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.object(
+            agent_task_manager, "TASKS_DB_PATH", Path(temporary) / "tasks.sqlite3"
+        ):
+            manager = agent_task_manager.AgentTaskManager()
+            task = manager.create_external("codex", "codex", "123", "Do work", lambda _: None,
+                                           task_id="voice-running", client_turn_id="rtvoice-direct-1")
+            manager.update(task.task_id, "running")
+            pending = manager.request_voice_stop(task.task_id)
+            self.assertEqual("running", pending.status)
+            self.assertEqual("stop_requested", pending.task_disposition)
+            sequence = pending.status_seq
+            self.assertEqual(sequence, manager.request_voice_stop(task.task_id).status_seq)
+            manager.update(task.task_id, "completed", result="Already done")
+            late = manager.request_voice_stop(task.task_id)
+            self.assertEqual("completed", late.status)
+            self.assertEqual("Already done", late.result)
+
+    def test_voice_withdrawal_survives_restart_and_prevents_late_execution(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.object(
+            agent_task_manager, "TASKS_DB_PATH", Path(temporary) / "tasks.sqlite3"
+        ):
+            identity = dict(task_id="voice-task", agent_id="codex", contact_id="codex",
+                            source_message_id="123", conversation_id="client:a:chat",
+                            client_route_id="a", client_conversation_id="chat", client_turn_id="rtvoice-direct-id")
+            manager = agent_task_manager.AgentTaskManager()
+            withdrawn = manager.withdraw_before_dispatch(**identity)
+            self.assertEqual("cancelled", withdrawn.status)
+            events = []
+            restarted = agent_task_manager.AgentTaskManager()
+            repeated = restarted.withdraw_before_dispatch(**identity)
+            self.assertEqual("withdrawn_before_dispatch", repeated.task_disposition)
+            self.assertEqual(withdrawn.completed_at, repeated.completed_at)
+            for field in ("client_route_id", "client_conversation_id", "client_turn_id"):
+                self.assertIsNone(restarted.withdraw_before_dispatch(**{**identity, field: "wrong"}))
+            with self.assertRaisesRegex(ValueError, "already exists"):
+                restarted.create_external(prompt="Delayed after cancel", on_event=events.append, **identity)
+            self.assertFalse(events)
+            self.assertEqual("cancelled", restarted.get("voice-task").status)
 
     def test_duplicate_task_id_is_rejected_instead_of_silently_reassigned(self):
         with tempfile.TemporaryDirectory() as temporary, patch.object(
