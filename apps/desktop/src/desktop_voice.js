@@ -40,7 +40,7 @@ function installDesktopVoice({ ipcMain, contents, entry, findPython, backend, or
   async function signal(request) {
     try {
       const response = await fetch(origin + "/api/desktop-voice", {
-        method: "POST", body: JSON.stringify(request),
+        method: "POST", redirect: "error", body: JSON.stringify(request),
         headers: { "Content-Type": "application/json", "X-GalaxySSI-Token": token() },
         signal: AbortSignal.timeout(["start", "translate", "suggest"].includes(request.op) ? 45000 : 5000)
       });
@@ -67,7 +67,7 @@ function installDesktopVoice({ ipcMain, contents, entry, findPython, backend, or
       return { error: "device" };
     }
     return new Promise(resolve => {
-      const child = spawn(findPython(), ["-u", helper, device], {
+      const child = spawn(findPython(), ["-I", "-u", helper, device], {
         stdio: ["pipe", "pipe", "ignore"], windowsHide: true
       });
       capture = { child, id };
@@ -127,7 +127,9 @@ function installDesktopVoice({ ipcMain, contents, entry, findPython, backend, or
       }
       sessions.set(source, id);
       contents.setBackgroundThrottling(false);
-      try { await startBackend(); } catch { stop(source, id); return { error: "backend" }; }
+      try {
+        if ((await startBackend())?.running === false) throw new Error("Backend not verified");
+      } catch { stop(source, id); return { error: "backend" }; }
       if (sessions.get(source) !== id) return { error: "closed" };
       const reply = await signal(request);
       if (reply.error) stop(source, id);

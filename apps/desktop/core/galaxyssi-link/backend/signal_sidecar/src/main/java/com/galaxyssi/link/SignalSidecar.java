@@ -1,6 +1,7 @@
 package com.galaxyssi.link;
 
 import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import org.json.JSONObject;
 import org.signal.libsignal.protocol.IdentityKey;
@@ -35,7 +36,7 @@ import java.util.concurrent.Executors;
 
 public final class SignalSidecar {
     private static final int PORT = Integer.parseInt(
-            System.getenv().getOrDefault("GALAXYSSI_LINK_PORT", System.getenv().getOrDefault("HERMES_SIGNAL_PORT", "18766"))
+            System.getenv().getOrDefault("GALAXYSSI_LINK_PORT", "18766")
     );
     private static final String DEVICE_NAME = "pc";
     private static final int DEVICE_ID = 1;
@@ -44,6 +45,8 @@ public final class SignalSidecar {
     private static final int KYBER_PRE_KEY_ID = 1;
 
     private final PersistentSignalProtocolStore store;
+    private final byte[] ownerToken;
+    private final String instance;
     private final SignalReceiveJournal receiveJournal;
     private final SignalSessionTransactions sessions = new SignalSessionTransactions();
     private final PreKeyRecord preKey;
@@ -51,6 +54,10 @@ public final class SignalSidecar {
     private final KyberPreKeyRecord kyberPreKey;
 
     private SignalSidecar() throws Exception {
+        String token = System.getenv().getOrDefault("GALAXYSSI_LINK_TOKEN", "");
+        if (!token.matches("[0-9a-f]{64}")) throw new IllegalStateException("Missing sidecar owner token");
+        ownerToken = token.getBytes(StandardCharsets.US_ASCII);
+        instance = sha256Hex(ownerToken);
         Path storePath = storePath();
         this.store = new PersistentSignalProtocolStore(storePath, storageKey());
         this.receiveJournal = new SignalReceiveJournal(store);
@@ -77,20 +84,36 @@ public final class SignalSidecar {
     }
 
     public static void main(String[] args) throws Exception {
+        // On Windows our immediate parent is the .bat launcher, not the owning backend.
+        long ownerPid = Long.parseLong(System.getenv("GALAXYSSI_LINK_OWNER_PID"));
+        ProcessHandle owner = ProcessHandle.of(ownerPid).orElseThrow();
+        owner.onExit().thenRun(() -> System.exit(0));
         SignalSidecar app = new SignalSidecar();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", PORT), 0);
-        server.createContext("/health", app::health);
-        server.createContext("/bundle", app::bundle);
-        server.createContext("/decrypt", app::decrypt);
-        server.createContext("/receive-stored", app::receiveStored);
-        server.createContext("/encrypt", app::encrypt);
-        server.createContext("/replace-peer", app::replacePeer);
-        server.createContext("/remove-peer", app::removePeer);
-        server.createContext("/sign", app::sign);
-        server.createContext("/verify", app::verify);
+        server.createContext("/health", app.owned(app::health));
+        server.createContext("/bundle", app.owned(app::bundle));
+        server.createContext("/decrypt", app.owned(app::decrypt));
+        server.createContext("/receive-stored", app.owned(app::receiveStored));
+        server.createContext("/encrypt", app.owned(app::encrypt));
+        server.createContext("/replace-peer", app.owned(app::replacePeer));
+        server.createContext("/remove-peer", app.owned(app::removePeer));
+        server.createContext("/sign", app.owned(app::sign));
+        server.createContext("/verify", app.owned(app::verify));
         server.setExecutor(Executors.newCachedThreadPool());
         server.start();
         System.out.println("GalaxySSI Link sidecar listening on 127.0.0.1:" + PORT);
+    }
+
+    private HttpHandler owned(HttpHandler handler) {
+        return exchange -> {
+            String token = exchange.getRequestHeaders().getFirst("X-GalaxySSI-Instance");
+            if (token == null || !MessageDigest.isEqual(ownerToken, token.getBytes(StandardCharsets.US_ASCII))) {
+                exchange.sendResponseHeaders(403, -1);
+                exchange.close();
+                return;
+            }
+            handler.handle(exchange);
+        };
     }
 
     private static Path storePath() throws IOException {
@@ -120,6 +143,7 @@ public final class SignalSidecar {
         writeJson(exchange, new JSONObject()
                 .put("ok", true)
                 .put("protocol", "galaxyssi-link")
+                .put("instance", instance)
                 .put("apiVersion", 1)
                 .put("device", DEVICE_NAME)
                 .put("port", PORT)

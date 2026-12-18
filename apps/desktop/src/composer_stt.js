@@ -10,8 +10,9 @@ async function transcribeComposerSpeech(payload = {}, { startBackend, origin, to
   try {
     const mimeType = String(payload.mimeType || "").split(";", 1)[0];
     if (!MEDIA_TYPES.has(mimeType)) return { ok: false, code: "stt_invalid_audio" };
-    await startBackend();
+    if ((await startBackend())?.running === false) return { ok: false, code: "stt_transcription_failed" };
     const response = await fetchImpl(`${origin}/api/stt/transcribe`, {
+      redirect: "error",
       method: "POST",
       headers: {
         "Content-Type": mimeType,

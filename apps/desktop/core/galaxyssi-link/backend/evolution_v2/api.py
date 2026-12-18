@@ -106,7 +106,13 @@ def _runtime(request: Request):
     host = str(request.client.host if request.client else "")
     if not _is_loopback_host(host):
         raise HTTPException(status_code=403, detail={"error": {"code": "loopback_required", "message": "Evolution V2 API is Desktop-loopback only."}})
-    return evolution_v2_runtime()
+    from .legacy import EvolutionError
+    try:
+        return evolution_v2_runtime()
+    except EvolutionError as exc:
+        if exc.code != "source_root_missing":
+            raise
+        raise HTTPException(status_code=409, detail={"error": {"code": exc.code, "message": str(exc)}}) from exc
 
 
 @router.get("/health")

@@ -1378,6 +1378,17 @@ class CodexConversationThreadTests(unittest.TestCase):
             self.assertEqual(server._conversation_threads[conversation_key], "fresh-thread")
             self.assertEqual([method for method, _, _ in calls], ["thread/resume", "thread/start", "turn/start"])
 
+    def test_invalid_cached_session_cannot_block_other_threads(self):
+        server = codex_app_server.CodexAppServer("codex", {}, lambda *_: None)
+        prefix = codex_app_server.CONVERSATION_THREAD_VERSION + ":"
+        server._conversation_threads = {prefix + "real": "valid", prefix + "stale": "fixture"}
+        with patch.object(server, "_ensure_started"), patch.object(server, "_save_conversation_threads") as save, \
+                patch.object(server, "_resume_thread", side_effect=[RuntimeError("invalid session id: invalid character"), None]):
+            result = server.prewarm_recent_threads()
+        self.assertEqual((1, 1), (result["resumed"], result["removed"]))
+        self.assertEqual({prefix + "real": "valid"}, server._conversation_threads)
+        save.assert_called_once()
+
     def test_prewarm_restores_recent_threads_once_per_process(self):
         with tempfile.TemporaryDirectory() as temporary, patch.object(
             codex_app_server,

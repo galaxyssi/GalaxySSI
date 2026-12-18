@@ -8,6 +8,18 @@ const assert = require("node:assert/strict");
 const { installDesktopVoice } = require("../src/desktop_voice");
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "galaxyssi-live-voice-"));
+const logFile = path.join(temp, "smoke.log");
+function report(...args) {
+  const line = require("node:util").format(...args) + "\n";
+  fs.appendFileSync(logFile, line);
+  // A Windows GUI launch can outlive its terminal. Do not enqueue an
+  // asynchronous console write that can surface an uncaught EPIPE dialog.
+  try {
+    fs.writeSync(1, line);
+  } catch (error) {
+    if (!["EPIPE", "EBADF", "EIO", "EINVAL"].includes(error.code)) throw error;
+  }
+}
 app.setPath("userData", temp);
 app.commandLine.appendSwitch("force-device-scale-factor", "1");
 app.commandLine.appendSwitch("use-fake-device-for-media-stream");
@@ -335,7 +347,7 @@ app.whenReady().then(async () => {
     assert.equal((await local("loadNotes")).text, text);
     assert.equal((await local("forgetNotes")).ok, true);
     assert.equal((await local("loadNotes")).text, "");
-    console.log("Encrypted Windows library storage round trip passed");
+    report("Encrypted Windows library storage round trip passed");
   }
   const run = code => win.webContents.executeJavaScript(code, true);
   async function loadVoice() {
@@ -347,7 +359,7 @@ app.whenReady().then(async () => {
   }
   await loadVoice();
   const result = await run("exercise()");
-  console.log("WebRTC system audio onset after idle (ms):", result.onsets);
+  report("WebRTC system audio onset after idle (ms):", result.onsets);
   assert.ok(Math.max(...result.onsets) < 500);
   assert.equal(result.lines, 2);
   assert.equal(result.translated.split("看一下研究结果").length, 2);
@@ -358,7 +370,7 @@ app.whenReady().then(async () => {
   await run("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))");
   const image = path.join(temp, "meeting.png");
   fs.writeFileSync(image, (await win.webContents.capturePage()).toPNG());
-  console.log(image);
+  report(image);
   const measure = () => run(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
     const row = document.querySelector("#liveRows article");
     resolve([row.clientWidth, document.getElementById("liveScroll").clientHeight]);
@@ -367,20 +379,20 @@ app.whenReady().then(async () => {
   win.setContentSize(1920, 1080);
   const large = await measure();
   assert.ok(large[0] > 1800 && large[1] > 950, JSON.stringify(large));
-  console.log("Caption area:", small, "->", large);
+  report("Caption area:", small, "->", large);
   win.setContentSize(864, 576);
   await measure();
   const recovery = await run("exerciseRecovery()");
   assert.equal(recovery.larger, "19px");
   assert.ok(recovery.kept && recovery.height > 460);
-  console.log("Each track recovered separately; time and captions preserved, caption area height:", recovery.height);
+  report("Each track recovered separately; time and captions preserved, caption area height:", recovery.height);
   await run("exerciseSuggestions()");
   await measure();
   const preview = path.join(temp, "notes.png");
   fs.writeFileSync(preview, (await win.webContents.capturePage()).toPNG());
-  console.log(preview);
+  report(preview);
   await run("exerciseFallback()");
-  console.log("Meeting notes, microphone isolation, pinning and fallback passed");
+  report("Meeting notes, microphone isolation, pinning and fallback passed");
   const controls = await run("exerciseControls()");
   assert.equal(controls.paused, "已暂停");
   assert.ok(controls.muted && controls.stillMuted && controls.active && controls.ended && controls.cleared);
@@ -392,6 +404,6 @@ app.whenReady().then(async () => {
   await loadVoice();
   assert.equal(await run("document.getElementById('liveScene').value"), "phone");
   assert.equal(await run("document.getElementById('liveVoiceButton').classList.contains('active')"), false);
-  console.log("Two-way synthetic media, captions, translation, pause, mute, minimize, switch, stop and clear passed");
+  report("Two-way synthetic media, captions, translation, pause, mute, minimize, switch, stop and clear passed");
   app.exit(0);
-}).catch(e => { console.error(e); app.exit(1); });
+}).catch(e => { report(e); app.exit(1); });
