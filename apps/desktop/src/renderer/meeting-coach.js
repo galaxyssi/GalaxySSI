@@ -41,7 +41,7 @@
 
   window.createMeetingCoach = (simplified, lane) => {
     const toggle = get("Hints"), panel = get("Coach"), retry = get("Retry");
-    const history = get("History"), draft = get("Draft"), center = setupSplit();
+    const history = get("History"), draft = get("Draft"), partial = get("Partial"), center = setupSplit();
     const files = get("Library"), path = get("Path"), filename = path.querySelector("bdi");
     let library = notes.index(""), raw = "", latest, current, pending;
     let active = false, importing = false, restoring = false, deferred = false, epoch = 0, poll;
@@ -56,10 +56,17 @@
       retry.hidden = !current;
       retry.disabled = !active || !!pending || !current;
     }
+    function sameQuestion(task) {
+      return current && current.task.row.ordinal === task.row.ordinal && current.task.payload.topic === task.payload.topic;
+    }
+    function newEntry(task) {
+      const entry = get("Entry").content.firstElementChild.cloneNode(true);
+      entry.querySelector(".lv-topic").textContent = simplified(task.payload.topic);
+      return entry;
+    }
     function question(task, translation) {
-      if (current?.task.row.ordinal !== task.row.ordinal || current.task.payload.topic !== task.payload.topic) {
-        const entry = get("Entry").content.firstElementChild.cloneNode(true);
-        entry.querySelector(".lv-topic").textContent = simplified(task.payload.topic);
+      if (!sameQuestion(task)) {
+        const entry = newEntry(task);
         entry.querySelector(".lv-question").append(retry);
         history.append(entry);
         current = { task, entry };
@@ -80,16 +87,43 @@
       current.translation = result.chinese;
     }
 
+    // Provisional text never becomes history until the bilingual response is validated.
+    function previewAnswer(task, text) {
+      const follow = task.manual || atBottom();
+      const entry = newEntry(task);
+      if (sameQuestion(task)) entry.querySelector(".lv-question").remove();
+      else entry.querySelector(".lv-translation").textContent = simplified(task.payload.topicTranslation || "");
+      const response = get("Response").content.firstElementChild.cloneNode(true);
+      response.querySelector(".lv-answer").textContent = simplified(text);
+      entry.append(response);
+      partial.replaceChildren(entry);
+      progress("");
+      if (follow) draft.scrollTop = draft.scrollHeight;
+    }
+    api.onDesktopDraft(({ key, sentence }) => {
+      if (!active || panel.hidden || !pending || pending.key !== key || partial.childElementCount) return;
+      previewAnswer(pending, sentence);
+    });
+    function warm() {
+      if (active && !panel.hidden) lane()?.send("warmDraft", {})?.catch(() => {});
+    }
     const queue = notes.scheduler({
-      send: payload => lane()?.send("suggest", payload),
+      send: (payload, task) => lane()?.send("suggest", { ...payload, draftKey: task.key }),
+      cancel(task) {
+        partial.replaceChildren();
+        lane()?.send("cancelDraft", { draftKey: task.key })?.catch(() => {});
+      },
       preview(task) {
+        task.key = crypto.randomUUID().replaceAll("-", "");
         pending = task;
         refreshRetry();
-        progress("Preparing reply…");
+        if (!task.manual && task.exact) previewAnswer(task, task.exact);
+        else progress("Preparing reply…");
       },
       show(task, result) {
         pending = null;
         const follow = task.manual || atBottom();
+        partial.replaceChildren();
         progress("");
         if (result.english) {
           appendAnswer(task, result);
@@ -100,6 +134,7 @@
       },
       fail(task) {
         pending = null;
+        partial.replaceChildren();
         if (!task.manual) question(task);
         progress("Draft unavailable. Captions continue.");
         refreshRetry();
@@ -179,6 +214,7 @@
       toggle.setAttribute("aria-expanded", String(value));
       if (value) {
         center();
+        warm();
         restore();
       } else {
         cancel();
@@ -193,7 +229,9 @@
         files.hidden = !phone;
         if (!phone && !panel.hidden) open(false);
         if (active && !ready) cancel();
+        const connected = !active && ready;
         active = ready;
+        if (connected) warm();
         refreshRetry();
       },
       observe(row) {
