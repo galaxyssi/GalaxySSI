@@ -63,6 +63,22 @@ async function meetingLibrary(op, contents, link) {
   }
 }
 
+async function readDraft(body, preview) {
+  let buffer = "";
+  for await (const chunk of body.pipeThrough(new TextDecoderStream())) {
+    buffer += chunk;
+    const lines = buffer.split("\n");
+    buffer = lines.pop();
+    for (const line of lines) {
+      const update = JSON.parse(line);
+      if (update.result) return update.result;
+      if (typeof update.sentence === "string" && update.sentence.length <= 1600) preview(update.sentence);
+    }
+    if (buffer.length > 65536) break;
+  }
+  return { error: "backend" };
+}
+
 function installDesktopVoice({ ipcMain, contents, entry, findPython, backend, origin, token, startBackend }) {
   const page = pathToFileURL(entry).href;
   const helper = path.join(backend, "desktop_loopback.py");
@@ -70,14 +86,25 @@ function installDesktopVoice({ ipcMain, contents, entry, findPython, backend, or
   let capture;
   let notesIdle = Promise.resolve();
   const link = {};
+  let draft, draftOrder = 0;
 
-  async function signal(request) {
+  async function signal(request, stream) {
     try {
+      const timeout = AbortSignal.timeout(["start", "translate", "suggest", "warmDraft"].includes(request.op) ? 45000 : 5000);
       const response = await fetch(origin + "/api/desktop-voice", {
-        method: "POST", redirect: "error", body: JSON.stringify(request),
+        method: "POST", redirect: "error", body: JSON.stringify(stream
+          ? { ...request, stream: true, draftOrder: ++draftOrder } : request),
         headers: { "Content-Type": "application/json", "X-GalaxySSI-Token": token() },
-        signal: AbortSignal.timeout(["start", "translate", "suggest"].includes(request.op) ? 45000 : 5000)
+        signal: stream ? AbortSignal.any([stream.controller.signal, timeout]) : timeout
       });
+      if (response.ok && stream && response.headers.get("content-type")?.includes("application/x-ndjson")) {
+        return await readDraft(response.body, sentence => {
+          if (draft === stream && !stream.controller.signal.aborted && !contents.isDestroyed() &&
+              contents.mainFrame.url === page && sessions.get("system") === request.id) {
+            contents.send("desktop-draft", { key: stream.key, sentence });
+          }
+        });
+      }
       if (response.ok) return await response.json();
     } catch { /* keep backend errors and private data out of the renderer */ }
     return { error: "backend" };
@@ -91,6 +118,7 @@ function installDesktopVoice({ ipcMain, contents, entry, findPython, backend, or
       old.child.kill();
     }
     if (sessions.get(source) !== id) return { ok: true };
+    if (source === "system") draft?.controller.abort();
     sessions.delete(source);
     if (!sessions.size && !contents.isDestroyed()) contents.setBackgroundThrottling(true);
     return signal({ op: "stop", source, id, reason });
@@ -169,9 +197,21 @@ function installDesktopVoice({ ipcMain, contents, entry, findPython, backend, or
       if (reply.error) stop(source, id);
       return reply;
     }
-    if (sessions.get(source) !== id ||
-        !(["translate", "alive"].includes(op) || (source === "system" && op === "suggest"))) return { error: "closed" };
-    return signal(request);
+    if (sessions.get(source) !== id) return { error: "closed" };
+    if (["translate", "alive"].includes(op) || (source === "system" && op === "warmDraft")) return signal(request);
+    if (source !== "system" || !/^[a-f0-9]{32}$/.test(request.draftKey)) return { error: "invalid" };
+    if (op === "cancelDraft") {
+      if (draft?.key === request.draftKey) draft.controller.abort();
+      return { ok: true };
+    }
+    if (op !== "suggest") return { error: "invalid" };
+    draft?.controller.abort();
+    const stream = draft = { key: request.draftKey, controller: new AbortController() };
+    try {
+      return await signal(request, stream);
+    } finally {
+      if (draft === stream) draft = null;
+    }
   });
   function release() {
     if (capture) stop("system", capture.id);
@@ -187,4 +227,4 @@ function installDesktopVoice({ ipcMain, contents, entry, findPython, backend, or
   });
 }
 
-module.exports = { installDesktopVoice };
+module.exports = { installDesktopVoice, readDraft };

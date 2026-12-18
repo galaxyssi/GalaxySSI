@@ -229,6 +229,8 @@
       if (key) byId.set(key, { row });
       row.sourceText = row.text = item.text;
       row.translation = item.translation;
+      row.sourceFinal = item.sourceFinal;
+      row.translationFinal = item.translationFinal;
       row.translatedTarget = /\p{Script=Han}/u.test(item.translation) ? "zh" : "en";
       updateRow(row);
       coach.observe(row);
