@@ -309,6 +309,7 @@
   launcher.onclick = () => {
     dialog.querySelectorAll("[data-label]").forEach(node => label(node, node.dataset.label));
     dialog.showModal();
+    if (isPhone()) coach.restore();
     if (!call) scan();
     render();
     follow();
@@ -319,6 +320,7 @@
     end();
     reset();
     muted.mic = muted.system = false;
+    if (isPhone()) coach.restore();
     scan();
   };
   language.onchange = () => { entries.forEach(updateRow); follow(); };
