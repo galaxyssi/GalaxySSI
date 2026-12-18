@@ -47,6 +47,37 @@ test("meeting drafts discard late replies, coalesce corrections, and never send 
   assert.deepEqual(shown, ["current"]);
 });
 
+test("a new caption cannot retarget or discard a deliberate redraft", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const sent = [], shown = [], resolvers = [];
+  const queue = notes.scheduler({
+    send: payload => { sent.push(payload); return new Promise(resolve => resolvers.push(resolve)); },
+    preview() {}, show: (task, reply) => shown.push({ task, reply }), fail: () => assert.fail()
+  });
+  const library = notes.index("## Latency\nReduce queueing.");
+  const row = { who: "system", ordinal: 1, text: "Latency?" };
+  const finish = async english => {
+    resolvers.shift()({ english, chinese: "translation" });
+    await Promise.resolve();
+  };
+  queue.observe(row, library);
+  t.mock.timers.tick(200);
+  await finish("First");
+  row.text = "Changed since the first answer";
+  queue.redraft(shown[0].task, "First", notes.index("## Latency\nNew data."));
+  queue.observe({ who: "system", ordinal: 2, text: "Hiring?" }, library);
+  t.mock.timers.tick(200);
+  assert.deepEqual(sent[1], { topic: "Latency?", context: "", previousAnswer: "First", notes: ["Latency\nNew data."] });
+  await finish("Alternative");
+  assert.equal(sent[2].topic, "Hiring?");
+  assert.equal(sent[2].previousAnswer, undefined);
+  await finish("New topic");
+  queue.redraft(shown[2].task, "New topic", library);
+  queue.clear();
+  await finish("Canceled");
+  assert.deepEqual(shown.map(s => s.reply.english), ["First", "Alternative", "New topic"]);
+});
+
 function renderEndpoint(online = true) {
   const frames = [];
   const context = {

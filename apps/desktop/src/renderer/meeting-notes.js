@@ -63,23 +63,39 @@
 
   // A single in-flight turn and a replaceable pending topic prevent word-by-word requests.
   function scheduler({ send, preview, show, fail }) {
-    let generation = 0, running = false, waiting, timer, latest, previous, pendingKey, sent;
+    let generation = 0, running = false, waiting, manual, timer, latest, previous, pendingKey, sent;
     async function flush() {
-      if (running || !waiting) return;
+      if (running || !(manual || waiting)) return;
       running = true;
-      const task = waiting;
-      waiting = null;
+      const task = manual || waiting;
+      if (!manual) waiting = null;
+      const current = () => task.manual ? task === manual : task.generation === generation;
       try {
+        preview(task);
         const result = await send(task.payload);
-        if (task.generation !== generation) return;
+        if (!current()) return;
         if (typeof result?.english !== "string" || typeof result.chinese !== "string") fail(task);
         else show(task, result);
       } catch {
-        if (task.generation === generation) fail(task);
+        if (current()) fail(task);
       } finally {
+        if (manual === task) manual = null;
         running = false;
         flush();
       }
+    }
+    function taskFor(row, library, normalize, topic, context) {
+      const notes = search(library, normalize(topic + " " + (row.translation || "").slice(-1600)));
+      return { row: { ordinal: row.ordinal, target: row.target, translation: row.translation }, notes,
+        payload: { topic, context, notes: notes.map(n => n.excerpt) } };
+    }
+    // A deliberate retry targets the displayed question even when the next caption arrives.
+    function redraft(task, answer, library, normalize = s => s) {
+      if (manual) return;
+      manual = taskFor(task.row, library, normalize, task.payload.topic, task.payload.context);
+      manual.manual = true;
+      if (answer) manual.payload.previousAnswer = answer;
+      flush();
     }
     function observe(row, library, force = false, normalize = s => s) {
       if (row.who !== "system") return;
@@ -97,21 +113,18 @@
       pendingKey = key;
       timer = setTimeout(() => {
         pendingKey = null;
-        const notes = search(library, normalize(topic + " " + (row.translation || "").slice(-1600)));
-        if (!force && key === sent?.key && !notes.length) return;
-        sent = { key, matched: Boolean(notes.length) };
-        const task = { generation: ++generation, notes, row, payload: {
-          topic, context: previous?.text.slice(-800) || "", notes: notes.map(n => n.excerpt)
-        } };
-        preview(task);
+        const task = taskFor(row, library, normalize, topic, previous?.text.slice(-800) || "");
+        if (!force && key === sent?.key && !task.notes.length) return;
+        sent = { key, matched: Boolean(task.notes.length) };
+        task.generation = ++generation;
         waiting = task;
         flush();
       }, force ? 0 : /[?？]$/.test(topic) ? 180 : 720);
     }
-    return { observe, clear() {
+    return { observe, redraft, clear() {
       clearTimeout(timer);
       generation++;
-      waiting = latest = previous = sent = pendingKey = null;
+      waiting = manual = latest = previous = sent = pendingKey = null;
     } };
   }
 

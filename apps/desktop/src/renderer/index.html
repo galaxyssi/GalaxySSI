@@ -689,7 +689,7 @@
         <option value="original" data-i18n="Original">Original</option>
         <option value="zh" data-i18n="Chinese">Chinese</option>
       </select>
-      <button id="liveHints" aria-controls="liveCoach" aria-expanded="false" data-label="Reply suggestions" hidden><svg class="lucide lucide-message-square-text" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2zM7 8h10M7 12h6"/></svg><span data-i18n="Reply suggestions">Reply suggestions</span></button>
+      <button id="liveHints" aria-controls="liveCoach" aria-expanded="false" data-label="Hints" hidden><svg class="lucide lucide-message-square-text" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2zM7 8h10M7 12h6"/></svg><span data-i18n="Hints">Hints</span></button>
       <button id="liveCopy" class="lv-icon" data-label="Copy transcript" disabled><svg class="lucide lucide-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2"/></svg></button>
     </header>
     <div class="lv-workspace">
@@ -697,31 +697,36 @@
       <div id="liveEmpty"><img src="./galaxyssi-mark.png" alt="GalaxySSI"><p></p></div>
       <div id="liveRows" role="log"></div>
     </div>
+    <div id="liveSplit" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="liveScroll liveCoach"
+         aria-valuemin="30" aria-valuemax="70" aria-valuenow="50" data-label="Resize captions and notes" hidden></div>
     <aside id="liveCoach" hidden aria-labelledby="liveHints">
       <div class="lv-coach-bar">
         <strong data-i18n="Speaking notes">Speaking notes</strong>
         <button id="liveRetry" class="lv-icon" data-label="Draft again" disabled><svg class="lucide lucide-refresh-cw" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 16-5l2 2m0-6v6h-6M21 12a9 9 0 0 1-16 5l-2-2m0 6v-6h6"/></svg></button>
-        <button id="livePin" class="lv-icon" data-label="Keep this reply" aria-pressed="false" disabled><svg class="lucide lucide-pin" viewBox="0 0 24 24"><path d="M12 17v5M6 3h12M8 3v7l-4 5v2h16v-2l-4-5V3"/></svg></button>
       </div>
       <div id="liveDraft" tabindex="0">
+        <div id="liveHistory"></div>
+        <div id="livePreview"></div>
         <small id="liveProgress" role="status"></small>
-        <p id="liveTopic"></p>
-        <p id="liveTopicTranslation"></p>
-        <p id="liveAnswer"></p>
-        <p id="liveGloss"></p>
-        <strong id="liveOrigin"></strong>
-        <details id="liveReference" hidden><summary></summary><p></p></details>
+        <template id="liveEntry">
+          <article>
+            <p class="lv-topic"></p>
+            <p class="lv-translation"></p>
+            <p class="lv-answer"></p>
+            <p class="lv-gloss"></p>
+            <strong class="lv-origin"></strong>
+            <details hidden><summary></summary><p></p></details>
+          </article>
+        </template>
       </div>
       <div class="lv-knowledge">
         <div class="lv-coach-bar">
-          <input id="liveFile" type="file" accept=".md,.txt" hidden>
           <button id="liveImport" data-i18n="Import notes">Import notes</button>
           <span id="liveCount"></span>
           <button class="lv-icon" id="liveForget" data-label="Remove library" hidden><svg class="lucide lucide-x" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
         </div>
-        <label id="liveRemember" hidden><input type="checkbox"><span data-i18n="Remember encrypted on this PC">Remember encrypted on this PC</span></label>
+        <small id="livePath" dir="auto"></small>
         <small id="liveFileStatus" role="alert"></small>
-        <small data-i18n="Codex receives system captions and up to two matching excerpts. No voice output.">Codex receives system captions and up to two matching excerpts. No voice output.</small>
       </div>
     </aside>
     </div>
