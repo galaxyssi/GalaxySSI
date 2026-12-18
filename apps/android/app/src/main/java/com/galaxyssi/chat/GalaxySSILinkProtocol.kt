@@ -4,6 +4,7 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.ByteBuffer
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.UUID
@@ -40,6 +41,7 @@ object GalaxySSILinkProtocol {
     private const val MAX_TEXT_BYTES = 128 * 1024
     private val routePattern = Regex("^[A-Za-z0-9_-]{22}$")
     private val secretPattern = Regex("^[A-Za-z0-9_-]{43}$")
+    private val pairingTokenPattern = Regex("[A-Za-z0-9_-]{32,128}")
     private val wireBuckets = intArrayOf(
         1024,
         16 * 1024,
@@ -224,7 +226,12 @@ object GalaxySSILinkProtocol {
         val desktopName = source.optString("n").ifBlank { "GalaxySSI Desktop" }
         val fingerprint = source.optString("h")
         val pairingSecret = source.optString("e")
-        val executor = source.optInt("a") == 1
+        if (!validLinkSecret(pairingSecret)) return null
+        val executor = when (source.opt("a")) {
+            1 -> true
+            0, null -> false
+            else -> return null
+        }
         val scopes = mutableListOf(
             SCOPE_AGENT_CHAT,
             SCOPE_EXPLICIT_ATTACHMENTS,
@@ -268,12 +275,35 @@ object GalaxySSILinkProtocol {
             }
     }
 
+    // A declared fingerprint is a consistency check, never the source of the identity.
+    internal fun identityFingerprint(encoded: String): String? {
+        if (encoded.length != 44) return null
+        val key = try {
+            Base64.getDecoder().decode(encoded)
+        } catch (_: IllegalArgumentException) {
+            return null
+        }
+        if (key.size != 33 || key[0] != 0x05.toByte()) return null
+        return MessageDigest.getInstance("SHA-256").digest(key).joinToString("") { "%02x".format(it) }
+    }
+
+    internal fun bundleFingerprint(bundle: JSONObject): String? {
+        val actual = identityFingerprint(bundle.optString("identityKey")) ?: return null
+        if (bundle.has("identityKeySha256") && !actual.equals(bundle.optString("identityKeySha256"), true)) return null
+        return actual
+    }
+
     fun validatePairingQr(qr: JSONObject, nowMs: Long = System.currentTimeMillis()): Boolean {
         if (qr.optString("type") != "opaque_pairing" || qr.optInt("version") != VERSION) return false
-        if (qr.optString("pairing_token").length < 32) return false
+        if (!pairingTokenPattern.matches(qr.optString("pairing_token"))) return false
         val secret = qr.optString("pairing_secret")
         if (!validLinkSecret(secret) || qr.optString("pairing_topic") != pairingTopic(secret)) return false
-        if (qr.optString("desktop_id").isBlank() || qr.optString("identity_key_sha256").length != 64) return false
+        val actual = identityFingerprint(qr.optString("identity_key")) ?: return false
+        if (qr.optString("identity_key_sha256") != actual || qr.optString("desktop_id") != "desktop_${actual.take(16)}") return false
+        if (qr.has("signal_bundle")) {
+            val bundle = qr.optJSONObject("signal_bundle") ?: return false
+            if (bundleFingerprint(bundle) != actual) return false
+        }
         if (pairingAccess(qr.optJSONObject("pairing_access")) == null) return false
         val createdAt = qr.optLong("created_at")
         val createdAtMs = if (createdAt < 10_000_000_000L) TimeUnit.SECONDS.toMillis(createdAt) else createdAt
@@ -325,9 +355,11 @@ object GalaxySSILinkProtocol {
     }
 
     @Synchronized
-    fun markPaired(context: Context, desktopId: String, access: JSONObject? = null): ServerLink? {
+    fun markPaired(context: Context, desktopId: String, access: JSONObject? = null, expectedRoutes: Routes? = null): ServerLink? {
         val current = serverLink(context, desktopId) ?: return null
+        if (expectedRoutes != null && current.routes != expectedRoutes) return null
         val parsedAccess = pairingAccess(access)
+        if (access != null && parsedAccess == null) return null
         val updated = current.copy(
             paired = true,
             accessProfile = parsedAccess?.profile ?: current.accessProfile,
@@ -446,6 +478,7 @@ object GalaxySSILinkProtocol {
         if (value.optString("contract_version") != ACCESS_CONTRACT || value.optInt("version") != 1) return null
         val profile = value.optString("profile")
         if (profile !in setOf(ACCESS_RESTRICTED, ACCESS_DESKTOP_EXECUTOR)) return null
+        if (value.has("desktop_executor") && value.opt("desktop_executor") != (profile == ACCESS_DESKTOP_EXECUTOR)) return null
         val scopes = value.optJSONArray("scopes").toStringSet()
         val restrictedScopes = setOf(SCOPE_AGENT_CHAT, SCOPE_EXPLICIT_ATTACHMENTS, SCOPE_TASK_WORKSPACE)
         val executorScopes = restrictedScopes + setOf(

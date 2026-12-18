@@ -95,6 +95,20 @@ class FakeTaskStream:
 
 
 class DesktopTaskStreamTests(unittest.IsolatedAsyncioTestCase):
+    async def test_packaged_tasks_and_stream_without_source_checkout(self):
+        from evolution_manager import EvolutionError
+        with tempfile.TemporaryDirectory() as temp_dir:
+            manager = AgentTaskManager(state_path=Path(temp_dir) / "tasks.sqlite3")
+            stream = FakeTaskStream(manager)
+            with (
+                patch.object(main, "agent_task_manager", manager),
+                patch.object(main, "_desktop_evolution_manager", side_effect=EvolutionError("source_root_missing", "not a checkout")),
+                patch.dict(os.environ, {"GALAXYSSI_DESKTOP_TASK_STREAM_TOKEN": "stream-test-token"}),
+            ):
+                self.assertEqual([], main._desktop_task_rows(10))
+                await main.desktop_task_stream(stream)
+                self.assertEqual("desktop-live-task", main._desktop_task_rows(10)[0]["task_id"])
+
     async def test_progress_does_not_read_database_on_executor_and_coalesces_to_final(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             manager = AgentTaskManager(state_path=Path(temp_dir) / "tasks.sqlite3")

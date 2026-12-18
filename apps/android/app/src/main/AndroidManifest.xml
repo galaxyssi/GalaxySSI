@@ -112,7 +112,7 @@
         <activity
             android:name=".MainActivity"
             android:configChanges="keyboard|keyboardHidden|navigation|touchscreen|orientation|screenSize|screenLayout"
-            android:exported="true"
+            android:exported="false"
             android:launchMode="singleTop"
             android:theme="@style/Theme.GalaxySSI.Main"
             android:windowSoftInputMode="adjustResize" />

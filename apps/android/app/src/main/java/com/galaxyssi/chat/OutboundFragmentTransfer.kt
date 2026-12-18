@@ -5,10 +5,19 @@ import com.galaxyssi.chat.metrics.AgentTransportTiming
 
 internal data class PendingPairingClaim(
     val desktopId: String,
+    val clientRouteId: String,
+    val localFingerprint: String,
+    val remoteFingerprint: String,
     val topic: String,
     val wirePayload: String,
     val queuedAtMillis: Long
-)
+) {
+    fun matches(link: GalaxySSILinkProtocol.ServerLink?, currentIdentity: String): Boolean =
+        link != null && !link.paired && desktopId == link.desktopId &&
+            clientRouteId == link.routes.clientRouteId &&
+            currentIdentity == localFingerprint && link.routes.localFingerprint == localFingerprint &&
+            link.desktopFingerprint == remoteFingerprint && link.routes.remoteFingerprint == remoteFingerprint
+}
 
 internal data class OutboundFragmentTransfer(
     val key: String,

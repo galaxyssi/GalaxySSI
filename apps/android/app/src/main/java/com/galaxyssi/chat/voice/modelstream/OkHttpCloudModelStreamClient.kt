@@ -59,13 +59,12 @@ class OkHttpCloudModelStreamClient(
         }
         val dispatched = AtomicBoolean(false)
         val client = baseClient.newBuilder()
+            .followRedirects(false)
             .eventListener(timings)
             .connectTimeout(request.connectTimeoutMs, TimeUnit.MILLISECONDS)
             .readTimeout(request.readTimeoutMs, TimeUnit.MILLISECONDS)
             .apply { if (singleHttpRequest) {
                 retryOnConnectionFailure(false)
-                followRedirects(false)
-                followSslRedirects(false)
                 addNetworkInterceptor { chain ->
                     // Also stops authentication/503 follow-ups not governed by connection retry settings.
                     if (!dispatched.compareAndSet(false, true)) throw IOException("Trial HTTP admission already consumed")

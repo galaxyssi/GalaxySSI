@@ -2783,6 +2783,7 @@ async function refreshGateway() {
     if (state.pairingQrCreatedAt && (state.pairing.clients || []).some(
       client => Number(client.paired_at || 0) >= state.pairingQrCreatedAt
     )) {
+      clearPairingFrame();
       await loadPairingFrame(true).catch(() => {});
     }
   } catch (error) {
@@ -2795,13 +2796,40 @@ async function refreshGateway() {
   }
 }
 
+function pairingFrameVisible() {
+  return elements.drawer.classList.contains("open") && $("#gatewayPanel").classList.contains("active")
+    && $("#pairingDetails").open;
+}
+
+function dismissOffer(offerId) {
+  if (!offerId) return;
+  window.galaxyssi.dismissPairingQr(offerId).catch(error => showToast(error.message || String(error)));
+}
+
+function clearPairingFrame(resetAccess = true) {
+  state.pairingQrGeneration = (state.pairingQrGeneration || 0) + 1;
+  dismissOffer(state.pairingOfferId);
+  state.pairingOfferId = null;
+  state.pairingQrCreatedAt = 0;
+  state.pairingQrExpiresAt = 0;
+  $("#pairingFrame").removeAttribute("src");
+  $("#pairingAccessSummary").textContent = "";
+  if (resetAccess) {
+    state.pairingGrantDesktopExecutor = false;
+    $("#pairingDesktopExecutorEnabled").checked = false;
+  }
+}
+
 async function loadPairingFrame(force = false) {
-  if (state.pairingQrLoading) return;
+  if (!pairingFrameVisible() || state.pairingQrLoading) return;
   const image = $("#pairingFrame");
   const stillValid = Number(state.pairingQrExpiresAt || 0) > (Date.now() / 1000) + 15;
   if (!force && image.getAttribute("src") && stillValid) return;
+  if (state.pairingOfferId) clearPairingFrame(false);
+  const generation = state.pairingQrGeneration;
+  const executor = state.pairingGrantDesktopExecutor;
   state.pairingQrLoading = true;
-  if (force) image.removeAttribute("src");
+  image.removeAttribute("src");
   const fingerprint = $("#pairingFingerprint");
   const accessSummary = $("#pairingAccessSummary");
   const deviceName = $("#pairingDeviceName");
@@ -2809,7 +2837,12 @@ async function loadPairingFrame(force = false) {
   accessSummary.textContent = "";
   deviceName.textContent = "";
   try {
-    const pairing = await window.galaxyssi.getPairingQr(state.pairingGrantDesktopExecutor);
+    const pairing = await window.galaxyssi.getPairingQr(executor);
+    if (generation !== state.pairingQrGeneration || !pairingFrameVisible()) {
+      dismissOffer(pairing.offerId);
+      return;
+    }
+    state.pairingOfferId = pairing.offerId;
     image.src = pairing.imageDataUrl;
     state.pairingQrExpiresAt = pairing.expiresAt || 0;
     state.pairingQrCreatedAt = pairing.createdAt || 0;
@@ -2817,7 +2850,7 @@ async function loadPairingFrame(force = false) {
     fingerprint.textContent = pairing.fingerprint
       ? t("Computer fingerprint: {fingerprint}", { fingerprint: pairing.fingerprint })
       : "";
-    accessSummary.textContent = state.pairingGrantDesktopExecutor
+    accessSummary.textContent = executor
       ? t("Desktop Executor access will be granted; sensitive actions still require approval.")
       : t("Restricted pairing: Agent chat and explicit task attachments only.");
   } catch (error) {
@@ -2827,6 +2860,9 @@ async function loadPairingFrame(force = false) {
     throw error;
   } finally {
     state.pairingQrLoading = false;
+    if (generation !== state.pairingQrGeneration && pairingFrameVisible()) {
+      await loadPairingFrame();
+    }
   }
 }
 
@@ -4852,6 +4888,7 @@ async function openPanel(name) {
   window.GalaxySSIVoiceProjects?.close();
   clearCodexLimits();
   const panelName = Object.hasOwn(PANEL_META, name) ? name : "settings";
+  if (panelName !== "gateway" && $("#gatewayPanel").classList.contains("active")) clearPairingFrame();
   const sequence = ++panelOpenSequence;
   const meta = PANEL_META[panelName];
   elements.drawerTitle.textContent = t(meta[0]);
@@ -4894,6 +4931,7 @@ async function openPanel(name) {
 }
 
 function closePanel() {
+  if ($("#gatewayPanel").classList.contains("active")) clearPairingFrame();
   window.GalaxySSIVoiceProjects?.close();
   clearCodexLimits();
   window.GalaxySSIBlobSettings?.clearSensitive();
@@ -5756,8 +5794,12 @@ function bindEvents() {
   $("#saveCloudModelButton").addEventListener("click", () => saveCloudModelSettings(false));
   $("#testCloudModelButton").addEventListener("click", () => saveCloudModelSettings(true));
   $("#saveWebSearchButton").addEventListener("click", saveWebSearchSettings);
+  $("#pairingDetails").addEventListener("toggle", () => {
+    if (!pairingFrameVisible()) clearPairingFrame();
+    else loadPairingFrame().catch(error => showToast(error.message || String(error)));
+  });
   $("#refreshGatewayButton").addEventListener("click", async () => {
-    $("#pairingFrame").removeAttribute("src");
+    clearPairingFrame(false);
     await Promise.all([refreshGateway(), refreshDesktopControl()]);
     await loadPairingFrame(true);
   });
@@ -5768,8 +5810,8 @@ function bindEvents() {
     details.scrollIntoView({ behavior: "smooth", block: "start" });
   });
   $("#pairingDesktopExecutorEnabled").addEventListener("change", async (event) => {
+    clearPairingFrame(false);
     state.pairingGrantDesktopExecutor = Boolean(event.target.checked);
-    $("#pairingFrame").removeAttribute("src");
     try {
       await loadPairingFrame();
       await refreshDesktopControl();

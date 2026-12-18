@@ -518,6 +518,8 @@ def all_agent_specs() -> dict[str, AgentSpec]:
             note="User-defined CLI or MCP wrapper exposed as a GalaxySSI contact",
             capabilities=("conversation", "custom_tools", "code", "terminal", "files"),
         )
+    if os.environ.get("GALAXYSSI_DISABLE_HERMES") == "1":
+        specs.pop("hermes", None)
     return specs
 
 
@@ -1821,6 +1823,8 @@ def _agent_reply_failed(reply: str) -> bool:
 
 
 def _command_for(spec: AgentSpec) -> list[str] | None:
+    if spec.id == "hermes" and os.environ.get("GALAXYSSI_DISABLE_HERMES") == "1":
+        return None
     saved = command_for(spec.id)
     if saved:
         return _normalize_command(spec.id, _split_command(saved))

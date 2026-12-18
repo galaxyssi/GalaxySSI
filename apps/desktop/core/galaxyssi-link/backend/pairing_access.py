@@ -56,36 +56,29 @@ def grant_for_executor(enabled: bool, *, issued_at_millis: int | None = None) ->
 
 
 def normalize_grant(value: Mapping[str, Any] | None) -> dict[str, Any]:
-    source = dict(value or {})
-    profile = (
-        DESKTOP_EXECUTOR
-        if source.get("profile") == DESKTOP_EXECUTOR and source.get("desktop_executor") is True
-        else RESTRICTED
+    source = value if isinstance(value, Mapping) else {}
+    # The on-disk registry stores the profile and scopes without a contract
+    # header. An explicitly different contract must never inherit v1 rights.
+    version = source.get("version", GRANT_VERSION)
+    scopes = source.get("scopes")
+    issued = source.get("issued_at")
+    valid_time = type(issued) is int and issued > 0
+    executor = (
+        source.get("contract_version", CONTRACT_VERSION) == CONTRACT_VERSION
+        and type(version) is int and version == GRANT_VERSION
+        and source.get("profile") == DESKTOP_EXECUTOR
+        and source.get("desktop_executor") is True
+        and isinstance(scopes, (list, tuple)) and all(isinstance(s, str) for s in scopes)
+        and set(scopes) == set(EXECUTOR_SCOPES)
+        and (issued is None or valid_time)
     )
-    expected = EXECUTOR_SCOPES if profile == DESKTOP_EXECUTOR else RESTRICTED_SCOPES
-    offered = {
-        str(scope or "").strip()
-        for scope in (source.get("scopes") or [])
-        if str(scope or "").strip()
-    }
-    if profile == DESKTOP_EXECUTOR and not set(EXECUTOR_SCOPES).issubset(offered):
-        profile = RESTRICTED
-        expected = RESTRICTED_SCOPES
-    scopes = list(expected)
-    return {
-        "contract_version": CONTRACT_VERSION,
-        "version": GRANT_VERSION,
-        "profile": profile,
-        "scopes": scopes,
-        "desktop_executor": profile == DESKTOP_EXECUTOR,
-        "issued_at": int(source.get("issued_at") or time.time() * 1_000),
-    }
+    return grant_for_executor(executor, issued_at_millis=issued if valid_time else None)
 
 
 def client_grant(client: Mapping[str, Any] | None) -> dict[str, Any]:
     source = dict(client or {})
     access = source.get("access")
-    if isinstance(access, Mapping):
+    if "access" in source:
         return normalize_grant(access)
     return normalize_grant({
         "profile": source.get("access_profile"),
@@ -96,6 +89,9 @@ def client_grant(client: Mapping[str, Any] | None) -> dict[str, Any]:
 
 
 def has_scope(client: Mapping[str, Any] | None, scope: str) -> bool:
+    if (not isinstance(client, Mapping) or not client or client.get("revoked")
+            or client.get("revoked_at") or client.get("paired", True) is not True):
+        return False
     return str(scope or "") in set(client_grant(client)["scopes"])
 
 

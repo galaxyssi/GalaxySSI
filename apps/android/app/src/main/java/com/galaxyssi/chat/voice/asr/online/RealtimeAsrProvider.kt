@@ -191,7 +191,7 @@ internal class RealtimeAsrSession(
             .header(credential.authorizationHeader, credential.authorizationValue())
             .header("X-GalaxySSI-Session", credential.providerSessionId)
             .build()
-        socket.set(client.newWebSocket(request, listener(generation)))
+        socket.set(client.newBuilder().followRedirects(false).build().newWebSocket(request, listener(generation)))
     }
 
     private fun listener(generation: Int) = object : WebSocketListener() {

@@ -5,7 +5,15 @@ function sleep(milliseconds) {
 }
 
 async function fetchJson(url) {
-  const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+  const target = new URL(url);
+  if (target.protocol !== "http:" || target.hostname !== "127.0.0.1" || !target.pathname.startsWith("/api/pairing/")) {
+    throw new Error("Pairing test requires a loopback test backend");
+  }
+  const token = process.env.GALAXYSSI_DESKTOP_TASK_STREAM_TOKEN;
+  if (!token) throw new Error("Pairing test requires the isolated backend's API token");
+  const response = await fetch(target, {
+    signal: AbortSignal.timeout(10_000), redirect: "error", headers: { "X-GalaxySSI-Token": token }
+  });
   if (!response.ok) {
     throw new Error(`${url} returned HTTP ${response.status}`);
   }

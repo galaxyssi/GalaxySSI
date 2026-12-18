@@ -379,6 +379,8 @@ def acp_runtime_config(config: dict[str, Any] | None = None) -> dict[str, Any]:
     defaults = DEFAULT_CONFIG["acp_runtime"]["agents"]
     agents: dict[str, dict[str, Any]] = {}
     for agent_id, default in defaults.items():
+        if agent_id == "hermes" and os.environ.get("GALAXYSSI_DISABLE_HERMES") == "1":
+            continue
         incoming = configured_agents.get(agent_id, {})
         if not isinstance(incoming, dict):
             incoming = {}
