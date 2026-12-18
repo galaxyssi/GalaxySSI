@@ -29,12 +29,6 @@ async function meetingLibrary(op, contents, link) {
   const locked = () => powerMonitor.getSystemIdleState(1) === "locked";
   try {
     if (process.platform !== "win32" || locked()) return { error: "locked" };
-    if (op === "forgetNotes") {
-      await fs.rm(file, { force: true });
-      await fs.rm(file + ".tmp", { force: true });
-      link.path = link.stamp = undefined;
-      return { ok: true };
-    }
     if (op === "refreshNotes") {
       if (!link.path) return { unchanged: true };
       const result = await readLibrary(link.path, link.stamp);
@@ -142,7 +136,7 @@ function installDesktopVoice({ ipcMain, contents, entry, findPython, backend, or
     if (event.sender !== contents || event.senderFrame !== contents.mainFrame ||
         event.senderFrame.url !== page) return { error: "invalid" };
     const { op, source, id } = request;
-    if (["loadNotes", "importNotes", "refreshNotes", "forgetNotes"].includes(op)) {
+    if (["loadNotes", "importNotes", "refreshNotes"].includes(op)) {
       const result = notesIdle.then(() => meetingLibrary(op, contents, link));
       notesIdle = result.then(() => {});
       return result;
