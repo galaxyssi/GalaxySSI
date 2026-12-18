@@ -71,13 +71,7 @@ function sleep(milliseconds) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
-async function fetchJson(url) {
-  const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
-  if (!response.ok) {
-    throw new Error(`${url} returned HTTP ${response.status}`);
-  }
-  return response.json();
-}
+const { fetchJson } = require("../../apps/desktop/scripts/android-live-pairing");
 
 async function establishFreshSecurePairing() {
   const statusBefore = await fetchJson("http://127.0.0.1:8765/api/pairing/status");
