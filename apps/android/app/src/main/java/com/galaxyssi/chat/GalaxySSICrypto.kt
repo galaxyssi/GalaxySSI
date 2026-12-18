@@ -233,9 +233,8 @@ object GalaxySSICrypto {
             .put("identityKeySha256", localIdentitySha256())
     }
 
-    fun signalBundleFingerprint(bundleJson: JSONObject): String = runCatching {
-        sha256Hex(b64d(bundleJson.getString("identityKey")))
-    }.getOrDefault("")
+    fun signalBundleFingerprint(bundleJson: JSONObject): String =
+        GalaxySSILinkProtocol.bundleFingerprint(bundleJson).orEmpty()
 
     fun exportSignalStoreJson(context: Context): JSONObject {
         initialize(context.applicationContext)
@@ -257,24 +256,13 @@ object GalaxySSICrypto {
         ensureInitialized()
         val json = runCatching { JSONObject(contents) }.getOrNull() ?: return false
         if (!GalaxySSILinkProtocol.validatePairingQr(json)) return false
-        val identityKey = json.optString("identity_key")
-        val declaredHash = json.optString("identity_key_sha256")
-        if (identityKey.isBlank() || declaredHash.isBlank()) return false
-        val computed = runCatching { sha256Hex(b64d(identityKey)) }.getOrNull() ?: return false
-        if (!computed.equals(declaredHash, ignoreCase = true)) return false
-        trustStore().writeString(KEY_VERIFIED_PC_SHA256, computed)
-        trustStore().writeString(
-            "verified_desktop_identity_sha256_${desktopIdFromQr(json)}",
-            computed
-        )
+        val computed = json.getString("identity_key_sha256")
+        val desktopId = json.getString("desktop_id")
         json.optJSONObject("signal_bundle")?.let { bundle ->
-            processPcBundleForDesktop(
-                desktopIdFromQr(json),
-                bundle,
-                computed,
-                replaceExisting = true
-            )
+            if (!processPcBundleForDesktop(desktopId, bundle, computed, replaceExisting = true)) return false
         }
+        trustStore().writeString(KEY_VERIFIED_PC_SHA256, computed)
+        trustStore().writeString("verified_desktop_identity_sha256_$desktopId", computed)
         Log.i(TAG, "PC identity verified by QR. sha256=${computed.take(16)}")
         return true
     }
@@ -393,10 +381,10 @@ object GalaxySSICrypto {
         replaceExisting: Boolean = false
     ): Boolean {
         ensureInitialized()
-        if (desktopId.isBlank()) return false
+        if (desktopId.isBlank() || expectedFingerprint.isBlank()) return false
         return try {
             val bundleHash = pcBundleHash(bundleJson)
-            if (expectedFingerprint.isNotBlank() && !bundleHash.equals(expectedFingerprint, ignoreCase = true)) {
+            if (!bundleHash.equals(expectedFingerprint, ignoreCase = true)) {
                 Log.e(TAG, "Desktop Signal identity mismatch. desktop=$desktopId expected=${expectedFingerprint.take(16)} got=${bundleHash.take(16)}")
                 return false
             }
@@ -579,11 +567,8 @@ object GalaxySSICrypto {
         check(::store.isInitialized) { "GalaxySSICrypto.initialize(context) must be called first" }
     }
 
-    private fun pcBundleHash(bundleJson: JSONObject): String {
-        val declared = bundleJson.optString("identityKeySha256")
-        if (declared.isNotBlank()) return declared
-        return sha256Hex(b64d(bundleJson.getString("identityKey")))
-    }
+    private fun pcBundleHash(bundleJson: JSONObject): String =
+        requireNotNull(GalaxySSILinkProtocol.bundleFingerprint(bundleJson)) { "Invalid Signal bundle identity" }
 
     private fun sha256Hex(value: ByteArray): String =
         MessageDigest.getInstance("SHA-256")

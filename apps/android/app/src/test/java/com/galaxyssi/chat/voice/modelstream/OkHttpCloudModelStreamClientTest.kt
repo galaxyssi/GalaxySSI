@@ -31,6 +31,15 @@ class OkHttpCloudModelStreamClientTest {
     }
 
     @Test
+    fun modelRequestIsNotForwardedOnRedirect() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", server.url("/other")))
+        server.enqueue(MockResponse().setResponseCode(200))
+        val events = client().stream(request().copy(headers = mapOf("X-Api-Key" to "fixture"))).toList()
+        assertEquals(1, server.requestCount)
+        assertFalse(events.any { it is ModelStreamEvent.Completed })
+    }
+
+    @Test
     fun responsesStreamPublishesTextOnceAndUsesTheCompletedCallId() = runBlocking {
         val body = """
             data: {"type":"response.output_text.delta","delta":"Checking"}

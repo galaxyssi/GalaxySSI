@@ -1,12 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <application>
+        <!-- Keep adb-driven checks available to the shell, not third-party apps. -->
+        <activity android:name=".MainActivity" android:exported="true"
+            android:permission="android.permission.DUMP" tools:replace="android:exported" />
         <activity android:name=".ComposerEditingTestActivity" android:exported="false" />
         <service android:name=".HealthCropProcessFixture" android:process=":health_crop_fixture" android:exported="false" />
         <service android:name=".HealthRestoreProcessFixture" android:process=":health_restore_fixture" android:exported="false" />
         <service android:name=".HealthProtectedPdfProcessFixture" android:process=":health_protected_pdf_fixture" android:exported="false" />
         <receiver
             android:name=".AgentNativeToolAuditReceiver"
+            android:permission="android.permission.DUMP"
             android:exported="true">
             <intent-filter>
                 <action android:name="com.galaxyssi.chat.DEBUG_NATIVE_TOOL_AUDIT" />

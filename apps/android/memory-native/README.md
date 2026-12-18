@@ -93,7 +93,7 @@ GNU C toolchain; the NDK Android C compiler is not a Windows C compiler.
 SQLite storage builds must set `LIBSQLITE3_FLAGS=-DSQLITE_MAX_ATTACHED=64`.
 Both the Android runner and CI do this explicitly. An incompatible build fails
 on open instead of silently changing the requested shard topology. Locked
-`rusqlite` 0.40.1 uses bundled `libsqlite3-sys` 0.38.2; these are optional native
+`rusqlite` 0.41.1 uses bundled `libsqlite3-sys` 0.39; these are optional native
 dependencies, not a replacement for the App's existing SQLite engine.
 
 Android Gradle's `buildNativeMemory` task invokes `tools/dev/build-memory-native.mjs`.

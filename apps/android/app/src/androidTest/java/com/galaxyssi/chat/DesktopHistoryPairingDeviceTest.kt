@@ -12,9 +12,11 @@ class DesktopHistoryPairingDeviceTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         assumeTrue("Use an isolated debug application ID", context.packageName.endsWith(".pairingqa"))
         AppStore.ensureInitialized(context)
-        val fingerprint = UUID.randomUUID().toString().replace("-", "").repeat(2)
+        val key = java.util.Base64.getEncoder().encodeToString(byteArrayOf(5) + UUID.randomUUID()
+            .toString().replace("-", "").toByteArray())
+        val fingerprint = requireNotNull(GalaxySSILinkProtocol.identityFingerprint(key))
         val qr = requireNotNull(GalaxySSILinkProtocol.normalizePairingQr(JSONObject()
-            .put("t", "o2").put("n", "Fixture desktop").put("k", "fixture-key").put("h", fingerprint)
+            .put("t", "o2").put("n", "Fixture desktop").put("k", key).put("h", fingerprint)
             .put("c", System.currentTimeMillis() / 1000L).put("x", GalaxySSILinkProtocol.newLinkSecret())
             .put("e", GalaxySSILinkProtocol.newLinkSecret()).put("a", 0)))
         val id = qr.getString("desktop_id")

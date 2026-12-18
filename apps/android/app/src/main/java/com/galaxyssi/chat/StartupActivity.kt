@@ -42,8 +42,7 @@ class StartupActivity : Activity() {
         if (mainActivityLaunched || isFinishing || isDestroyed) return
         mainActivityLaunched = true
         startActivity(Intent(this, MainActivity::class.java).apply {
-            data = intent?.data
-            intent?.extras?.let(::putExtras)
+            // This public launcher has no deep-link or command contract.
             addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         })
         overridePendingTransition(0, 0)

@@ -1,5 +1,6 @@
 package com.galaxyssi.chat.voice.asr.online
 
+import com.galaxyssi.chat.voice.VoiceEndpointPolicy
 import com.galaxyssi.chat.voice.asr.AsrAvailability
 import com.galaxyssi.chat.voice.asr.AsrSessionConfig
 import com.galaxyssi.chat.voice.asr.AsrTransport
@@ -30,7 +31,7 @@ class EphemeralAsrCredential(
     init {
         require(providerId.isNotBlank())
         require(providerSessionId.isNotBlank())
-        require(websocketUrl.startsWith("wss://") || isLoopbackWebSocket(websocketUrl)) {
+        require(VoiceEndpointPolicy.allows(websocketUrl, websocket = true)) {
             "Realtime ASR requires a secure WebSocket endpoint"
         }
         require(expiresAtEpochMs > 0L)
@@ -74,8 +75,6 @@ class EphemeralAsrCredential(
         "EphemeralAsrCredential(providerId=$providerId, providerSessionId=$providerSessionId, " +
             "expiresAtEpochMs=$expiresAtEpochMs, credential=redacted)"
 
-    private fun isLoopbackWebSocket(value: String): Boolean =
-        value.startsWith("ws://127.0.0.1") || value.startsWith("ws://localhost") || value.startsWith("ws://[::1]")
 }
 
 interface RealtimeAsrCredentialSource : AutoCloseable {
@@ -110,14 +109,16 @@ class CachingRealtimeAsrCredentialSource(
 }
 
 class HttpRealtimeAsrCredentialSource(
-    private val client: OkHttpClient,
+    client: OkHttpClient,
     private val brokerUrl: String,
     private val requestHeaders: () -> Map<String, String> = { emptyMap() },
     private val nowEpochMs: () -> Long = System::currentTimeMillis
 ) : RealtimeAsrCredentialSource {
+    private val client = client.newBuilder().followRedirects(false).build()
+
     override suspend fun availability(config: AsrSessionConfig): AsrAvailability = when {
         brokerUrl.isBlank() -> AsrAvailability.unavailable("credential_broker_not_configured")
-        !brokerUrl.startsWith("https://") && !isLoopbackHttp(brokerUrl) ->
+        !VoiceEndpointPolicy.allows(brokerUrl) ->
             AsrAvailability.unavailable("credential_broker_must_use_https")
         else -> AsrAvailability.ready(AsrTransport.WEBSOCKET)
     }
@@ -163,9 +164,6 @@ class HttpRealtimeAsrCredentialSource(
             )
         }
     }
-
-    private fun isLoopbackHttp(value: String): Boolean =
-        value.startsWith("http://127.0.0.1") || value.startsWith("http://localhost") || value.startsWith("http://[::1]")
 
     private companion object {
         val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
