@@ -587,10 +587,19 @@ function receive(event) {
                 type === "input_transcript.added" && (msg.item?.status == null ||
                     (!id && msg.item?.status === "completed") || (!!id && msg.item?.status === "in_progress")),
                 msg.item?.status === "in_progress");
-        if (typeof text === "string" && text.length)
-            send(role, JSON.stringify([text, msg.start_ms, msg.end_ms, id]));
+        if (typeof text === "string" && text.length) {
+            const fields = [text, msg.start_ms, msg.end_ms, id];
+            if (type.endsWith(".completed") || type.endsWith(".done") || msg.item?.status === "completed")
+                fields.push(true);
+            else if (msg.item?.status === "in_progress") fields.push(false, true);
+            send(role, JSON.stringify(fields));
+        }
     }
-    if (type === "input_transcript.added" || type === "output_transcript.added") {
+    if (type === "conversation.item.input_audio_transcription.delta") {
+        // Preview only: never feed partial ASR to a voice command or a journal.
+        if (!paused && typeof msg.delta === "string" && msg.delta && msg.item_id)
+            send("caption_preview", JSON.stringify([msg.item_id, msg.delta]));
+    } else if (type === "input_transcript.added" || type === "output_transcript.added") {
         fragment(type.startsWith("input") ? "input" : "output", msg.item?.text, msg.item?.id || msg.item_id);
     } else if (type === "error") {
         fail("event_error");

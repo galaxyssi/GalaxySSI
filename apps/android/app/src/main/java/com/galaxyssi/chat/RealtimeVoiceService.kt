@@ -26,9 +26,11 @@ class RealtimeVoiceService : Service() {
             if (owner != null) connected.value = id
         }
 
-        internal fun acquire(host: MainActivity, ready: () -> Unit, phone: Boolean, stop: () -> Unit): Boolean {
+        internal fun acquire(host: MainActivity, ready: () -> Unit, phone: Boolean,
+                             title: Int = if (phone) R.string.meeting_phone else R.string.meeting_chat,
+                             stop: () -> Unit): Boolean {
             if (owner != null) return false
-            val lease = Lease(UUID.randomUUID().toString(), host.javaClass, ready, phone, stop)
+            val lease = Lease(UUID.randomUUID().toString(), host.javaClass, ready, phone, title, stop)
             owner = lease
             return try {
                 checkNotNull(host.startForegroundService(Intent(host, RealtimeVoiceService::class.java)
@@ -51,10 +53,20 @@ class RealtimeVoiceService : Service() {
             intent.removeExtra(TOKEN)
             return owner?.token == token
         }
+
+        internal fun returnToMeeting(host: MainActivity): Boolean {
+            val lease = owner ?: return false
+            if (lease.screen != host.javaClass) return false
+            return runCatching { host.startActivity(lease.returnIntent(host)) }.isSuccess
+        }
     }
 
     private class Lease(val token: String, val screen: Class<out MainActivity>, var ready: (() -> Unit)?,
-                        val phone: Boolean, val stop: () -> Unit)
+                        val phone: Boolean, val title: Int, val stop: () -> Unit) {
+        fun returnIntent(context: Context) = Intent(context, screen)
+            .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(TOKEN, token)
+    }
     private var current: Lease? = null
 
     override fun onBind(intent: Intent?) = null
@@ -71,18 +83,17 @@ class RealtimeVoiceService : Service() {
         }
         current = lease
         try {
-            val title = getString(if (lease.phone) R.string.meeting_phone else R.string.meeting_chat)
+            val title = getString(lease.title)
             getSystemService(NotificationManager::class.java).createNotificationChannel(
                 NotificationChannel(CHANNEL, getString(R.string.meeting_chat), NotificationManager.IMPORTANCE_LOW))
             val options = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_CANCEL_CURRENT
-            val open = PendingIntent.getActivity(this, ID, Intent(this, lease.screen)
-                .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                .putExtra(TOKEN, lease.token), options)
+            val open = PendingIntent.getActivity(this, ID, lease.returnIntent(this), options)
             val stop = PendingIntent.getService(this, ID, Intent(this, RealtimeVoiceService::class.java)
                 .setAction(STOP).putExtra(TOKEN, lease.token), options)
             val builder = Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_voice_call_wave).setContentTitle(title)
-                .setContentText(getString(if (lease.phone) R.string.meeting_phone_return else R.string.voice_live_return))
+                .setContentText(getString(if (lease.title == R.string.meeting_chat)
+                    R.string.voice_live_return else R.string.meeting_phone_return))
                 .setContentIntent(open)
                 .setOngoing(true).setOnlyAlertOnce(true).setCategory(Notification.CATEGORY_CALL)
                 .setUsesChronometer(true)
