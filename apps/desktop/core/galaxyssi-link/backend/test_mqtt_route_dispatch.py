@@ -383,6 +383,9 @@ class MqttRouteDispatchTests(unittest.TestCase):
         select.assert_called_once_with(
             limit=mqtt_bridge.MAX_DURABLE_OUTBOUND_BATCH,
             client_route_id="client",
+            artifact_priority=mqtt_bridge.OUTBOUND_PRIORITY_ARTIFACT,
+            artifact_limit=mqtt_bridge.MAX_ARTIFACT_OUTBOUND_INFLIGHT_PER_CLIENT,
+            active_messages=set(),
         )
         mark_sending.assert_called_once_with([("client", "message-0")])
         track.assert_called_once()

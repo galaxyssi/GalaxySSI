@@ -786,10 +786,62 @@ class DesktopControlTests(unittest.TestCase):
         self.assertTrue(self.identity.verify(replay))
         self.assertEqual(1, self.screenshot_calls)
 
-    def test_low_rate_stream_rejects_invalid_rate_and_non_screenshot_tool(self):
+    def test_fast_stream_coalesces_waiting_frames_and_signs_skips(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        authorization = self.authorize()
+        self.assertEqual(30, authorization["screenshot_stream_max_fps"])
+        frame = {"stream_frame": True, "stream_fps": 30}
+        first = self.request(authorization, SCREENSHOT, frame)
+        self.clock.value += 0.034
+        second = self.request(authorization, SCREENSHOT, frame)
+        before = self.raw_state()
+        # Both requests have passed validation before either can start capturing.
+        barrier = threading.Barrier(2, timeout=2)
+        lock = self.manager._input_lock
+
+        class ContendedLock:
+            def __enter__(self):
+                barrier.wait()
+                lock.acquire()
+
+            def __exit__(self, *_):
+                lock.release()
+
+        self.manager._input_lock = ContendedLock()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            old, latest = list(pool.map(
+                lambda req: self.manager.execute_request(req, self.client), (first, second)
+            ))
+        self.assertTrue(old["output"]["stream_skipped"])
+        self.assertNotIn("screenshot", old["output"])
+        self.assertIn("screenshot", latest["output"])
+        self.assertEqual(1, self.screenshot_calls)
+        self.assertEqual(before, self.raw_state())
+        self.assertFalse(self.manager._waiting_stream_frames)
+        for receipt in (old, latest):
+            self.assertTrue(self.identity.verify(receipt))
+            self.assertEqual(30, receipt["output"]["stream_fps"])
+
+    def test_fast_stream_rechecks_lock_and_tool_permission(self):
+        authorization = self.authorize()
+        frame = {"stream_frame": True, "stream_fps": 30}
+        self.input.locked = True
+        locked = self.manager.execute_request(self.request(authorization, SCREENSHOT, frame), self.client)
+        self.assertTrue(self.identity.verify(locked))
+        self.assertEqual("desktop_locked", locked["error"]["code"])
+        self.assertFalse(self.manager._waiting_stream_frames)
+        self.input.locked = False
+        self.manager._state["authorizations"][authorization["authorization_id"]]["allowed_tools"] = []
+        with self.assertRaises(DesktopControlError) as raised:
+            self.manager.execute_request(self.request(authorization, SCREENSHOT, frame), self.client)
+        self.assertEqual("tool_not_allowed", raised.exception.code)
+        self.assertEqual(0, self.screenshot_calls)
+
+    def test_stream_rejects_invalid_rate_and_non_screenshot_tool(self):
         authorization = self.authorize()
 
-        for fps in (0, 4, "fast"):
+        for fps in (0, 31, True, 30.5, "fast"):
             with self.subTest(fps=fps), self.assertRaises(DesktopControlError) as raised:
                 self.manager.execute_request(
                     self.request(

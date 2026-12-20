@@ -165,15 +165,16 @@ class DesktopRemoteControlReceiptTest {
     }
 
     @Test
-    fun lowRateStreamPolicyAcceptsOnlyOneToThreeFramesPerSecond() {
+    fun streamRatesAreBoundedAndLegacyDesktopsKeepTheirCap() {
         assertEquals(null, DesktopScreenshotStreamPolicy.normalizeFps(0))
-        assertEquals(1, DesktopScreenshotStreamPolicy.normalizeFps(1))
-        assertEquals(2, DesktopScreenshotStreamPolicy.normalizeFps(2))
-        assertEquals(3, DesktopScreenshotStreamPolicy.normalizeFps(3))
-        assertEquals(null, DesktopScreenshotStreamPolicy.normalizeFps(4))
-        assertEquals(1_000L, DesktopScreenshotStreamPolicy.intervalMillis(1))
-        assertEquals(500L, DesktopScreenshotStreamPolicy.intervalMillis(2))
-        assertEquals(333L, DesktopScreenshotStreamPolicy.intervalMillis(3))
+        for (fps in 1..30) assertEquals(fps, DesktopScreenshotStreamPolicy.normalizeFps(fps))
+        assertEquals(null, DesktopScreenshotStreamPolicy.normalizeFps(31))
+        val record = JSONObject().put("authorization_id", "auth").put("status", "active")
+        assertEquals(3, parseDesktopControlAuthorization(record)?.screenshotStreamMaxFps)
+        record.put("screenshot_stream_max_fps", 30)
+        assertEquals(30, parseDesktopControlAuthorization(record)?.screenshotStreamMaxFps)
+        record.put("screenshot_stream_max_fps", -1)
+        assertEquals(3, parseDesktopControlAuthorization(record)?.screenshotStreamMaxFps)
     }
 
     @Test
@@ -183,7 +184,7 @@ class DesktopRemoteControlReceiptTest {
                 "input",
                 JSONObject()
                     .put("stream_frame", true)
-                    .put("stream_fps", 3)
+                    .put("stream_fps", 30)
             )
         val live = DesktopControlReceiptProtocol.pendingRequest(
             liveRequest,

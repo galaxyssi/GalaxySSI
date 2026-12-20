@@ -69,7 +69,8 @@ class _Session:
         self.owner, self.sock, self.binding = owner, sock, binding
         self.generation, self.key = generation, key
         self.pending = {}
-        self.outbox = queue.Queue(WINDOW * 2 + 2)
+        self.outbox = queue.PriorityQueue(WINDOW * 2 + 2)
+        self.queue_order = itertools.count()
         self.sequence = itertools.count(1)
         self.last_seen = time.monotonic()
 
@@ -78,12 +79,17 @@ class _Session:
         return (self.sock.fileno() >= 0 and now - self.last_seen < 10 and
                 all(now - started < 10 for _, started in self.pending.values()))
 
-    def send(self, topic, packet, attempt):
+    def enqueue(self, body, *, chunk=False):
+        # Only reorder whole, unsent packets. Wire sequence numbers are assigned
+        # by write_loop after dequeue; delivery IDs stay with their own packets.
+        self.outbox.put_nowait((int(chunk), next(self.queue_order), body))
+
+    def send(self, topic, packet, attempt, *, chunk=False):
         if topic != self.binding.send_topic or len(self.pending) >= WINDOW or not self.ready():
             return None
         mid = next(self.sequence)
         header = topic.encode()
-        self.outbox.put_nowait(b"D" + struct.pack(">QH", mid, len(header)) + header + packet)
+        self.enqueue(b"D" + struct.pack(">QH", mid, len(header)) + header + packet, chunk=chunk)
         physical = PhysicalKey("tail", self.generation, mid)
         self.pending[mid] = PublishReceipt(mid, physical, attempt, True), time.monotonic()
         return physical
@@ -92,7 +98,7 @@ class _Session:
         try:
             for seq in itertools.count():
                 try:
-                    body = self.outbox.get(timeout=3)
+                    _, _, body = self.outbox.get(timeout=3)
                 except queue.Empty:
                     body = b"P"
                 with self.owner.lock:
@@ -137,7 +143,7 @@ class _Session:
                     return
                 self.owner.packet(Ingress("tail", self.generation, self.last_seen), topic, packet)
                 # Transport acceptance only. Business delivery still requires a signed peer receipt.
-                self.outbox.put_nowait(b"A" + data[1:9])
+                self.enqueue(b"A" + data[1:9])
             else:
                 return
 
@@ -207,12 +213,12 @@ class TailServer:
             return dict(address=self.address, port=PORT, state=self.state, enabled=self.enabled,
                         connected=sum(bool(self.generation(p)) for p in self.sessions))
 
-    def publish(self, generation, topic, packet, attempt):
+    def publish(self, generation, topic, packet, attempt, *, chunk=False):
         with self.lock:
             for session in self.sessions.values():
                 if session.generation == generation and self.current(session):
                     try:
-                        return session.send(topic, packet, attempt)
+                        return session.send(topic, packet, attempt, chunk=chunk)
                     except queue.Full:
                         _close(session.sock)
         return None

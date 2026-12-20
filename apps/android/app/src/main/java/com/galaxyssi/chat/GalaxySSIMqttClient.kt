@@ -1171,7 +1171,8 @@ object GalaxySSIMqttClient {
         val pendingIndex = AndroidMqttChunks.attachmentIndex(payload)
         if (pendingIndex >= 0 && GalaxySSILinkDeliveryStore.hasPendingAttachmentChunk(
                 context, receiptRoutes, payload.optString("transfer_id"), pendingIndex)) return MqttPublishResult.QUEUED
-        if (!callerRetried && !GalaxySSILinkDeliveryStore.hasCapacity(context, receiptRoutes, MqttTrafficPolicy.classify(payload))) {
+        if (!callerRetried && !GalaxySSILinkDeliveryStore.hasCapacity(context, receiptRoutes,
+                MqttTrafficPolicy.classify(payload), payload.optString("type"))) {
             Log.w(TAG, "Message deferred: durable outbox capacity reached")
             return MqttPublishResult.BACKPRESSURE
         }
@@ -1488,7 +1489,7 @@ object GalaxySSIMqttClient {
                 GalaxySSILinkDeliveryStore.waitForPeerRoute(context, pending.messageId)
                 continue
             }
-            val creditDelay = GalaxySSILinkDeliveryStore.retryWindow.acquire(currentTopic, pending.messageId)
+            val creditDelay = GalaxySSILinkDeliveryStore.retryWindow.acquire(currentTopic, pending.messageId, pending.isChunk)
             if (creditDelay > 0L) {
                 GalaxySSILinkDeliveryStore.waitForReceiptCredit(context, pending.messageId, creditDelay)
                 continue

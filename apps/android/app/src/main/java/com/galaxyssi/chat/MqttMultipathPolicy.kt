@@ -9,7 +9,16 @@ import kotlin.math.ceil
 internal class MqttMultipathPolicy(
     private val tieSeed: ByteArray = ByteArray(16).also(SecureRandom()::nextBytes)
 ) {
-    enum class Traffic { CONTROL, MESSAGE, FINAL, PROGRESS, CHUNK, RECEIPT }
+    enum class Traffic {
+        CONTROL, MESSAGE, FINAL, PROGRESS, CHUNK, RECEIPT;
+
+        // Chunks leave one small message slot in addition to the existing control reserve.
+        val reservedSlots: Int get() = when (this) {
+            CONTROL, RECEIPT, FINAL -> 0
+            CHUNK -> MqttBrokerCatalog.CONTROL_RESERVE + 1
+            else -> MqttBrokerCatalog.CONTROL_RESERVE
+        }
+    }
     data class PhysicalKey(val brokerId: String, val generation: Long, val packetId: Int)
     data class PeerRoute(
         val epoch: Long,
@@ -157,10 +166,11 @@ internal class MqttMultipathPolicy(
     }
 
     private fun pathHeadroom(broker: String, traffic: Traffic): Boolean {
-        val priority = traffic in setOf(Traffic.CONTROL, Traffic.RECEIPT, Traffic.FINAL)
+        val priority = traffic.reservedSlots == 0
         // A slow path must leave a physical slot for every other ready path.
         val others = paths.count { (id, path) -> id != broker && path.connected && path.topics.isNotEmpty() }
-        val limit = MqttBrokerCatalog.INFLIGHT_PACKETS - if (priority && others == 0) 0 else MqttBrokerCatalog.CONTROL_RESERVE
+        val reserve = if (priority && others > 0) MqttBrokerCatalog.CONTROL_RESERVE else traffic.reservedSlots
+        val limit = MqttBrokerCatalog.INFLIGHT_PACKETS - reserve
         // Even a small global budget must let control traffic use its reserved fair share.
         val fairShare = if (priority) (MqttBrokerCatalog.INFLIGHT_PACKETS + others) / (others + 1) else 1
         return attempts.values.count { it.slotHeld && it.brokerId == broker } < (limit - others).coerceAtLeast(fairShare)
@@ -236,18 +246,16 @@ internal class MqttMultipathPolicy(
         val path = if (attempt.brokerId == "tail") Path(directGeneration(attempt.peer) ?: return false, true)
             else paths[attempt.brokerId] ?: return false
         if (attempt.traffic == Traffic.CHUNK && !chunks.canSend(attempt.peer, attempt.brokerId, attempt.wireBytes)) return false
-        val priority = attempt.traffic in setOf(Traffic.CONTROL, Traffic.RECEIPT, Traffic.FINAL)
-        val trackingLimit = MqttBrokerCatalog.MAX_ATTEMPTS - if (priority) 0 else MqttBrokerCatalog.CONTROL_RESERVE
+        val reserve = attempt.traffic.reservedSlots
+        val trackingLimit = MqttBrokerCatalog.MAX_ATTEMPTS - reserve
         if (!path.connected || path.generation != attempt.generation || attempt.wireBytes > path.packetBytes ||
             attemptId in attempts || attempts.size >= trackingLimit) return false
         if (attempts.values.any { it.peer == attempt.peer && it.messageId == attempt.messageId &&
                 it.contentHash != attempt.contentHash }) return false
         val active = attempts.values.filter { it.slotHeld }
-        val packetLimit = MqttBrokerCatalog.INFLIGHT_PACKETS - if (priority) 0 else MqttBrokerCatalog.CONTROL_RESERVE
-        val byteLimit = MqttBrokerCatalog.INFLIGHT_BYTES - if (priority) 0 else
-            MqttBrokerCatalog.CONTROL_RESERVE * MqttBrokerCatalog.SMALL_PACKET_BYTES
-        val peerByteLimit = MqttBrokerCatalog.PEER_INFLIGHT_BYTES - if (priority) 0 else
-            MqttBrokerCatalog.CONTROL_RESERVE * MqttBrokerCatalog.SMALL_PACKET_BYTES
+        val packetLimit = MqttBrokerCatalog.INFLIGHT_PACKETS - reserve
+        val byteLimit = MqttBrokerCatalog.INFLIGHT_BYTES - reserve * MqttBrokerCatalog.SMALL_PACKET_BYTES
+        val peerByteLimit = MqttBrokerCatalog.PEER_INFLIGHT_BYTES - reserve * MqttBrokerCatalog.SMALL_PACKET_BYTES
         if (active.size >= packetLimit || !pathHeadroom(attempt.brokerId, attempt.traffic) ||
             active.sumOf { it.wireBytes.toLong() } + attempt.wireBytes > byteLimit ||
             active.filter { it.peer == attempt.peer }.sumOf { it.wireBytes.toLong() } + attempt.wireBytes >

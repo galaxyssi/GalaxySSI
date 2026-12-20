@@ -15,6 +15,30 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class GalaxySSILinkOutboxDatabaseTest {
+    @Test fun messageBehindFullChunkLookaheadIsEligibleWithoutBypassingDependencies() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val name = "mqtt_chunk_priority_${System.nanoTime()}.db"
+        val now = System.currentTimeMillis()
+        try {
+            GalaxySSILinkOutboxDatabase(context, name).use { db ->
+                repeat(52) {
+                    db.insert(item(it, now).put("receipt_binding", "peer").put("payload_type", "input_attachment_chunk"))
+                }
+                assertFalse(db.canEnqueue("peer", false, "input_attachment_chunk"))
+                assertTrue(db.canEnqueue("peer", false, "text"))
+                db.insert(item(52, now).put("payload_type", "text")
+                    .put("blocked_by_attachment_transfers", JSONArray().put("a".repeat(64))))
+                db.insert(item(53, now).put("payload_type", "text").put("topic", "opaque-topic-0"))
+                db.insert(item(54, now).put("payload_type", "desktop_tool_call_request"))
+                val rows = db.retryCandidates(now, true, 6, 9, 4)
+                val pending = GalaxySSILinkDeliveryStore.pendingFromArray(rows, now)
+                assertEquals(listOf("message-53", "message-54", "message-0", "message-1"),
+                    pending.take(4).map { it.messageId })
+                assertEquals(34, pending.size)
+            }
+        } finally { context.deleteDatabase(name) }
+    }
+
     @Test fun capabilityBacklogCompactsWithoutTouchingMessagesAttachmentsOrOtherPairs() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val name = "mqtt_capabilities_${System.nanoTime()}.db"

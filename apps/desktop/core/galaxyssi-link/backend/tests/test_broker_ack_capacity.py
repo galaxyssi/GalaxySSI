@@ -121,6 +121,27 @@ class BrokerAckCapacityTest(unittest.TestCase):
         self.assertEqual({("app-a", "chat")}, set(bridge.flush_outbound_messages(self.mqtt)))
         self.assertEqual("queued", store.outbound_status("app-a", "next-image"))
 
+    def test_chat_and_command_precede_forty_chunks_across_routes(self):
+        for index in range(40):
+            self.queue("app-a", f"chunk-{index}", bridge.OUTBOUND_PRIORITY_ARTIFACT)
+        self.queue("app-a", "chat", bridge.OUTBOUND_PRIORITY_INTERACTIVE)
+        self.queue("app-b", "command")
+        self.assertEqual([("app-a", "chat"), ("app-b", "command"), ("app-a", "chunk-0")],
+                         list(bridge.flush_outbound_messages(self.mqtt)))
+        self.queue("app-a", "later")
+        self.assertEqual([("app-a", "later")], list(bridge.flush_outbound_messages(self.mqtt)))
+        self.assertEqual("queued", store.outbound_status("app-a", "chunk-1"))
+
+    def test_chunk_backoff_does_not_block_new_text_or_reset_retry(self):
+        self.queue("app-a", "retry", bridge.OUTBOUND_PRIORITY_ARTIFACT)
+        store.mark_outbound_sending("app-a", "retry")
+        store.mark_outbound_retryable("app-a", "retry")
+        self.queue("app-a", "chat", bridge.OUTBOUND_PRIORITY_INTERACTIVE)
+        self.assertEqual([("app-a", "chat")], list(bridge.flush_outbound_messages(self.mqtt)))
+        self.assertEqual("queued", store.outbound_status("app-a", "retry"))
+        self.now.return_value += 31
+        self.assertEqual([("app-a", "retry")], list(bridge.flush_outbound_messages(self.mqtt)))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -8,20 +8,9 @@ import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
-import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
 internal const val DESKTOP_SCREENSHOT_BYTE_LIMIT = 100_000
-internal const val DESKTOP_SCREENSHOT_STREAM_MIN_FPS = 1
-internal const val DESKTOP_SCREENSHOT_STREAM_MAX_FPS = 3
-
-internal object DesktopScreenshotStreamPolicy {
-    fun normalizeFps(fps: Int): Int? =
-        fps.takeIf { it in DESKTOP_SCREENSHOT_STREAM_MIN_FPS..DESKTOP_SCREENSHOT_STREAM_MAX_FPS }
-
-    fun intervalMillis(fps: Int): Long =
-        1_000L / requireNotNull(normalizeFps(fps))
-}
 
 data class DesktopControlAuthorization(
     val authorizationId: String,
@@ -40,7 +29,8 @@ data class DesktopControlAuthorization(
     val status: String,
     val allowedTools: List<String>,
     val desktopSessionId: String,
-    val desktopSessionExpiresAt: Long
+    val desktopSessionExpiresAt: Long,
+    val screenshotStreamMaxFps: Int = DesktopScreenshotStreamPolicy.LEGACY_FPS
 )
 
 internal fun parseDesktopControlAuthorization(json: JSONObject?): DesktopControlAuthorization? {
@@ -77,7 +67,8 @@ internal fun parseDesktopControlAuthorization(json: JSONObject?): DesktopControl
             for (index in 0 until tools.length()) add(tools.optString(index))
         },
         desktopSessionId = source.optString("desktop_session_id"),
-        desktopSessionExpiresAt = source.optLong("desktop_session_expires_at")
+        desktopSessionExpiresAt = source.optLong("desktop_session_expires_at"),
+        screenshotStreamMaxFps = DesktopScreenshotStreamPolicy.peerLimit(source.optInt("screenshot_stream_max_fps"))
     )
 }
 
@@ -591,7 +582,11 @@ internal object DesktopControlReceiptProtocol {
         }
 
         val error = payload.optJSONObject("error")
-        val output = JSONObject(payload.optJSONObject("output")?.toString() ?: "{}")
+        // Digest metadata, not a stringify/parse round trip of the entire JPEG.
+        val output = JSONObject()
+        payload.optJSONObject("output")?.let { source ->
+            source.keys().forEach { key -> output.put(key, source.get(key)) }
+        }
         output.optJSONObject("screenshot")?.let {
             output.put("screenshot", screenshotMetadata(it, evidenceSha256))
         }
@@ -665,11 +660,10 @@ internal object DesktopControlReceiptProtocol {
         .joinToString("") { "%02x".format(it) }
 
     private fun screenshotMetadata(value: JSONObject, evidenceSha256: String): JSONObject =
-        JSONObject(value.toString())
-            .apply {
-                remove("image_base64")
-                put("image_sha256", evidenceSha256)
-            }
+        JSONObject().apply {
+            value.keys().forEach { key -> if (key != "image_base64") put(key, value.get(key)) }
+            put("image_sha256", evidenceSha256)
+        }
 
     private fun validDigest(value: String): Boolean =
         value.length == 64 && value.all { it in '0'..'9' || it in 'a'..'f' }
@@ -703,15 +697,10 @@ object DesktopRemoteControl {
         var at: Long = 0L,
         var errorCode: String = "",
         var desktopSessionId: String = "",
-        var screenshot: DesktopControlScreenshot? = null,
+        @Volatile var screenshot: DesktopControlScreenshot? = null,
         var perception: DesktopPerceptionSnapshot? = null,
         var surfaceCatalog: DesktopSurfaceCatalog? = null,
         var activeRuns: List<DesktopRunSummary>? = null
-    )
-
-    private data class ScreenshotStreamState(
-        val fps: Int,
-        var future: ScheduledFuture<*>? = null
     )
 
     private val runtime = ConcurrentHashMap<String, RuntimeState>()
@@ -720,7 +709,7 @@ object DesktopRemoteControl {
     private val screenshotRequestGate = DesktopScreenshotRequestGate()
     private val perceptionRequestGate = DesktopScreenshotRequestGate()
     private val screenshotStreamLock = Any()
-    private val screenshotStreams = mutableMapOf<String, ScreenshotStreamState>()
+    private val screenshotStreams = mutableMapOf<String, DesktopScreenshotStream>()
     private val screenshotStreamExecutor = Executors.newSingleThreadScheduledExecutor { runnable ->
         Thread(runnable, "galaxyssi-desktop-screen-stream").apply { isDaemon = true }
     }
@@ -796,21 +785,29 @@ object DesktopRemoteControl {
                 val state = runtime.computeIfAbsent(desktopId) { RuntimeState() }
                 val actionId = payload.optString("action_id")
                 val link = GalaxySSILinkProtocol.serverLink(context, desktopId)
-                val pending = pendingActions[actionId]
+                val streamTask = payload.optString("task_id").startsWith(DesktopScreenshotStreamPolicy.TASK_PREFIX)
+                val pending = if (streamTask) {
+                    synchronized(screenshotStreamLock) {
+                        screenshotStreams[desktopId]?.lookup(actionId, System.currentTimeMillis())
+                    } ?: return true
+                } else pendingActions[actionId]
+                if (!streamTask && payload.optJSONObject("output")?.optBoolean("stream_frame") == true) return true
                 if (payload.optString("tool_id") == AgentWindowReview.WIRE_TOOL &&
                     pending?.toolId != AgentWindowReview.WIRE_TOOL) return true
                 if (pending != null && pending.desktopId != desktopId) return true
                 val windowReview = pending?.toolId == AgentWindowReview.WIRE_TOOL
-                if (!windowReview) pendingActions.remove(actionId)
-                pending?.takeIf { it.toolId == SCREENSHOT }?.let {
+                if (!windowReview && !streamTask) pendingActions.remove(actionId)
+                pending?.takeIf { !streamTask && it.toolId == SCREENSHOT }?.let {
                     screenshotRequestGate.release(it.desktopId, actionId)
                 }
                 pending?.takeIf { it.toolId == PERCEIVE }?.let {
                     perceptionRequestGate.release(it.desktopId, actionId)
                 }
-                val currentSession = snapshot(context, desktopId).currentAuthorization?.desktopSessionId
-                if (pending?.streamFrame == true && !currentSession.isNullOrBlank() &&
-                    pending.desktopSessionId != currentSession) return true
+                val currentSession = if (streamTask) {
+                    streamAuthorization(context, desktopId)?.desktopSessionId
+                } else snapshot(context, desktopId).currentAuthorization?.desktopSessionId
+                if (streamTask && (link?.paired != true || !link.fullDesktopExecutor ||
+                        pending?.desktopSessionId != currentSession)) return true
                 val verified = link != null && DesktopControlReceiptProtocol.verify(
                     payload = payload,
                     expectedSignerId = link.signalName,
@@ -827,6 +824,10 @@ object DesktopRemoteControl {
                         )
                     }
                 )
+                if (pending?.streamFrame == true) {
+                    applyStreamReceipt(desktopId, state, pending, payload, verified)
+                    return true
+                }
                 if (pending?.toolId == AgentWindowReview.WIRE_TOOL) {
                     // An unrelated or malformed packet must not consume a later signed preview.
                     if (verified && pending.desktopSessionId == currentSession &&
@@ -838,7 +839,6 @@ object DesktopRemoteControl {
                 if (!verified) {
                     if (pending == null) return true
                     inputMailbox.record(desktopId, DesktopInputResult(actionId, false, null, "unverified"))
-                    if (pending?.streamFrame == true) stopScreenshotStream(desktopId)
                     state.status = "unverified"
                     state.summary = "desktop_action_receipt_unverified"
                     state.at = System.currentTimeMillis()
@@ -847,21 +847,10 @@ object DesktopRemoteControl {
                     return true
                 }
                 inputMailbox.record(desktopId, DesktopInputResult.fromReceipt(payload))
-                val streamFrame = pending?.streamFrame == true ||
-                    payload.optJSONObject("output")?.optBoolean("stream_frame", false) == true
                 val receiptSession = payload.optString("desktop_session_id")
-                // A late failure from the previous backend must not stop a renewed stream.
-                if (streamFrame && !currentSession.isNullOrBlank() && receiptSession != currentSession) return true
-                if (streamFrame && payload.optString("status") != "succeeded") {
-                    stopScreenshotStream(desktopId)
-                    state.status = payload.optString("status")
-                    state.summary = payload.optString("summary")
-                    state.at = payload.optLong("completed_at", System.currentTimeMillis())
-                } else if (!streamFrame) {
-                    state.status = payload.optString("status")
-                    state.summary = payload.optString("summary")
-                    state.at = payload.optLong("completed_at", System.currentTimeMillis())
-                }
+                state.status = payload.optString("status")
+                state.summary = payload.optString("summary")
+                state.at = payload.optLong("completed_at", System.currentTimeMillis())
                 if (payload.optString("tool_id") == SCREENSHOT) {
                     state.errorCode = payload.optJSONObject("error")?.optString("code").orEmpty()
                     state.desktopSessionId = receiptSession
@@ -870,20 +859,18 @@ object DesktopRemoteControl {
                     screenshotFrom(payload.optJSONObject("post_screenshot"))
                         ?: screenshotFrom(payload.optJSONObject("output")?.optJSONObject("screenshot"))
                     )?.let { candidate ->
-                        if (shouldApplyDesktopScreenshot(state.screenshot, candidate)) {
-                            state.screenshot = candidate
+                        synchronized(screenshotStreamLock) {
+                            if (shouldApplyDesktopScreenshot(state.screenshot, candidate)) state.screenshot = candidate
                         }
                     }
-                if (!streamFrame &&
-                    payload.optString("tool_id") == PERCEIVE &&
+                if (payload.optString("tool_id") == PERCEIVE &&
                     payload.optString("status") == "succeeded"
                 ) {
                     parseDesktopPerceptionSnapshot(payload.optJSONObject("output"))?.let {
                         state.perception = it
                     }
                 }
-                if (!streamFrame &&
-                    payload.optString("tool_id") in setOf(
+                if (payload.optString("tool_id") in setOf(
                         SURFACE_LIST,
                         SURFACE_SELECT,
                         WINDOW_ACTIVATE
@@ -900,15 +887,45 @@ object DesktopRemoteControl {
                         requestScreenshot(desktopId)
                     }
                 }
-                if (!streamFrame && payload.optString("status") == "succeeded") {
+                if (payload.optString("status") == "succeeded") {
                     touchAuthorization(context, desktopId, state.at)
                 }
-                if (!streamFrame && payload.optString("tool_id") != PERCEIVE) {
+                if (payload.optString("tool_id") != PERCEIVE) {
                     storeVerifiedReceipt(context, desktopId, payload)
                 }
             }
         }
         return true
+    }
+
+    private fun applyStreamReceipt(
+        desktopId: String,
+        state: RuntimeState,
+        pending: DesktopControlPendingRequest,
+        payload: JSONObject,
+        verified: Boolean
+    ) {
+        val succeeded = verified && payload.optString("status") == "succeeded"
+        val candidate = if (succeeded) screenshotFrom(payload.optJSONObject("output")?.optJSONObject("screenshot")) else null
+        synchronized(screenshotStreamLock) {
+            // A pause, rate change or renewal during verification invalidates the old window.
+            val stream = screenshotStreams[desktopId] ?: return
+            if (!stream.remove(pending) || pending.expiresAt <= System.currentTimeMillis()) return
+            state.desktopSessionId = pending.desktopSessionId
+            if (succeeded) {
+                state.errorCode = ""
+                if (candidate != null && shouldApplyDesktopScreenshot(state.screenshot, candidate)) {
+                    state.screenshot = candidate
+                }
+            } else {
+                stopScreenshotStream(desktopId)
+                state.status = if (verified) "failed" else "unverified"
+                state.errorCode = if (verified) payload.optJSONObject("error")?.optString("code").orEmpty()
+                    else "desktop_action_receipt_unverified"
+                state.summary = if (verified) payload.optString("summary") else state.errorCode
+                state.at = if (verified) payload.optLong("completed_at") else System.currentTimeMillis()
+            }
+        }
     }
 
     fun markPairingOffer(context: Context, pairingQr: JSONObject) {
@@ -936,7 +953,7 @@ object DesktopRemoteControl {
             ?: authorizations.firstOrNull { it.status == "active" }
             ?: authorizations.firstOrNull { it.status == "pending" }
         val live = runtime[desktopId]
-        val stream = streamState(desktopId)
+        val stream = synchronized(screenshotStreamLock) { screenshotStreams[desktopId] }
         return DesktopRemoteControlSnapshot(
             desktopId = desktopId,
             desktopName = item.optString("desktop_name", "GalaxySSI Desktop"),
@@ -959,9 +976,7 @@ object DesktopRemoteControl {
             perception = live?.perception,
             surfaceCatalog = live?.surfaceCatalog,
             streamFps = stream?.fps ?: 0,
-            streamActive = stream?.future?.let {
-                !it.isCancelled && !it.isDone
-            } == true,
+            streamActive = stream?.active == true,
             lastActionErrorCode = live?.errorCode.orEmpty(),
             lastActionDesktopSessionId = live?.desktopSessionId.orEmpty()
         )
@@ -1038,14 +1053,33 @@ object DesktopRemoteControl {
         }
     }
 
-    fun startScreenshotStream(desktopId: String, fps: Int): Boolean {
+    private fun streamAuthorization(context: Context, desktopId: String): DesktopControlAuthorization? {
+        val item = read(context).optJSONObject(desktopId) ?: return null
+        if (!item.optBoolean("enabled")) return null
+        val authorization = parseDesktopControlAuthorization(item.optJSONObject("current_authorization"))
+            ?: parseAuthorizations(item.optJSONArray("authorizations") ?: JSONArray()).firstOrNull { it.status == "active" }
+        return authorization?.takeIf {
+            it.status == "active" && SCREENSHOT in it.allowedTools && it.desktopSessionId.isNotBlank() &&
+                it.desktopSessionExpiresAt > System.currentTimeMillis()
+        }
+    }
+
+    internal fun latestStreamScreenshot(desktopId: String, sessionId: String): DesktopControlScreenshot? =
+        synchronized(screenshotStreamLock) {
+            val stream = screenshotStreams[desktopId] ?: return@synchronized null
+            if (!stream.active || stream.sessionId != sessionId) null else runtime[desktopId]?.screenshot
+        }
+
+    fun startScreenshotStream(desktopId: String, fps: Int, stillVisible: () -> Boolean = { true }): Boolean {
         val normalized = DesktopScreenshotStreamPolicy.normalizeFps(fps) ?: return false
         val context = GalaxySSIMqttClient.applicationContext() ?: return false
-        if (!snapshot(context, desktopId).authorized) return false
+        val link = GalaxySSILinkProtocol.serverLink(context, desktopId) ?: return false
+        if (!link.paired || !link.fullDesktopExecutor) return false
+        val auth = streamAuthorization(context, desktopId) ?: return false
         synchronized(screenshotStreamLock) {
-            screenshotStreams.remove(desktopId)?.future?.cancel(false)
-            clearPendingStreamFrames(desktopId)
-            val state = ScreenshotStreamState(normalized)
+            if (!stillVisible()) return false
+            screenshotStreams.remove(desktopId)?.cancel()
+            val state = DesktopScreenshotStream(minOf(normalized, auth.screenshotStreamMaxFps), auth.desktopSessionId)
             screenshotStreams[desktopId] = state
             scheduleScreenshotStreamLocked(desktopId, state)
         }
@@ -1054,42 +1088,29 @@ object DesktopRemoteControl {
 
     fun stopScreenshotStream(desktopId: String) {
         synchronized(screenshotStreamLock) {
-            screenshotStreams.remove(desktopId)?.future?.cancel(false)
+            screenshotStreams.remove(desktopId)?.cancel()
         }
-        clearPendingStreamFrames(desktopId)
     }
 
     fun pauseScreenshotStreams() {
-        val desktopIds = synchronized(screenshotStreamLock) {
-            screenshotStreams.values.forEach { state ->
-                state.future?.cancel(false)
-                state.future = null
-            }
-            screenshotStreams.keys.toList()
-        }
-        desktopIds.forEach { desktopId ->
-            clearPendingStreamFrames(desktopId)
+        synchronized(screenshotStreamLock) {
+            screenshotStreams.values.forEach { it.cancel() }
         }
     }
 
     fun resumeScreenshotStream(desktopId: String): Boolean = synchronized(screenshotStreamLock) {
         val state = screenshotStreams[desktopId] ?: return@synchronized false
-        if (state.future?.let { !it.isCancelled && !it.isDone } == true) {
-            return@synchronized true
-        }
-        scheduleScreenshotStreamLocked(desktopId, state)
+        if (state.active) return@synchronized true
+        val resumed = DesktopScreenshotStream(state.fps, state.sessionId)
+        screenshotStreams[desktopId] = resumed
+        scheduleScreenshotStreamLocked(desktopId, resumed)
         true
     }
 
     fun stopAllScreenshotStreams() {
-        val desktopIds = synchronized(screenshotStreamLock) {
-            val ids = screenshotStreams.keys.toList()
-            screenshotStreams.values.forEach { it.future?.cancel(false) }
+        synchronized(screenshotStreamLock) {
+            screenshotStreams.values.forEach { it.cancel() }
             screenshotStreams.clear()
-            ids
-        }
-        desktopIds.forEach { desktopId ->
-            clearPendingStreamFrames(desktopId)
         }
     }
 
@@ -1221,14 +1242,24 @@ object DesktopRemoteControl {
         durable: Boolean = true,
         actionId: String = UUID.randomUUID().toString(),
         expectedSession: String? = null,
-        expectedRoute: String? = null
+        expectedRoute: String? = null,
+        stream: DesktopScreenshotStream? = null
     ): Boolean {
         val context = GalaxySSIMqttClient.applicationContext() ?: return false
         val link = GalaxySSILinkProtocol.serverLink(context, desktopId) ?: return false
         if (toolId == AgentWindowReview.WIRE_TOOL && (expectedRoute.isNullOrBlank() ||
                 link.routes.clientRouteId != expectedRoute || !link.paired || !link.fullDesktopExecutor)) return false
-        val authorization = snapshot(context, desktopId).currentAuthorization
-            ?.takeIf { it.status == "active" } ?: return false
+        val authorization = if (stream != null) {
+            val current = streamAuthorization(context, desktopId)
+            if (!link.paired || !link.fullDesktopExecutor || current == null ||
+                current.desktopSessionId != stream.sessionId || current.screenshotStreamMaxFps < stream.fps) {
+                synchronized(screenshotStreamLock) {
+                    if (screenshotStreams[desktopId] === stream) stopScreenshotStream(desktopId)
+                }
+                return false
+            }
+            current
+        } else snapshot(context, desktopId).currentAuthorization?.takeIf { it.status == "active" } ?: return false
         if (expectedSession != null && (authorization.desktopSessionId != expectedSession ||
                 toolId !in authorization.allowedTools)) return false
         if (authorization.desktopSessionId.isBlank() ||
@@ -1238,9 +1269,9 @@ object DesktopRemoteControl {
             return false
         }
         val now = System.currentTimeMillis()
-        pendingActions.entries.removeIf { it.value.expiresAt < now }
-        val expiresAt = now + ACTION_TTL_MS
-        if (toolId == SCREENSHOT &&
+        if (stream == null) pendingActions.entries.removeIf { it.value.expiresAt < now }
+        val expiresAt = now + if (stream != null) DesktopScreenshotStreamPolicy.FRAME_TTL_MS else ACTION_TTL_MS
+        if (stream == null && toolId == SCREENSHOT &&
             !screenshotRequestGate.claim(desktopId, actionId, expiresAt, now)
         ) return true
         if (toolId == PERCEIVE &&
@@ -1248,7 +1279,7 @@ object DesktopRemoteControl {
         ) return true
         val payload = JSONObject()
             .put("type", "desktop_executor_request")
-            .put("task_id", "desktop-control-$actionId")
+            .put("task_id", if (stream != null) DesktopScreenshotStreamPolicy.TASK_PREFIX + actionId else "desktop-control-$actionId")
             .put("action_id", actionId)
             .put("authorization_id", authorization.authorizationId)
             .put("desktop_session_id", authorization.desktopSessionId)
@@ -1263,6 +1294,17 @@ object DesktopRemoteControl {
             GalaxySSICrypto.localGalaxySSIId(),
             desktopId
         )
+        if (stream != null) {
+            synchronized(screenshotStreamLock) {
+                if (screenshotStreams[desktopId] !== stream || !stream.active ||
+                    !stream.offer(pending, System.currentTimeMillis())) return false
+            }
+            val sent = GalaxySSIMqttClient.publishDesktopControlPayload(
+                desktopId, payload, durable = false, clientRouteId = link.routes.clientRouteId, transient = true
+            )
+            if (!sent) synchronized(screenshotStreamLock) { stream.remove(pending) }
+            return sent
+        }
         pendingActions[actionId] = pending
         if (!pending.streamFrame) {
             runtime.computeIfAbsent(desktopId) { RuntimeState() }.apply {
@@ -1285,46 +1327,31 @@ object DesktopRemoteControl {
 
     private fun scheduleScreenshotStreamLocked(
         desktopId: String,
-        state: ScreenshotStreamState
+        state: DesktopScreenshotStream,
+        delayNanos: Long = 0L
     ) {
-        state.future = screenshotStreamExecutor.scheduleWithFixedDelay(
-            {
-                if (!GalaxySSIMqttClient.isConnected()) return@scheduleWithFixedDelay
-                val context = GalaxySSIMqttClient.applicationContext()
-                    ?: return@scheduleWithFixedDelay
-                val snapshot = snapshot(context, desktopId)
-                val sessionValid = snapshot.currentAuthorization?.desktopSessionExpiresAt
-                    ?.let { it > System.currentTimeMillis() } == true
-                if (!snapshot.authorized || !sessionValid) {
-                    stopScreenshotStream(desktopId)
-                    return@scheduleWithFixedDelay
-                }
+        state.future = screenshotStreamExecutor.schedule({
+            val start = System.nanoTime()
+            val ready = synchronized(screenshotStreamLock) {
+                screenshotStreams[desktopId] === state && state.active && state.hasCapacity(System.currentTimeMillis())
+            }
+            if (ready && GalaxySSIMqttClient.isConnected()) {
                 requestAction(
                     desktopId,
                     SCREENSHOT,
                     JSONObject()
                         .put("stream_frame", true)
                         .put("stream_fps", state.fps),
-                    durable = false
+                    durable = false,
+                    stream = state
                 )
-            },
-            0L,
-            DesktopScreenshotStreamPolicy.intervalMillis(state.fps),
-            TimeUnit.MILLISECONDS
-        )
-    }
-
-    private fun streamState(desktopId: String): ScreenshotStreamState? =
-        synchronized(screenshotStreamLock) { screenshotStreams[desktopId] }
-
-    private fun clearPendingStreamFrames(desktopId: String) {
-        pendingActions.entries
-            .filter { it.value.desktopId == desktopId && it.value.streamFrame }
-            .forEach { entry ->
-                if (pendingActions.remove(entry.key, entry.value)) {
-                    screenshotRequestGate.release(desktopId, entry.key)
+            }
+            synchronized(screenshotStreamLock) {
+                if (screenshotStreams[desktopId] === state && state.active) {
+                    scheduleScreenshotStreamLocked(desktopId, state, state.nextDelayNanos(start, System.nanoTime()))
                 }
             }
+        }, delayNanos, TimeUnit.NANOSECONDS)
     }
 
     private fun updateDesktopState(

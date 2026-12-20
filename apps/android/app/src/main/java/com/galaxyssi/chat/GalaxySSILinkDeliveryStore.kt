@@ -61,7 +61,8 @@ object GalaxySSILinkDeliveryStore {
         val attachmentTransferId: String,
         val recoveryFirstAttemptMillis: Long = 0L,
         val transportTraffic: String = "message",
-        val deferredSignalEncryption: Boolean = false
+        val deferredSignalEncryption: Boolean = false,
+        val isChunk: Boolean = transportTraffic == "chunk"
     )
 
     data class ExhaustedMessage(
@@ -778,18 +779,20 @@ object GalaxySSILinkDeliveryStore {
                 item.optString(ATTACHMENT_TRANSFER_ID).lowercase(),
                 item.optLong("first_attempt_at", item.optLong("created_at")),
                 item.optString("transport_traffic", "message"),
-                item.optBoolean(DEFERRED_SIGNAL)
+                item.optBoolean(DEFERRED_SIGNAL),
+                item.optString("transport_traffic") == "chunk" || MqttTrafficPolicy.isChunk(item.optString("payload_type"))
             )
             byRoute.getOrPut(routeScope(topic)) { ArrayDeque() }.addLast(pending)
         }
-        return buildList {
-            val activeRoutes = ArrayDeque(byRoute.values)
-            while (activeRoutes.isNotEmpty()) {
-                val route = activeRoutes.removeFirst()
-                add(route.removeFirst())
-                if (route.isNotEmpty()) activeRoutes.addLast(route)
-            }
+        val queue = MqttSendQueue<PendingMessage>()
+        val activeRoutes = ArrayDeque(byRoute.values)
+        while (activeRoutes.isNotEmpty()) {
+            val route = activeRoutes.removeFirst()
+            val message = route.removeFirst()
+            queue.add(message, message.isChunk)
+            if (route.isNotEmpty()) activeRoutes.addLast(route)
         }
+        return List(queue.size) { queue.removeFirst() }
     }
 
     private fun routeScope(topic: String): String = topic
