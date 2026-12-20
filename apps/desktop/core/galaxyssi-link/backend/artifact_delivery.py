@@ -76,6 +76,7 @@ class PreparedArtifact:
     source_path: Path
     compress_images: bool = False
     transport_bytes: bytes | None = None
+    link_chunks: bool = False
 
     def chunks(self, indices=None):
         selected = range(self.chunk_count) if indices is None else validate_missing_chunks(indices, self.chunk_count)
@@ -166,7 +167,7 @@ def artifact_chunk_payloads(
     common: dict | None = None,
     chunk_indices: list[int] | None = None,
 ):
-    if artifact.size_bytes > MAX_ARTIFACT_BYTES:
+    if artifact.size_bytes > (MAX_FILE_BYTES if artifact.link_chunks else MAX_ARTIFACT_BYTES):
         raise BlobError("artifact_blob_transport_required", 409)
     base = dict(common or {})
     for chunk_index, chunk in artifact.chunks(chunk_indices):
@@ -229,6 +230,7 @@ def register_artifact_batch(
                 "source_path": _workspace_relative(artifact.source_path),
                 "retain_on_desktop": bool(retain_on_desktop),
                 "compress_images": bool(artifact.compress_images),
+                "link_chunks": artifact.link_chunks,
                 "state": "pending",
                 "created_at": now,
             }
@@ -345,6 +347,8 @@ def artifact_for_redelivery(
             relative_path,
             {"name": source.name, "relative_path": relative_path},
             compress_images=bool(entry.get("compress_images", True)),
+            maximum_bytes=MAX_FILE_BYTES if entry.get("link_chunks") else MAX_ARTIFACT_BYTES,
+            link_chunks=bool(entry.get("link_chunks")),
         )
         if (
             restored is None
@@ -410,6 +414,8 @@ def pending_artifacts_for_redelivery(
             relative_path,
             {"name": source.name, "relative_path": relative_path},
             compress_images=bool(entry.get("compress_images", True)),
+            maximum_bytes=MAX_FILE_BYTES if entry.get("link_chunks") else MAX_ARTIFACT_BYTES,
+            link_chunks=bool(entry.get("link_chunks")),
         )
         if (
             artifact is not None
@@ -438,6 +444,7 @@ def _prepare_artifact(
     *,
     compress_images: bool = False,
     maximum_bytes: int = MAX_ARTIFACT_BYTES,
+    link_chunks: bool = False,
 ) -> PreparedArtifact | None:
     name = str(metadata.get("name") or source.name).strip() or source.name
     original_size = source.stat().st_size
@@ -467,6 +474,7 @@ def _prepare_artifact(
         f"{artifact_uri}\0{transport_digest}".encode("utf-8")
     ).hexdigest()
     return PreparedArtifact(
+        link_chunks=link_chunks,
         artifact_id=artifact_id,
         task_id=str(task_id or ""),
         name=name,

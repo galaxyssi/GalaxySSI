@@ -19,6 +19,7 @@ import paho.mqtt.client as mqtt
 
 from mqtt_broker_catalog import BROKER_IDS, CATALOG
 from mqtt_broker_pool import BrokerPool, Ingress, publish_packet_bytes
+from tailscale_link import TailServer
 from mqtt_multipath_policy import Attempt, MultipathPolicy, Traffic
 from mqtt_chunk_throughput import ChunkAttempt
 from mqtt_delivery_dispatch import DeliveryDispatch
@@ -78,12 +79,35 @@ class MqttPoolClient:
         self._seed = secrets.token_bytes(16)
         self.on_tick = None
         self._last_tick_error = float("-inf")
-        self.delivery = DeliveryDispatch(self.policy, self._pool.publish, self._delivery_completed, clock=clock)
+        self.tail = TailServer(self._packet, self._published, self._direct_changed)
+        self.policy.direct_generation = self.tail.generation
+        self.delivery = DeliveryDispatch(self.policy, self._send, self._delivery_completed, clock=clock)
+
+    def _send(self, broker, generation, topic, encoded, *, attempt_id):
+        if broker == "tail":
+            return self.tail.publish(generation, topic, encoded, attempt_id)
+        return self._pool.publish(broker, generation, topic, encoded, attempt_id=attempt_id)
+
+    def _direct_changed(self):
+        if self._closed.is_set():
+            return
+        active = self.tail.active_topics()
+        self.delivery.recover_direct()
+        with self._lock:
+            before = self._connected
+            self._connected = bool(active) or any(p["connected"] for p in self._paths.values())
+            after = self._connected
+        if after and not before:
+            self._call(self.on_connect, self, None, {"session_present": False}, 0, None)
+        elif before and not after:
+            self._call(self.on_disconnect, self, None, {}, 128, None)
+        self._complete_subscriptions()
+        self._on_paths_changed(self, None, "subscribed" if active else "disconnected", "")
 
     @staticmethod
     def _call(callback, *args):
         if callback is not None:
-            callback(*args)
+            return callback(*args)
 
     def start(self):
         with self._lock:
@@ -123,7 +147,7 @@ class MqttPoolClient:
 
     def active_topics(self):
         with self._lock:
-            return set().union(*(path["topics"] for path in self._paths.values() if path["connected"])) & set(self._desired)
+            return self.tail.active_topics().union(*(path["topics"] for path in self._paths.values() if path["connected"])) & set(self._desired)
 
     def path_snapshot(self):
         return self._pool.snapshot()
@@ -150,7 +174,7 @@ class MqttPoolClient:
                 self.policy.disconnected(ingress.broker_id, path["generation"])
                 path.update(generation=ingress.generation, connected=False, topics=set())
             was_connected = self._connected
-            self._connected = any(item["connected"] for item in self._paths.values())
+            self._connected = bool(self.tail.active_topics()) or any(item["connected"] for item in self._paths.values())
             connected = self._connected
         # Only aggregate zero-to-one/one-to-zero transitions enter the old
         # bridge lifecycle. A single failed path never resets shared inbox/run state.
@@ -200,7 +224,7 @@ class MqttPoolClient:
     def _complete_subscriptions(self):
         with self._lock:
             completed = [(mid, topics) for mid, topics in self._pending_subscriptions.items()
-                         if self.ready_path_generations(topics)]
+                         if self.ready_path_generations(topics) or set(topics) <= self.tail.active_topics()]
             for mid, _ in completed:
                 self._pending_subscriptions.pop(mid, None)
         for mid, topics in completed:
@@ -222,18 +246,20 @@ class MqttPoolClient:
         return mqtt.MQTT_ERR_SUCCESS, mid
 
     def _packet(self, ingress, topic, payload):
-        self._call(self.on_message, self, None, SimpleNamespace(
+        accepted = self._call(self.on_message, self, None, SimpleNamespace(
             topic=topic, payload=payload, broker_id=ingress.broker_id,
             broker_generation=ingress.generation, received_at_ns=time.perf_counter_ns(),
             received_at_ms=int(time.time() * 1000)))
+        if ingress.broker_id == "tail" and accepted is False:
+            raise ConnectionError("Link inbox unavailable")
 
-    def publish(self, topic, payload, qos=1, retain=False, *, publication=None):
+    def publish(self, topic, payload, qos=1, retain=False, *, publication=None, _existing=None):
         if retain or qos != 1:
             raise ValueError("Link requires QoS 1 and retain=false")
         encoded = payload.encode("utf-8") if isinstance(payload, str) else bytes(payload)
         size = publish_packet_bytes(topic, len(encoded))
         with self._lock:
-            info = PublishInfo(next(self._sequence))
+            info = _existing or PublishInfo(next(self._sequence))
         publication = publication or self._classify(topic, encoded)
         if publication is None or size > CATALOG["limits"]["encoded_packet_bytes"]:
             info.rc = mqtt.MQTT_ERR_NO_CONN
@@ -275,10 +301,12 @@ class MqttPoolClient:
                 self.policy.discard_attempt(attempt_id)
                 raise
             with self._lock:
-                self._publications[attempt_id] = (info, publication, broker, generation)
+                fallback = ((topic, encoded) if broker == "tail" and _existing is None
+                            and publication.traffic != Traffic.RECEIPT else None)
+                self._publications[attempt_id] = (info, publication, fallback, broker, generation)
             if publication.chunk is not None:
                 self.policy.track_chunk(publication.peer, publication.chunk, broker, generation, size, now)
-            receipt = self._pool.publish(broker, generation, topic, encoded, attempt_id=attempt_id)
+            receipt = self._send(broker, generation, topic, encoded, attempt_id=attempt_id)
             if receipt is not None:
                 info.broker_id, info.generation = broker, generation
                 # A synchronous acknowledgement may already have failed this token.
@@ -345,12 +373,26 @@ class MqttPoolClient:
             return
         with self._lock:
             item = self._publications.get(receipt.attempt_id)
-            if item is None or item[2:] != (receipt.physical.broker_id, receipt.physical.generation):
+            if item is None or item[-2:] != (receipt.physical.broker_id, receipt.physical.generation):
                 return
             self._publications.pop(receipt.attempt_id, None)
-        info, _publication, broker, generation = item
+        info, publication, fallback, broker, generation = item
         if receipt.broker_acked:
             self.policy.broker_ack(receipt.attempt_id, broker, generation)
+        elif fallback and self.is_connected():
+            self.policy.discard_attempt(receipt.attempt_id)
+            topic, packet = fallback
+            try:
+                live = self._classify(topic, packet)
+                if (live and live.peer == publication.peer and live.authorized_paths
+                        and "tail" not in dict(live.authorized_paths)):
+                    retry = replace(publication, authorized_paths=live.authorized_paths)
+                    if self.publish(topic, packet, publication=retry, _existing=info).rc == mqtt.MQTT_ERR_SUCCESS:
+                        return
+            except (ValueError, OSError):
+                pass
+            if info._done.is_set():
+                return
         info.rc = mqtt.MQTT_ERR_SUCCESS if receipt.broker_acked else mqtt.MQTT_ERR_NO_CONN
         info.reason_code = "accepted" if receipt.broker_acked else "broker_ack_failed"
         # Business receipt tracking is owned by the durable message dispatcher,
@@ -367,6 +409,7 @@ class MqttPoolClient:
 
     def disconnect(self):
         self._closed.set()
+        self.tail.close()
         self.delivery.close()
         return self._pool.close()
 

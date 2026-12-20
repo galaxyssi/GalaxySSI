@@ -2773,6 +2773,60 @@ function renderGateway() {
   }).join("") : `<div class="history-empty">${escapeHtml(t("Scan the QR code below to pair a phone."))}</div>`;
 }
 
+let channelRequest = 0;
+let channelPending = false;
+async function refreshChannels(preference) {
+  if (channelPending && typeof preference !== "boolean") return;
+  channelPending = true;
+  const sequence = ++channelRequest;
+  const toggle = $("#channelAuto");
+  if (typeof preference === "boolean") toggle.disabled = true;
+  try {
+    if (typeof preference === "boolean") await window.galaxyssi.setLinkChannels(preference);
+    const { mqtt } = await window.galaxyssi.getLinkTransportDiagnostics();
+    if (sequence !== channelRequest) return;
+    const direct = mqtt.tailscale || {};
+    toggle.checked = direct.enabled === true;
+    toggle.disabled = typeof direct.enabled !== "boolean";
+    const primary = direct.connected > 0;
+    const backup = Object.values(mqtt.paths || {}).some(path => path.state === "receive_ready");
+    const mixed = primary && mqtt.peers?.ready > direct.connected;
+    $("#channelCurrent").textContent = primary ? (mixed ? "Tailscale / MQTT" : "Tailscale") :
+      mqtt.peers?.ready ? "MQTT" : t("Offline");
+    $("#settingsChannelCurrent").textContent = $("#channelCurrent").textContent;
+    $("#channelTail").textContent = primary ? t("{count} connected", { count: direct.connected }) :
+      t(({ disabled: "Off", unpaired: "No phone paired", listening: "Waiting for phone",
+        bind_failed: "Cannot listen on Tailscale" })[direct.state] || "Tailscale unavailable");
+    $("#channelAddress").textContent = direct.address ? direct.address + ":" + direct.port : "";
+    $("#channelBackup").textContent = !backup ? t("Offline") : t(primary && !mixed ? "Standby" : "Channel ready");
+    const rows = Object.entries({ emqx: "EMQX", hivemq: "HiveMQ", mosquitto: "Mosquitto" }).map(([id, name]) => {
+      const row = document.createElement("div");
+      row.className = "channel-line";
+      const label = document.createElement("span");
+      label.textContent = name;
+      const detail = document.createElement("span");
+      const stats = mqtt.scheduling?.verified_delivery?.paths?.[id];
+      const path = mqtt.paths?.[id];
+      detail.textContent = t(path?.state === "receive_ready" ? "Channel ready" : path?.connected ? "Connecting" : "Offline");
+      if (stats?.samples) detail.textContent += " · P50 " + Math.round(stats.p50_ms) + " ms";
+      row.append(label, detail);
+      return row;
+    });
+    $("#channelPaths").replaceChildren(...rows);
+    $("#channelError").textContent = "";
+  } catch {
+    if (sequence !== channelRequest) return;
+    toggle.disabled = true;
+    $("#channelCurrent").textContent = "";
+    $("#settingsChannelCurrent").textContent = "";
+    $("#channelPaths").replaceChildren();
+    for (const id of ["#channelTail", "#channelBackup", "#channelAddress"]) $(id).textContent = "";
+    $("#channelError").textContent = t("Channel status unavailable");
+  } finally {
+    if (sequence === channelRequest) channelPending = false;
+  }
+}
+
 async function refreshGateway() {
   if (state.pairingStatusLoading) return;
   state.pairingStatusLoading = true;
@@ -4884,7 +4938,7 @@ const PANEL_META = {
 };
 let panelOpenSequence = 0;
 
-async function openPanel(name) {
+async function openPanel(name, { channelsOnly = false } = {}) {
   window.GalaxySSIVoiceProjects?.close();
   clearCodexLimits();
   const panelName = Object.hasOwn(PANEL_META, name) ? name : "settings";
@@ -4905,14 +4959,18 @@ async function openPanel(name) {
       await Promise.all([refreshAgents(), refreshAgentPerformance()]);
     }
     if (panelName === "gateway") {
+      void refreshChannels();
       await Promise.all([refreshGateway(), refreshDesktopControl()]);
       if ($("#blobSettingsSection")?.open) await window.GalaxySSIBlobSettings?.refresh();
-      if (!(state.pairing?.client_count > 0)) $("#pairingDetails").open = true;
-      await loadPairingFrame();
+      if (!channelsOnly) {
+        if (!(state.pairing?.client_count > 0)) $("#pairingDetails").open = true;
+        await loadPairingFrame();
+      }
     }
     if (panelName === "capabilities") await refreshCapabilities();
     if (panelName === "commands") await Promise.all([refreshCommands(), refreshCommandRuns()]);
     if (panelName === "settings") {
+      void refreshChannels();
       window.GalaxySSIVoiceProjects?.refresh();
       await Promise.all([
         refreshBackend(),
@@ -5798,7 +5856,19 @@ function bindEvents() {
     if (!pairingFrameVisible()) clearPairingFrame();
     else loadPairingFrame().catch(error => showToast(error.message || String(error)));
   });
+  $("#openChannelSettings").addEventListener("click", async () => {
+    const section = $("#channelSettings");
+    $("#pairingDetails").open = false;
+    section.open = true;
+    await openPanel("gateway", { channelsOnly: true });
+    if ($("#gatewayPanel").classList.contains("active")) section.scrollIntoView({ block: "nearest" });
+  });
+  $("#channelAuto").addEventListener("change", event => void refreshChannels(event.target.checked));
+  $("#channelSettings").addEventListener("toggle", event => {
+    if (event.target.open) void refreshChannels();
+  });
   $("#refreshGatewayButton").addEventListener("click", async () => {
+    void refreshChannels();
     clearPairingFrame(false);
     await Promise.all([refreshGateway(), refreshDesktopControl()]);
     await loadPairingFrame(true);
@@ -6171,6 +6241,7 @@ async function init() {
   window.setInterval(() => {
     if (elements.drawer.classList.contains("open") && $("#gatewayPanel").classList.contains("active")) {
       refreshDesktopControl();
+      if ($("#channelSettings").open) void refreshChannels();
       if ($("#pairingDetails").open) refreshGateway();
     }
     if (elements.drawer.classList.contains("open") && $("#settingsPanel").classList.contains("active")

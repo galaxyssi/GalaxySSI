@@ -494,6 +494,20 @@ def api_agent_memory_telemetry(request: Request):
     runtime.request_capture()
     return runtime.snapshot()
 
+class ChannelSettings(BaseModel):
+    enabled: bool = Field(strict=True)
+
+
+@app.put("/api/link/channels")
+def api_link_channels(req: ChannelSettings, request: Request):
+    require_desktop_api_token(request)
+    from mqtt_bridge import client
+    if not client or not getattr(client, "tail", None):
+        raise HTTPException(status_code=503, detail="Link is not running")
+    client.tail.configure(req.enabled)
+    return client.tail.status()
+
+
 @app.get("/api/link/transport-diagnostics")
 def api_link_transport_diagnostics(request: Request):
     require_loopback(request)
@@ -518,6 +532,8 @@ def api_health(challenge: str = ""):
         from mqtt_bridge import mqtt_bridge_status
 
         message_bridge = mqtt_bridge_status()
+        # The unprivileged health probe needs readiness, not a tailnet endpoint.
+        message_bridge.pop("tailscale", None)
     except Exception as exc:
         message_bridge = {
             "running": False,

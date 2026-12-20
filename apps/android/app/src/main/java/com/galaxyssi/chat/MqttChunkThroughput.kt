@@ -45,6 +45,9 @@ internal class MqttChunkThroughput {
     }
     fun pendingBytes(broker: String) = flights.values.filter { it.broker == broker }.sumOf { it.bytes.toLong() }
     fun canSend(peer: String, broker: String, bytes: Int): Boolean {
+        // Only MQTT brokers need the striping window. Direct still uses the
+        // transport's per-peer and global in-flight limits.
+        if (broker == "tail") return true
         val pending = pendingBytes(broker)
         // ACK-clocked growth avoids stop-and-wait when one privacy bucket exceeds 64 KiB.
         val window = rates[peer to broker]?.window ?: INITIAL_WINDOW

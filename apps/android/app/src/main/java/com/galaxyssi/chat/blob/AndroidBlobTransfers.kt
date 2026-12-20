@@ -29,6 +29,8 @@ internal object AndroidBlobTransfers {
             get(context).resume(attachment, immediate)
             return true
         }
+        val link = GalaxySSILinkProtocol.serverLink(context, attachment.scope.desktopId)
+        if (link != null && com.galaxyssi.chat.GalaxySSIMqttClient.usesLinkChunks(link)) return false
         val config = BlobRelayConfigurations.get(context, attachment.scope.desktopId) ?: return false
         get(context).register(attachment, config, immediate)
         return true

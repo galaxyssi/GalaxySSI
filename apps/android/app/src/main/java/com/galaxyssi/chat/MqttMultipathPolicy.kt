@@ -42,10 +42,12 @@ internal class MqttMultipathPolicy(
                             var packetBytes: Int = MqttBrokerCatalog.PACKET_BYTES,
                             val topics: MutableSet<String> = mutableSetOf())
     private val paths = MqttBrokerCatalog.brokers.keys.associateWith { Path() }
+    // Direct sessions are per authenticated pair, never advertised as a shared broker.
+    var directGeneration: (String) -> Long? = { null }
     private val routes = mutableMapOf<String, PeerRoute>()
     private val attempts = mutableMapOf<String, Attempt>()
     private val rtt = mutableMapOf<Pair<String, String>, ArrayDeque<Pair<Long, Long>>>()
-    private val deliverySamples = MqttBrokerCatalog.brokers.keys.associateWith { ArrayDeque<DeliverySample>() }
+    private val deliverySamples = (MqttBrokerCatalog.brokers.keys + "tail").associateWith { ArrayDeque<DeliverySample>() }
     private var network = ""
     private val chunks = MqttChunkThroughput()
 
@@ -172,6 +174,12 @@ internal class MqttMultipathPolicy(
     ): List<Dispatch> {
         chunks.expire(now)
         if (messageId.isBlank() || wireBytes !in 1..MqttBrokerCatalog.PACKET_BYTES) return emptyList()
+        directGeneration(peer)?.let { generation ->
+            if (authorizedPaths != null && authorizedPaths["tail"] != generation) return emptyList()
+            if (!includeCongested && (!pathHeadroom("tail", traffic) ||
+                    traffic == Traffic.CHUNK && !chunks.canSend(peer, "tail", wireBytes))) return emptyList()
+            return listOf(Dispatch("tail", generation, 0))
+        }
         val route = routes[peer] ?: return emptyList()
         if (route.expiresAt <= now || wireBytes > route.packetBytes ||
             (traffic == Traffic.CHUNK && !route.chunkAcks)) return emptyList()
@@ -225,7 +233,8 @@ internal class MqttMultipathPolicy(
         if (attemptId.isBlank() || attempt.peer.isBlank() || attempt.messageId.isBlank() ||
             !attempt.contentHash.matches(Regex("[0-9a-f]{64}")) ||
             attempt.wireBytes !in 1..MqttBrokerCatalog.PACKET_BYTES) return false
-        val path = paths[attempt.brokerId] ?: return false
+        val path = if (attempt.brokerId == "tail") Path(directGeneration(attempt.peer) ?: return false, true)
+            else paths[attempt.brokerId] ?: return false
         if (attempt.traffic == Traffic.CHUNK && !chunks.canSend(attempt.peer, attempt.brokerId, attempt.wireBytes)) return false
         val priority = attempt.traffic in setOf(Traffic.CONTROL, Traffic.RECEIPT, Traffic.FINAL)
         val trackingLimit = MqttBrokerCatalog.MAX_ATTEMPTS - if (priority) 0 else MqttBrokerCatalog.CONTROL_RESERVE
@@ -297,12 +306,15 @@ internal class MqttMultipathPolicy(
 
     @Synchronized fun discardAttempt(attemptId: String) { attempts.remove(attemptId) }
     @Synchronized fun trackChunk(peer: String, chunk: MqttChunkThroughput.Chunk, broker: String, generation: Long, bytes: Int, now: Long) {
-        if (peer in routes && paths.getValue(broker).generation == generation) chunks.track(peer, chunk, broker, generation, bytes, now)
+        if (broker == "tail" && directGeneration(peer) == generation ||
+            peer in routes && paths[broker]?.generation == generation) chunks.track(peer, chunk, broker, generation, bytes, now)
     }
     @Synchronized fun discardChunk(peer: String, chunk: MqttChunkThroughput.Chunk) { chunks.discard(peer, chunk) }
     /** Called only after the solicited pair-authenticated bitmap commit succeeds. */
     @Synchronized fun confirmChunkState(peer: String, transfer: String, request: String, indices: Collection<Int>, now: Long) {
-        chunks.confirmed(peer, transfer, request, indices, paths.filterValues { it.connected }.mapValues { it.value.generation }, now)
+        val live = paths.filterValues { it.connected }.mapValues { it.value.generation }.toMutableMap()
+        directGeneration(peer)?.let { live["tail"] = it }
+        chunks.confirmed(peer, transfer, request, indices, live, now)
     }
     @Synchronized fun pending(peer: String, messageId: String): Boolean =
         attempts.values.any { it.peer == peer && it.messageId == messageId && !it.peerAccepted }

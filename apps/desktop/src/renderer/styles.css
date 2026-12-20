@@ -1066,6 +1066,14 @@ button:disabled { cursor: default; opacity: 0.48; }
 
 .gateway-summary { min-height: 54px; display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; align-items: center; gap: 9px; padding: 9px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); }
 .gateway-summary-actions { display: flex; align-items: center; gap: 6px; }
+#channelCurrent { margin-inline-start: 8px; color: var(--muted); font-weight: 400; }
+.channel-line { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; font-size: 0.85rem; }
+.channel-line span { color: var(--muted); text-align: end; overflow-wrap: anywhere; }
+#channelPaths { display: grid; gap: 6px; font-variant-numeric: tabular-nums; }
+#channelError:empty, #channelAddress:empty { display: none; }
+#openChannelSettings { width: 100%; text-align: start; border-radius: 7px; }
+#settingsChannelCurrent { margin-inline-start: auto; color: var(--muted); font-size: 0.85rem; }
+#openChannelSettings svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 2; }
 .pair-device-button { color: var(--green); border-color: #b9dfce; background: var(--green-soft); }
 .status-orb { width: 7px; height: 7px; border-radius: 50%; background: #9ba2a9; }
 .status-orb.online { background: var(--green); box-shadow: 0 0 0 3px var(--green-soft); }

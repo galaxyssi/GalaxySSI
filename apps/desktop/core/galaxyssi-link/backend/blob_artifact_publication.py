@@ -20,6 +20,14 @@ def prepare_for_route(bridge, route: str, task_id: str, output_files: list, *, c
     if not output_files:
         return []
     try:
+        from mqtt_pool_client import MqttPoolClient
+        from dataclasses import replace
+        transport = getattr(bridge, "client", None)
+        if (isinstance(transport, MqttPoolClient) and getattr(transport, "peer_routes", None)
+                and transport.peer_routes.supports_link_chunks(route)):
+            items = prepare_artifacts(task_id, output_files, compress_images=compress_images, strict=True,
+                                      maximum_bytes=MAX_FILE_BYTES)
+            return [replace(item, link_chunks=True) for item in items]
         enabled = bool(route and bridge.get_client(route) and can_receive_artifacts(bridge, route)
                        and private_settings(bridge, route)["enabled"])
         return prepare_artifacts(task_id, output_files, compress_images=compress_images, strict=True,
@@ -172,6 +180,8 @@ def enqueue_result(bridge, wire: dict, artifacts: list, payload: dict, *, retain
     if expected_binding is not None and (not peer or any(peer.get(key) != expected_binding.get(key)
             for key in ("signal_name", "identity_fingerprint", "local_identity_fingerprint"))):
         raise BlobError("artifact_blob_identity_changed", 409)
+    if all(getattr(item, "link_chunks", False) for item in artifacts):
+        return False
     if peer is None or not can_receive_artifacts(bridge, route):
         return False
     settings = private_settings(bridge, route)
@@ -191,7 +201,7 @@ def publish_result(bridge, mqttc, wire: dict, artifacts: list, payload: dict, *,
                       expected_binding=expected_binding):
         return
     from artifact_delivery import register_artifact_batch, MAX_ARTIFACT_BYTES
-    if any(artifact.size_bytes > MAX_ARTIFACT_BYTES for artifact in artifacts):
+    if any(artifact.size_bytes > MAX_ARTIFACT_BYTES and not getattr(artifact, "link_chunks", False) for artifact in artifacts):
         raise BlobError("artifact_blob_transport_required", 409)
     register_artifact_batch(artifacts, client_route_id=payload["client_route_id"], retain_on_desktop=retain_on_desktop)
     common = {key: payload[key] for key in ("source_message_id", "conversation_id", "turn_id", "contact_id",

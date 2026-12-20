@@ -183,6 +183,14 @@ object GalaxySSIMqttClient {
 
     internal fun transportDiagnostics(): MqttMultipathPolicy.Diagnostics? = client?.diagnostics()
     internal fun transportPathDiagnostics(): Map<String, MqttBrokerPool.PathSnapshot> = client?.snapshot().orEmpty()
+    internal fun retryDirect() { client?.tail?.retry() }
+    internal fun usesLinkChunks(link: GalaxySSILinkProtocol.ServerLink) =
+        peerRoutes?.supportsLinkChunks(GalaxySSILinkDeliveryStore.peerScope(link.routes)) == true
+    internal fun desktopChannel(link: GalaxySSILinkProtocol.ServerLink): String? {
+        val scope = GalaxySSILinkDeliveryStore.peerScope(link.routes)
+        if (client?.tail?.generation(scope) != null) return "Tailscale"
+        return "MQTT".takeIf { peerRoutes?.ready(scope) == true }
+    }
 
     internal fun transportQueryReadiness(contactId: String): String = MqttQueryDeliveryPolicy.readiness(
         appContext != null, outgoingTopic(contactId), client?.isConnected == true, peerRoutes)
@@ -335,10 +343,14 @@ object GalaxySSIMqttClient {
             override fun onSubscriptionsChanged() { schedulePoolStateRefresh() }
             override fun onPacket(ingress: MqttBrokerPool.Ingress, topic: String, payload: ByteArray) {
                 if (client !== mqtt) return
-                val scope = inboundBindings.scope(topic) ?: return
+                val scope = inboundBindings.scope(topic) ?: run {
+                    if (ingress.brokerId == "tail") error("Link inbox not ready")
+                    return
+                }
                 val enqueuedAt = SystemClock.elapsedRealtime()
                 val admission = inboundMqttPool.submit(scope, InboundPacket(topic, payload, enqueuedAt, ingress), payload.size)
                 if (admission != MqttInboundRoutePool.Admission.ACCEPTED) {
+                    if (ingress.brokerId == "tail") error("Link inbox busy")
                     val previous = inboundAdmissionLogAt.get()
                     if (enqueuedAt - previous >= 5_000 && inboundAdmissionLogAt.compareAndSet(previous, enqueuedAt))
                         Log.w(TAG, "MQTT inbound queue deferred packet reason=$admission")
@@ -368,6 +380,9 @@ object GalaxySSIMqttClient {
                 }
             },
             onChanged = { schedulePoolStateRefresh() })
+        val channels = CommunicationChannels(context.applicationContext)
+        mqtt.attachDirect(channels::endpoint)
+        mqtt.learnAddress = channels::learn
         client = mqtt
         peerRoutes = routes
         AgentDesktopArtifactRecovery.attach(context.applicationContext, mqtt, routes)
@@ -380,7 +395,11 @@ object GalaxySSIMqttClient {
     }
 
     private fun refreshPoolBindings(context: Context): AndroidMqttPeerBindings.Snapshot =
-        AndroidMqttPeerBindings.load(context).also { peerRoutes?.replace(it.bindings) }
+        AndroidMqttPeerBindings.load(context).also { snapshot ->
+            peerRoutes?.replace(snapshot.bindings)
+            val desktops = snapshot.desktops.map { GalaxySSILinkDeliveryStore.peerScope(it.routes) }.toSet()
+            client?.tail?.replace(snapshot.bindings.filter { it.scope in desktops })
+        }
 
     private fun schedulePoolStateRefresh(recover: Boolean = false) {
         if (recover) poolRecoveryRequested.set(true)

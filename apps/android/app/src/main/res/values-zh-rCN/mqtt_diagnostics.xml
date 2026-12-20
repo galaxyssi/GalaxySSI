@@ -1,5 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="communication_channels">通信通道</string>
+    <string name="channel_auto">优先使用 Tailscale</string>
+    <string name="channel_fallback">断开时自动切换到 MQTT，关闭后仅使用 MQTT</string>
+    <string name="channel_detect">自动获取</string>
+    <string name="channel_check">检测连接</string>
+    <string name="channel_address">电脑的 Tailscale IPv4 地址</string>
+    <string name="channel_invalid">请输入 100.64.0.0 至 100.127.255.255 范围内的地址</string>
     <string name="mqtt_diagnostics_delivery_title">近期实际送达</string>
     <string name="mqtt_diagnostics_no_delivery_samples">暂无近期经过对端确认的送达样本</string>
     <string name="mqtt_diagnostics_insufficient_samples">需至少 30 个样本</string>

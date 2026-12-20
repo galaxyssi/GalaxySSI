@@ -60,6 +60,8 @@ internal fun MainActivity.renderMyAgentDevicesPage() {
         ControlCenterRowSpec("my_agent.desktop:${it.id}", it.name, "", R.drawable.ic_device_node)
     }
     showControlCenterFeature(getString(R.string.my_agent_devices), ControlCenterPageSpec(sections = listOf(
+        myAgentSection(R.string.my_agent_connection,
+            myAgentRow("advanced.channels", R.string.communication_channels, R.drawable.ic_protocol_link, channelSummary())),
         ControlCenterSectionSpec(getString(R.string.my_agent_computers), rows +
             myAgentRow("my_agent.scan", R.string.conversation_hub_scan_add, R.drawable.ic_scan)),
         myAgentSection(R.string.my_agent_watches,

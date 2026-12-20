@@ -25,9 +25,9 @@ internal data class AgentDesktopArtifactIngestResult(
 
 internal object AgentDesktopArtifactStore {
     private const val ROOT_DIRECTORY = "desktop-artifacts-v2"
-    private const val MAX_ARTIFACT_BYTES = 64L * 1024L * 1024L
+    internal const val MAX_ARTIFACT_BYTES = AgentOutboundAttachmentTransferStore.MAX_ATTACHMENT_BYTES
     private const val MAX_CHUNK_BYTES = 256 * 1024
-    private const val MAX_CHUNK_COUNT = 256
+    internal const val MAX_CHUNK_COUNT = AgentOutboundAttachmentTransferStore.MAX_CHUNKS
     private val HEX_64 = Regex("^[0-9a-f]{64}$")
 
     internal fun blobStorage(context: Context): BlobArtifactStorage = BlobArtifactStorage(root(context))

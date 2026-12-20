@@ -6,7 +6,7 @@ import android.widget.LinearLayout
 internal fun MainActivity.addMqttDeliveryDiagnostics() {
     val snapshot = GalaxySSIMqttClient.transportDiagnostics()
     val paths = GalaxySSIMqttClient.transportPathDiagnostics()
-    addSectionTitle(getString(R.string.mqtt_diagnostics_delivery_title))
+    addSectionTitle("MQTT · " + getString(R.string.mqtt_diagnostics_delivery_title))
     mapOf("emqx" to "EMQX", "hivemq" to "HiveMQ", "mosquitto" to "Mosquitto").forEach { (id, name) ->
         val stats = snapshot?.verifiedDelivery?.get(id)
         val detail = if (stats == null || stats.samples == 0) {

@@ -246,6 +246,21 @@ class DeliveryDispatch:
                     job.accepted = True
                     job.scheduled.clear()
 
+    def recover_direct(self):
+        # Retry the same immutable command even if only its receipt was lost.
+        with self._lock:
+            waiting = [(item.job, item.frame.attempt.generation) for item in self._sent.values()
+                       if item.frame.attempt.broker_id == "tail" and not item.job.accepted
+                       and len(item.job.attempts) == 1]
+        for job, generation in waiting:
+            now = self._clock()
+            if self.policy.direct_generation(job.delivery.peer) == generation:
+                continue
+            plans = self._plans(job.delivery, now)
+            with self._lock:
+                if not self._closed and self._jobs.get(job.key) is job and not job.accepted and not job.scheduled:
+                    job.scheduled.extend((now + plan.delay, plan) for plan in plans)
+
     def tick(self):
         now = self._clock()
         with self._lock:

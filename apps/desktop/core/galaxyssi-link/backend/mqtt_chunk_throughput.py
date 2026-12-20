@@ -76,6 +76,10 @@ class ChunkThroughput:
         return sum(value.size for value in self.flights.values() if value.broker == broker)
 
     def can_send(self, peer, broker, size):
+        # The direct socket has TCP flow control plus the shared per-peer and
+        # global byte budgets. The broker striping window can stall a single path.
+        if broker == "tail":
+            return True
         pending = self.pending_bytes(broker)
         window = self.windows.get((peer, broker), (0, 262144))[1]
         return pending == 0 or pending + size <= window

@@ -27,7 +27,7 @@ internal object MqttDeliveryEnvelope {
 
     data class Attempt(val attemptId: String, val brokerId: String, val generation: Long) {
         init {
-            require(token.matches(attemptId) && brokerId in MqttBrokerCatalog.brokers)
+            require(token.matches(attemptId) && (brokerId == "tail" || brokerId in MqttBrokerCatalog.brokers))
             require(generation in 1..MAX_SAFE_INTEGER)
         }
     }

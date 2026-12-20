@@ -1414,12 +1414,12 @@ internal fun MainActivity.showSignalLinkProtocolPage() {
         R.drawable.ic_protocol_link,
         getString(if (secureSessionReady) R.string.protocol_badge_enabled else R.string.status_disconnected)
     ))
-    featureContent.addView(featureRow(
+    featureContent.addView(featureValueRow(
         getString(R.string.protocol_transport_layer),
-        getString(R.string.protocol_transport_layer_subtitle),
+        getString(R.string.communication_channels),
         R.drawable.ic_device_node,
-        if (transportConnected) "MQTT" else getString(R.string.status_disconnected)
-    ))
+        channelSummary(), valueMaxLines = 2
+    ).apply { setOnClickListener { showCommunicationChannelsPage() } })
     addSectionTitle(getString(R.string.protocol_section_current_endpoint))
     featureContent.addView(featureRow(
         getString(R.string.protocol_pc_endpoint),
@@ -1428,7 +1428,6 @@ internal fun MainActivity.showSignalLinkProtocolPage() {
         getString(if (secureSessionReady) R.string.protocol_badge_online else R.string.status_disconnected)
     ))
     val diagnostics = GalaxySSILinkTransportDiagnostics.snapshot(this)
-    addMqttDeliveryDiagnostics()
     addSectionTitle(getString(R.string.protocol_transport_diagnostics))
     featureContent.addView(featureRow(
         getString(R.string.protocol_replay_events),
