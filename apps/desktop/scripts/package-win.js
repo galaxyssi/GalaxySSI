@@ -25,7 +25,7 @@ const appDir = path.join(resourcesDir, "app");
 const packagedBackendDir = path.join(resourcesDir, "galaxyssi-link", "backend");
 const bundledPythonDir = path.join(resourcesDir, "python", "venv");
 const runtimePythonDir = path.join(root, ".runtime-python", "venv");
-const bundlePython = process.argv.includes("--bundle-python") || process.env.GALAXYSSI_BUNDLE_PYTHON === "1";
+const bundlePython = process.argv.includes("--bundle-python") || !process.argv.includes("--without-python");
 const releaseLock = acquireGalaxySSILock(bundlePython ? "package:win:python" : "package:win");
 const sidecarDir = path.join(backendSrc, "signal_sidecar");
 const sidecarRuntimeName = "galaxyssi-link-sidecar";
@@ -135,13 +135,11 @@ function run(command, args, options = {}) {
 }
 
 function findPythonExecutable() {
-  const candidates = [
-    process.env.GALAXYSSI_PYTHON,
-    "python",
-    path.join(os.homedir(), "AppData", "Local", "hermes", "hermes-agent", "venv", "Scripts", "python.exe"),
-    path.join(os.homedir(), "AppData", "Roaming", "uv", "python", "cpython-3.11-windows-x86_64-none", "python.exe")
-  ].filter(Boolean);
-  return candidates.find((candidate) => candidate === "python" || fs.existsSync(candidate));
+  const seed = process.env.GALAXYSSI_PYTHON;
+  if (seed && (!path.isAbsolute(seed) || !fs.existsSync(seed))) {
+    throw new Error("GALAXYSSI_PYTHON must be an absolute path to a Python installation.");
+  }
+  return seed || "py";
 }
 
 function findGradleCommand() {
@@ -166,6 +164,9 @@ function ensureSignalSidecarRuntime() {
 
 function pythonCanImportBackendDeps(pythonExe) {
   try {
+    const config = fs.readFileSync(path.resolve(pythonExe, "../../pyvenv.cfg"), "utf8");
+    if (!/^include-system-site-packages\s*=\s*false\s*$/im.test(config)
+        || /[\\/]hermes(?:-agent)?[\\/]/i.test(config + pythonExe)) return false;
     execFileSync(
       pythonExe,
       ["-c", "import fastapi, json5, multipart, uvicorn, sqlalchemy, websockets, paho.mqtt.client, qrcode, yaml, markdown_it, docx, pptx, openpyxl, xlsxwriter, faster_whisper, pypdf, pyaudiowpatch; from crypto_runtime_check import check; check(); assert (7, 4) <= tuple(map(int, pypdf.__version__.split('.')[:2])) < (8, 0)"],
@@ -192,19 +193,25 @@ function ensureRuntimePythonVenv() {
       throw new Error("Python not found. Set GALAXYSSI_PYTHON or install Python 3.");
     }
     console.log(`Creating slim backend Python venv with ${seedPython}...`);
-    run(seedPython, ["-m", "venv", runtimePythonDir]);
+    run(seedPython, [...(seedPython === "py" ? ["-3"] : []), "-I", "-m", "venv", runtimePythonDir]);
   }
 
   if (!pythonCanImportBackendDeps(runtimePython)) {
+    const config = fs.readFileSync(path.join(runtimePythonDir, "pyvenv.cfg"), "utf8");
+    if (!/^include-system-site-packages\s*=\s*false\s*$/im.test(config) || /[\\/]hermes(?:-agent)?[\\/]/i.test(config)) {
+      throw new Error("Recreate .runtime-python/venv using a standalone Python installation.");
+    }
     console.log("Installing backend dependencies into slim Python venv...");
     run(runtimePython, ["-m", "pip", "install", "--upgrade", "pip"]);
-    run(runtimePython, ["-m", "pip", "install", "-r", path.join(backendSrc, "requirements.txt")]);
+    run(runtimePython, ["-I", "-m", "pip", "install", "-r", path.join(backendSrc, "requirements.txt")]);
+    if (!pythonCanImportBackendDeps(runtimePython)) throw new Error("Backend dependency verification failed");
   }
 
   return runtimePythonDir;
 }
 
 requirePath(path.join(electronDist, "electron.exe"), "Electron runtime executable");
+run(process.execPath, ["--check", path.join(root, "src", "main.js")]);
 requirePath(backendSrc, "GalaxySSI backend");
 ensureSignalSidecarRuntime();
 requirePath(sidecarRuntimeDir, "GalaxySSI Link sidecar runtime");
@@ -295,7 +302,9 @@ fs.writeFileSync(
     "setlocal",
     "cd /d %~dp0",
     "set PYTHON_EXE=%~dp0resources\\python\\venv\\Scripts\\python.exe",
-    "if not exist \"%PYTHON_EXE%\" set PYTHON_EXE=python",
+    "if not exist \"%PYTHON_EXE%\" py -3 -I -m venv \"%~dp0resources\\python\\venv\"",
+    "if not exist \"%PYTHON_EXE%\" exit /b 1",
+    "\"%PYTHON_EXE%\" -I -m ensurepip",
     "echo Installing GalaxySSI backend Python dependencies...",
     "\"%PYTHON_EXE%\" -m pip install -r resources\\galaxyssi-link\\backend\\requirements.txt",
     "if errorlevel 1 (",
@@ -319,7 +328,7 @@ fs.writeFileSync(
     "setlocal",
     "cd /d %~dp0resources\\galaxyssi-link\\backend",
     "set PYTHON_EXE=%~dp0resources\\python\\venv\\Scripts\\python.exe",
-    "if not exist \"%PYTHON_EXE%\" set PYTHON_EXE=python",
+    "if not exist \"%PYTHON_EXE%\" exit /b 1",
     "\"%PYTHON_EXE%\" galaxyssi_notify.py %*",
     "exit /b %errorlevel%"
   ].join("\r\n"),

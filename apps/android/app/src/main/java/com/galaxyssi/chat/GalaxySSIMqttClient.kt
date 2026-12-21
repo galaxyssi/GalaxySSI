@@ -903,57 +903,14 @@ object GalaxySSIMqttClient {
             rotateClientRoute = GalaxySSILinkProtocol.shouldRotateClientRoute(existing, pairingQr)
         )
         subscribe()
-        val profile = AppStore.profile(context)
-        val device = GalaxySSIDeviceIdentity.current(
-            context,
-            profile,
-            GalaxySSICrypto.localIdentitySha256()
-        )
-        DesktopRemoteControl.markPairingOffer(context, pairingQr)
-        val controlAuthorizationToken = pairingQr
-            .optJSONObject("desktop_control_authorization")
-            ?.optString("token").orEmpty()
-        val payload = JSONObject()
-            .put("protocol", GalaxySSILinkProtocol.NAME)
-            .put("version", GalaxySSILinkProtocol.VERSION)
-            .put("type", "galaxyssi_pairing_claim")
-            .put("pairing_token", pairingQr.optString("pairing_token"))
-            .put("from", GalaxySSICrypto.localGalaxySSIId())
-            .put("signal_name", GalaxySSICrypto.localGalaxySSIId())
-            .put("signal_device_id", 1)
-            .put("client_route_id", link.routes.clientRouteId)
-            .put("client_name", device.displayName)
-            .put("platform", "android")
-            .put("client_device_id", device.deviceId)
-            .put("device_name", device.deviceName)
-            .put("device_manufacturer", device.manufacturer)
-            .put("device_model", device.model)
-            .put("platform_version", device.platformVersion)
-            .put("profile_name", device.profileName)
-            .put("galaxyssi_id", profile.optString("galaxyssi_id"))
-            .put("identity_fingerprint", GalaxySSICrypto.localIdentitySha256())
-            .put("identity_public_key", GalaxySSICrypto.localIdentityPublicKey())
-            .put("signal_bundle", GalaxySSICrypto.localSignalBundleJson())
-            .put("desktop_control_authorization_token", controlAuthorizationToken)
-            .put(
-                "requested_access_profile",
-                pairingQr.optJSONObject("pairing_access")?.optString("profile").orEmpty()
-            )
-            .put("time", System.currentTimeMillis())
-        val encryptedClaim = runCatching { GalaxySSILinkProtocol.encryptPairingClaim(payload, pairingQr) }
+        val claim = runCatching { DesktopPairingClaimStore.create(context, link, pairingQr) }
             .getOrElse {
-                Log.e(TAG, "Pairing claim encryption failed", it)
+                Log.e(TAG, "Pairing claim preparation failed", it)
                 return false
             }
         synchronized(pairingClaimLock) {
-            DesktopPairingClaimStore.save(context, link.desktopId, pairingQr.getString("pairing_topic"),
-                encryptedClaim, System.currentTimeMillis())
-            pendingPairingClaim = PendingPairingClaim(
-                desktopId = link.desktopId,
-                topic = pairingQr.getString("pairing_topic"),
-                wirePayload = encryptedClaim,
-                queuedAtMillis = System.currentTimeMillis()
-            )
+            DesktopPairingClaimStore.save(context, claim)
+            pendingPairingClaim = claim
             lastPairingClaimAttemptAt = 0L
         }
         if (client?.isConnected == true) flushPendingPairingClaim() else connect(context)
@@ -1050,31 +1007,26 @@ object GalaxySSIMqttClient {
         val context = appContext ?: return
         val pending = synchronized(pairingClaimLock) {
             if (pendingPairingClaim == null) {
-                DesktopPairingClaimStore.restore(context)?.let {
-                    pendingPairingClaim = PendingPairingClaim(it.getString("desktop_id"),
-                        it.getString("topic"), it.getString("wire"), it.getLong("created_at"))
-                }
+                pendingPairingClaim = DesktopPairingClaimStore.restore(context)
             }
             pendingPairingClaim
         } ?: return
-        if (System.currentTimeMillis() - pending.queuedAtMillis > PAIRING_CLAIM_MAX_AGE_MILLIS) {
-            synchronized(pairingClaimLock) {
-                if (pendingPairingClaim == pending) {
-                    DesktopPairingClaimStore.clear(context, pending.desktopId)
-                    pendingPairingClaim = null
-                }
-            }
-            Log.w(TAG, "Discarded expired pending pairing claim")
-            notifyPairingFailure(pending.desktopId, "timeout")
-            return
-        }
+        val link = GalaxySSILinkProtocol.serverLink(context, pending.desktopId)
         synchronized(pairingClaimLock) {
+            if (pendingPairingClaim !== pending) return
+            val current = pending.matches(link, GalaxySSICrypto.localIdentitySha256())
+            if (!current || System.currentTimeMillis() - pending.queuedAtMillis !in 0L..PAIRING_CLAIM_MAX_AGE_MILLIS) {
+                DesktopPairingClaimStore.clear(context, pending.desktopId, pending.clientRouteId)
+                pendingPairingClaim = null
+                if (current) notifyPairingFailure(pending.desktopId, "timeout")
+                return
+            }
             val now = SystemClock.elapsedRealtime()
             if (lastPairingClaimAttemptAt != 0L && now - lastPairingClaimAttemptAt < 3_000L) return
             lastPairingClaimAttemptAt = now
         }
         val mqtt = client
-        val required = appContext?.let { GalaxySSILinkProtocol.serverLink(it, pending.desktopId)?.routes?.receiveWindow }.orEmpty()
+        val required = checkNotNull(link).routes.receiveWindow
         if (mqtt == null || !mqtt.isConnected || !mqtt.publishBootstrap(pending.topic, pending.wirePayload, required)
         ) {
             retryHandler.removeCallbacks(pairingClaimRetryRunnable)
@@ -2107,9 +2059,9 @@ object GalaxySSIMqttClient {
                 link.paired
             ) return
             val removed = synchronized(pairingClaimLock) {
-                if (pendingPairingClaim?.desktopId != link.desktopId) false else {
+                if (pendingPairingClaim?.matches(link, GalaxySSICrypto.localIdentitySha256()) != true) false else {
                     pendingPairingClaim = null
-                    DesktopPairingClaimStore.clear(context, link.desktopId)
+                    DesktopPairingClaimStore.clear(context, link.desktopId, link.routes.clientRouteId)
                     true
                 }
             }
@@ -2168,7 +2120,7 @@ object GalaxySSIMqttClient {
         val stored = checkNotNull(accepted)
         AndroidMqttChunks.releaseStored(context, link.routes, chunkTransferId, ciphertextDigest)
         AndroidMqttDelivery.stored(context, link.routes, deliveryFrame, stored.payload.getString("message_id"), peerRoutes)
-        if (!link.paired) GalaxySSILinkProtocol.markPaired(context, link.desktopId)
+        if (!link.paired && GalaxySSILinkProtocol.markPaired(context, link.desktopId, expectedRoutes = link.routes) == null) return
         setSecureReady(true)
         if (stored.payload.optString("type") != "delivery_ack") publishInboundReceipt(link, stored.payload.getString("message_id"))
         when (stored.stage) {
@@ -2641,6 +2593,10 @@ object GalaxySSIMqttClient {
         json.put("message_id", messageId)
         val expected = json.optString("desktop_fingerprint")
         if (!expected.equals(link.desktopFingerprint, ignoreCase = true)) return
+        if (GalaxySSILinkProtocol.serverLink(context, desktopId)?.routes != link.routes ||
+            link.routes.localFingerprint != GalaxySSICrypto.localIdentitySha256()) return
+        val access = json.optJSONObject("pairing_access")
+        if (GalaxySSILinkProtocol.pairingAccess(access) == null) return
         val hasSession = GalaxySSICrypto.hasDesktopSession(context, desktopId)
         val sessionReady = if (PairingConfirmationDeliveryPolicy.needsSessionBootstrap(hasSession, link.paired)) {
             json.optJSONObject("signal_bundle")?.let { bundle ->
@@ -2656,15 +2612,13 @@ object GalaxySSIMqttClient {
         }
         if (!sessionReady) return
         synchronized(pairingClaimLock) {
-            DesktopPairingClaimStore.clear(context, desktopId)
-            if (pendingPairingClaim?.desktopId == desktopId) pendingPairingClaim = null
+            GalaxySSILinkProtocol.markPaired(context, desktopId, access, link.routes) ?: return
+            DesktopPairingClaimStore.clear(context, desktopId, link.routes.clientRouteId)
+            if (pendingPairingClaim?.clientRouteId == link.routes.clientRouteId) {
+                pendingPairingClaim = null
+                retryHandler.removeCallbacks(pairingClaimRetryRunnable)
+            }
         }
-        retryHandler.removeCallbacks(pairingClaimRetryRunnable)
-        GalaxySSILinkProtocol.markPaired(
-            context,
-            desktopId,
-            json.optJSONObject("pairing_access")
-        )
         AppStore.updateDesktopDeviceContact(context, json)
         refreshPoolBindings(context)
         schedulePoolStateRefresh(recover = true)

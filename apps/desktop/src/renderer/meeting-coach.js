@@ -4,186 +4,252 @@
   const t = window.galaxyssiDesktopI18n.translate;
   const api = window.galaxyssi;
 
-  window.createMeetingCoach = (simplified, lane) => {
-    const toggle = get("Hints"), panel = get("Coach"), file = get("File");
-    const pin = get("Pin"), retry = get("Retry"), reference = get("Reference");
-    const remember = get("Remember").querySelector("input");
-    let library = notes.index(""), raw = "", latest, active = false, pinned = false;
-    let loaded = false, importing = false, epoch = 0;
+  function setupSplit() {
+    const handle = get("Split"), workspace = handle.parentElement;
+    const stacked = matchMedia("(max-width: 660px)");
+    function orient() { handle.setAttribute("aria-orientation", stacked.matches ? "horizontal" : "vertical"); }
+    stacked.addEventListener("change", orient);
+    orient();
+    function move(value) {
+      const ratio = Math.max(30, Math.min(70, Math.round(value)));
+      workspace.style.setProperty("--captions", ratio + "fr");
+      workspace.style.setProperty("--drafts", (100 - ratio) + "fr");
+      handle.setAttribute("aria-valuenow", ratio);
+    }
+    handle.onpointerdown = event => {
+      if (event.isPrimary && event.button === 0) handle.setPointerCapture(event.pointerId);
+    };
+    handle.onpointermove = event => {
+      if (!handle.hasPointerCapture(event.pointerId)) return;
+      const box = workspace.getBoundingClientRect();
+      const offset = stacked.matches ? event.clientY - box.top : event.clientX - box.left;
+      const size = stacked.matches ? box.height : box.width;
+      const grip = stacked.matches ? handle.offsetHeight : handle.offsetWidth;
+      move(100 * (offset - grip / 2) / (size - grip));
+    };
+    handle.onkeydown = event => {
+      const current = Number(handle.getAttribute("aria-valuenow"));
+      const sizes = { Home: 30, End: 70, Enter: 50, ArrowLeft: current - 1, ArrowRight: current + 1,
+        ArrowUp: current - 1, ArrowDown: current + 1 };
+      if (!Object.hasOwn(sizes, event.key)) return;
+      event.preventDefault();
+      move(sizes[event.key]);
+    };
+    handle.ondblclick = () => move(50);
+    return () => move(50);
+  }
 
-    function display(task, result) {
-      const note = task?.notes[result ? result.source - 1 : 0];
-      const zhFirst = task?.row.target === "en";
-      get("Topic").textContent = simplified(task?.payload.topic || "");
-      get("TopicTranslation").textContent = simplified(result?.topicTranslation || task?.row.translation || "");
-      get("Answer").textContent = simplified((zhFirst ? result?.chinese : result?.english) || "");
-      get("Gloss").textContent = simplified((zhFirst ? result?.english : result?.chinese) || "");
-      get("Origin").textContent = !result ? "" : t(note ? "From your notes" : "Model answer");
-      reference.hidden = !note;
-      reference.open = false;
-      reference.querySelector("summary").textContent = note?.heading || "";
-      reference.querySelector("p").textContent = note?.excerpt || "";
-      pin.disabled = !result && !note;
-      get("Draft").scrollTop = 0;
+  window.createMeetingCoach = (simplified, lane) => {
+    const toggle = get("Hints"), panel = get("Coach"), retry = get("Retry");
+    const history = get("History"), draft = get("Draft"), partial = get("Partial"), center = setupSplit();
+    const files = get("Library"), path = get("Path"), filename = path.querySelector("bdi");
+    let library = notes.index(""), raw = "", latest, current, pending;
+    let active = false, importing = false, restoring = false, deferred = false, epoch = 0, poll;
+    const atBottom = () => draft.scrollHeight - draft.clientHeight - draft.scrollTop < 12;
+
+    function progress(key) {
+      const follow = atBottom();
+      get("Progress").textContent = key ? t(key) : "";
+      if (follow) draft.scrollTop = draft.scrollHeight;
+    }
+    function refreshRetry() {
+      retry.hidden = !current;
+      retry.disabled = !active || !!pending || !current;
+    }
+    function sameQuestion(task) {
+      return current && current.task.row.ordinal === task.row.ordinal && current.task.payload.topic === task.payload.topic;
+    }
+    function newEntry(task) {
+      const entry = get("Entry").content.firstElementChild.cloneNode(true);
+      entry.querySelector(".lv-topic").textContent = simplified(task.payload.topic);
+      return entry;
+    }
+    function question(task, translation) {
+      if (!sameQuestion(task)) {
+        const entry = newEntry(task);
+        entry.querySelector(".lv-question").append(retry);
+        history.append(entry);
+        current = { task, entry };
+      }
+      const subtitle = current.entry.querySelector(".lv-translation");
+      if (!subtitle.textContent) subtitle.textContent = simplified(translation || task.row.translation || "");
+      return current.entry;
+    }
+    function appendAnswer(task, result) {
+      const entry = question(task, result.topicTranslation);
+      if (current.answer === result.english && current.translation === result.chinese) return;
+      const response = get("Response").content.firstElementChild.cloneNode(true);
+      const zhFirst = task.row.target === "en";
+      response.querySelector(".lv-answer").textContent = simplified(zhFirst ? result.chinese : result.english);
+      response.querySelector(".lv-gloss").textContent = simplified(zhFirst ? result.english : result.chinese);
+      entry.append(response);
+      current.answer = result.english;
+      current.translation = result.chinese;
     }
 
-    function progress(key) { get("Progress").textContent = key ? t(key) : ""; }
-
+    // Provisional text never becomes history until the bilingual response is validated.
+    function previewAnswer(task, text) {
+      const follow = task.manual || atBottom();
+      const entry = newEntry(task);
+      if (sameQuestion(task)) entry.querySelector(".lv-question").remove();
+      else entry.querySelector(".lv-translation").textContent = simplified(task.payload.topicTranslation || "");
+      const response = get("Response").content.firstElementChild.cloneNode(true);
+      response.querySelector(".lv-answer").textContent = simplified(text);
+      entry.append(response);
+      partial.replaceChildren(entry);
+      progress("");
+      if (follow) draft.scrollTop = draft.scrollHeight;
+    }
+    api.onDesktopDraft(({ key, sentence }) => {
+      if (!active || panel.hidden || !pending || pending.key !== key || partial.childElementCount) return;
+      previewAnswer(pending, sentence);
+    });
+    function warm() {
+      if (active && !panel.hidden) lane()?.send("warmDraft", {})?.catch(() => {});
+    }
     const queue = notes.scheduler({
-      send: payload => lane()?.send("suggest", payload),
+      send: (payload, task) => lane()?.send("suggest", { ...payload, draftKey: task.key }),
+      cancel(task) {
+        partial.replaceChildren();
+        lane()?.send("cancelDraft", { draftKey: task.key })?.catch(() => {});
+      },
       preview(task) {
-        progress("Preparing reply…");
-        // The excerpt is available locally even while the separate text turn runs.
-        display(task);
-        reference.open = Boolean(task.notes.length);
+        task.key = crypto.randomUUID().replaceAll("-", "");
+        pending = task;
+        refreshRetry();
+        if (!task.manual && task.exact) previewAnswer(task, task.exact);
+        else progress("Preparing reply…");
       },
       show(task, result) {
-        if (result.english) display(task, result);
-        else display();
-        progress(get("Answer").textContent ? "" : "Waiting for a question or topic");
+        pending = null;
+        const follow = task.manual || atBottom();
+        partial.replaceChildren();
+        progress("");
+        if (result.english) {
+          appendAnswer(task, result);
+          if (follow) draft.scrollTop = draft.scrollHeight;
+        } else if (task.manual) progress("Draft unavailable. Captions continue.");
+        else if (!current) progress("Waiting for a question or topic");
+        refreshRetry();
       },
       fail(task) {
-        display(task);
-        reference.open = true;
+        pending = null;
+        partial.replaceChildren();
+        if (!task.manual) question(task);
         progress("Draft unavailable. Captions continue.");
+        refreshRetry();
       }
     });
 
-    function freeze(value) {
-      pinned = value;
-      pin.setAttribute("aria-pressed", String(value));
-      retry.disabled = pinned || !active || !latest;
-      if (value) { queue.clear(); progress("Reply pinned"); }
+    function cancel() {
+      queue.clear();
+      pending = null;
+      progress(current ? "" : "Waiting for a question or topic");
+      refreshRetry();
     }
     function reset() {
-      queue.clear();
-      latest = null;
-      freeze(false);
-      display();
-      progress("Waiting for a question or topic");
+      current = latest = null;
+      deferred = false;
+      draft.prepend(retry);
+      history.replaceChildren();
+      cancel();
     }
-    function redraft() {
-      if (active && latest && !pinned) queue.observe(latest, library, true, simplified);
-    }
-    retry.onclick = redraft;
-    pin.onclick = () => {
-      freeze(!pinned);
-      if (!pinned) { progress(""); redraft(); }
+    retry.onclick = () => {
+      if (active && current && !pending) queue.redraft(current.task, current.answer, library, simplified);
     };
 
-    function renderLibrary() {
-      const count = library.records.length;
-      get("Count").textContent = count ? t("Excerpts:") + " " + count : "MD / TXT";
-      get("Forget").hidden = !count && !get("FileStatus").textContent;
-      get("Remember").hidden = !count;
-      for (const button of [get("Import"), get("Forget"), remember]) button.disabled = importing;
-    }
-    function replace(text, saved, parsed = notes.index(simplified(text))) {
+    function replace(text) {
+      if (raw === text) return;
       raw = text;
-      library = parsed;
-      remember.checked = saved;
-      loaded = true;
-      queue.clear();
-      freeze(false);
-      display();
-      progress("Waiting for a question or topic");
-      redraft();
-    }
-    async function update(action) {
-      if (importing) return;
-      const current = epoch;
-      importing = true;
-      get("FileStatus").textContent = "";
-      renderLibrary();
-      try {
-        await action(() => current === epoch);
-      } catch {
-        if (current === epoch) get("FileStatus").textContent = t("Could not access encrypted notes");
-      } finally {
-        if (current === epoch) { importing = false; renderLibrary(); }
+      library = notes.index(simplified(text));
+      cancel();
+      if (active && latest && !panel.hidden) {
+        deferred = false;
+        queue.observe(latest, library, true, simplified);
       }
     }
-    function load() {
-      if (!loaded) update(async valid => {
-        const result = await api.desktopVoice({ op: "loadNotes" });
-        if (result.error) throw new Error("load");
-        if (valid()) {
-          loaded = true;
-          if (result.text) replace(result.text, true);
-        }
-      });
-    }
-    get("Import").onclick = () => file.click();
-    file.onchange = () => {
-      const selected = file.files[0];
-      file.value = "";
-      if (!selected) return;
-      update(async valid => {
-        let text, parsed;
-        try {
-          if (selected.size > 1024 * 1024 || !/\.(?:txt|md)$/i.test(selected.name)) throw new Error();
-          text = new TextDecoder("utf-8", { fatal: true }).decode(await selected.arrayBuffer());
-          parsed = notes.index(simplified(text));
-          if (!parsed.records.length || text.includes("\0")) throw new Error();
-        } catch {
-          if (valid()) get("FileStatus").textContent = t("Choose a non-empty UTF-8 MD or TXT file up to 1 MB");
+    async function update(op) {
+      const refresh = op === "refreshNotes";
+      clearTimeout(poll);
+      const revision = ++epoch;
+      if (!refresh) {
+        importing = true;
+        restoring = op === "loadNotes";
+        get("Import").disabled = true;
+      }
+      try {
+        const result = await api.desktopVoice({ op });
+        if (revision !== epoch || result.canceled || result.unchanged) return;
+        if (result.error === "invalid") {
+          get("FileStatus").textContent = t("Choose a non-empty UTF-8 MD or TXT file up to 1 MB");
           return;
         }
-        if (!valid()) return;
-        if (remember.checked && !(await api.desktopVoice({ op: "saveNotes", text })).ok) throw new Error("save");
-        if (valid()) replace(text, remember.checked, parsed);
-      });
-    };
-    remember.onchange = () => update(async valid => {
-      const checked = remember.checked;
-      try {
-        const op = checked ? { op: "saveNotes", text: raw } : { op: "forgetNotes" };
-        if (!(await api.desktopVoice(op)).ok) throw new Error("storage");
-      } catch (error) {
-        if (valid()) remember.checked = !checked;
-        throw error;
+        if (result.error && result.error !== "unavailable") throw new Error("storage");
+        get("FileStatus").textContent = result.error ? t("Notes unavailable. Waiting for the file to recover.") : "";
+        filename.textContent = path.title = result.path || "";
+        replace(result.text || "");
+      } catch {
+        if (revision === epoch) get("FileStatus").textContent = t("Could not access encrypted notes");
+      } finally {
+        if (revision === epoch) {
+          importing = restoring = false;
+          if (deferred && active && !panel.hidden && latest) queue.observe(latest, library, false, simplified);
+          deferred = false;
+          get("Import").disabled = false;
+          if (!files.hidden && path.title) poll = setTimeout(() => update("refreshNotes"), 750);
+        }
       }
-    });
-    get("Forget").onclick = () => update(async valid => {
-      if (!(await api.desktopVoice({ op: "forgetNotes" })).ok) throw new Error("remove");
-      if (valid()) replace("", false);
-    });
+    }
+    get("Import").onclick = () => update("importNotes");
+    function restore() {
+      if (!importing) update("loadNotes");
+    }
+    function stopLibrary() {
+      ++epoch;
+      clearTimeout(poll);
+      importing = restoring = deferred = get("Import").disabled = false;
+    }
     function open(value) {
-      panel.hidden = !value;
+      panel.hidden = get("Split").hidden = !value;
       toggle.setAttribute("aria-expanded", String(value));
-      if (value) load();
-      else reset();
+      if (value) {
+        center();
+        warm();
+        restore();
+      } else {
+        cancel();
+      }
     }
     toggle.onclick = () => open(panel.hidden);
     reset();
-    renderLibrary();
     return {
       render(phone, ready) {
         toggle.hidden = !phone;
+        if (!phone && !files.hidden) stopLibrary();
+        files.hidden = !phone;
         if (!phone && !panel.hidden) open(false);
-        if (active && !ready) {
-          queue.clear();
-          if (!pinned) progress("");
-        }
+        if (active && !ready) cancel();
+        const connected = !active && ready;
         active = ready;
-        retry.disabled = !active || pinned || !latest;
+        if (connected) warm();
+        refreshRetry();
       },
       observe(row) {
         if (!active || panel.hidden || row.who !== "system" || (latest && latest.ordinal > row.ordinal)) return;
         latest = row;
-        retry.disabled = pinned;
-        if (!pinned) queue.observe(row, library, false, simplified);
+        // Do not draft the first question against an empty library during startup.
+        if (restoring) { deferred = true; return; }
+        queue.observe(row, library, false, simplified);
       },
+      restore,
       reset,
       lock() {
-        epoch++;
-        importing = loaded = false;
+        stopLibrary();
+        open(false);
+        reset();
         raw = "";
         library = notes.index("");
-        remember.checked = false;
-        get("FileStatus").textContent = "";
-        renderLibrary();
-        open(false);
+        filename.textContent = path.title = get("FileStatus").textContent = "";
       }
     };
   };

@@ -28,7 +28,8 @@
     const seen = new Map();
     const turns = new Map();
     function publish(row) {
-      emit({ pair: true, id: row.id, text: row.text.trim(), translation: row.translation.trim() });
+      emit({ pair: true, id: row.id, text: row.text.trim(), translation: row.translation.trim(),
+        sourceFinal: !!row.inputDone, translationFinal: !!row.outputDone });
     }
     function handleTurn({ type, turn }) {
       if (turn?.role !== "user" && turn?.role !== "assistant") return;
@@ -51,10 +52,8 @@
       } else row.inputDone = true;
       // The full turn can correct early words once the model has more context.
       const final = typeof turn.transcript === "string" && turn.transcript.trim();
-      if (final && final !== row[field].trim()) {
-        row[field] = final;
-        publish(row);
-      }
+      if (final) row[field] = final;
+      publish(row);
     }
     return event => {
       if (event.type === "turn.created" || event.type === "turn.done") return handleTurn(event);

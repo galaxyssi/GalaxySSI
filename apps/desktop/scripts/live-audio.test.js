@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { interpreter, loopbackPlayer } = require("../src/renderer/live-audio");
 const notes = require("../src/renderer/meeting-notes");
+const { readDraft } = require("../src/desktop_voice");
 
 test("local notes accept Q/A, bilingual headings, and unstructured text without sending a whole file", () => {
   const library = notes.index("## 音频延迟\n对齐时钟。\n\nQ: Cooking\nA: A private recipe.\n## Testing\nRead the results.");
@@ -14,11 +15,12 @@ test("local notes accept Q/A, bilingual headings, and unstructured text without 
 
 test("meeting drafts discard late replies, coalesce corrections, and never send microphone input", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const sent = [], shown = [], resolvers = [];
+  const sent = [], shown = [], resolvers = [], canceled = [];
   const library = notes.index("## Latency\nMeasure onset.\n## Private\nOther content.");
   const queue = notes.scheduler({
     send: payload => { sent.push(payload); return new Promise(resolve => resolvers.push(resolve)); },
-    preview() {}, show: (_, result) => shown.push(result.english), fail: () => assert.fail()
+    preview() {}, show: (_, result) => shown.push(result.english), fail: () => assert.fail(),
+    cancel: task => canceled.push(task.payload.topic)
   });
   const observe = (ordinal, text, who = "system") => queue.observe({ who, ordinal, text }, library);
   observe(0, "A microphone secret?", "mic");
@@ -29,7 +31,8 @@ test("meeting drafts discard late replies, coalesce corrections, and never send 
   observe(2, "Turn a draft into a plan?");
   t.mock.timers.tick(200);
   observe(1, "Late correction?");
-  assert.equal(sent.length, 1);
+  assert.equal(sent.length, 2);
+  assert.deepEqual(canceled, ["Latency?"]);
   assert.equal(sent[0].context, "");
   assert.deepEqual(sent[0].notes, ["Latency\nMeasure onset."]);
   resolvers.shift()({ english: "late", chinese: "old" });
@@ -45,6 +48,77 @@ test("meeting drafts discard late replies, coalesce corrections, and never send 
   resolvers.shift()({ english: "after stop", chinese: "stopped" });
   await Promise.resolve();
   assert.deepEqual(shown, ["current"]);
+});
+
+test("explicit answers require an exact unique question; use only a finished caption translation", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const library = notes.index("Q: How did it work?\nA: We compared timestamps.\nQ: Other?\nA: First.\nQ: Other?\nA: Second.");
+  const tasks = [];
+  const queue = notes.scheduler({
+    send: () => new Promise(() => {}), preview: task => tasks.push(task)
+  });
+  const row = { who: "system", ordinal: 1, text: "How did it work", translation: "怎么做的？",
+    translatedTarget: "zh", target: "zh" };
+  queue.observe(row, library);
+  t.mock.timers.tick(25);
+  assert.equal(tasks.length, 0);
+  queue.observe({ ...row, sourceFinal: true, translationFinal: true }, library);
+  t.mock.timers.tick(1);
+  assert.equal(tasks[0].exact, "We compared timestamps.");
+  assert.equal(tasks[0].payload.topicTranslation, row.translation);
+  queue.observe({ ...row, ordinal: 2, text: "Other?" }, library);
+  t.mock.timers.tick(1);
+  assert.ok(!tasks[1].exact && !tasks[1].payload.topicTranslation);
+  queue.observe({ ...row, ordinal: 3, text: "How did it work yesterday?" }, library);
+  t.mock.timers.tick(1);
+  assert.ok(!tasks[2].exact);
+  queue.clear();
+});
+
+test("isolated draft transport handles split UTF-8 and delivers the first sentence before completion", async () => {
+  let feed;
+  const body = new ReadableStream({ start(controller) { feed = controller; } });
+  const sentence = "It’s a shorter queue.";
+  const frame = Buffer.from(JSON.stringify({ sentence }) + "\n");
+  const first = Promise.withResolvers();
+  const result = readDraft(body, first.resolve);
+  feed.enqueue(frame.subarray(0, 17));
+  feed.enqueue(frame.subarray(17));
+  assert.equal(await first.promise, sentence);
+  feed.enqueue(Buffer.from(JSON.stringify({ result: { english: sentence, chinese: "队列更短了。" } }) + "\n"));
+  feed.close();
+  assert.equal((await result).chinese, "队列更短了。");
+});
+
+test("a new caption cannot retarget or discard a deliberate redraft", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const sent = [], shown = [], resolvers = [];
+  const queue = notes.scheduler({
+    send: payload => { sent.push(payload); return new Promise(resolve => resolvers.push(resolve)); },
+    preview() {}, show: (task, reply) => shown.push({ task, reply }), fail: () => assert.fail()
+  });
+  const library = notes.index("## Latency\nReduce queueing.");
+  const row = { who: "system", ordinal: 1, text: "Latency?" };
+  const finish = async english => {
+    resolvers.shift()({ english, chinese: "translation" });
+    await Promise.resolve();
+  };
+  queue.observe(row, library);
+  t.mock.timers.tick(200);
+  await finish("First");
+  row.text = "Changed since the first answer";
+  queue.redraft(shown[0].task, "First", notes.index("## Latency\nNew data."));
+  queue.observe({ who: "system", ordinal: 2, text: "Hiring?" }, library);
+  t.mock.timers.tick(200);
+  assert.deepEqual(sent[1], { topic: "Latency?", context: "", previousAnswer: "First", notes: ["Latency\nNew data."] });
+  await finish("Alternative");
+  assert.equal(sent[2].topic, "Hiring?");
+  assert.equal(sent[2].previousAnswer, undefined);
+  await finish("New topic");
+  queue.redraft(shown[2].task, "New topic", library);
+  queue.clear();
+  await finish("Canceled");
+  assert.deepEqual(shown.map(s => s.reply.english), ["First", "Alternative", "New topic"]);
 });
 
 function renderEndpoint(online = true) {

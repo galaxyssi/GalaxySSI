@@ -8,11 +8,23 @@ const assert = require("node:assert/strict");
 const { installDesktopVoice } = require("../src/desktop_voice");
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "galaxyssi-live-voice-"));
+const logFile = path.join(temp, "smoke.log");
+function report(...args) {
+  const line = require("node:util").format(...args) + "\n";
+  fs.appendFileSync(logFile, line);
+  // A Windows GUI launch can outlive its terminal. Do not enqueue an
+  // asynchronous console write that can surface an uncaught EPIPE dialog.
+  try {
+    fs.writeSync(1, line);
+  } catch (error) {
+    if (!["EPIPE", "EBADF", "EIO", "EINVAL"].includes(error.code)) throw error;
+  }
+}
 app.setPath("userData", temp);
 app.commandLine.appendSwitch("force-device-scale-factor", "1");
 app.commandLine.appendSwitch("use-fake-device-for-media-stream");
 
-async function prepare(locale) {
+async function prepare(locale, restored) {
   document.documentElement.lang = "zh-Hans";
   window.galaxyssiDesktopI18n = { translate: key => locale[key] || key };
   for (const node of document.querySelectorAll("[data-i18n]")) node.textContent = locale[node.dataset.i18n] || node.dataset.i18n;
@@ -31,10 +43,9 @@ async function prepare(locale) {
   const cancel = window.clearInterval.bind(window);
   window.clearInterval = handle => { beats.delete(handle); cancel(handle); };
   const tracks = [], operations = [];
-  let copied = "";
   const drafts = [];
-  let saved = "";
-  Object.defineProperty(navigator, "clipboard", { value: { writeText: async text => { copied = text; } } });
+  const filePath = restored?.path || "C:\\Meeting\\notes.md";
+  let saved = restored?.text || "", edited = "", failNext = false, preview, releaseDraft;
   Object.defineProperty(navigator, "mediaDevices", { value: {
     enumerateDevices: async () => [{ kind: "audioinput", deviceId: "usb", label: "USB Microphone" }],
     getUserMedia: async () => {
@@ -51,13 +62,34 @@ async function prepare(locale) {
     onSensitiveStateClear(fn) { window.clearVoice = fn; },
     onSensitiveStateResume(fn) { window.unlockVoice = fn; },
     onDesktopAudio(fn) { push = fn; return () => { push = null; }; },
+    onDesktopDraft(fn) { preview = fn; },
     async desktopVoice(req) {
       operations.push(req.op + "-" + req.source);
-      if (req.op === "loadNotes") return { text: saved };
-      if (req.op === "saveNotes") { saved = req.text; return { ok: true }; }
-      if (req.op === "forgetNotes") { saved = ""; return { ok: true }; }
+      if (req.op === "importNotes") {
+        saved = "Q: How did you improve queue latency?\nA: I measured queue time.\n## Cooking\nPrivate recipe.";
+        return { text: saved, path: filePath };
+      }
+      if (req.op === "loadNotes") return { text: saved, path: saved && filePath };
+      if (req.op === "refreshNotes") {
+        if (!edited) return { unchanged: true };
+        saved = edited;
+        edited = "";
+        return { text: saved, path: filePath };
+      }
       if (req.op === "suggest") {
         drafts.push(req);
+        if (drafts.length === 1 || drafts.length === 2) {
+          if (drafts.length === 2) {
+            preview({ key: drafts[0].draftKey, sentence: "Retired answer." });
+            preview({ key: req.draftKey, sentence: "Removing that extra wait shortened the queue." });
+          }
+          await new Promise(resolve => { releaseDraft = resolve; });
+        }
+        if (failNext) { failNext = false; return { error: "suggestion" }; }
+        if (req.previousAnswer) return { english: "Removing that extra wait shortened the queue.",
+          chinese: "去掉多余的等待后，排队时间缩短了。", topicTranslation: "你是怎么降低排队延迟的？", source: 1 };
+        if (req.notes[0]?.includes("timestamp")) return { english: "I compared timestamps at each stage.",
+          chinese: "我对比了各阶段的时间戳。", topicTranslation: "你是怎么降低排队延迟的？", source: 1 };
         if (req.notes.length) return { english: "I measured queue time and removed one unnecessary wait.",
           chinese: "我测量了排队时间，去掉了一次不必要的等待。", topicTranslation: "你是怎么降低排队延迟的？", source: 1 };
         return { english: "I would start with a small pilot.", chinese: "我会先做小范围试点。",
@@ -118,6 +150,8 @@ async function prepare(locale) {
     el("VoiceButton").click();
     change("Scene", "phone");
     await until(() => !el("Start").disabled);
+    if (!el("Copy").hidden || el("Start").textContent !== locale.Begin ||
+        el("Hints").textContent.trim() !== locale.Hints || el("Pin")) throw new Error("Meeting controls");
     el("Start").click();
     await until(() => el("Status").textContent === "正在转写" && peers.get("system")?.channel?.readyState === "open");
     for (const source of ["mic", "system"]) {
@@ -177,49 +211,98 @@ async function prepare(locale) {
     change("Language", "both");
     if (!el("Rows").querySelector(".mic").innerText.includes("hear you") ||
         !el("Rows").querySelector(".system").innerText.includes("研究结果")) throw new Error("Mixed captions");
-    el("Copy").click();
-    return { lines: el("Rows").children.length, translated: el("Rows").innerText, copied, operations, onsets };
+    return { lines: el("Rows").children.length, translated: el("Rows").innerText, operations, onsets };
   };
+  const last = selector => Array.from(el("History").lastElementChild?.querySelectorAll(selector) || []).at(-1)?.textContent || "";
+  function checkLibrary() {
+    const start = el("Start").getBoundingClientRect(), button = el("Import").getBoundingClientRect();
+    if (!button.width || !el("Import").closest("footer") || el("Count") || el("Forget") ||
+        button.right > start.left || Math.abs((button.top + button.bottom) - (start.top + start.bottom)) > 2 ||
+        getComputedStyle(el("Import")).fontSize !== "6.5px" ||
+        getComputedStyle(el("Path")).fontSize !== "6px") throw new Error("Library footer");
+  }
+  function checkSplit(expected) {
+    const left = el("Scroll").clientWidth, right = el("Coach").clientWidth;
+    const widths = [el("Scroll"), el("Coach")].map(node => node.getBoundingClientRect().width);
+    if (Math.abs(widths[0] / (widths[0] + widths[1]) - expected) > 0.002 || !left || !right ||
+        el("Coach").scrollWidth > right || el("Voice").scrollWidth > el("Voice").clientWidth) throw new Error("Split " + widths);
+  }
+  window.checkSplit = checkSplit;
   window.exerciseSuggestions = async () => {
     if (drafts.length) throw new Error("Suggestions enabled without consent");
+    checkLibrary();
     el("Hints").click();
     await until(() => !el("Import").disabled);
-    const data = new DataTransfer();
-    data.items.add(new File(["## Queue latency\nI measured queue time and removed a wait.\n## Cooking\nPrivate recipe."], "notes.md"));
-    el("File").files = data.files;
-    el("File").dispatchEvent(new Event("change"));
-    await until(() => el("Count").textContent.includes("2"));
-    el("Remember").querySelector("input").click();
-    await until(() => saved && !el("Import").disabled);
-    say("mic", "private", "Do not include my microphone.");
+    checkSplit(0.5);
+    for (const [key, expected] of [["End", 0.7], ["Home", 0.3], ["Enter", 0.5]]) {
+      el("Split").dispatchEvent(new KeyboardEvent("keydown", { key }));
+      checkSplit(expected);
+    }
+    el("Import").click();
+    await until(() => el("Path").textContent === filePath);
+    checkLibrary();
+    say("mic", "private", "Shall we review the timing?");
     await new Promise(resolve => setTimeout(resolve, 820));
     if (drafts.length) throw new Error("Microphone triggered a draft");
     change("Language", "original");
     say("system", "latency", "How did you improve queue latency?");
-    await until(() => el("Answer").textContent.includes("queue time"));
+    await until(() => el("Partial").textContent.includes("I measured queue time."));
+    if (!operations.includes("warmDraft-system") || el("History").childElementCount) throw new Error("Unexpected cold start or unverified history");
+    releaseDraft();
+    await until(() => last(".lv-answer").includes("queue time"));
     if (drafts.length !== 1 || drafts[0].source !== "system" || drafts[0].notes.length !== 1 ||
-        JSON.stringify(drafts).includes("recipe") || JSON.stringify(drafts).includes("my microphone") ||
-        !el("TopicTranslation").textContent.includes("延迟") || !el("Gloss").textContent.includes("排队") ||
-        !el("Origin").textContent.includes("题库")) throw new Error("Bad note selection");
-    el("Copy").click();
-    if (copied.includes("queue time")) throw new Error("Private draft copied with captions");
-    el("Pin").click();
+        JSON.stringify(drafts).includes("recipe") || JSON.stringify(drafts).includes("review the timing") ||
+        JSON.stringify(drafts).includes("notes.md") || !last(".lv-translation").includes("延迟") ||
+        !last(".lv-gloss").includes("排队") || el("Coach").querySelector(".lv-origin, details, .lv-coach-bar")) throw new Error("Bad note selection");
+    change("Language", "both");
+    for (const control of ["Larger", "Smaller"]) {
+      el(control).click();
+      const size = selector => getComputedStyle(document.querySelector(selector)).fontSize;
+      if (size("#liveRows p:not(.secondary)") !== size(".lv-topic") || size(".lv-topic") !== size(".lv-answer") ||
+          size("#liveRows .secondary") !== size(".lv-gloss") || size(".lv-gloss") !== size(".lv-translation")) {
+        throw new Error("Caption and draft font sizes differ");
+      }
+    }
+    el("Retry").click();
+    await until(() => el("Partial").textContent.includes("extra wait"));
+    if (el("Partial").textContent.includes("Retired") || last(".lv-answer").includes("extra wait")) throw new Error("Wrong provisional draft");
+    releaseDraft();
+    await until(() => last(".lv-answer").includes("extra wait"));
+    if (el("Partial").textContent) throw new Error("Preview remained after completion");
+    if (drafts[1].topic !== drafts[0].topic || !drafts[1].previousAnswer.includes("queue time") ||
+        el("History").querySelectorAll(".lv-topic").length !== 1 || !el("History").innerText.includes("queue time")) throw new Error("Lost first draft");
+    failNext = true;
+    el("Retry").click();
+    await until(() => !el("Retry").disabled && el("Progress").textContent);
+    if (el("History").querySelectorAll(".lv-response").length !== 2 || !last(".lv-answer").includes("extra wait")) throw new Error("Retry failure lost drafts");
+    el("Hints").click();
+    el("Hints").click();
+    checkSplit(0.5);
+    await until(() => !el("Import").disabled);
+    if (el("History").querySelectorAll(".lv-response").length !== 2 || el("Path").title !== filePath) throw new Error("Reopen lost drafts or path");
   };
   window.exerciseFallback = async () => {
+    edited = "## Queue latency\nCompare timestamps.";
+    await until(() => last(".lv-answer").includes("timestamps"));
+    if (!drafts.at(-1).notes[0].includes("timestamp") || el("History").children.length !== 1 ||
+        el("History").querySelectorAll(".lv-response").length !== 3) throw new Error("Stale notes");
     say("system", "new", "你会怎么测试原型？");
-    await new Promise(resolve => setTimeout(resolve, 400));
-    if (drafts.length !== 1 || !el("Answer").textContent.includes("queue time")) throw new Error("Lost pinned reply");
-    el("Pin").click();
-    await until(() => el("Answer").textContent.includes("试点"));
-    if (drafts.length !== 2 || drafts[1].notes.length || el("Origin").textContent !== "模型回答" ||
-        !el("Gloss").textContent.includes("small pilot") ||
-        !el("TopicTranslation").textContent.includes("prototype")) throw new Error("Wrong fallback");
-    el("Forget").click();
-    await until(() => !saved);
-    await until(() => drafts.length === 3 && el("Gloss").textContent.includes("small pilot"));
-    if (drafts[2].notes.length) throw new Error("Old notes reused after removal");
+    await until(() => last(".lv-answer").includes("试点"));
+    if (drafts.at(-1).notes.length || el("History").children.length !== 2 ||
+        !el("History").lastElementChild.contains(el("Retry")) ||
+        !last(".lv-gloss").includes("small pilot") || !last(".lv-translation").includes("prototype")) throw new Error("Wrong fallback");
     el("Hints").click();
-    if (!el("Coach").hidden || el("Answer").textContent) throw new Error("Failed to clear");
+    if (!el("Coach").hidden || !el("Split").hidden) throw new Error("Failed to hide");
+  };
+  window.exerciseRestore = async () => {
+    el("VoiceButton").click();
+    await until(() => el("Path").textContent === filePath);
+    if (!el("Coach").hidden || drafts.length) throw new Error("Bad preload");
+    checkLibrary();
+    el("Hints").click();
+    await until(() => !el("Import").disabled);
+    if (el("Path").innerText !== filePath || el("Path").scrollWidth > el("Path").clientWidth ||
+        operations.some(op => op.startsWith("importNotes-"))) throw new Error("Restored path clipped or picker opened");
   };
   window.exerciseRecovery = async () => {
     const system = peers.get("system"), mic = peers.get("mic");
@@ -289,9 +372,13 @@ async function prepare(locale) {
     for (let n = 0; n < 20; n++) say("system", "line-" + n, "A longer caption that wraps across multiple lines. ".repeat(3));
     await until(() => el("Rows").children.length === before + 20);
     const clipped = el("Rows").lastElementChild.getBoundingClientRect().bottom > el("Scroll").getBoundingClientRect().bottom;
+    el("Scroll").scrollTop = 0;
+    el("Scroll").dispatchEvent(new Event("scroll"));
+    if (!el("Latest").hidden) throw new Error("Latest should stay hidden");
     if (operations.some(op => op.startsWith("translate-"))) throw new Error("Second translation request during meeting");
     change("Scene", "chat");
     await until(() => !el("Start").disabled);
+    if (el("Copy").hidden || !el("Library").hidden || el("History").children.length) throw new Error("Unexpected scene state");
     el("Start").click();
     await until(() => el("Status").textContent === "正在聆听");
     say("mic", "ai", "Hello", true);
@@ -320,45 +407,94 @@ app.whenReady().then(async () => {
     return new Response(fs.readFileSync(file), { headers: { "Content-Type": file.endsWith(".css") ? "text/css" : "image/png" } });
   });
   const win = new BrowserWindow({ show: false, width: 864, height: 576, webPreferences: { backgroundThrottling: false, offscreen: true } });
+  let restored;
   if (process.platform === "win32") {
     let invoke;
     const entry = path.join(dir, "index.html");
-    const frame = { url: require("node:url").pathToFileURL(entry).href };
-    const sender = new (require("node:events").EventEmitter)();
-    sender.mainFrame = frame;
-    installDesktopVoice({ ipcMain: { handle: (_, fn) => { invoke = fn; } }, contents: sender, entry, backend: temp });
-    const local = (op, text) => invoke({ sender, senderFrame: frame }, { op, text });
+    await win.loadFile(entry);
+    const sender = win.webContents, frame = sender.mainFrame;
+    installDesktopVoice({ ipcMain: { handle: (_, fn) => { invoke = fn; }, removeHandler() {} }, contents: sender, entry, backend: temp });
+    const local = op => invoke({ sender, senderFrame: frame }, { op, path: "not-a-picker-result.txt" });
     assert.ok((await invoke({ sender, senderFrame: {} }, { op: "loadNotes" })).error);
     const text = "Example: the test library belongs to this isolated profile.";
-    assert.equal((await local("saveNotes", text)).ok, true);
-    assert.ok(!fs.readFileSync(path.join(temp, "meeting-notes.enc")).includes(text));
+    const { safeStorage, dialog } = require("electron");
+    const store = path.join(temp, "meeting-notes.enc");
+    fs.writeFileSync(store, await safeStorage.encryptStringAsync(text));
     assert.equal((await local("loadNotes")).text, text);
-    assert.equal((await local("forgetNotes")).ok, true);
-    assert.equal((await local("loadNotes")).text, "");
-    console.log("Encrypted Windows library storage round trip passed");
+    const picked = path.join(temp, "linked.md");
+    fs.writeFileSync(picked, "## Latency\nFirst entry");
+    const originalPicker = dialog.showOpenDialog;
+    try {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [picked] });
+      assert.equal((await local("importNotes")).path, picked);
+      assert.ok(!fs.readFileSync(store).includes(picked));
+      dialog.showOpenDialog = async () => ({ canceled: true });
+      assert.ok((await local("importNotes")).canceled);
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [store] });
+      assert.equal((await local("importNotes")).error, "invalid");
+    } finally {
+      dialog.showOpenDialog = originalPicker;
+    }
+    assert.equal((await local("loadNotes")).path, picked);
+    assert.ok((await local("refreshNotes")).unchanged);
+    fs.writeFileSync(picked + ".new", "## Latency\nUpdated entry");
+    fs.renameSync(picked + ".new", picked);
+    assert.match((await local("refreshNotes")).text, /Updated/);
+    fs.renameSync(picked, picked + ".bak");
+    assert.equal((await local("refreshNotes")).error, "unavailable");
+    fs.renameSync(picked + ".bak", picked);
+    assert.match((await local("refreshNotes")).text, /Updated/);
+    assert.equal((await local("forgetNotes")).error, "invalid");
+    assert.equal((await local("loadNotes")).path, picked);
+    const replacement = path.join(temp, "updated-library.txt");
+    fs.writeFileSync(replacement, "## Scheduling\nLatest notes");
+    try {
+      dialog.showOpenDialog = async (_, options) => {
+        assert.equal(options.defaultPath, picked);
+        return { canceled: false, filePaths: [replacement] };
+      };
+      assert.equal((await local("importNotes")).path, replacement);
+    } finally {
+      dialog.showOpenDialog = originalPicker;
+    }
+    // Start with a fresh IPC handler and no in-memory link.
+    installDesktopVoice({ ipcMain: { handle: (_, fn) => { invoke = fn; }, removeHandler() {} }, contents: sender, entry, backend: temp });
+    fs.writeFileSync(replacement, "## Scheduling\nChanged between sessions");
+    restored = await local("loadNotes");
+    assert.equal(restored.path, replacement);
+    assert.match(restored.text, /Changed between sessions/);
+    assert.ok(fs.existsSync(picked));
+    report("Encrypted Windows library storage round trip passed");
   }
   const run = code => win.webContents.executeJavaScript(code, true);
-  async function loadVoice() {
+  const check = async expression => {
+    const failure = await run(`(async () => {
+      try { await ${expression}; return ""; } catch (e) { return e.stack || String(e); }
+    })()`);
+    assert.equal(failure, "", expression + ": " + failure);
+  };
+  async function loadVoice(library = null) {
     await win.loadFile(path.join(dir, "index.html"));
-    await run("(" + prepare.toString() + ")(" + fs.readFileSync(path.join(dir, "locales/zh-CN.json"), "utf8") + ")");
+    await run("(" + prepare.toString() + ")(" + fs.readFileSync(path.join(dir, "locales/zh-CN.json"), "utf8") +
+      ", " + JSON.stringify(library) + ")");
     for (const file of [require.resolve("opencc-js/t2cn"), path.join(dir, "live-audio.js"), path.join(dir, "meeting-notes.js"),
       path.join(dir, "meeting-coach.js"), path.join(dir, "live-voice.js")])
       await run(fs.readFileSync(file, "utf8"));
   }
   await loadVoice();
   const result = await run("exercise()");
-  console.log("WebRTC system audio onset after idle (ms):", result.onsets);
+  report("WebRTC system audio onset after idle (ms):", result.onsets);
   assert.ok(Math.max(...result.onsets) < 500);
   assert.equal(result.lines, 2);
   assert.equal(result.translated.split("看一下研究结果").length, 2);
   assert.ok(!result.translated.includes("assistant is silent"));
   assert.ok(result.translated.includes("Let's look at the results."));
   assert.ok(!/[聽結]/.test(result.translated));
-  assert.ok(result.copied.includes("我能听到。") && result.copied.includes("研究结果") && !/[聽結]/.test(result.copied));
+  assert.ok(result.translated.includes("我能听到。"));
   await run("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))");
   const image = path.join(temp, "meeting.png");
   fs.writeFileSync(image, (await win.webContents.capturePage()).toPNG());
-  console.log(image);
+  report(image);
   const measure = () => run(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
     const row = document.querySelector("#liveRows article");
     resolve([row.clientWidth, document.getElementById("liveScroll").clientHeight]);
@@ -367,20 +503,38 @@ app.whenReady().then(async () => {
   win.setContentSize(1920, 1080);
   const large = await measure();
   assert.ok(large[0] > 1800 && large[1] > 950, JSON.stringify(large));
-  console.log("Caption area:", small, "->", large);
+  report("Caption area:", small, "->", large);
   win.setContentSize(864, 576);
   await measure();
   const recovery = await run("exerciseRecovery()");
   assert.equal(recovery.larger, "19px");
   assert.ok(recovery.kept && recovery.height > 460);
-  console.log("Each track recovered separately; time and captions preserved, caption area height:", recovery.height);
-  await run("exerciseSuggestions()");
+  report("Each track recovered separately; time and captions preserved, caption area height:", recovery.height);
+  await check("exerciseSuggestions()");
   await measure();
+  const grip = await run('document.getElementById("liveSplit").getBoundingClientRect().toJSON()');
+  win.webContents.debugger.attach();
+  const mouse = (type, x, y, buttons) => win.webContents.debugger.sendCommand("Input.dispatchMouseEvent", {
+    type, x, y, button: "left", buttons, clickCount: 1
+  });
+  for (const [x, ratio] of [[10, 0.3], [850, 0.7], [432, 0.5]]) {
+    const current = await run('document.getElementById("liveSplit").getBoundingClientRect().x');
+    const y = Math.round(grip.y + grip.height / 2);
+    await mouse("mousePressed", Math.round(current + 8), y, 1);
+    await mouse("mouseMoved", x, y, 1);
+    await mouse("mouseReleased", x, y, 0);
+    await measure();
+    await check("checkSplit(" + ratio + ")");
+  }
+  win.webContents.debugger.detach();
+  win.setContentSize(1280, 800);
+  await measure();
+  await check("checkSplit(0.5)");
   const preview = path.join(temp, "notes.png");
   fs.writeFileSync(preview, (await win.webContents.capturePage()).toPNG());
-  console.log(preview);
-  await run("exerciseFallback()");
-  console.log("Meeting notes, microphone isolation, pinning and fallback passed");
+  report(preview);
+  await check("exerciseFallback()");
+  report("Meeting notes, microphone isolation, redraft history, split and fallback passed");
   const controls = await run("exerciseControls()");
   assert.equal(controls.paused, "已暂停");
   assert.ok(controls.muted && controls.stillMuted && controls.active && controls.ended && controls.cleared);
@@ -389,9 +543,11 @@ app.whenReady().then(async () => {
   assert.equal(controls.operations.filter(s => s === "capture-system").length, 4);
   await run(`document.getElementById("liveScene").value = "phone";
     document.getElementById("liveScene").dispatchEvent(new Event("change"))`);
-  await loadVoice();
+  await loadVoice(restored || { path: "C:\\Meeting\\notes.md", text: "## Scheduling\nRecent notes" });
   assert.equal(await run("document.getElementById('liveScene').value"), "phone");
   assert.equal(await run("document.getElementById('liveVoiceButton').classList.contains('active')"), false);
-  console.log("Two-way synthetic media, captions, translation, pause, mute, minimize, switch, stop and clear passed");
+  await check("exerciseRestore()");
+  report("Stored file preloaded on opening phone meeting without a picker; path and compact type verified");
+  report("Two-way synthetic media, captions, translation, pause, mute, minimize, switch, stop and clear passed");
   app.exit(0);
-}).catch(e => { console.error(e); app.exit(1); });
+}).catch(e => { report(e); app.exit(1); });

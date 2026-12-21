@@ -125,6 +125,83 @@ class LinkPairingIntegrationTests(unittest.TestCase):
         self.state_patch.stop()
         self.temp.cleanup()
 
+    def test_rotating_offer_invalidates_previous_offer_without_losing_confirmation_retries(self):
+        stale = pairing_state.new_pairing_session(pairing_access.grant_for_executor(True))
+        current = pairing_state.new_pairing_session()
+        self.assertIsNone(pairing_state.pairing_session(stale["token"]))
+        self.assertNotIn(stale["topic"], pairing_state.active_pairing_topics())
+        route = link_protocol.new_route_id()
+        claim = client_claim(current["token"], route, b"first", "Phone")
+        mqtt_bridge.handle_pairing_claim(self.mqtt, claim)
+        self.assertFalse(pairing_state.token_status()["active"])
+        self.assertFalse(pairing_state.dismiss_pairing_offer(current["offer_id"]))
+        pairing_state.new_pairing_session()
+        mqtt_bridge.handle_pairing_claim(self.mqtt, claim)
+        self.assertEqual(1, mqtt_bridge.replace_peer_signal_bundle.call_count)
+        self.assertEqual(2, len(self.mqtt.publishes))
+        self.assertFalse(pairing_access.has_full_executor(pairing_state.get_client(route)))
+
+    def test_revocation_or_forgetting_cancels_pending_and_completed_claims(self):
+        for cancel in (pairing_state.revoke_client, pairing_state.forget_client):
+            for complete in (False, True):
+                offer = pairing_state.new_pairing_session()
+                route = link_protocol.new_route_id()
+                claim = client_claim(offer["token"], route, route.encode(), "Phone")
+                if complete:
+                    mqtt_bridge.handle_pairing_claim(self.mqtt, claim)
+                else:
+                    pairing_state.claim_pairing_session(offer["token"], claim["identity_fingerprint"], route)
+                cancel(route)
+                self.assertIsNone(pairing_state.pairing_session(offer["token"]))
+                self.assertNotIn(offer["topic"], pairing_state.active_pairing_topics())
+                mqtt_bridge.handle_pairing_claim(self.mqtt, claim)
+                self.assertIsNone(pairing_state.get_client(route))
+
+    def test_clear_during_signal_setup_cannot_commit_or_send_success(self):
+        offer = pairing_state.new_pairing_session()
+        route = link_protocol.new_route_id()
+        def clear_during_setup(*args, **kwargs):
+            pairing_state.clear_pairing_state()
+            return {"ok": True}
+        mqtt_bridge.replace_peer_signal_bundle.side_effect = clear_during_setup
+        mqtt_bridge.handle_pairing_claim(self.mqtt, client_claim(offer["token"], route, b"first", "Phone"))
+        self.assertFalse(pairing_state.active_pairing_topics())
+        self.assertFalse(pairing_state.list_clients())
+        self.assertFalse(self.mqtt.publishes)
+
+    def test_identity_mismatch_stops_before_signal_setup(self):
+        offer = pairing_state.new_pairing_session(desktop_fingerprint="a" * 64)
+        claim = client_claim(offer["token"], link_protocol.new_route_id(), b"first", "Phone")
+        mqtt_bridge.handle_pairing_claim(self.mqtt, claim)
+        offer = pairing_state.new_pairing_session(desktop_fingerprint=self.bundle["identityKeySha256"])
+        claim["pairing_token"] = offer["token"]
+        claim["signal_bundle"]["identityKeySha256"] = "b" * 64
+        mqtt_bridge.handle_pairing_claim(self.mqtt, claim)
+        mqtt_bridge.replace_peer_signal_bundle.assert_not_called()
+        self.assertFalse(pairing_state.list_clients())
+
+    def test_failed_signal_setup_does_not_replace_previous_pairing(self):
+        route = link_protocol.new_route_id()
+        first = client_claim(pairing_state.new_pairing_token(), route, b"first", "Phone")
+        mqtt_bridge.handle_pairing_claim(self.mqtt, first)
+        new_route = link_protocol.new_route_id()
+        mqtt_bridge.replace_peer_signal_bundle.return_value = {"ok": False}
+        retry = client_claim(pairing_state.new_pairing_token(), new_route, b"first", "Phone")
+        mqtt_bridge.handle_pairing_claim(self.mqtt, retry)
+        self.assertIsNotNone(pairing_state.get_client(route))
+        self.assertIsNone(pairing_state.get_client(new_route))
+        mqtt_bridge.publish_pairing_revoked.assert_not_called()
+
+    def test_invitation_expires_across_wall_clock_changes(self):
+        offer = pairing_state.new_pairing_session()
+        with patch.object(pairing_state.time, "time", return_value=offer["created_at"] - 1):
+            self.assertFalse(pairing_state.validate_pairing_token(offer["token"]))
+        offer = pairing_state.new_pairing_session()
+        now = pairing_state.time.monotonic()
+        with patch.object(pairing_state.time, "monotonic", return_value=now + pairing_state.TTL_SECONDS):
+            self.assertFalse(pairing_state.pairing_secret(offer["token"]))
+        self.assertFalse(pairing_state.active_pairing_topics())
+
     def test_two_clients_pair_without_replacement_and_revoke_independently(self):
         first_route = link_protocol.new_route_id()
         second_route = link_protocol.new_route_id()

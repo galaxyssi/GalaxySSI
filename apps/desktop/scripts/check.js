@@ -334,7 +334,8 @@ if (!main.includes("width: 864") || !main.includes("height: 576")) {
 if (main.includes("minWidth:") || main.includes("minHeight:")) {
   throw new Error("Desktop window must not impose a minimum size");
 }
-if (!main.includes("fetch(`${BACKEND_ORIGIN}/health`")) {
+if (!main.includes("fetch(`${BACKEND_ORIGIN}/health?challenge=${challenge}`") ||
+    !main.includes("payload.instance_proof === crypto.createHmac")) {
   throw new Error("Desktop liveness checks must use the lightweight health endpoint");
 }
 

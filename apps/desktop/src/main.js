@@ -1,6 +1,8 @@
-const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, shell, powerMonitor, Notification } = require("electron");
+const { app, BrowserWindow, clipboard, dialog, ipcMain: electronIpc, Menu, nativeImage, shell, powerMonitor, Notification } = require("electron");
+const { desktopIpc, externalLink } = require("./window_access");
 const { spawn, spawnSync, execFile } = require("node:child_process");
 const crypto = require("node:crypto");
+const { backendEnv, backendLogger } = require("./backend_runtime");
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
@@ -27,12 +29,15 @@ const BACKEND_DIR = fs.existsSync(DEV_BACKEND_DIR) ? DEV_BACKEND_DIR : PACKAGED_
 const RUNTIME_ROOT = fs.existsSync(DEV_BACKEND_DIR) ? APP_ROOT : path.resolve(APP_ROOT, "..");
 const UI_SMOKE = process.env.GALAXYSSI_UI_SMOKE === "1";
 if (UI_SMOKE) {
+  if (BACKEND_PORT === 8765) throw new Error("UI smoke requires a separate backend port");
   const smokeUserData = path.join(process.env.GALAXYSSI_STATE_DIR
     || process.env.GALAXYSSI_UI_SMOKE_DIR || path.join(RUNTIME_ROOT, "ui-smoke"), "user-data");
   app.setPath("userData", smokeUserData);
 }
 
 let mainWindow;
+const entry = path.join(__dirname, "renderer", "index.html");
+const ipcMain = desktopIpc(electronIpc, () => mainWindow, entry);
 const updateReminderNotification = require("./peer_reminder_notifications").createReminderNotifications({ Notification,
   getWindow: () => mainWindow, translate: (key, language) => loadLocale(String(language).startsWith("zh") ? "zh-CN" : "en")[key] || key });
 let peerContextTarget = null;
@@ -139,12 +144,14 @@ function createWindow() {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       backgroundThrottling: !UI_SMOKE
     }
   });
 
-  const entry = path.join(__dirname, "renderer", "index.html");
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  mainWindow.webContents.on("will-navigate", event => event.preventDefault());
+  mainWindow.webContents.on("will-attach-webview", event => event.preventDefault());
   installDesktopVoice({ ipcMain, contents: mainWindow.webContents, entry, findPython,
     backend: BACKEND_DIR, origin: BACKEND_ORIGIN, token: desktopTaskStreamToken, startBackend });
   mainWindow.loadFile(entry);
@@ -1596,23 +1603,23 @@ async function captureSmokeScreenshot(target, initialDelayMs = 200) {
 }
 
 function findPython() {
-  const bundledPython = path.join(RUNTIME_ROOT, "python", "venv", "Scripts", "python.exe");
-  const candidates = [
-    process.env.GALAXYSSI_PYTHON,
-    bundledPython,
-    path.join(os.homedir(), "AppData", "Local", "hermes", "hermes-agent", "venv", "Scripts", "python.exe"),
-    path.join(os.homedir(), "AppData", "Roaming", "uv", "python", "cpython-3.11-windows-x86_64-none", "python.exe"),
-    "python"
-  ].filter(Boolean);
-  return candidates.find((candidate) => candidate === "python" || fs.existsSync(candidate)) || "python";
+  const root = BACKEND_DIR === DEV_BACKEND_DIR
+    ? path.join(APP_ROOT, ".runtime-python") : path.join(RUNTIME_ROOT, "python");
+  return process.platform === "win32" ? path.join(root, "venv", "Scripts", "python.exe")
+    : path.join(root, "venv", "bin", "python");
 }
 
 async function backendStatus() {
   try {
-    const response = await fetch(`${BACKEND_ORIGIN}/health`, { method: "GET" });
+    const challenge = crypto.randomBytes(32).toString("hex");
+    const response = await fetch(`${BACKEND_ORIGIN}/health?challenge=${challenge}`, {
+      method: "GET", redirect: "error", signal: AbortSignal.timeout(3000)
+    });
     const payload = response.ok ? await response.json() : null;
     const identityMatches = payload?.protocol === "GalaxySSI Link Protocol"
-      && payload?.connector === "GalaxySSI Desktop";
+      && payload?.connector === "GalaxySSI Desktop"
+      && payload.instance_proof === crypto.createHmac("sha256", desktopTaskStreamToken())
+        .update("galaxyssi-health-v1:" + challenge).digest("hex");
     return {
       running: response.ok && identityMatches,
       messageBridgeConnected: payload?.message_bridge?.connected === true,
@@ -1664,42 +1671,12 @@ function desktopTaskStreamToken() {
   return cachedDesktopTaskStreamToken;
 }
 
-function reclaimLegacyBackendPort() {
-  if (process.platform !== "win32") return Promise.resolve({ reclaimed: false });
-  const script = `
-$owner = Get-NetTCPConnection -LocalPort ${BACKEND_PORT} -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
-if (-not $owner) { exit 3 }
-$process = Get-CimInstance Win32_Process -Filter ("ProcessId=" + $owner.OwningProcess) -ErrorAction SilentlyContinue
-$combined = ""
-$cursor = $process
-for ($depth = 0; $cursor -and $depth -lt 8; $depth++) {
-  $combined += " " + [string]$cursor.CommandLine
-  if (-not $cursor.ParentProcessId) { break }
-  $cursor = Get-CimInstance Win32_Process -Filter ("ProcessId=" + $cursor.ParentProcessId) -ErrorAction SilentlyContinue
-}
-$combined = $combined.ToLowerInvariant().Replace('\\', '/')
-$legacy = $combined.Contains('/hermesworkspace/galaxyssi-desktop-win/') -or $combined.Contains('/hermesworkspace/hermeschat/backend')
-if (-not $legacy) { exit 2 }
-Stop-Process -Id $owner.OwningProcess -Force -ErrorAction Stop
-exit 0
-`;
-  return new Promise((resolve) => {
-    execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { windowsHide: true, timeout: 5000 }, (error) => {
-      resolve({ reclaimed: !error, code: error?.code ?? 0 });
-    });
-  });
-}
 
 async function startBackend() {
   let current = await backendStatus();
   if (current.running) return current;
   if (current.status > 0 && current.identityMatches === false) {
-    const reclaim = await reclaimLegacyBackendPort();
-    if (!reclaim.reclaimed) {
-      return { ...current, portConflict: true };
-    }
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    current = await backendStatus();
+    return { ...current, portConflict: true };
   }
   if (!fs.existsSync(path.join(BACKEND_DIR, "main.py"))) {
     return { ...current, error: `Backend not found: ${BACKEND_DIR}` };
@@ -1718,21 +1695,26 @@ async function startBackend() {
   const signalSidecarRuntime = resolveSignalSidecarRuntime();
   fs.mkdirSync(galaxyssiDataDir, { recursive: true });
   const backendLogPath = path.join(app.getPath("userData"), "backend.log");
-  const backendLog = fs.openSync(backendLogPath, "a");
+  const backendLog = backendLogger(backendLogPath);
+  if (!fs.existsSync(python)) return { ...current, error: "GalaxySSI Python runtime missing: " + python };
   try {
-    backendProcess = spawn(python, ["-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", String(BACKEND_PORT)], {
+    backendProcess = spawn(python, ["-I", "-u", "-m", "uvicorn", "main:app", "--app-dir", BACKEND_DIR,
+      "--no-access-log", "--host", "127.0.0.1", "--port", String(BACKEND_PORT)], {
       cwd: BACKEND_DIR,
       env: {
-        ...process.env,
+        ...backendEnv(process.env, python, app.getPath("userData"), UI_SMOKE),
         GALAXYSSI_DATA_DIR: galaxyssiDataDir,
         ...(signalSidecarRuntime ? { GALAXYSSI_LINK_SIDECAR_SCRIPT: signalSidecarRuntime } : {}),
         GALAXYSSI_DESKTOP_TASK_STREAM_TOKEN: desktopTaskStreamToken(),
         PYTHONUNBUFFERED: "1"
       },
       windowsHide: true,
-      stdio: ["ignore", backendLog, backendLog],
+      stdio: ["ignore", "pipe", "pipe"],
       detached: false
     });
+    backendProcess.stdout.on("data", backendLog);
+    backendProcess.stderr.on("data", backendLog);
+    backendProcess.once("error", error => backendLog(Buffer.from("Backend launch: " + error.message + "\n")));
   } catch (error) {
     return { ...current, error: error.message || String(error) };
   }
@@ -1817,7 +1799,7 @@ async function runtimeDiagnostics(refresh = false) {
     if (!status.running) {
       managedRuntime.error = status.error || "Desktop backend is unavailable";
     } else {
-      const response = await fetch(`${BACKEND_ORIGIN}/api/desktop-runtime?refresh=${refresh ? "true" : "false"}`);
+      const response = await desktopFetch(`${BACKEND_ORIGIN}/api/desktop-runtime?refresh=${refresh ? "true" : "false"}`);
       if (!response.ok) throw new Error(`Runtime inventory returned HTTP ${response.status}`);
       managedRuntime = await response.json();
     }
@@ -1855,8 +1837,8 @@ async function detectAgents() {
     const status = await startBackend();
     if (status.running) {
       const [response, profileResponse] = await Promise.all([
-        fetch(`${BACKEND_ORIGIN}/api/agents`),
-        fetch(`${BACKEND_ORIGIN}/api/provider-profiles`)
+        desktopFetch(`${BACKEND_ORIGIN}/api/agents`),
+        desktopFetch(`${BACKEND_ORIGIN}/api/provider-profiles`)
       ]);
       if (response.ok && profileResponse.ok) {
         const [agents, profileCatalog] = await Promise.all([
@@ -1882,22 +1864,13 @@ async function detectAgents() {
     // Fall back to local command probing below.
   }
 
-  const [hermes, codex, claude, ollama] = await Promise.all([
-    commandExists("hermes", ["--version"]),
+  const [codex, claude, ollama] = await Promise.all([
     commandExists("codex", ["--version"]),
     commandExists("claude", ["--version"]),
     commandExists("ollama", ["--version"])
   ]);
 
   return [
-    {
-      id: "hermes",
-      name: "Hermes Agent",
-      kind: "local-cli",
-      status: hermes.ok ? "detected" : "missing",
-      detail: hermes.output || "Install Hermes CLI or configure a custom command.",
-      pairing: "GalaxySSI Link QR"
-    },
     {
       id: "codex",
       name: "Codex Agent",
@@ -1933,16 +1906,25 @@ async function detectAgents() {
   ];
 }
 
+async function desktopFetch(url, options = {}) {
+  if (new URL(url).origin !== BACKEND_ORIGIN || !(await backendStatus()).running) {
+    throw new Error("GalaxySSI Desktop backend identity not confirmed");
+  }
+  return fetch(url, {
+    ...options, redirect: "error",
+    headers: { ...options.headers, "X-GalaxySSI-Token": desktopTaskStreamToken() }
+  });
+}
+
 async function fetchJson(pathname, options = {}) {
   let lastError;
   for (let attempt = 0; attempt < 8; attempt += 1) {
     try {
       const { headers: extraHeaders = {}, ...requestOptions } = options;
-      const response = await fetch(`${BACKEND_ORIGIN}${pathname}`, {
+      const response = await desktopFetch(`${BACKEND_ORIGIN}${pathname}`, {
         ...requestOptions,
         headers: {
           "Content-Type": "application/json",
-          "X-GalaxySSI-Token": desktopTaskStreamToken(),
           ...extraHeaders
         }
       });
@@ -1981,12 +1963,9 @@ async function synthesizeSpeech(payload = {}) {
   if (!text) throw new Error("Speech text is empty");
   if (text.length > 20_000) throw new Error("Speech text exceeds 20000 characters");
   await startBackend();
-  const response = await fetch(`${BACKEND_ORIGIN}/api/tts/synthesize`, {
+  const response = await desktopFetch(`${BACKEND_ORIGIN}/api/tts/synthesize`, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-GalaxySSI-Token": desktopTaskStreamToken()
-    },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       text,
       language: String(payload.language || "zh-CN")
@@ -2105,6 +2084,7 @@ async function getPairingQr(grantDesktopExecutor = false) {
   if (!imageDataUrl) throw new Error("Pairing QR image was missing from the Desktop response");
   return {
     imageDataUrl,
+    offerId: pairing.offer_id,
     fingerprint: pairing.fingerprint || "",
     pairingAccess: pairing.pairing_access || {},
     desktopDevice: pairing.desktop_device || {},
@@ -2246,9 +2226,7 @@ async function deletePeerMessage(clientRouteId, messageId) {
 async function fetchPeerAttachment(messageId, attachmentIndex) {
   await startBackend();
   const endpoint = `${BACKEND_ORIGIN}/api/peer/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentIndex)}`;
-  const response = await fetch(endpoint, {
-    headers: { "X-GalaxySSI-Token": desktopTaskStreamToken() }
-  });
+  const response = await desktopFetch(endpoint);
   if (!response.ok) throw new Error(`Peer attachment not found (${response.status})`);
   return response;
 }
@@ -2947,6 +2925,10 @@ ipcMain.handle("blob:settings:save", (_event, route, payload) =>
   }));
 ipcMain.handle("pairing:qr", (_event, grantDesktopExecutor = false) =>
   getPairingQr(Boolean(grantDesktopExecutor)));
+ipcMain.handle("pairing:dismiss", (_event, offerId) => {
+  if (typeof offerId !== "string" || !/^[0-9a-f]{32}$/.test(offerId)) throw new Error("Invalid offer ID");
+  return fetchJson("/api/pairing/dismiss", { method: "POST", body: JSON.stringify({ offer_id: offerId }) });
+});
 ipcMain.handle("pairing:clear", (_event, clientRouteId = "") => clearPairing(clientRouteId));
 ipcMain.handle("pairing:rename", (_event, clientRouteId, displayName) =>
   renamePairedClient(clientRouteId, displayName));
@@ -3020,7 +3002,8 @@ ipcMain.handle("desktop-tasks:output", (_event, taskId, offset, limit) =>
   getDesktopTaskOutput(taskId, offset, limit));
 ipcMain.handle("desktop-tasks:stream-config", () => ({
   url: DESKTOP_TASK_STREAM_URL,
-  protocols: ["galaxyssi-task-stream", desktopTaskStreamToken()]
+  protocols: ["galaxyssi-task-stream", crypto.createHmac("sha256", desktopTaskStreamToken())
+    .update("galaxyssi-task-events-v1").digest("hex")]
 }));
 ipcMain.handle("desktop-tasks:start", (_event, payload) => startDesktopTask(payload));
 ipcMain.handle("desktop-tasks:cancel", (_event, taskId) => cancelDesktopTask(taskId));
@@ -3098,7 +3081,7 @@ ipcMain.handle("task-artifact:open", (_event, taskId, relativePath) => openTaskA
 ipcMain.handle("task-workspace:reveal", (_event, taskId) => revealTaskWorkspace(taskId));
 ipcMain.handle("i18n:load", (_event, language) => { workspaceLocale = loadLocale(language); return workspaceLocale; });
 ipcMain.handle("pairing:url", () => PAIRING_URL);
-ipcMain.handle("open:external", (_event, url) => shell.openExternal(url));
+ipcMain.handle("open:external", (_event, url) => shell.openExternal(externalLink(url)));
 ipcMain.handle("clipboard:write", (_event, text) => {
   clipboard.writeText(String(text || ""));
   return { ok: true };

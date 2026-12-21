@@ -35,7 +35,7 @@ app.whenReady().then(async () => {
     "app.include_router(create_router(authorize))",
     `uvicorn.run(app, host='127.0.0.1', port=${port}, log_level='warning')`
   ].join("\n");
-  backend = spawn(process.env.GALAXYSSI_PYTHON || "python", ["-c", script], {
+  backend = spawn(require("./python-runtime").findBackendPython(), ["-E", "-s", "-c", script], {
     cwd: path.resolve(__dirname, "../core/galaxyssi-link/backend"),
     env: { ...process.env, VOICE_TEST_TOKEN: token }, windowsHide: true, stdio: ["ignore", "pipe", "pipe"]
   });

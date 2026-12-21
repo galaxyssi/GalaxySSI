@@ -1,7 +1,9 @@
 """Local client for the GalaxySSI Link Protocol sidecar."""
 from __future__ import annotations
 
+import atexit
 import json
+import secrets
 import os
 import subprocess
 import time
@@ -15,9 +17,10 @@ import logging
 from pathlib import Path
 from typing import Any
 
+import runtime_test_isolation  # Select the profile even when this is the first backend import.
 from secure_state import derived_storage_key
 
-SIDECAR_PORT = int(os.environ.get("GALAXYSSI_LINK_PORT", os.environ.get("HERMES_SIGNAL_PORT", "18766")))
+SIDECAR_PORT = int(os.environ.get("GALAXYSSI_LINK_PORT", "18766"))
 SIDECAR_BASE = f"http://127.0.0.1:{SIDECAR_PORT}"
 ROOT = Path(__file__).resolve().parent
 SIDECAR_DIR = ROOT / "signal_sidecar"
@@ -36,6 +39,9 @@ SIGNAL_STORE_PATH = Path(
 )
 
 _process: subprocess.Popen | None = None
+_owner_token = ""
+_owner_pid = 0
+_owned_store: Path | None = None
 _startup_lock = threading.RLock()
 _peer_locks: dict[tuple[str, int], threading.RLock] = {}
 _peer_locks_guard = threading.Lock()
@@ -113,14 +119,14 @@ def resolve_sidecar_script() -> Path | None:
 
 
 def start_signal_sidecar() -> None:
-    """Start the local JVM sidecar if it is not already responding."""
-    global _process, SIDECAR_PORT, SIDECAR_BASE
+    """Never adopt a listener, even if it implements the same protocol."""
+    global _process, _owner_token, _owner_pid, _owned_store, SIDECAR_PORT, SIDECAR_BASE
     with _startup_lock:
-        if _is_healthy():
+        if _owns_process() and _is_healthy():
             return
 
         stale_process = _process
-        if stale_process is not None and stale_process.poll() is None:
+        if stale_process is not None and _owner_pid in (0, os.getpid()) and stale_process.poll() is None:
             _terminate_process(stale_process)
         _process = None
 
@@ -129,12 +135,16 @@ def start_signal_sidecar() -> None:
             checked = "; ".join(str(candidate) for candidate in sidecar_script_candidates())
             raise FileNotFoundError(f"Signal sidecar runtime was not found. Checked: {checked}")
 
-        if _port_is_in_use(SIDECAR_PORT):
+        if not SIDECAR_PORT or _port_is_in_use(SIDECAR_PORT):
             SIDECAR_PORT = _available_local_port()
             SIDECAR_BASE = f"http://127.0.0.1:{SIDECAR_PORT}"
 
-        with open(SIDECAR_DIR / "sidecar.out.log", "ab", buffering=0) as out, \
-                open(SIDECAR_DIR / "sidecar.err.log", "ab", buffering=0) as err:
+        _owner_token = secrets.token_hex(32)
+        _owner_pid = os.getpid()
+        _owned_store = SIGNAL_STORE_PATH.resolve()
+        _owned_store.parent.mkdir(parents=True, exist_ok=True)
+        with open(_owned_store.parent / "sidecar.out.log", "ab", buffering=0) as out, \
+                open(_owned_store.parent / "sidecar.err.log", "ab", buffering=0) as err:
             storage_key = base64.urlsafe_b64encode(
                 derived_storage_key(
                     SIGNAL_STORE_PATH,
@@ -148,7 +158,9 @@ def start_signal_sidecar() -> None:
                 "env": {
                     **os.environ,
                     "GALAXYSSI_LINK_PORT": str(SIDECAR_PORT),
-                    "GALAXYSSI_LINK_STORE_PATH": str(SIGNAL_STORE_PATH),
+                    "GALAXYSSI_LINK_STORE_PATH": str(_owned_store),
+                    "GALAXYSSI_LINK_TOKEN": _owner_token,
+                    "GALAXYSSI_LINK_OWNER_PID": str(_owner_pid),
                     "GALAXYSSI_LINK_STORAGE_KEY": storage_key,
                 },
             }
@@ -162,6 +174,11 @@ def start_signal_sidecar() -> None:
             if process.poll() is not None:
                 break
             if _is_healthy():
+                try:
+                    _verify_paired_identity()
+                except Exception:
+                    stop_signal_sidecar()
+                    raise
                 return
             time.sleep(0.25)
 
@@ -176,11 +193,27 @@ def stop_signal_sidecar() -> None:
     global _process
     with _startup_lock:
         process = _process
-        if process is None or process.poll() is not None:
+        if process is None or _owner_pid not in (0, os.getpid()) or process.poll() is not None:
             _process = None
             return
         _terminate_process(process)
         _process = None
+
+
+atexit.register(stop_signal_sidecar)
+
+
+def _owns_process() -> bool:
+    return (_process is not None and _owner_pid == os.getpid() and bool(_owner_token)
+            and _owned_store == SIGNAL_STORE_PATH.resolve() and _process.poll() is None)
+
+
+def _verify_paired_identity() -> None:
+    from pairing_state import list_clients
+    expected = {c["local_identity_fingerprint"] for c in list_clients() if c.get("local_identity_fingerprint")}
+    if expected and expected != {_request("GET", "/bundle").get("identityKeySha256")}:
+        raise RuntimeError("Signal identity mismatch with the active pairing registry; refusing to use this store")
+    logging.getLogger(__name__).info("Signal runtime verified: owned process, paired identities=%d", len(expected))
 
 
 def _terminate_process(process: subprocess.Popen) -> None:
@@ -369,6 +402,8 @@ def _is_healthy() -> bool:
         status = _request("GET", "/health", timeout=2.0)
         return bool(
             status.get("ok")
+            and _owns_process()
+            and status.get("instance") == hashlib.sha256(_owner_token.encode("ascii")).hexdigest()
             and status.get("protocol") == "galaxyssi-link"
             and int(status.get("apiVersion") or 0) == 1
             and status.get("removePeer") is True
@@ -393,12 +428,14 @@ def _available_local_port() -> int:
 
 
 def _request(method: str, path: str, payload: dict[str, Any] | None = None, *, timeout: float = 20) -> dict[str, Any]:
+    if not _owns_process():
+        raise RuntimeError("Signal runtime is not owned by this backend")
     data = None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
         SIDECAR_BASE + path,
         data=data,
         method=method,
-        headers={"Content-Type": "application/json; charset=utf-8"},
+        headers={"Content-Type": "application/json; charset=utf-8", "X-GalaxySSI-Instance": _owner_token},
     )
     try:
         with _loopback_opener.open(req, timeout=timeout) as response:

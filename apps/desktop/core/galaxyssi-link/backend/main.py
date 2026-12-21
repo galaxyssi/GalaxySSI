@@ -1,5 +1,6 @@
 """GalaxySSI Link backend - FastAPI + WebSocket."""
 import asyncio
+import hmac
 import json
 import logging
 import os
@@ -110,11 +111,13 @@ def galaxyssi_pairing_payload(
 
     payload = get_signal_verification_payload()
     access_grant = grant_for_executor(grant_desktop_executor)
-    pairing = new_pairing_session(access_grant)
+    pairing = new_pairing_session(access_grant, desktop_fingerprint=payload["identity_key_sha256"])
     payload["pairing_token"] = pairing["token"]
     payload["pairing_secret"] = pairing["secret"]
     payload["pairing_access"] = pairing["access"]
     payload["pairing_created_at"] = pairing["created_at"]
+    payload["pairing_expires_at"] = pairing["expires_at"]
+    payload["offer_id"] = pairing["offer_id"]
     try:
         from mqtt_bridge import reconcile_mqtt_subscriptions
 
@@ -183,7 +186,8 @@ def galaxyssi_pairing_qr(grant_desktop_executor: bool = False) -> dict:
         "agent_count": len(mobile_connector_agents()),
         "pairing_access": payload["pairing_access"],
         "desktop_device": payload.get("desktop_device") or {},
-        "expires_at": int(time.time()) + 10 * 60,
+        "expires_at": payload["pairing_expires_at"],
+        "offer_id": payload["offer_id"],
         "created_at": payload["pairing_created_at"],
         "qr_payload_bytes": len(encoded_payload.encode("utf-8")),
         "qr_version": qr.version,
@@ -312,12 +316,18 @@ async def lifespan(app: FastAPI):
             log.info("Proactive task runtime started")
         except Exception as e:
             log.warning("Proactive task runtime start failed: %s", e)
+        from evolution_v2.legacy import EvolutionError
         try:
             from evolution_v2.runtime import evolution_v2_runtime
 
             evolution_runtime = evolution_v2_runtime()
             evolution_runtime.start()
             log.info("Self-evolution V2 runtime started")
+        except EvolutionError as e:
+            if e.code == "source_root_missing":
+                log.info("Source checkout unavailable; self-evolution is inactive")
+            else:
+                log.warning("Self-evolution V2 runtime start failed: %s", e)
         except Exception as e:
             log.warning("Self-evolution V2 runtime start failed: %s", e)
         # Start the file service subprocess.
@@ -410,7 +420,7 @@ from agent_worker_routing_api import router as agent_worker_routing_router
 app.include_router(agent_worker_routing_router)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://127.0.0.1:8765", "http://localhost:8765", "null"],
+    allow_origins=["http://127.0.0.1:8765", "http://localhost:8765"],
     allow_methods=["GET", "POST", "DELETE"],
     allow_headers=[
         "Content-Type",
@@ -503,7 +513,7 @@ def api_provider_profiles():
 
 
 @app.get("/health")
-def api_health():
+def api_health(challenge: str = ""):
     try:
         from mqtt_bridge import mqtt_bridge_status
 
@@ -516,7 +526,14 @@ def api_health():
             "last_error": str(exc)[:500],
         }
     from signal_sidecar_supervisor import encrypted_transport_health, sidecar_status
-    return encrypted_transport_health(message_bridge, sidecar_status())
+    health = encrypted_transport_health(message_bridge, sidecar_status())
+    if len(challenge) == 64 and all(c in "0123456789abcdef" for c in challenge):
+        token = _desktop_task_stream_token()
+        if token:
+            health["instance_proof"] = hmac.digest(
+                token.encode(), ("galaxyssi-health-v1:" + challenge).encode(), "sha256"
+            ).hex()
+    return health
 
 @app.get("/api/agents/execution-log")
 def api_agent_execution_log(limit: int = Query(50)):
@@ -650,6 +667,8 @@ def _desktop_task_stream_token() -> str:
 
 def _desktop_task_stream_authorized(ws: WebSocket) -> bool:
     expected = _desktop_task_stream_token()
+    if expected and _managed_desktop():
+        expected = hmac.digest(expected.encode(), b"galaxyssi-task-events-v1", "sha256").hex()
     offered = [
         value.strip()
         for value in str(ws.headers.get("sec-websocket-protocol") or "").split(",")
@@ -658,7 +677,7 @@ def _desktop_task_stream_authorized(ws: WebSocket) -> bool:
     return (
         bool(expected)
         and "galaxyssi-task-stream" in offered
-        and any(secrets.compare_digest(value, expected) for value in offered)
+        and any(value.isascii() and secrets.compare_digest(value, expected) for value in offered)
     )
 
 
@@ -672,11 +691,43 @@ def require_desktop_api_token(request: Request) -> None:
     require_loopback(request)
     expected = _desktop_task_stream_token()
     offered = str(request.headers.get("x-galaxyssi-token") or "").strip()
-    if not expected or not offered or not secrets.compare_digest(offered, expected):
+    if not expected or not offered or not offered.isascii() or not secrets.compare_digest(offered, expected):
         raise HTTPException(
             status_code=401,
             detail=api_error("desktop_api_unauthorized", "Desktop API token is invalid"),
         )
+
+
+def _managed_desktop() -> bool:
+    return os.environ.get("GALAXYSSI_DESKTOP_MANAGED") == "1"
+
+
+@app.middleware("http")
+async def desktop_access(request: Request, call_next):
+    # The Electron UI uses IPC, never browser fetch. Push and webhook callers
+    # authenticate separately; their credentials must not grant UI privileges.
+    pairing_api = request.url.path.startswith("/api/pairing/") or request.url.path == "/galaxyssi/verify"
+    if _managed_desktop() or pairing_api:
+        from fastapi.responses import JSONResponse
+        import re
+        path = request.url.path
+        if not _is_loopback_host(request.client.host if request.client else ""):
+            return JSONResponse({"detail": "Loopback required"}, status_code=403)
+        if request.headers.get("origin") or request.url.hostname not in {"127.0.0.1", "localhost", "::1"}:
+            return JSONResponse({"detail": "Invalid Desktop origin"}, status_code=403)
+        health = request.method == "GET" and path == "/health"
+        signed_event = request.method == "POST" and (
+            path == "/api/agent/push" or re.fullmatch(r"/api/proactive/webhooks/[^/]+", path)
+        )
+        if not health and not signed_event:
+            try:
+                require_desktop_api_token(request)
+            except HTTPException as exc:
+                return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+    response = await call_next(request)
+    if pairing_api:
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 from composer_stt import create_router as create_composer_stt_router
@@ -823,6 +874,17 @@ def api_pairing_qr(
     return galaxyssi_pairing_qr(
         grant_desktop_executor=desktop_executor,
     )
+
+class PairingDismissReq(BaseModel):
+    offer_id: str = Field(pattern="^[0-9a-f]{32}$")
+
+
+@app.post("/api/pairing/dismiss")
+def api_pairing_dismiss(req: PairingDismissReq, request: Request):
+    require_desktop_api_token(request)
+    from pairing_state import dismiss_pairing_offer
+    return {"dismissed": dismiss_pairing_offer(req.offer_id)}
+
 
 @app.post("/api/pairing/clear")
 def api_pairing_clear(request: Request, client_route_id: str = Query("")):
@@ -1201,6 +1263,17 @@ def _desktop_evolution_manager():
     )
 
 
+def _task_evolution_manager():
+    # Installed builds do not normally live inside a source checkout.
+    from evolution_manager import EvolutionError
+    try:
+        return _desktop_evolution_manager()
+    except EvolutionError as exc:
+        if exc.code != "source_root_missing":
+            raise
+        return None
+
+
 def _desktop_evolution_timeline_item(
     evolution_manager,
     task,
@@ -1228,15 +1301,17 @@ def _desktop_task_rows(limit: int, evolution_manager=None) -> list[dict[str, Any
         )
         if str(item.get("source_message_id") or "").startswith("desktop:")
     ]
-    manager = evolution_manager or _desktop_evolution_manager()
-    evolution_source = manager.store.list(limit=min(bounded_limit, 100))
-    try:
-        audit_by_task = manager.audit.list_for_tasks(
-            [str(task.task_id) for task in evolution_source],
-            limit_per_task=100,
-        )
-    except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
-        audit_by_task = {}
+    manager = evolution_manager or _task_evolution_manager()
+    evolution_source = manager.store.list(limit=min(bounded_limit, 100)) if manager else []
+    audit_by_task = {}
+    if evolution_source:
+        try:
+            audit_by_task = manager.audit.list_for_tasks(
+                [str(task.task_id) for task in evolution_source],
+                limit_per_task=100,
+            )
+        except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+            pass
     evolution_tasks = [
         item
         for task in evolution_source
@@ -1487,7 +1562,9 @@ async def api_receive_proactive_webhook(
 @app.get("/api/evolution/tasks")
 def api_list_evolution_tasks(request: Request, limit: int = Query(100)):
     require_loopback(request)
-    manager = _desktop_evolution_manager()
+    manager = _task_evolution_manager()
+    if manager is None:
+        return {"tasks": [], "health": {"ready": False, "reason": "source_root_missing"}}
     return {
         "tasks": [task.public() for task in manager.store.list(limit=limit)],
         "health": manager.health(limit=500).public(),
@@ -3516,8 +3593,8 @@ def api_get_desktop_task(task_id: str, request: Request):
     task = agent_task_manager.get(task_id)
     if task is not None and task.source_message_id.startswith("desktop:"):
         return task.public(include_prompt=True)
-    evolution_manager = _desktop_evolution_manager()
-    evolution_task = evolution_manager.store.get(task_id)
+    evolution_manager = _task_evolution_manager()
+    evolution_task = evolution_manager.store.get(task_id) if evolution_manager else None
     if evolution_task is not None:
         timeline_item = _desktop_evolution_timeline_item(evolution_manager, evolution_task)
         if timeline_item is not None:
@@ -3553,8 +3630,8 @@ def api_cancel_desktop_task(task_id: str, request: Request):
     require_loopback(request)
     task = agent_task_manager.get(task_id)
     if task is None or not task.source_message_id.startswith("desktop:"):
-        evolution_manager = _desktop_evolution_manager()
-        evolution_task = evolution_manager.store.get(task_id)
+        evolution_manager = _task_evolution_manager()
+        evolution_task = evolution_manager.store.get(task_id) if evolution_manager else None
         if evolution_task is None:
             raise HTTPException(status_code=404, detail=api_error("desktop_task_not_found"))
         cancelled = evolution_manager.cancel(task_id)
@@ -3659,8 +3736,8 @@ def api_retry_desktop_task(task_id: str, request: Request):
     require_loopback(request)
     task = agent_task_manager.get(task_id)
     if task is None or not task.source_message_id.startswith("desktop:"):
-        evolution_manager = _desktop_evolution_manager()
-        evolution_task = evolution_manager.store.get(task_id)
+        evolution_manager = _task_evolution_manager()
+        evolution_task = evolution_manager.store.get(task_id) if evolution_manager else None
         if evolution_task is None:
             raise HTTPException(status_code=404, detail=api_error("desktop_task_not_found"))
         if evolution_task.status not in {"blocked", "failed", "cancelled"}:
@@ -3941,7 +4018,10 @@ def galaxyssi_verify_qr(request: Request):
 def serve_static(filename: str):
     if filename.endswith("/verify"):
         raise HTTPException(status_code=404, detail="Not found")
-    file_path = Path(__file__).parent.parent / "frontend" / filename
+    root = (Path(__file__).parent.parent / "frontend").resolve()
+    file_path = (root / filename).resolve()
+    if not file_path.is_relative_to(root):
+        raise HTTPException(status_code=404, detail="Not found")
     if file_path.exists() and file_path.is_file():
         return FileResponse(str(file_path))
     return FileResponse(str(frontend_path))
@@ -3959,7 +4039,7 @@ async def desktop_task_stream(ws: WebSocket):
     loop = asyncio.get_running_loop()
     updates: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=64)
     pending_task_ids: set[str] = set()
-    evolution_manager = _desktop_evolution_manager()
+    evolution_manager = _task_evolution_manager()
     from peer_chat_store import peer_chat_store
 
     peers = peer_chat_store()
@@ -4015,7 +4095,7 @@ async def desktop_task_stream(ws: WebSocket):
         offer_update({"type": "desktop_peer_message", "message": message})
 
     task_subscription_id = agent_task_manager.subscribe(enqueue_agent_task)
-    evolution_subscription_id = evolution_manager.subscribe(enqueue_evolution_task)
+    evolution_subscription_id = evolution_manager.subscribe(enqueue_evolution_task) if evolution_manager else None
     peer_subscription_id = peers.subscribe(enqueue_peer_message)
     reminder_subscription_id = reminders.subscribe(lambda value: offer_update({"type": "desktop_peer_reminder", "reminder": value}))
     try:
@@ -4051,13 +4131,17 @@ async def desktop_task_stream(ws: WebSocket):
         log.info("Desktop task stream closed: %s", exc)
     finally:
         agent_task_manager.unsubscribe(task_subscription_id)
-        evolution_manager.unsubscribe(evolution_subscription_id)
+        if evolution_manager is not None:
+            evolution_manager.unsubscribe(evolution_subscription_id)
         peers.unsubscribe(peer_subscription_id)
         reminders.unsubscribe(reminder_subscription_id)
 
 
 @app.websocket("/ws/{contact_id}")
 async def websocket_endpoint(ws: WebSocket, contact_id: str):
+    if _managed_desktop() or not _is_loopback_host(ws.client.host if ws.client else ""):
+        await ws.close(code=1008)
+        return
     await manager.connect(contact_id, ws)
     log.info(f"WS connected: {contact_id}")
 

@@ -6,6 +6,11 @@ contextBridge.exposeInMainWorld("galaxyssi", {
   synthesizeSpeech: (payload) => ipcRenderer.invoke("tts:synthesize", payload),
   transcribeSpeech: (payload) => ipcRenderer.invoke("stt:transcribe", payload),
   desktopVoice: (request) => ipcRenderer.invoke("desktop-voice", request),
+  onDesktopDraft: (handler) => {
+    const listener = (_event, data) => handler(data);
+    ipcRenderer.on("desktop-draft", listener);
+    return () => ipcRenderer.removeListener("desktop-draft", listener);
+  },
   onDesktopAudio: (handler) => {
     const listener = (_event, data) => handler(data);
     ipcRenderer.on("desktop-audio", listener);
@@ -19,6 +24,7 @@ contextBridge.exposeInMainWorld("galaxyssi", {
   saveBlobSettings: (route, payload) => ipcRenderer.invoke("blob:settings:save", route, payload),
   getPairingQr: (grantDesktopExecutor = false) =>
     ipcRenderer.invoke("pairing:qr", Boolean(grantDesktopExecutor)),
+  dismissPairingQr: (offerId) => ipcRenderer.invoke("pairing:dismiss", offerId),
   clearPairing: (clientRouteId = "") => ipcRenderer.invoke("pairing:clear", clientRouteId),
   renamePairedClient: (clientRouteId, displayName) =>
     ipcRenderer.invoke("pairing:rename", clientRouteId, displayName),

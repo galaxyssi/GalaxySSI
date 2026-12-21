@@ -70,7 +70,7 @@
     start.hidden = Boolean(connecting || (isChat() && call));
     start.disabled = !call && (scanning || (isPhone() && !system.value));
     start.textContent = t(call ? paused ? "Resume transcription" : "Pause"
-      : isChat() ? "Start conversation" : "Start transcription");
+      : isChat() ? "Start conversation" : isPhone() ? "Begin" : "Start transcription");
     launcher.classList.toggle("active", Boolean(call));
     launcher.querySelector("span").hidden = !call;
     label(launcher, call ? scene.selectedOptions[0].dataset.i18n : "Live voice");
@@ -100,6 +100,7 @@
       : isPhone() ? "With participants’ consent, microphone audio and all sound on the selected playback device go to Codex. Muting in the meeting app does not mute this microphone."
       : isChat() ? "Audio from your microphone goes to Codex for live conversation."
       : "With participants’ consent, microphone audio goes to Codex for captions.");
+    get("Copy").hidden = isPhone();
     get("Copy").disabled = !entries.length;
   }
   function selectDevices(select, options) {
@@ -138,7 +139,7 @@
   }
   scroll.addEventListener("scroll", () => {
     following = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 10;
-    get("Latest").hidden = following;
+    get("Latest").hidden = isPhone() || following;
   });
   get("Latest").onclick = () => { following = true; follow(); get("Latest").hidden = true; };
   new ResizeObserver(follow).observe(scroll);
@@ -228,6 +229,8 @@
       if (key) byId.set(key, { row });
       row.sourceText = row.text = item.text;
       row.translation = item.translation;
+      row.sourceFinal = item.sourceFinal;
+      row.translationFinal = item.translationFinal;
       row.translatedTarget = /\p{Script=Han}/u.test(item.translation) ? "zh" : "en";
       updateRow(row);
       coach.observe(row);
@@ -308,6 +311,7 @@
   launcher.onclick = () => {
     dialog.querySelectorAll("[data-label]").forEach(node => label(node, node.dataset.label));
     dialog.showModal();
+    if (isPhone()) coach.restore();
     if (!call) scan();
     render();
     follow();
@@ -318,6 +322,7 @@
     end();
     reset();
     muted.mic = muted.system = false;
+    if (isPhone()) coach.restore();
     scan();
   };
   language.onchange = () => { entries.forEach(updateRow); follow(); };

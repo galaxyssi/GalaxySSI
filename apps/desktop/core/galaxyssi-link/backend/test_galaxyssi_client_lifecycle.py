@@ -47,6 +47,7 @@ class SignalSidecarLifecycleTests(unittest.TestCase):
                 errors.append(error)
 
         with patch.object(galaxyssi_client, "_is_healthy", side_effect=lambda: next(healthy, True)), \
+                patch.object(galaxyssi_client, "_verify_paired_identity"), \
                 patch.object(Path, "exists", return_value=True), \
                 patch.object(galaxyssi_client, "_port_is_in_use", return_value=False), \
                 patch.object(galaxyssi_client, "derived_storage_key", return_value=b"x" * 32), \
@@ -60,6 +61,20 @@ class SignalSidecarLifecycleTests(unittest.TestCase):
 
         self.assertEqual([], errors)
         self.assertEqual(1, popen.call_count)
+
+    def test_healthy_foreign_port_cannot_be_adopted(self):
+        with patch.object(galaxyssi_client, "_is_healthy", return_value=True), \
+                patch.object(galaxyssi_client, "resolve_sidecar_script", return_value=None):
+            with self.assertRaises(FileNotFoundError):
+                galaxyssi_client.start_signal_sidecar()
+        with self.assertRaisesRegex(RuntimeError, "not owned"):
+            galaxyssi_client._request("GET", "/bundle")
+
+    def test_pairing_identity_mismatch_fails_closed(self):
+        with patch("pairing_state.list_clients", return_value=[{"local_identity_fingerprint": "expected"}]), \
+                patch.object(galaxyssi_client, "_request", return_value={"identityKeySha256": "other"}):
+            with self.assertRaisesRegex(RuntimeError, "identity mismatch"):
+                galaxyssi_client._verify_paired_identity()
 
     def test_failed_startup_terminates_spawned_process(self):
         process = Mock(pid=654)

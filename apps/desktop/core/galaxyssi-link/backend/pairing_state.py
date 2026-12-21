@@ -12,6 +12,7 @@ from pathlib import Path
 
 from link_protocol import (
     LinkTopics,
+    derive_link_secret,
     new_link_secret,
     new_route_id,
     pairing_topic,
@@ -227,25 +228,55 @@ def _read_state() -> dict:
             ) from error
 
 
-def new_pairing_session(access_grant: dict | None = None) -> dict:
+def _invitation_live(entry: dict) -> bool:
+    # Both clocks must agree the invitation is still valid, even across clock adjustments.
+    return (0 <= time.time() - entry["created_at"] < TTL_SECONDS
+            and time.monotonic() < entry["deadline"])
+
+
+def _drop_route_claims(route_id: str) -> None:
+    for token, entry in list(_tokens.items()):
+        if entry.get("claimed_client_route_id") == route_id:
+            del _tokens[token]
+
+
+def new_pairing_session(access_grant: dict | None = None, *, desktop_fingerprint: str = "") -> dict:
     with _registry_lock:
         now = time.time()
         for token, entry in list(_tokens.items()):
-            if now - float(entry.get("created_at") or 0) > TTL_SECONDS:
+            # Only the currently displayed offer can add a phone. Completed offers
+            # can still resend a lost confirmation to their original route.
+            if not _invitation_live(entry) or not entry.get("completed"):
                 _tokens.pop(token, None)
         token = secrets.token_urlsafe(24)
+        offer_id = secrets.token_hex(16)
         secret = new_link_secret()
         grant = normalize_grant(access_grant or grant_for_executor(False))
         topic = pairing_topic(secret)
-        _tokens[token] = {"created_at": now, "secret": secret, "topic": topic, "access": grant}
+        _tokens[token] = {
+            "created_at": now, "deadline": time.monotonic() + TTL_SECONDS,
+            "secret": secret, "topic": topic, "access": grant,
+            "desktop_fingerprint": desktop_fingerprint, "offer_id": offer_id,
+        }
         return {
             "token": token,
+            "offer_id": offer_id,
             "secret": secret,
             "topic": topic,
             "created_at": now,
             "expires_at": now + TTL_SECONDS,
-            "access": grant,
+            "access": deepcopy(grant),
         }
+
+
+def dismiss_pairing_offer(offer_id: str) -> bool:
+    """A late close event must not cancel a newer offer or an already paired phone."""
+    with _registry_lock:
+        for token, entry in _tokens.items():
+            if entry["offer_id"] == offer_id and not entry.get("completed"):
+                del _tokens[token]
+                return True
+        return False
 
 
 def new_pairing_token() -> str:
@@ -253,15 +284,13 @@ def new_pairing_token() -> str:
 
 
 def pairing_secret(token: str) -> str:
-    with _registry_lock:
-        entry = _tokens.get(str(token or "")) or {}
-        if time.time() - float(entry.get("created_at") or 0) > TTL_SECONDS:
-            return ""
-        return str(entry.get("secret") or "")
+    return str((pairing_session(token) or {}).get("secret") or "")
 
 
 def pairing_session_for_topic(topic: str) -> dict | None:
     candidate = str(topic or "")
+    if not candidate.isascii():
+        return None
     with _registry_lock:
         for token in list(_tokens):
             entry = pairing_session(token)
@@ -287,8 +316,7 @@ def validate_pairing_token(token: str, consume: bool = False) -> bool:
 def pairing_session(token: str) -> dict | None:
     with _registry_lock:
         entry = _tokens.get(str(token or ""))
-        created_at = float((entry or {}).get("created_at") or 0)
-        if not entry or time.time() - created_at > TTL_SECONDS:
+        if not entry or not _invitation_live(entry):
             _tokens.pop(str(token or ""), None)
             return None
         return {
@@ -303,6 +331,8 @@ def claim_pairing_session(token: str, fingerprint: str, client_route_id: str) ->
     The binding remains available until token expiry so a lost confirmation can
     be replayed without allowing the token to pair another identity or route.
     """
+    if not valid_route_id(client_route_id) or not fingerprint or not fingerprint.isascii():
+        return None
     with _registry_lock:
         entry = pairing_session(token)
         if entry is None:
@@ -342,7 +372,7 @@ def token_status() -> dict:
         active = [
             float(entry.get("created_at") or 0)
             for entry in _tokens.values()
-            if now - float(entry.get("created_at") or 0) <= TTL_SECONDS
+            if _invitation_live(entry) and not entry.get("completed")
         ]
         newest = max(active, default=0.0)
         return {
@@ -352,6 +382,30 @@ def token_status() -> dict:
             "expires_at": newest + TTL_SECONDS if newest else 0,
             "expires_in": max(0, int(newest + TTL_SECONDS - now)) if newest else 0,
         }
+
+
+def complete_pairing_claim(
+    token: str, *, fingerprint: str, client_route_id: str, local_identity_fingerprint: str, **metadata
+) -> dict | None:
+    # Signal setup runs outside this lock. Revalidate at the registry commit,
+    # not just at receipt, so revocation or replacement wins over a late result.
+    with _registry_lock:
+        session = pairing_session(token)
+        if (not session or session.get("completed")
+                or session.get("claimed_fingerprint") != fingerprint
+                or session.get("claimed_client_route_id") != client_route_id
+                or session.get("desktop_fingerprint") not in ("", local_identity_fingerprint)
+                or get_client(client_route_id, include_revoked=True) is not None):
+            return None
+        client = record_pairing_success(
+            fingerprint, client_route_id=client_route_id,
+            local_identity_fingerprint=local_identity_fingerprint,
+            access_grant=session["access"],
+            link_secret=derive_link_secret(session["secret"], local_identity_fingerprint, fingerprint),
+            **metadata,
+        )
+        _tokens[token]["completed"] = True
+        return client
 
 
 def record_pairing_success(
@@ -540,6 +594,7 @@ def touch_client(client_route_id: str) -> None:
 
 def revoke_client(client_route_id: str, reason: str = "forgotten_by_desktop") -> dict | None:
     with _registry_lock:
+        _drop_route_claims(client_route_id)
         state = _read_state()
         client = state["clients"].get(client_route_id)
         if not isinstance(client, dict):
@@ -564,6 +619,7 @@ def forget_client(client_route_id: str) -> bool:
     if not route_id:
         return False
     with _registry_lock:
+        _drop_route_claims(route_id)
         state = _read_state()
         present = route_id in state["clients"]
         if present:
@@ -582,6 +638,7 @@ def clear_pairing_state(client_route_id: str = "") -> dict:
         forget_client(route_id)
     else:
         with _registry_lock:
+            _tokens.clear()
             state = _read_state()
             routes = list(state["clients"])
             for route, client in state["clients"].items():

@@ -1,6 +1,5 @@
 const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
-const os = require("node:os");
 const path = require("node:path");
 
 const desktopRoot = path.resolve(__dirname, "..");
@@ -29,11 +28,7 @@ function pythonCandidates() {
   return [
     process.env.GALAXYSSI_PYTHON,
     runtimePython(path.join(desktopRoot, ".runtime-python", "venv")),
-    runtimePython(path.join(desktopRoot, "resources", "python", "venv")),
-    "python",
-    "python3",
-    path.join(os.homedir(), "AppData", "Local", "hermes", "hermes-agent", "venv", "Scripts", "python.exe"),
-    path.join(os.homedir(), "AppData", "Roaming", "uv", "python", "cpython-3.11-windows-x86_64-none", "python.exe")
+    runtimePython(path.join(desktopRoot, "resources", "python", "venv"))
   ].filter((candidate, index, all) => candidate && all.indexOf(candidate) === index);
 }
 
@@ -45,13 +40,13 @@ function localPathExists(candidate) {
 }
 
 function probePython(candidate) {
-  if (!localPathExists(candidate)) {
+  if (!path.isAbsolute(candidate) || !localPathExists(candidate) || /[\\/]hermes(?:-agent)?[\\/]/i.test(candidate)) {
     return { ok: false, detail: "not found" };
   }
   const imports = REQUIRED_BACKEND_IMPORTS.join(", ");
   const result = spawnSync(
     candidate,
-    ["-c", `import ${imports}; from crypto_runtime_check import check; check(); print("galaxyssi-backend-python-ok")`],
+    ["-E", "-s", "-c", `import ${imports}; from crypto_runtime_check import check; check(); print("galaxyssi-backend-python-ok")`],
     {
       cwd: backendDir,
       encoding: "utf8",

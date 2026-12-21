@@ -4,30 +4,79 @@ const { pathToFileURL } = require("node:url");
 const path = require("node:path");
 const fs = require("node:fs/promises");
 
-// Only the dedicated Windows store may retain a library between launches.
-// Neither paths from the renderer nor a plaintext fallback are accepted.
-async function meetingLibrary(op, text) {
-  const { app, safeStorage, powerMonitor } = require("electron");
-  const file = path.join(app.getPath("userData"), "meeting-notes.enc");
+// NUL was not a valid character in legacy text libraries.
+const linkPrefix = "meeting-library-v2\0";
+async function readLibrary(selected, previous) {
   try {
-    if (process.platform !== "win32" || powerMonitor.getSystemIdleState(1) === "locked") return { error: "locked" };
-    if (op === "forgetNotes") {
-      await fs.rm(file, { force: true });
-      await fs.rm(file + ".tmp", { force: true });
-      return { ok: true };
+    const stat = await fs.lstat(selected);
+    if (!stat.isFile() || !/\.(md|txt)$/i.test(selected) || stat.size > 1024 * 1024) return { error: "invalid" };
+    const stamp = [stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(":");
+    if (previous === stamp) return { unchanged: true };
+    const data = await fs.readFile(selected);
+    if (data.length > 1024 * 1024) return { error: "invalid" };
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(data);
+    if (text.includes("\0") || !require("./renderer/meeting-notes").index(text).records.length) return { error: "invalid" };
+    return { path: selected, stamp, text };
+  } catch {
+    return { error: "invalid" };
+  }
+}
+
+// Only the native picker can grant a file link. Never accept a path from the renderer.
+async function meetingLibrary(op, contents, link) {
+  const { app, safeStorage, powerMonitor, dialog, BrowserWindow } = require("electron");
+  const file = path.join(app.getPath("userData"), "meeting-notes.enc");
+  const locked = () => powerMonitor.getSystemIdleState(1) === "locked";
+  try {
+    if (process.platform !== "win32" || locked()) return { error: "locked" };
+    if (op === "refreshNotes") {
+      if (!link.path) return { unchanged: true };
+      const result = await readLibrary(link.path, link.stamp);
+      if (!result.unchanged) link.stamp = result.stamp;
+      return result.error ? { error: "unavailable", path: link.path } : result;
     }
     if (!await safeStorage.isAsyncEncryptionAvailable()) return { error: "storage" };
     if (op === "loadNotes") {
+      link.path = link.stamp = undefined;
       const decrypted = await safeStorage.decryptStringAsync(await fs.readFile(file));
-      return { text: decrypted.result };
+      if (!decrypted.result.startsWith(linkPrefix)) return { text: decrypted.result };
+      link.path = decrypted.result.slice(linkPrefix.length);
+      const result = await readLibrary(link.path);
+      link.stamp = result.stamp;
+      return result.error ? { error: "unavailable", path: link.path } : result;
     }
-    if (typeof text !== "string" || !text.trim() || Buffer.byteLength(text) > 1024 * 1024) return { error: "invalid" };
-    await fs.writeFile(file + ".tmp", await safeStorage.encryptStringAsync(text), { mode: 0o600 });
+    const choice = await dialog.showOpenDialog(BrowserWindow.fromWebContents(contents), {
+      properties: ["openFile"], defaultPath: link.path,
+      filters: [{ name: "Markdown / Text", extensions: ["md", "txt"] }]
+    });
+    if (choice.canceled || locked()) return { canceled: true };
+    const result = await readLibrary(choice.filePaths[0]);
+    if (result.error) return result;
+    const encrypted = await safeStorage.encryptStringAsync(linkPrefix + result.path);
+    await fs.writeFile(file + ".tmp", encrypted, { mode: 0o600 });
     await fs.rename(file + ".tmp", file);
-    return { ok: true };
+    link.path = result.path;
+    link.stamp = result.stamp;
+    return result;
   } catch (error) {
     return op === "loadNotes" && error.code === "ENOENT" ? { text: "" } : { error: "storage" };
   }
+}
+
+async function readDraft(body, preview) {
+  let buffer = "";
+  for await (const chunk of body.pipeThrough(new TextDecoderStream())) {
+    buffer += chunk;
+    const lines = buffer.split("\n");
+    buffer = lines.pop();
+    for (const line of lines) {
+      const update = JSON.parse(line);
+      if (update.result) return update.result;
+      if (typeof update.sentence === "string" && update.sentence.length <= 1600) preview(update.sentence);
+    }
+    if (buffer.length > 65536) break;
+  }
+  return { error: "backend" };
 }
 
 function installDesktopVoice({ ipcMain, contents, entry, findPython, backend, origin, token, startBackend }) {
@@ -36,14 +85,26 @@ function installDesktopVoice({ ipcMain, contents, entry, findPython, backend, or
   const sessions = new Map();
   let capture;
   let notesIdle = Promise.resolve();
+  const link = {};
+  let draft, draftOrder = 0;
 
-  async function signal(request) {
+  async function signal(request, stream) {
     try {
+      const timeout = AbortSignal.timeout(["start", "translate", "suggest", "warmDraft"].includes(request.op) ? 45000 : 5000);
       const response = await fetch(origin + "/api/desktop-voice", {
-        method: "POST", body: JSON.stringify(request),
+        method: "POST", redirect: "error", body: JSON.stringify(stream
+          ? { ...request, stream: true, draftOrder: ++draftOrder } : request),
         headers: { "Content-Type": "application/json", "X-GalaxySSI-Token": token() },
-        signal: AbortSignal.timeout(["start", "translate", "suggest"].includes(request.op) ? 45000 : 5000)
+        signal: stream ? AbortSignal.any([stream.controller.signal, timeout]) : timeout
       });
+      if (response.ok && stream && response.headers.get("content-type")?.includes("application/x-ndjson")) {
+        return await readDraft(response.body, sentence => {
+          if (draft === stream && !stream.controller.signal.aborted && !contents.isDestroyed() &&
+              contents.mainFrame.url === page && sessions.get("system") === request.id) {
+            contents.send("desktop-draft", { key: stream.key, sentence });
+          }
+        });
+      }
       if (response.ok) return await response.json();
     } catch { /* keep backend errors and private data out of the renderer */ }
     return { error: "backend" };
@@ -57,6 +118,7 @@ function installDesktopVoice({ ipcMain, contents, entry, findPython, backend, or
       old.child.kill();
     }
     if (sessions.get(source) !== id) return { ok: true };
+    if (source === "system") draft?.controller.abort();
     sessions.delete(source);
     if (!sessions.size && !contents.isDestroyed()) contents.setBackgroundThrottling(true);
     return signal({ op: "stop", source, id, reason });
@@ -67,7 +129,7 @@ function installDesktopVoice({ ipcMain, contents, entry, findPython, backend, or
       return { error: "device" };
     }
     return new Promise(resolve => {
-      const child = spawn(findPython(), ["-u", helper, device], {
+      const child = spawn(findPython(), ["-I", "-u", helper, device], {
         stdio: ["pipe", "pipe", "ignore"], windowsHide: true
       });
       capture = { child, id };
@@ -102,8 +164,8 @@ function installDesktopVoice({ ipcMain, contents, entry, findPython, backend, or
     if (event.sender !== contents || event.senderFrame !== contents.mainFrame ||
         event.senderFrame.url !== page) return { error: "invalid" };
     const { op, source, id } = request;
-    if (["loadNotes", "saveNotes", "forgetNotes"].includes(op)) {
-      const result = notesIdle.then(() => meetingLibrary(op, request.text));
+    if (["loadNotes", "importNotes", "refreshNotes"].includes(op)) {
+      const result = notesIdle.then(() => meetingLibrary(op, contents, link));
       notesIdle = result.then(() => {});
       return result;
     }
@@ -127,15 +189,29 @@ function installDesktopVoice({ ipcMain, contents, entry, findPython, backend, or
       }
       sessions.set(source, id);
       contents.setBackgroundThrottling(false);
-      try { await startBackend(); } catch { stop(source, id); return { error: "backend" }; }
+      try {
+        if ((await startBackend())?.running === false) throw new Error("Backend not verified");
+      } catch { stop(source, id); return { error: "backend" }; }
       if (sessions.get(source) !== id) return { error: "closed" };
       const reply = await signal(request);
       if (reply.error) stop(source, id);
       return reply;
     }
-    if (sessions.get(source) !== id ||
-        !(["translate", "alive"].includes(op) || (source === "system" && op === "suggest"))) return { error: "closed" };
-    return signal(request);
+    if (sessions.get(source) !== id) return { error: "closed" };
+    if (["translate", "alive"].includes(op) || (source === "system" && op === "warmDraft")) return signal(request);
+    if (source !== "system" || !/^[a-f0-9]{32}$/.test(request.draftKey)) return { error: "invalid" };
+    if (op === "cancelDraft") {
+      if (draft?.key === request.draftKey) draft.controller.abort();
+      return { ok: true };
+    }
+    if (op !== "suggest") return { error: "invalid" };
+    draft?.controller.abort();
+    const stream = draft = { key: request.draftKey, controller: new AbortController() };
+    try {
+      return await signal(request, stream);
+    } finally {
+      if (draft === stream) draft = null;
+    }
   });
   function release() {
     if (capture) stop("system", capture.id);
@@ -151,4 +227,4 @@ function installDesktopVoice({ ipcMain, contents, entry, findPython, backend, or
   });
 }
 
-module.exports = { installDesktopVoice };
+module.exports = { installDesktopVoice, readDraft };

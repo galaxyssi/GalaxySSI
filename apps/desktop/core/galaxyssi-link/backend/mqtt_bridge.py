@@ -117,7 +117,7 @@ from pairing_state import (
     pairing_status,
     pairing_session_for_topic,
     pairing_session as lookup_pairing_session,
-    record_pairing_success,
+    complete_pairing_claim,
     revoke_client,
     touch_client,
 )
@@ -8846,7 +8846,9 @@ def handle_pairing_claim(mqttc, payload: dict, *, ingress_broker=""):
     except Exception:
         log.warning("MQTT pairing claim rejected: invalid identity key")
         return
-    if not secrets.compare_digest(bundle_fingerprint.lower(), fingerprint.lower()):
+    if (not fingerprint.isascii() or not secrets.compare_digest(bundle_fingerprint, fingerprint)
+            or bundle.get("identityKeySha256", fingerprint) != fingerprint
+            or payload.get("identity_public_key", bundle["identityKey"]) != bundle["identityKey"]):
         log.warning("MQTT pairing claim rejected: bundle fingerprint mismatch")
         return
     if signal_name != f"galaxyssi:{fingerprint[:16]}":
@@ -8889,14 +8891,17 @@ def handle_pairing_claim(mqttc, payload: dict, *, ingress_broker=""):
                 ingress_broker=ingress_broker,
             )
         return
-    access_grant = client_grant({"access": pairing_session.get("access")})
     local_fingerprint = str(get_signal_bundle().get("identityKeySha256") or "")
-    link_secret = derive_link_secret(
-        str(pairing_session.get("secret") or ""),
-        local_fingerprint,
-        fingerprint,
-    )
+    if not local_fingerprint or pairing_session.get("desktop_fingerprint") not in ("", local_fingerprint):
+        log.warning("MQTT pairing rejected: Desktop identity changed")
+        return
     if existing_client is not None:
+        if (not pairing_session.get("completed")
+                or existing_client.get("local_identity_fingerprint") != local_fingerprint
+                or not secrets.compare_digest(existing_client["link_secret"], derive_link_secret(
+                    pairing_session["secret"], local_fingerprint, fingerprint))):
+            log.warning("MQTT pairing rejected: route does not belong to this invitation")
+            return
         log.info("MQTT duplicate pairing claim accepted; confirmation will be replayed")
         _publish_pairing_confirmation(mqttc, existing_client, fingerprint, ingress_broker=ingress_broker)
         return
@@ -8908,28 +8913,14 @@ def handle_pairing_claim(mqttc, payload: dict, *, ingress_broker=""):
         signal_name,
         exclude_route_id=client_route_id,
     )
-    for previous_client in replaced_clients:
-        result = publish_pairing_revoked(
-            mqttc,
-            reason="replaced_by_new_pairing",
-            client_route_id=previous_client["client_route_id"],
-        )
-        if not result.get("ok"):
-            log.warning(
-                "Previous pairing notification failed route=%s code=%s",
-                previous_client["client_route_id"],
-                result.get("code"),
-            )
     result = replace_peer_signal_bundle(
         bundle,
         remote_name=signal_name,
         remote_device_id=int(payload.get("signal_device_id") or 1),
     )
-    for previous_client in replaced_clients:
-        previous_route_id = previous_client["client_route_id"]
-        revoke_client(previous_route_id, "replaced_by_new_pairing")
-        _unsubscribe_client(mqttc, previous_client)
-        _close_phone_tool_sessions(previous_route_id, "pairing replaced")
+    if not isinstance(result, dict) or result.get("ok") is not True:
+        log.warning("MQTT pairing rejected: Signal session was not confirmed")
+        return
     retained_alias = next(
         (
             str(item.get("display_name") or "")
@@ -8938,7 +8929,8 @@ def handle_pairing_claim(mqttc, payload: dict, *, ingress_broker=""):
         ),
         "",
     )
-    paired_client = record_pairing_success(
+    paired_client = complete_pairing_claim(
+        token,
         fingerprint=fingerprint,
         remote_name=signal_name,
         remote_device_id=int(payload.get("signal_device_id") or 1),
@@ -8952,10 +8944,24 @@ def handle_pairing_claim(mqttc, payload: dict, *, ingress_broker=""):
         platform_version=str(payload.get("platform_version") or "")[:64],
         profile_name=str(payload.get("profile_name") or "")[:120],
         user_renamed=bool(retained_alias),
-        access_grant=access_grant,
-        link_secret=link_secret,
         local_identity_fingerprint=local_fingerprint,
     )
+    if paired_client is None:
+        log.warning("MQTT pairing stopped: invitation is no longer current")
+        return
+    for previous_client in replaced_clients:
+        previous_route_id = previous_client["client_route_id"]
+        try:
+            notification = publish_pairing_revoked(
+                mqttc, reason="replaced_by_new_pairing", client_route_id=previous_route_id,
+            )
+            if not notification.get("ok"):
+                log.warning("Previous pairing notification was not delivered")
+        except Exception:
+            log.warning("Previous pairing notification failed; revoking locally")
+        revoke_client(previous_route_id, "replaced_by_new_pairing")
+        _unsubscribe_client(mqttc, previous_client)
+        _close_phone_tool_sessions(previous_route_id, "pairing replaced")
     control_authorization = None
     try:
         from desktop_control import DesktopControlError, desktop_control_manager

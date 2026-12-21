@@ -319,6 +319,12 @@ tasks.withType<Test>().configureEach {
 android.sourceSets.getByName("androidTest").assets.srcDir("src/testFixtures/door")
 
 dependencies {
+    constraints {
+        // The PDF reader's older transitive providers must move together.
+        for (module in listOf("bcprov", "bcpkix", "bcutil")) {
+            implementation("org.bouncycastle:$module-jdk15to18:1.87")
+        }
+    }
     implementation(project(":llama-runtime"))
     implementation(project(":collaboration-core"))
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
@@ -331,7 +337,7 @@ dependencies {
     implementation("com.google.crypto.tink:tink-android:1.24.0")
     implementation("org.commonmark:commonmark:0.24.0")
     implementation("org.eclipse.jgit:org.eclipse.jgit:7.6.0.202603022253-r")
-    implementation("org.jsoup:jsoup:1.23.1")
+    implementation("org.jsoup:jsoup:1.23.2")
     implementation("com.univocity:univocity-parsers:2.9.1")
     implementation("org.dhatim:fastexcel-reader:0.20.2")
     implementation("org.dhatim:fastexcel:0.20.2")
@@ -354,7 +360,7 @@ dependencies {
     implementation("androidx.documentfile:documentfile:1.1.0")
     implementation("androidx.health.connect:connect-client:1.1.0")
     // Health Connect brings Guava at runtime; WorkManager also needs ListenableFuture at compile time.
-    implementation("com.google.guava:guava:31.1-android")
+    implementation("com.google.guava:guava:33.7.2-android")
     implementation("androidx.sqlite:sqlite-bundled:2.6.2")
     implementation("com.github.jelmerk:hnswlib-core:1.2.1")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
@@ -367,7 +373,7 @@ dependencies {
     implementation("com.google.mlkit:text-recognition-korean:16.0.1")
     implementation("com.google.mlkit:text-recognition-devanagari:16.0.1")
     testImplementation("junit:junit:4.13.2")
-    add(jvmJson.name, "org.json:json:20250517")
+    add(jvmJson.name, "org.json:json:20260719")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")

@@ -4,7 +4,7 @@ plugins {
 
 dependencies {
     implementation("org.signal:libsignal-client:0.109.1")
-    implementation("org.json:json:20250517")
+    implementation("org.json:json:20260719")
     implementation("org.xerial:sqlite-jdbc:3.53.4.0")
 }
 
