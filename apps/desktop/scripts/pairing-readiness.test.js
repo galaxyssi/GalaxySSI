@@ -13,6 +13,7 @@ function harness(clients, createdAt = 100) {
   function $(id) {
     if (!nodes.has(id)) nodes.set(id, {
       src: id === "#pairingFrame" ? "old-image" : "",
+      open: true, classList: { contains: () => true },
       getAttribute() { return this.src; },
       removeAttribute() { this.src = ""; },
     });
@@ -28,7 +29,7 @@ function harness(clients, createdAt = 100) {
     },
   };
   const context = vm.createContext({
-    state, $, window: { galaxyssi }, t: x => x,
+    state, $, window: { galaxyssi }, t: x => x, elements: { drawer: $("#drawer") },
     renderGateway() {}, renderHistory() {}, Date,
   });
   vm.runInContext(functions, context);
@@ -37,7 +38,9 @@ function harness(clients, createdAt = 100) {
 
 test("a QR consumed by a newly paired phone is replaced once", async () => {
   const h = harness([{ paired_at: 200 }]);
+  h.state.pairingGrantDesktopExecutor = true;
   await h.context.refreshGateway();
+  assert.equal(h.state.pairingGrantDesktopExecutor, false);
   assert.equal(h.requests(), 1);
   assert.equal(h.$("#pairingFrame").src, "new-image");
   await h.context.refreshGateway();
@@ -48,6 +51,46 @@ test("existing phones do not constantly rotate an unused QR", async () => {
   const h = harness([{ paired_at: 99 }]);
   await h.context.refreshGateway();
   assert.equal(h.requests(), 0);
+});
+
+test("hidden pairing panel never issues an invitation on a status poll", async () => {
+  const h = harness([{ paired_at: 200 }]);
+  h.$("#pairingDetails").open = false;
+  await h.context.refreshGateway();
+  assert.equal(h.requests(), 0);
+});
+
+test("closing the panel cancels the displayed offer and any late response", async () => {
+  const h = harness([]);
+  const dismissed = [];
+  h.state.pairingOfferId = "old";
+  h.galaxyssi.dismissPairingQr = async id => dismissed.push(id);
+  let finish;
+  h.galaxyssi.getPairingQr = () => new Promise(resolve => { finish = resolve; });
+  const request = h.context.loadPairingFrame(true);
+  h.$("#pairingDetails").open = false;
+  h.context.clearPairingFrame();
+  finish({ offerId: "late", imageDataUrl: "obsolete" });
+  await request;
+  assert.equal(h.$("#pairingFrame").src, "");
+  assert.deepEqual(dismissed, ["old", "late"]);
+});
+
+test("changing the access switch during loading never relabels a privileged QR", async () => {
+  const h = harness([]);
+  const dismissed = [];
+  h.galaxyssi.dismissPairingQr = async id => dismissed.push(id);
+  h.state.pairingGrantDesktopExecutor = true;
+  let finish;
+  h.galaxyssi.getPairingQr = enabled => enabled
+    ? new Promise(resolve => { finish = resolve; })
+    : Promise.resolve({ offerId: "limited", imageDataUrl: "restricted" });
+  const request = h.context.loadPairingFrame(true);
+  h.context.clearPairingFrame();
+  finish({ offerId: "privileged", imageDataUrl: "obsolete" });
+  await request;
+  assert.equal(h.$("#pairingFrame").src, "restricted");
+  assert.deepEqual(dismissed, ["privileged"]);
 });
 
 test("two concurrent QR refreshes cannot overwrite each other", async () => {

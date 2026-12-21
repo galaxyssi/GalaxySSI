@@ -28,6 +28,10 @@ class SignalRecoveryLiveTest(unittest.TestCase):
                     runtime.start()
                     self.wait_ready(runtime)
                     original = client._request("GET", "/bundle")["identityKeySha256"]
+                    with patch.object(client, "_owner_token", "1" * 64):
+                        self.assertFalse(client._is_healthy())
+                        with self.assertRaisesRegex(client.SignalSidecarError, "HTTP 403"):
+                            client._request("GET", "/bundle")
                     old_process = client._process
                     self.assertIsNotNone(old_process)
                     client._terminate_process(old_process)

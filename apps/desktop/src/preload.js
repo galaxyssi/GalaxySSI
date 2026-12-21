@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld("galaxyssi", {
   saveBlobSettings: (route, payload) => ipcRenderer.invoke("blob:settings:save", route, payload),
   getPairingQr: (grantDesktopExecutor = false) =>
     ipcRenderer.invoke("pairing:qr", Boolean(grantDesktopExecutor)),
+  dismissPairingQr: (offerId) => ipcRenderer.invoke("pairing:dismiss", offerId),
   clearPairing: (clientRouteId = "") => ipcRenderer.invoke("pairing:clear", clientRouteId),
   renamePairedClient: (clientRouteId, displayName) =>
     ipcRenderer.invoke("pairing:rename", clientRouteId, displayName),

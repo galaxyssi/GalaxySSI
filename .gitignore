@@ -10,6 +10,7 @@ dist/
 out/
 release/
 apps/desktop/ui-smoke/
+apps/desktop/.runtime-python/
 *.exe
 *.msi
 *.dmg

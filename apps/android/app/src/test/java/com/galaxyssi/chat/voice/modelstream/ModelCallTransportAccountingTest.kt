@@ -143,14 +143,31 @@ class ModelCallTransportAccountingTest {
         }
     }
 
-    @Test fun redirectsDoNotMakeOnlyTheLastHttpResponseLookLikeCompleteAccounting() = runBlocking {
+    @Test fun rejectedRedirectHasOneFailedReceiptAndNoInferredUsage() = runBlocking {
         MockWebServer().use { server ->
             server.start()
             server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", server.url("/final")))
             server.enqueue(response())
             val rows = CopyOnWriteArrayList<JSONObject>()
             val events = client().stream(request(server, ModelCallAuditSink(rows::add))).toList()
+            assertTrue(events.any { it is ModelStreamEvent.Failed })
+            assertEquals(1, server.requestCount)
+            assertEquals(1L, rows.last().getLong("http_request_attempts"))
+            assertEquals(302, rows.last().getInt("http_status"))
+            assertFalse(rows.last().getBoolean("tokens_complete"))
+            assertTrue(rows.last().isNull("cost_micros"))
+        }
+    }
+
+    @Test fun serviceRetryDoesNotMakeOnlyTheLastHttpResponseLookLikeCompleteAccounting() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            server.enqueue(MockResponse().setResponseCode(503).setHeader("Retry-After", "0"))
+            server.enqueue(response())
+            val rows = CopyOnWriteArrayList<JSONObject>()
+            val events = client().stream(request(server, ModelCallAuditSink(rows::add))).toList()
             assertTrue(events.any { it is ModelStreamEvent.Completed })
+            assertEquals(2, server.requestCount)
             assertEquals(2L, rows.last().getLong("http_request_attempts"))
             assertFalse(rows.last().getBoolean("tokens_complete"))
             assertEquals(13L, rows.last().getJSONObject("usage").getLong("total_tokens"))

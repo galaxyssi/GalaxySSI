@@ -58,16 +58,16 @@ function assertExists(target, label) {
   }
 }
 
-async function fetchOk(url) {
-  const response = await fetch(url);
+async function fetchOk(url, headers) {
+  const response = await fetch(url, { headers, redirect: "error" });
   if (!response.ok) throw new Error(`${url} returned HTTP ${response.status}`);
   return response.text();
 }
 
 async function fetchJson(url, options = {}) {
   const response = await fetch(url, {
+    ...options, redirect: "error",
     headers: { "Content-Type": "application/json", ...(options.headers || {}) },
-    ...options
   });
   if (!response.ok) throw new Error(`${url} returned HTTP ${response.status}`);
   return response.json();
@@ -210,6 +210,7 @@ async function main() {
   });
 
   const tempPort = await findFreePort();
+  const smokeToken = require("node:crypto").randomBytes(32).toString("base64url");
   const backendStateDir = fs.mkdtempSync(path.join(os.tmpdir(), "galaxyssi-packaged-smoke-"));
   console.log(`[packaged-smoke] starting packaged backend on temporary port ${tempPort}`);
   const backend = spawn(
@@ -222,6 +223,7 @@ async function main() {
       env: {
         ...process.env,
         GALAXYSSI_STATE_DIR: backendStateDir,
+        GALAXYSSI_DESKTOP_TASK_STREAM_TOKEN: smokeToken,
         GALAXYSSI_DATA_DIR: path.join(backendStateDir, "pairing"),
         GALAXYSSI_DATABASE_PATH: path.join(backendStateDir, "galaxyssi.db"),
         GALAXYSSI_CONFIG_PATH: path.join(backendStateDir, "agents.json"),
@@ -236,8 +238,9 @@ async function main() {
     for (let attempt = 0; attempt < 60; attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 500));
       try {
-        await fetchOk(`http://127.0.0.1:${tempPort}/galaxyssi/verify`);
-        const pairingQr = await fetchJson(`http://127.0.0.1:${tempPort}/api/pairing/qr`);
+        const headers = { "X-GalaxySSI-Token": smokeToken };
+        await fetchOk(`http://127.0.0.1:${tempPort}/galaxyssi/verify`, headers);
+        const pairingQr = await fetchJson(`http://127.0.0.1:${tempPort}/api/pairing/qr`, { headers });
         if (!String(pairingQr.image_data_url || "").startsWith("data:image/png;base64,") || !pairingQr.fingerprint) {
           throw new Error("Packaged Desktop pairing QR API returned an invalid payload");
         }
@@ -324,7 +327,10 @@ async function main() {
     for (let attempt = 0; attempt < 20; attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 500));
       try {
-        await fetchOk(`http://127.0.0.1:${packagedUiPort}/galaxyssi/verify`);
+        const tokenPath = path.join(packagedUiStateDir, "user-data", "runtime", "desktop_task_stream_token");
+        await fetchOk(`http://127.0.0.1:${packagedUiPort}/galaxyssi/verify`, {
+          "X-GalaxySSI-Token": fs.readFileSync(tokenPath, "utf8").trim()
+        });
         ok = true;
         break;
       } catch (error) {

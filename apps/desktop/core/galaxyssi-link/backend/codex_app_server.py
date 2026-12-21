@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+import runtime_test_isolation  # Resolve test-only home before reading or saving conversation mappings.
 from agent_execution_harness import (
     AgentExecutionHarness,
     AgentExecutionPolicy,
@@ -365,7 +366,7 @@ class CodexAppServer:
             candidates = [
                 item for item in self._conversation_threads.items()
                 if item[0].startswith(current_prefix)
-            ][-max(0, int(limit)):]
+            ][-int(limit):] if limit > 0 else []
         resumed: list[str] = []
         removed: list[str] = []
         for conversation_key, thread_id in reversed(candidates):
@@ -383,7 +384,9 @@ class CodexAppServer:
                         self._prewarm_inflight -= 1
                 resumed.append(thread_id)
             except RuntimeError as exc:
-                if not self._is_thread_not_found_error(exc):
+                # Older builds could save test placeholders in the live mapping file.
+                # Drop only the stale cache reference, never the Codex conversation.
+                if not self._is_thread_not_found_error(exc) and "invalid session id:" not in str(exc).casefold():
                     raise
                 with self._lock:
                     if self._conversation_threads.get(conversation_key) == thread_id:

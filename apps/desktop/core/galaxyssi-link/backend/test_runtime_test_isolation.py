@@ -18,6 +18,12 @@ class TestRuntimeIsolation(unittest.TestCase):
         for key in ("GALAXYSSI_STATE_DIR", "GALAXYSSI_DATA_DIR", "GALAXYSSI_WORKSPACE_ROOT"):
             self.assertEqual(TEST_ROOT, Path(os.environ[key]).parent)
         self.assertTrue(TASKS_DB_PATH.is_relative_to(TEST_ROOT))
+        import galaxyssi_client
+        import codex_app_server
+        self.assertTrue(galaxyssi_client.SIGNAL_STORE_PATH.is_relative_to(TEST_ROOT))
+        self.assertTrue(codex_app_server.CONVERSATION_THREADS_PATH.is_relative_to(TEST_ROOT))
+        self.assertEqual("0", os.environ["GALAXYSSI_LINK_PORT"])
+        self.assertTrue(Path(os.environ["CODEX_HOME"]).is_relative_to(TEST_ROOT))
         self.assertEqual("1", os.environ["GALAXYSSI_DISABLE_EXTERNAL_SERVICES"])
         import mqtt_bridge  # noqa: F401
 

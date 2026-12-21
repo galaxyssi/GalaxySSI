@@ -1,6 +1,7 @@
 package com.galaxyssi.chat.voice.modelstream
 
 import com.galaxyssi.chat.OpenAiResponses
+import com.galaxyssi.chat.voice.VoiceEndpointPolicy
 import kotlinx.coroutines.flow.Flow
 
 enum class ModelStreamProvider {
@@ -37,7 +38,7 @@ data class ModelStreamRequest(
 ) {
     init {
         require(requestId.isNotBlank())
-        require(endpoint.startsWith("https://") || endpoint.startsWith("http://127.0.0.1") || endpoint.startsWith("http://localhost"))
+        require(VoiceEndpointPolicy.allows(endpoint))
         require(bodyJson.isNotBlank())
         require(connectTimeoutMs in 1_000L..120_000L)
         require(readTimeoutMs in 10_000L..900_000L)

@@ -22,14 +22,7 @@ function exists(target) {
 }
 
 function findPython() {
-  const candidates = [
-    process.env.GALAXYSSI_PYTHON,
-    path.join(root, ".runtime-python", "venv", "Scripts", "python.exe"),
-    path.join(os.homedir(), "AppData", "Local", "hermes", "hermes-agent", "venv", "Scripts", "python.exe"),
-    path.join(os.homedir(), "AppData", "Roaming", "uv", "python", "cpython-3.11-windows-x86_64-none", "python.exe"),
-    "python"
-  ].filter(Boolean);
-  return candidates.find((candidate) => candidate === "python" || exists(candidate)) || "python";
+  return require("./python-runtime").findBackendPython();
 }
 
 async function fetchJson(pathname, options = {}) {

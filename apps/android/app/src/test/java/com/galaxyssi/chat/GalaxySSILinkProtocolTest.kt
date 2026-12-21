@@ -676,7 +676,7 @@ class GalaxySSILinkProtocolTest {
 
         assertTrue(GalaxySSILinkProtocol.validatePairingQr(normalized, now))
         assertEquals("ThinkPad T14", normalized.getString("desktop_name"))
-        assertEquals("desktop_${"a".repeat(16)}", normalized.getString("desktop_id"))
+        assertEquals("desktop_94da8017804548b4", normalized.getString("desktop_id"))
         assertEquals(
             GalaxySSILinkProtocol.ACCESS_RESTRICTED,
             normalized.getJSONObject("pairing_access").getString("profile")
@@ -775,6 +775,52 @@ class GalaxySSILinkProtocolTest {
         assertNull(GalaxySSILinkProtocol.normalizePairingQr(JSONObject().put("t", "website")))
     }
 
+    @Test
+    fun pairingRequiresConsistentPublicKeyFingerprintAndDesktopId() {
+        val now = System.currentTimeMillis()
+        val qr = requireNotNull(GalaxySSILinkProtocol.normalizePairingQr(compactPairingQr(now, false)))
+        fun changed(field: String, value: Any) = JSONObject(qr.toString()).put(field, value)
+        assertFalse(GalaxySSILinkProtocol.validatePairingQr(changed("identity_key", "not-a-key"), now))
+        assertFalse(GalaxySSILinkProtocol.validatePairingQr(changed("identity_key_sha256", TEST_LOCAL_FINGERPRINT), now))
+        assertFalse(GalaxySSILinkProtocol.validatePairingQr(changed("desktop_id", "desktop_other"), now))
+        assertFalse(GalaxySSILinkProtocol.validatePairingQr(changed("pairing_token", " ".repeat(32)), now))
+        assertFalse(GalaxySSILinkProtocol.validatePairingQr(qr, now + 601_000L))
+        val bundle = JSONObject().put("identityKey", TEST_IDENTITY_KEY)
+        assertTrue(GalaxySSILinkProtocol.validatePairingQr(changed("signal_bundle", bundle), now))
+        bundle.put("identityKeySha256", TEST_LOCAL_FINGERPRINT)
+        assertNull(GalaxySSILinkProtocol.bundleFingerprint(bundle))
+        assertFalse(GalaxySSILinkProtocol.validatePairingQr(changed("signal_bundle", bundle), now))
+        bundle.remove("identityKey")
+        assertNull(GalaxySSILinkProtocol.bundleFingerprint(bundle))
+    }
+
+    @Test
+    fun malformedPairingOfferDoesNotDeriveRoutesOrGrantExecutorAccess() {
+        val now = System.currentTimeMillis()
+        assertNull(GalaxySSILinkProtocol.normalizePairingQr(compactPairingQr(now, true).put("e", "")))
+        assertNull(GalaxySSILinkProtocol.normalizePairingQr(compactPairingQr(now, true).put("a", "1")))
+        val qr = requireNotNull(GalaxySSILinkProtocol.normalizePairingQr(compactPairingQr(now, true)))
+        qr.getJSONObject("pairing_access").put("desktop_executor", false)
+        assertFalse(GalaxySSILinkProtocol.validatePairingQr(qr, now))
+    }
+
+    @Test
+    fun pendingPairingRetryRequiresOriginalRouteAndBothIdentities() {
+        val now = System.currentTimeMillis()
+        val qr = requireNotNull(GalaxySSILinkProtocol.normalizePairingQr(compactPairingQr(now, false)))
+        val routes = routesForPairingQr(qr)
+        val id = qr.getString("desktop_id")
+        val link = GalaxySSILinkProtocol.ServerLink(id, "Test", routes.remoteFingerprint, id, routes, false)
+        val claim = PendingPairingClaim(id, routes.clientRouteId, routes.localFingerprint,
+            routes.remoteFingerprint, qr.getString("pairing_topic"), "fixture", now)
+        assertTrue(claim.matches(link, TEST_LOCAL_FINGERPRINT))
+        assertFalse(claim.matches(null, TEST_LOCAL_FINGERPRINT))
+        assertFalse(claim.matches(link.copy(paired = true), TEST_LOCAL_FINGERPRINT))
+        assertFalse(claim.matches(link.copy(routes = routesForPairingQr(qr)), TEST_LOCAL_FINGERPRINT))
+        assertFalse(claim.matches(link, "c".repeat(64)))
+        assertFalse(claim.copy(remoteFingerprint = "d".repeat(64)).matches(link, TEST_LOCAL_FINGERPRINT))
+    }
+
     private fun outboxMessage(id: String, topic: String): JSONObject = JSONObject()
         .put("message_id", id)
         .put("topic", topic)
@@ -789,8 +835,8 @@ class GalaxySSILinkProtocolTest {
     private fun compactPairingQr(nowMs: Long, executor: Boolean): JSONObject = JSONObject()
         .put("t", "o2")
         .put("n", "ThinkPad T14")
-        .put("k", "identity-key")
-        .put("h", "a".repeat(64))
+        .put("k", TEST_IDENTITY_KEY)
+        .put("h", "94da8017804548b43cf7d99455724a9a7de527ff0895c9bfb0473562e3fb0637")
         .put("c", nowMs / 1000L)
         .put("x", "pairing-token-${"x".repeat(24)}")
         .put("e", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
@@ -822,6 +868,7 @@ class GalaxySSILinkProtocolTest {
     }
 
     companion object {
+        private const val TEST_IDENTITY_KEY = "BQECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g"
         private const val TEST_LOCAL_FINGERPRINT =
             "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
     }

@@ -37,13 +37,13 @@ class SecuritySensitiveStateInstrumentedTest {
 
     @Test
     fun routesFingerprintAndGrantAreEncryptedAtRest() {
-        val fingerprint = "f".repeat(64)
+        val fingerprint = GalaxySSICrypto.localIdentitySha256()
         val qr = requireNotNull(
             GalaxySSILinkProtocol.normalizePairingQr(
                 JSONObject()
                     .put("t", "o2")
                     .put("n", "Encrypted test")
-                    .put("k", "identity-key")
+                    .put("k", GalaxySSICrypto.localIdentityPublicKey())
                     .put("h", fingerprint)
                     .put("c", System.currentTimeMillis() / 1000L)
                     .put("x", GalaxySSILinkProtocol.newLinkSecret())

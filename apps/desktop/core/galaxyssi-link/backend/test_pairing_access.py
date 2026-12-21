@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 from pairing_access import (
+    AGENT_CHAT,
     DESKTOP_CONTROL,
     DESKTOP_EXECUTOR,
     DESKTOP_EXTERNAL_FILES,
@@ -14,11 +15,31 @@ from pairing_access import (
     apply_restricted_agent_boundary,
     grant_binding,
     grant_for_executor,
+    has_scope,
+    has_full_executor,
     normalize_grant,
 )
 
 
 class PairingAccessTests(unittest.TestCase):
+    def test_missing_revoked_or_unpaired_records_never_authorize_operations(self):
+        granted = {"access": grant_for_executor(True)}
+        self.assertTrue(has_full_executor(granted))
+        for client in (None, {}, dict(granted, revoked=True), dict(granted, revoked_at=100),
+                       dict(granted, paired=False)):
+            self.assertFalse(has_full_executor(client))
+            self.assertFalse(has_scope(client, AGENT_CHAT))
+
+    def test_inconsistent_or_unknown_grants_never_enable_desktop_execution(self):
+        grant = grant_for_executor(True)
+        for invalid in (dict(grant, contract_version="unknown"), dict(grant, version=True),
+                        dict(grant, version=2), dict(grant, issued_at="bad"),
+                        dict(grant, scopes=dict.fromkeys(grant["scopes"])),
+                        dict(grant, scopes=grant["scopes"] + ["unknown"]), None):
+            self.assertFalse(has_full_executor({
+                "access": invalid, "access_profile": DESKTOP_EXECUTOR, "access_scopes": grant["scopes"]
+            }))
+
     def test_full_executor_grant_contains_every_desktop_scope(self) -> None:
         grant = grant_for_executor(True, issued_at_millis=100)
 

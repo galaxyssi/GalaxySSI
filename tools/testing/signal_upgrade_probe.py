@@ -9,7 +9,7 @@ import socket
 import subprocess
 import tempfile
 import time
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener
 from uuid import uuid4
 
 
@@ -18,6 +18,7 @@ class Endpoint:
         self.path = path
         self.key = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()
         self.process = None
+        self.http = build_opener(ProxyHandler({}))
 
     def start(self, lib):
         self.stop()
@@ -25,9 +26,11 @@ class Endpoint:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         self.url = f"http://127.0.0.1:{port}"
+        self.instance = secrets.token_hex(32)
         self.process = subprocess.Popen(
             ["java", "-cp", str(lib / "*"), "com.galaxyssi.link.SignalSidecar"],
             env=dict(os.environ, GALAXYSSI_LINK_PORT=str(port), GALAXYSSI_LINK_STORE_PATH=str(self.path),
+                     GALAXYSSI_LINK_TOKEN=self.instance, GALAXYSSI_LINK_OWNER_PID=str(os.getpid()),
                      GALAXYSSI_LINK_STORAGE_KEY=self.key), stdout=subprocess.DEVNULL)
         deadline = time.monotonic() + 20
         while self.process.poll() is None and time.monotonic() < deadline:
@@ -46,8 +49,8 @@ class Endpoint:
 
     def call(self, method, data=None):
         request = Request(self.url + "/" + method, None if data is None else json.dumps(data).encode(),
-                          {"Content-Type": "application/json"})
-        with urlopen(request, timeout=5) as response:
+                          {"Content-Type": "application/json", "X-GalaxySSI-Instance": self.instance})
+        with self.http.open(request, timeout=5) as response:
             return json.load(response)
 
     def encrypt(self, peer):
