@@ -24,7 +24,7 @@ app.setPath("userData", temp);
 app.commandLine.appendSwitch("force-device-scale-factor", "1");
 app.commandLine.appendSwitch("use-fake-device-for-media-stream");
 
-async function prepare(locale) {
+async function prepare(locale, restored) {
   document.documentElement.lang = "zh-Hans";
   window.galaxyssiDesktopI18n = { translate: key => locale[key] || key };
   for (const node of document.querySelectorAll("[data-i18n]")) node.textContent = locale[node.dataset.i18n] || node.dataset.i18n;
@@ -44,8 +44,8 @@ async function prepare(locale) {
   window.clearInterval = handle => { beats.delete(handle); cancel(handle); };
   const tracks = [], operations = [];
   const drafts = [];
-  const filePath = "C:\\Meeting\\notes.md";
-  let saved = "", edited = "", failNext = false;
+  const filePath = restored?.path || "C:\\Meeting\\notes.md";
+  let saved = restored?.text || "", edited = "", failNext = false;
   Object.defineProperty(navigator, "mediaDevices", { value: {
     enumerateDevices: async () => [{ kind: "audioinput", deviceId: "usb", label: "USB Microphone" }],
     getUserMedia: async () => {
@@ -75,7 +75,6 @@ async function prepare(locale) {
         edited = "";
         return { text: saved, path: filePath };
       }
-      if (req.op === "forgetNotes") { saved = ""; return { ok: true }; }
       if (req.op === "suggest") {
         drafts.push(req);
         if (failNext) { failNext = false; return { error: "suggestion" }; }
@@ -206,7 +205,14 @@ async function prepare(locale) {
         !el("Rows").querySelector(".system").innerText.includes("研究结果")) throw new Error("Mixed captions");
     return { lines: el("Rows").children.length, translated: el("Rows").innerText, operations, onsets };
   };
-  const last = selector => el("History").lastElementChild?.querySelector(selector)?.textContent || "";
+  const last = selector => Array.from(el("History").lastElementChild?.querySelectorAll(selector) || []).at(-1)?.textContent || "";
+  function checkLibrary() {
+    const start = el("Start").getBoundingClientRect(), button = el("Import").getBoundingClientRect();
+    if (!button.width || !el("Import").closest("footer") || el("Count") || el("Forget") ||
+        button.right > start.left || Math.abs((button.top + button.bottom) - (start.top + start.bottom)) > 2 ||
+        getComputedStyle(el("Import")).fontSize !== "6.5px" ||
+        getComputedStyle(el("Path")).fontSize !== "6px") throw new Error("Library footer");
+  }
   function checkSplit(expected) {
     const left = el("Scroll").clientWidth, right = el("Coach").clientWidth;
     const widths = [el("Scroll"), el("Coach")].map(node => node.getBoundingClientRect().width);
@@ -216,6 +222,7 @@ async function prepare(locale) {
   window.checkSplit = checkSplit;
   window.exerciseSuggestions = async () => {
     if (drafts.length) throw new Error("Suggestions enabled without consent");
+    checkLibrary();
     el("Hints").click();
     await until(() => !el("Import").disabled);
     checkSplit(0.5);
@@ -224,8 +231,8 @@ async function prepare(locale) {
       checkSplit(expected);
     }
     el("Import").click();
-    await until(() => el("Count").textContent.includes("2"));
-    if (el("Path").textContent !== filePath) throw new Error("Missing linked file");
+    await until(() => el("Path").textContent === filePath);
+    checkLibrary();
     say("mic", "private", "Shall we review the timing?");
     await new Promise(resolve => setTimeout(resolve, 820));
     if (drafts.length) throw new Error("Microphone triggered a draft");
@@ -235,37 +242,52 @@ async function prepare(locale) {
     if (drafts.length !== 1 || drafts[0].source !== "system" || drafts[0].notes.length !== 1 ||
         JSON.stringify(drafts).includes("recipe") || JSON.stringify(drafts).includes("review the timing") ||
         JSON.stringify(drafts).includes("notes.md") || !last(".lv-translation").includes("延迟") ||
-        !last(".lv-gloss").includes("排队") || !last(".lv-origin").includes("题库")) throw new Error("Bad note selection");
+        !last(".lv-gloss").includes("排队") || el("Coach").querySelector(".lv-origin, details, .lv-coach-bar")) throw new Error("Bad note selection");
+    change("Language", "both");
+    for (const control of ["Larger", "Smaller"]) {
+      el(control).click();
+      const size = selector => getComputedStyle(document.querySelector(selector)).fontSize;
+      if (size("#liveRows p:not(.secondary)") !== size(".lv-topic") || size(".lv-topic") !== size(".lv-answer") ||
+          size("#liveRows .secondary") !== size(".lv-gloss") || size(".lv-gloss") !== size(".lv-translation")) {
+        throw new Error("Caption and draft font sizes differ");
+      }
+    }
     el("Retry").click();
     await until(() => last(".lv-answer").includes("extra wait"));
     if (drafts[1].topic !== drafts[0].topic || !drafts[1].previousAnswer.includes("queue time") ||
-        el("History").children.length !== 2 || !el("History").innerText.includes("queue time")) throw new Error("Lost first draft");
+        el("History").querySelectorAll(".lv-topic").length !== 1 || !el("History").innerText.includes("queue time")) throw new Error("Lost first draft");
     failNext = true;
     el("Retry").click();
     await until(() => !el("Retry").disabled && el("Progress").textContent);
-    if (el("History").children.length !== 2 || !last(".lv-answer").includes("extra wait")) throw new Error("Retry failure lost drafts");
+    if (el("History").querySelectorAll(".lv-response").length !== 2 || !last(".lv-answer").includes("extra wait")) throw new Error("Retry failure lost drafts");
     el("Hints").click();
     el("Hints").click();
     checkSplit(0.5);
     await until(() => !el("Import").disabled);
-    if (el("History").children.length !== 2 || el("Path").title !== filePath) throw new Error("Reopen lost drafts or path");
-    change("Language", "both");
+    if (el("History").querySelectorAll(".lv-response").length !== 2 || el("Path").title !== filePath) throw new Error("Reopen lost drafts or path");
   };
   window.exerciseFallback = async () => {
     edited = "## Queue latency\nCompare timestamps.";
     await until(() => last(".lv-answer").includes("timestamps"));
-    if (!drafts.at(-1).notes[0].includes("timestamp") || el("History").children.length !== 3 ||
-        !el("Count").textContent.includes("1")) throw new Error("Stale notes");
+    if (!drafts.at(-1).notes[0].includes("timestamp") || el("History").children.length !== 1 ||
+        el("History").querySelectorAll(".lv-response").length !== 3) throw new Error("Stale notes");
     say("system", "new", "你会怎么测试原型？");
     await until(() => last(".lv-answer").includes("试点"));
-    if (drafts.at(-1).notes.length || last(".lv-origin") !== locale["Model answer"] ||
+    if (drafts.at(-1).notes.length || el("History").children.length !== 2 ||
+        !el("History").lastElementChild.contains(el("Retry")) ||
         !last(".lv-gloss").includes("small pilot") || !last(".lv-translation").includes("prototype")) throw new Error("Wrong fallback");
-    const before = drafts.length;
-    el("Forget").click();
-    await until(() => !saved && drafts.length === before + 1);
-    if (drafts.at(-1).notes.length || el("Path").textContent) throw new Error("Old notes reused after removal");
     el("Hints").click();
     if (!el("Coach").hidden || !el("Split").hidden) throw new Error("Failed to hide");
+  };
+  window.exerciseRestore = async () => {
+    el("VoiceButton").click();
+    await until(() => el("Path").textContent === filePath);
+    if (!el("Coach").hidden || drafts.length) throw new Error("Bad preload");
+    checkLibrary();
+    el("Hints").click();
+    await until(() => !el("Import").disabled);
+    if (el("Path").innerText !== filePath || el("Path").scrollWidth > el("Path").clientWidth ||
+        operations.some(op => op.startsWith("importNotes-"))) throw new Error("Restored path clipped or picker opened");
   };
   window.exerciseRecovery = async () => {
     const system = peers.get("system"), mic = peers.get("mic");
@@ -341,7 +363,7 @@ async function prepare(locale) {
     if (operations.some(op => op.startsWith("translate-"))) throw new Error("Second translation request during meeting");
     change("Scene", "chat");
     await until(() => !el("Start").disabled);
-    if (el("Copy").hidden || el("History").children.length) throw new Error("Unexpected scene state");
+    if (el("Copy").hidden || !el("Library").hidden || el("History").children.length) throw new Error("Unexpected scene state");
     el("Start").click();
     await until(() => el("Status").textContent === "正在聆听");
     say("mic", "ai", "Hello", true);
@@ -370,6 +392,7 @@ app.whenReady().then(async () => {
     return new Response(fs.readFileSync(file), { headers: { "Content-Type": file.endsWith(".css") ? "text/css" : "image/png" } });
   });
   const win = new BrowserWindow({ show: false, width: 864, height: 576, webPreferences: { backgroundThrottling: false, offscreen: true } });
+  let restored;
   if (process.platform === "win32") {
     let invoke;
     const entry = path.join(dir, "index.html");
@@ -406,8 +429,25 @@ app.whenReady().then(async () => {
     assert.equal((await local("refreshNotes")).error, "unavailable");
     fs.renameSync(picked + ".bak", picked);
     assert.match((await local("refreshNotes")).text, /Updated/);
-    assert.equal((await local("forgetNotes")).ok, true);
-    assert.equal((await local("loadNotes")).text, "");
+    assert.equal((await local("forgetNotes")).error, "invalid");
+    assert.equal((await local("loadNotes")).path, picked);
+    const replacement = path.join(temp, "updated-library.txt");
+    fs.writeFileSync(replacement, "## Scheduling\nLatest notes");
+    try {
+      dialog.showOpenDialog = async (_, options) => {
+        assert.equal(options.defaultPath, picked);
+        return { canceled: false, filePaths: [replacement] };
+      };
+      assert.equal((await local("importNotes")).path, replacement);
+    } finally {
+      dialog.showOpenDialog = originalPicker;
+    }
+    // Start with a fresh IPC handler and no in-memory link.
+    installDesktopVoice({ ipcMain: { handle: (_, fn) => { invoke = fn; }, removeHandler() {} }, contents: sender, entry, backend: temp });
+    fs.writeFileSync(replacement, "## Scheduling\nChanged between sessions");
+    restored = await local("loadNotes");
+    assert.equal(restored.path, replacement);
+    assert.match(restored.text, /Changed between sessions/);
     assert.ok(fs.existsSync(picked));
     report("Encrypted Windows library storage round trip passed");
   }
@@ -418,9 +458,10 @@ app.whenReady().then(async () => {
     })()`);
     assert.equal(failure, "", expression + ": " + failure);
   };
-  async function loadVoice() {
+  async function loadVoice(library = null) {
     await win.loadFile(path.join(dir, "index.html"));
-    await run("(" + prepare.toString() + ")(" + fs.readFileSync(path.join(dir, "locales/zh-CN.json"), "utf8") + ")");
+    await run("(" + prepare.toString() + ")(" + fs.readFileSync(path.join(dir, "locales/zh-CN.json"), "utf8") +
+      ", " + JSON.stringify(library) + ")");
     for (const file of [require.resolve("opencc-js/t2cn"), path.join(dir, "live-audio.js"), path.join(dir, "meeting-notes.js"),
       path.join(dir, "meeting-coach.js"), path.join(dir, "live-voice.js")])
       await run(fs.readFileSync(file, "utf8"));
@@ -487,9 +528,11 @@ app.whenReady().then(async () => {
   assert.equal(controls.operations.filter(s => s === "capture-system").length, 4);
   await run(`document.getElementById("liveScene").value = "phone";
     document.getElementById("liveScene").dispatchEvent(new Event("change"))`);
-  await loadVoice();
+  await loadVoice(restored || { path: "C:\\Meeting\\notes.md", text: "## Scheduling\nRecent notes" });
   assert.equal(await run("document.getElementById('liveScene').value"), "phone");
   assert.equal(await run("document.getElementById('liveVoiceButton').classList.contains('active')"), false);
+  await check("exerciseRestore()");
+  report("Stored file preloaded on opening phone meeting without a picker; path and compact type verified");
   report("Two-way synthetic media, captions, translation, pause, mute, minimize, switch, stop and clear passed");
   app.exit(0);
 }).catch(e => { report(e); app.exit(1); });

@@ -42,8 +42,9 @@
   window.createMeetingCoach = (simplified, lane) => {
     const toggle = get("Hints"), panel = get("Coach"), retry = get("Retry");
     const history = get("History"), draft = get("Draft"), center = setupSplit();
-    let library = notes.index(""), raw = "", latest, current, pending, version = 0;
-    let active = false, importing = false, epoch = 0, poll;
+    const files = get("Library"), path = get("Path"), filename = path.querySelector("bdi");
+    let library = notes.index(""), raw = "", latest, current, pending;
+    let active = false, importing = false, restoring = false, deferred = false, epoch = 0, poll;
     const atBottom = () => draft.scrollHeight - draft.clientHeight - draft.scrollTop < 12;
 
     function progress(key) {
@@ -52,27 +53,31 @@
       if (follow) draft.scrollTop = draft.scrollHeight;
     }
     function refreshRetry() {
+      retry.hidden = !current;
       retry.disabled = !active || !!pending || !current;
     }
-    function makeEntry(task, result) {
-      const note = task.notes[result ? result.source - 1 : 0];
-      const entry = get("Entry").content.firstElementChild.cloneNode(true);
-      entry.querySelector(".lv-topic").textContent = simplified(task.payload.topic);
-      entry.querySelector(".lv-translation").textContent = simplified(result?.topicTranslation || task.row.translation || "");
-      if (note) {
-        entry.querySelector("details").hidden = false;
-        entry.querySelector("details").open = !result;
-        entry.querySelector("summary").textContent = note.heading;
-        entry.querySelector("details p").textContent = note.excerpt;
+    function question(task, translation) {
+      if (current?.task.row.ordinal !== task.row.ordinal || current.task.payload.topic !== task.payload.topic) {
+        const entry = get("Entry").content.firstElementChild.cloneNode(true);
+        entry.querySelector(".lv-topic").textContent = simplified(task.payload.topic);
+        entry.querySelector(".lv-question").append(retry);
+        history.append(entry);
+        current = { task, entry };
       }
-      if (result) {
-        const zhFirst = task.row.target === "en";
-        entry.querySelector(".lv-answer").textContent = simplified(zhFirst ? result.chinese : result.english);
-        entry.querySelector(".lv-gloss").textContent = simplified(zhFirst ? result.english : result.chinese);
-        entry.querySelector(".lv-origin").textContent = t(note ? "From your notes" : "Model answer") +
-          (version > 1 ? " · " + t("Draft version") + " " + version : "");
-      }
-      return entry;
+      const subtitle = current.entry.querySelector(".lv-translation");
+      if (!subtitle.textContent) subtitle.textContent = simplified(translation || task.row.translation || "");
+      return current.entry;
+    }
+    function appendAnswer(task, result) {
+      const entry = question(task, result.topicTranslation);
+      if (current.answer === result.english && current.translation === result.chinese) return;
+      const response = get("Response").content.firstElementChild.cloneNode(true);
+      const zhFirst = task.row.target === "en";
+      response.querySelector(".lv-answer").textContent = simplified(zhFirst ? result.chinese : result.english);
+      response.querySelector(".lv-gloss").textContent = simplified(zhFirst ? result.english : result.chinese);
+      entry.append(response);
+      current.answer = result.english;
+      current.translation = result.chinese;
     }
 
     const queue = notes.scheduler({
@@ -80,34 +85,22 @@
       preview(task) {
         pending = task;
         refreshRetry();
-        const follow = atBottom();
-        get("Preview").replaceChildren();
-        if (!task.manual && task.notes.length) get("Preview").append(makeEntry(task));
         progress("Preparing reply…");
-        if (follow) draft.scrollTop = draft.scrollHeight;
       },
       show(task, result) {
         pending = null;
         const follow = task.manual || atBottom();
-        get("Preview").replaceChildren();
         progress("");
         if (result.english) {
-          const same = current?.task.row.ordinal === task.row.ordinal && current.task.payload.topic === task.payload.topic;
-          version = same && current.answer ? version + 1 : 1;
-          const entry = makeEntry(task, result);
-          history.append(entry);
-          current = { task, answer: result.english };
-          if (follow) draft.scrollTop = entry.offsetTop - history.offsetTop;
+          appendAnswer(task, result);
+          if (follow) draft.scrollTop = draft.scrollHeight;
         } else if (task.manual) progress("Draft unavailable. Captions continue.");
         else if (!current) progress("Waiting for a question or topic");
         refreshRetry();
       },
       fail(task) {
         pending = null;
-        if (!task.manual) {
-          get("Preview").replaceChildren(makeEntry(task));
-          current = { task };
-        }
+        if (!task.manual) question(task);
         progress("Draft unavailable. Captions continue.");
         refreshRetry();
       }
@@ -116,12 +109,13 @@
     function cancel() {
       queue.clear();
       pending = null;
-      get("Preview").replaceChildren();
       progress(current ? "" : "Waiting for a question or topic");
       refreshRetry();
     }
     function reset() {
       current = latest = null;
+      deferred = false;
+      draft.prepend(retry);
       history.replaceChildren();
       cancel();
     }
@@ -129,18 +123,15 @@
       if (active && current && !pending) queue.redraft(current.task, current.answer, library, simplified);
     };
 
-    function renderLibrary() {
-      const count = library.records.length;
-      get("Count").textContent = count ? t("Excerpts:") + " " + count : "MD / TXT";
-      get("Forget").hidden = !count && !get("Path").textContent && !get("FileStatus").textContent;
-      get("Import").disabled = get("Forget").disabled = importing;
-    }
     function replace(text) {
       if (raw === text) return;
       raw = text;
       library = notes.index(simplified(text));
       cancel();
-      if (active && latest && !panel.hidden) queue.observe(latest, library, true, simplified);
+      if (active && latest && !panel.hidden) {
+        deferred = false;
+        queue.observe(latest, library, true, simplified);
+      }
     }
     async function update(op) {
       const refresh = op === "refreshNotes";
@@ -148,7 +139,8 @@
       const revision = ++epoch;
       if (!refresh) {
         importing = true;
-        renderLibrary();
+        restoring = op === "loadNotes";
+        get("Import").disabled = true;
       }
       try {
         const result = await api.desktopVoice({ op });
@@ -159,39 +151,46 @@
         }
         if (result.error && result.error !== "unavailable") throw new Error("storage");
         get("FileStatus").textContent = result.error ? t("Notes unavailable. Waiting for the file to recover.") : "";
-        get("Path").textContent = get("Path").title = result.path || "";
+        filename.textContent = path.title = result.path || "";
         replace(result.text || "");
       } catch {
         if (revision === epoch) get("FileStatus").textContent = t("Could not access encrypted notes");
       } finally {
         if (revision === epoch) {
-          importing = false;
-          renderLibrary();
-          if (get("Path").textContent) poll = setTimeout(() => update("refreshNotes"), 750);
+          importing = restoring = false;
+          if (deferred && active && !panel.hidden && latest) queue.observe(latest, library, false, simplified);
+          deferred = false;
+          get("Import").disabled = false;
+          if (!files.hidden && path.title) poll = setTimeout(() => update("refreshNotes"), 750);
         }
       }
     }
     get("Import").onclick = () => update("importNotes");
-    get("Forget").onclick = () => update("forgetNotes");
+    function restore() {
+      if (!importing) update("loadNotes");
+    }
+    function stopLibrary() {
+      ++epoch;
+      clearTimeout(poll);
+      importing = restoring = deferred = get("Import").disabled = false;
+    }
     function open(value) {
       panel.hidden = get("Split").hidden = !value;
       toggle.setAttribute("aria-expanded", String(value));
-      clearTimeout(poll);
       if (value) {
         center();
-        update("loadNotes");
+        restore();
       } else {
-        ++epoch;
-        importing = false;
         cancel();
       }
     }
     toggle.onclick = () => open(panel.hidden);
     reset();
-    renderLibrary();
     return {
       render(phone, ready) {
         toggle.hidden = !phone;
+        if (!phone && !files.hidden) stopLibrary();
+        files.hidden = !phone;
         if (!phone && !panel.hidden) open(false);
         if (active && !ready) cancel();
         active = ready;
@@ -200,16 +199,19 @@
       observe(row) {
         if (!active || panel.hidden || row.who !== "system" || (latest && latest.ordinal > row.ordinal)) return;
         latest = row;
+        // Do not draft the first question against an empty library during startup.
+        if (restoring) { deferred = true; return; }
         queue.observe(row, library, false, simplified);
       },
+      restore,
       reset,
       lock() {
+        stopLibrary();
         open(false);
         reset();
         raw = "";
         library = notes.index("");
-        get("Path").textContent = get("Path").title = get("FileStatus").textContent = "";
-        renderLibrary();
+        filename.textContent = path.title = get("FileStatus").textContent = "";
       }
     };
   };
