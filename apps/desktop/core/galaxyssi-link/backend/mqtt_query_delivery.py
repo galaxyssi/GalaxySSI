@@ -14,4 +14,4 @@ def transient_traffic(payload_type):
     """Use trusted application metadata before encryption erases the message type."""
     if payload_type == "delivery_ack":
         return "receipt"
-    return "control" if payload_type in QUERY_RESPONSES else "message"
+    return "control" if payload_type in QUERY_RESPONSES or payload_type == "desktop_video_v1" else "message"

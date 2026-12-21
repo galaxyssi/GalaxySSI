@@ -9,15 +9,14 @@ from image_transport import TransportImage
 MAX_SCREENSHOT_BYTES = 100_000
 SCREENSHOT_MAX_DIMENSION = 1280
 SCREENSHOT_JPEG_QUALITY = 70
-STREAM_MAX_DIMENSION = 960
-STREAM_JPEG_QUALITY = 55
+STREAM_JPEG_QUALITY = 65
 
 
 def encode_desktop_screenshot(source: Any, *, fast_stream: bool = False) -> TransportImage | None:
     from PIL import Image
 
     # Reduce common 1080p/4K RGB grabs directly, without copying the whole desktop.
-    limit = STREAM_MAX_DIMENSION if fast_stream else SCREENSHOT_MAX_DIMENSION
+    limit = SCREENSHOT_MAX_DIMENSION
     factor = max(source.size) // limit
     if fast_stream and source.mode == "RGB" and factor >= 2:
         image = source.reduce(factor)
@@ -30,11 +29,17 @@ def encode_desktop_screenshot(source: Any, *, fast_stream: bool = False) -> Tran
             reducing_gap=2.0,
         )
         encoded = _encode_jpeg(image, STREAM_JPEG_QUALITY if fast_stream else SCREENSHOT_JPEG_QUALITY)
-        if encoded is not None or not fast_stream:
+        if encoded is not None:
             return encoded
-        # One bounded fallback for dense motion; never retry still/legacy screenshots.
-        image.thumbnail((512, 512), Image.Resampling.BILINEAR)
-        return _encode_jpeg(image, 40)
+        # Keep the intermediate text-readable sizes within the same packet budget.
+        for limit, quality in ((960, 55), (640, 44), (320, 32)):
+            if max(image.size) <= limit:
+                continue
+            image.thumbnail((limit, limit), Image.Resampling.BILINEAR)
+            encoded = _encode_jpeg(image, quality)
+            if encoded is not None:
+                return encoded
+        return None
     finally:
         image.close()
 

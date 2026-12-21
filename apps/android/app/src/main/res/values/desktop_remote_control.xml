@@ -4,6 +4,10 @@
     <string name="desktop_remote_fullscreen">Fullscreen</string>
     <string name="desktop_remote_exit_fullscreen">Exit fullscreen</string>
     <string name="desktop_remote_fit">Fit screen</string>
+    <string name="desktop_remote_sound_on">Play computer audio</string>
+    <string name="desktop_remote_sound_off">Stop computer audio</string>
+    <string name="desktop_remote_sound_requires_video">Computer audio requires a live video connection to an updated Desktop.</string>
+    <string name="desktop_remote_sound_unavailable">Computer audio is unavailable. Reconnecting video without sound.</string>
     <string name="desktop_remote_hide_tools">Hide controls</string>
     <string name="desktop_remote_show_tools">Show controls</string>
     <string name="desktop_remote_keyboard">Show keyboard</string>

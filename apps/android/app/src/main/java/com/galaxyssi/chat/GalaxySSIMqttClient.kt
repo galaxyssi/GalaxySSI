@@ -2293,6 +2293,13 @@ object GalaxySSIMqttClient {
         }
         val link = GalaxySSILinkProtocol.serverLink(context, sourceDesktopId)
             ?.takeIf { it.paired } ?: run { retryStoredIncoming(payload); return }
+        if (payload.optString("type") == DesktopVideoSignal.TYPE) {
+            if (link.fullDesktopExecutor && sourceDesktopId == payload.optString("desktop_id")) {
+                DesktopVideoSignal.receive(sourceDesktopId, link.routes.clientRouteId, payload)
+            }
+            GalaxySSILinkDeliveryStore.completeIncoming(context, payload)
+            return
+        }
         if (HealthReportCodexGateway.receive(context, payload, sourceDesktopId)) {
             GalaxySSILinkDeliveryStore.completeIncoming(context, payload)
             return

@@ -23,8 +23,16 @@ internal class DesktopRemoteStreamRecovery {
 
     fun next(now: Long, connected: Boolean, authorized: Boolean, session: String,
              expiresAt: Long, streamActive: Boolean, errorCode: String,
-             failureSession: String, failureAt: Long): Action {
-        if (!connected || !authorized) return Action.NONE
+             failureSession: String, failureAt: Long, missingAuthorization: Boolean = false): Action {
+        if (!connected) return Action.NONE
+        if (!authorized) {
+            // A cold start may run before the paired route is ready. Query status only;
+            // an explicit rejection or a restricted pairing must never start a stream.
+            if (!missingAuthorization) return Action.NONE
+            if (lastRenewAt?.let { now - it < 15_000 } == true) return Action.NONE
+            lastRenewAt = now
+            return Action.RENEW
+        }
         if (errorCode.isBlank()) { rejectedSession = ""; rejectedCode = "" }
         if (errorCode.isNotBlank() && failureAt > observedFailureAt) {
             observedFailureAt = failureAt
@@ -54,6 +62,6 @@ internal class DesktopRemoteStreamRecovery {
 
     companion object {
         private val renewableErrors = setOf("tool_handle_not_found", "tool_handle_expired", "desktop_session_required")
-        private val retryableErrors = setOf("message_expired", "desktop_control_busy")
+        val retryableErrors = setOf("message_expired", "desktop_control_busy")
     }
 }

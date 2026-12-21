@@ -70,7 +70,7 @@ class DesktopScreenshotBudgetTest(unittest.TestCase):
                 self.assertEqual(size, (result["original_width"], result["original_height"]))
                 with Image.open(BytesIO(base64.b64decode(result["image_base64"]))) as decoded:
                     self.assertEqual("JPEG", decoded.format)
-                    self.assertEqual((960, 540) if size[0] > size[1] else (540, 960), decoded.size)
+                    self.assertEqual((1280, 720) if size[0] > size[1] else (720, 1280), decoded.size)
                 self.assertLessEqual(result["bytes"], MAX_SCREENSHOT_BYTES)
 
     def test_fast_stream_dense_frame_has_one_bounded_fallback(self):
@@ -78,7 +78,7 @@ class DesktopScreenshotBudgetTest(unittest.TestCase):
                 patch.object(Image.Image, "save", autospec=True, side_effect=Image.Image.save) as save:
             result = encode_desktop_screenshot(source, fast_stream=True)
             self.assertEqual(2, save.call_count)
-            self.assertEqual((512, 288), (result.width, result.height))
+            self.assertEqual((640, 360), (result.width, result.height))
             self.assertLessEqual(len(result.data), MAX_SCREENSHOT_BYTES)
             self.assertEqual((960, 540), source.size)
 
@@ -87,7 +87,7 @@ class DesktopScreenshotBudgetTest(unittest.TestCase):
             result = encode_desktop_screenshot(source)
             self.assertEqual((720, 1280), (result.width, result.height))
 
-    def test_over_budget_frame_is_not_reencoded_or_transmitted(self):
+    def test_permanently_oversized_frame_stops_after_bounded_retries(self):
         def oversized_save(image, output, **options):
             output.write(b"x" * 100_001)
 
@@ -98,27 +98,33 @@ class DesktopScreenshotBudgetTest(unittest.TestCase):
             with self.assertRaises(DesktopControlError) as raised:
                 capture_desktop_screenshot()
             self.assertEqual("screenshot_too_large", raised.exception.code)
-            save.assert_called_once()
+            self.assertEqual(4, save.call_count)
 
-    def test_high_entropy_frame_also_respects_budget_and_single_encode(self):
+    def test_high_entropy_frame_also_respects_budget(self):
         with Image.frombytes("L", (1280, 720), Random(0).randbytes(1280 * 720)) as source, \
                 patch.object(Image.Image, "save", autospec=True, side_effect=Image.Image.save) as save:
-            self.assertIsNone(encode_desktop_screenshot(source))
-            save.assert_called_once()
+            result = encode_desktop_screenshot(source)
+            self.assertLessEqual(len(result.data), MAX_SCREENSHOT_BYTES)
+            self.assertIn(save.call_count, range(2, 5))
 
-    def test_dense_4k_text_is_explicitly_rejected_when_720p_exceeds_budget(self):
+    def test_dense_4k_text_falls_back_without_recapturing_or_losing_coordinates(self):
         with Image.new("RGB", (3840, 2160), "white") as source:
             draw = ImageDraw.Draw(source)
             for y in range(0, source.height, 24):
                 draw.text((20, y), "Remote display text and controls 0123456789 " * 15,
                           fill="black")
             with patch("desktop_control.os.name", "nt"), \
-                    patch("PIL.ImageGrab.grab", return_value=source), \
+                    patch("PIL.ImageGrab.grab", return_value=source) as grab, \
                     patch.object(Image.Image, "save", autospec=True, side_effect=Image.Image.save) as save:
-                with self.assertRaises(DesktopControlError) as raised:
-                    capture_desktop_screenshot()
-                self.assertEqual("screenshot_too_large", raised.exception.code)
-                save.assert_called_once()
+                result = capture_desktop_screenshot()
+                grab.assert_called_once()
+                self.assertIn(save.call_count, range(2, 5))
+                self.assertEqual((3840, 2160), (result["original_width"], result["original_height"]))
+                data = base64.b64decode(result["image_base64"], validate=True)
+                self.assertLessEqual(len(data), MAX_SCREENSHOT_BYTES)
+                with Image.open(BytesIO(data)) as frame:
+                    frame.load()
+                    self.assertEqual((result["width"], result["height"]), frame.size)
 
 
 if __name__ == "__main__":

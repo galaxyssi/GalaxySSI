@@ -753,6 +753,20 @@ app.include_router(create_composer_stt_router(require_desktop_api_token))
 app.include_router(desktop_voice_router(require_desktop_api_token))
 
 
+@app.get("/api/desktop-control/video")
+def remote_display_offers(request: Request, active: bool = False):
+    require_desktop_api_token(request)
+    from desktop_video import video
+    return {"peers": video.poll(wait=0 if active else 10)}
+
+
+@app.post("/api/desktop-control/video")
+def remote_display_answer(request: Request, payload: dict):
+    require_desktop_api_token(request)
+    from desktop_video import video
+    return {"accepted": video.reply(payload)}
+
+
 class DesktopSpeechSynthesisReq(BaseModel):
     text: str = Field(min_length=1, max_length=20_000)
     language: str = Field(default="zh-CN", max_length=16)

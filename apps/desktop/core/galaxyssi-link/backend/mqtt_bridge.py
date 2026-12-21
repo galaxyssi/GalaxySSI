@@ -1596,6 +1596,7 @@ def _route_desktop_control_payload(
     message_type = str(payload.get("type") or "")
     supported = {
         DESKTOP_EXECUTOR_REQUEST_TYPE,
+        "desktop_video_v1",
         DESKTOP_CONTROL_AUTHORIZATIONS_REQUEST_TYPE,
         DESKTOP_CONTROL_REVOKE_TYPE,
     }
@@ -1606,6 +1607,12 @@ def _route_desktop_control_payload(
         return True
     if application_envelope.get("target_id") != desktop_id():
         log.warning("Desktop control request rejected: target does not match this Desktop")
+        return True
+
+    if message_type == "desktop_video_v1":
+        from desktop_video import video
+        if has_scope(paired_client, DESKTOP_CONTROL) and has_full_executor(paired_client):
+            video.signal(payload, paired_client)
         return True
 
     if message_type == DESKTOP_CONTROL_AUTHORIZATIONS_REQUEST_TYPE:

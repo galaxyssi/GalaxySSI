@@ -19,6 +19,7 @@ from desktop_control import (
     FILE_SELECT,
     PERCEIVE,
     SCREENSHOT,
+    SCROLL,
     SURFACE_LIST,
     SURFACE_SELECT,
     TYPE_TEXT,
@@ -75,6 +76,10 @@ class FakeInput:
 
     def scroll(self, delta):
         self.calls.append(("scroll", delta))
+
+    def move_pointer(self, x, y, *, source_width, source_height, target_bounds):
+        self.calls.append(("move", x, y, source_width, source_height))
+        self.target_bounds = target_bounds
 
     def window_switch(self, direction):
         self.calls.append(("window_switch", direction))
@@ -1098,6 +1103,20 @@ class DesktopControlTests(unittest.TestCase):
         self.assertEqual("file_not_found", receipt["error_code"])
         self.assertEqual([], self.input.calls)
         self.assertNotIn(str(missing), str(receipt))
+
+    def test_swipe_positions_pointer_before_scroll_without_click(self):
+        args = dict(interactive_input=True, delta=-240, x=300, y=50, coordinate_width=1920, coordinate_height=1080)
+        receipt = self.manager.execute_request(self.request(self.authorize(), SCROLL, args), self.client)
+        self.assertEqual("succeeded", receipt["status"])
+        self.assertEqual([("move", 300, 50, 1920, 1080), ("scroll", -240)], self.input.calls)
+
+    def test_swipe_rejects_incomplete_or_outside_anchor(self):
+        auth = self.authorize()
+        for point in [dict(y=0), dict(x=100, y=0, coordinate_width=100, coordinate_height=50)]:
+            args = dict(interactive_input=True, delta=120, **point)
+            receipt = self.manager.execute_request(self.request(auth, SCROLL, args), self.client)
+            self.assertNotEqual("succeeded", receipt["status"])
+        self.assertFalse(self.input.calls)
 
     def test_click_coordinate_space_is_forwarded_and_scaled_for_windows_dpi(self):
         authorization = self.authorize()

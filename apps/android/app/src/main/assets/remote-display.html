@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src blob:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<style>body{margin:0;overflow:hidden;background:#000}video{width:100vw;height:100vh;object-fit:contain;pointer-events:none}</style>
+<video muted autoplay playsinline disablepictureinpicture></video>
+<audio hidden></audio>
+<script>
+"use strict";
+window.addEventListener("message", async event => {
+  const port = event.ports[0];
+  if (!port) return;
+  const send = (type, data = {}) => port.postMessage(JSON.stringify({type, ...data}));
+  const video = document.querySelector("video");
+  const audio = document.querySelector("audio");
+  const receiveAudio = event.data === "init-audio";
+  let pc, timer, closed = false, disconnectTimer;
+  function stop() {
+    if (closed) return;
+    closed = true;
+    clearInterval(timer);
+    clearTimeout(disconnectTimer);
+    pc?.close();
+    video.srcObject = null;
+    audio.pause();
+    audio.srcObject = null;
+    send("ended");
+  }
+  try {
+    pc = new RTCPeerConnection({iceServers: []});
+    const rx = pc.addTransceiver("video", {direction: "recvonly"});
+    if (receiveAudio) pc.addTransceiver("audio", {direction: "recvonly"});
+    const codecs = RTCRtpReceiver.getCapabilities("video")?.codecs || [];
+    if (rx.setCodecPreferences && codecs.some(c => c.mimeType === "video/H264")) {
+      rx.setCodecPreferences([...codecs.filter(c => c.mimeType === "video/H264"),
+        ...codecs.filter(c => c.mimeType !== "video/H264")]);
+    }
+    pc.oniceconnectionstatechange = pc.onconnectionstatechange = () => {
+      const states = [pc.iceConnectionState, pc.connectionState];
+      if (closed || states.includes("failed") || states.includes("closed")) return stop();
+      if (states.includes("disconnected")) {
+        disconnectTimer ??= setTimeout(stop, 800);
+      } else {
+        clearTimeout(disconnectTimer);
+        disconnectTimer = undefined;
+      }
+    };
+    let first = false, last = performance.now(), count = 0;
+    pc.ontrack = ({track}) => {
+      if (track.kind === "audio") {
+        if (!receiveAudio) return stop();
+        const silent = () => { if (!closed) send("audioUnavailable"); };
+        track.onended = silent;
+        audio.srcObject = new MediaStream([track]);
+        audio.play().catch(silent);
+        return;
+      }
+      track.onended = stop;
+      video.srcObject = new MediaStream([track]);
+      video.play().catch(stop);
+      function present(now, meta) {
+        if (closed) return;
+        if (!first) {
+          first = true;
+          last = now;
+          count = meta.presentedFrames;
+          send("playing");
+        }
+        video.requestVideoFrameCallback(present);
+      }
+      video.requestVideoFrameCallback(present);
+    };
+    let lastDecoded = 0, lastReceived = 0, stalled = 0;
+    timer = setInterval(async () => {
+      if (!first) return;
+      try {
+        const report = await pc.getStats();
+        for (const s of report.values()) {
+          if (s.type !== "inbound-rtp" || s.kind !== "video") continue;
+          // A still desktop can legitimately send no new frames.
+          stalled = s.framesReceived > lastReceived && s.framesDecoded === lastDecoded ? stalled + 1 : 0;
+          const decoded = s.framesDecoded - lastDecoded;
+          lastDecoded = s.framesDecoded;
+          lastReceived = s.framesReceived;
+          if (stalled >= 3) return stop();
+          const now = performance.now();
+          const quality = video.getVideoPlaybackQuality();
+          const shown = Math.max(0, quality.totalVideoFrames - quality.droppedVideoFrames);
+          send("stats", {fps: Math.max(0, Math.round(1000 * (shown - count) / (now - last))),
+            decoded: Math.round(1000 * decoded / (now - last)), lost: s.packetsLost,
+            width: s.frameWidth, height: s.frameHeight,
+            codec: report.get(s.codecId)?.mimeType, hardware: s.powerEfficientDecoder});
+          last = now;
+          count = shown;
+        }
+      } catch (_) { stop(); }
+    }, 2000);
+    port.onmessage = async ({data}) => {
+      try {
+        if (data === "stop") return stop();
+        await pc.setRemoteDescription({type:"answer", sdp:data});
+      } catch (_) { stop(); }
+    };
+    await pc.setLocalDescription(await pc.createOffer());
+    if (pc.iceGatheringState !== "complete") {
+      await new Promise(resolve => {
+        pc.onicegatheringstatechange = () => { if (pc.iceGatheringState === "complete") resolve(); };
+        setTimeout(resolve, 2500);
+      });
+    }
+    if (!closed) send("offer", {sdp: pc.localDescription.sdp});
+  } catch (_) { stop(); }
+}, {once:true});
+</script>
+</html>
