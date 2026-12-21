@@ -4,27 +4,66 @@ const { pathToFileURL } = require("node:url");
 const path = require("node:path");
 const fs = require("node:fs/promises");
 
-// Only the dedicated Windows store may retain a library between launches.
-// Neither paths from the renderer nor a plaintext fallback are accepted.
-async function meetingLibrary(op, text) {
-  const { app, safeStorage, powerMonitor } = require("electron");
-  const file = path.join(app.getPath("userData"), "meeting-notes.enc");
+// NUL was not a valid character in legacy text libraries.
+const linkPrefix = "meeting-library-v2\0";
+async function readLibrary(selected, previous) {
   try {
-    if (process.platform !== "win32" || powerMonitor.getSystemIdleState(1) === "locked") return { error: "locked" };
+    const stat = await fs.lstat(selected);
+    if (!stat.isFile() || !/\.(md|txt)$/i.test(selected) || stat.size > 1024 * 1024) return { error: "invalid" };
+    const stamp = [stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(":");
+    if (previous === stamp) return { unchanged: true };
+    const data = await fs.readFile(selected);
+    if (data.length > 1024 * 1024) return { error: "invalid" };
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(data);
+    if (text.includes("\0") || !require("./renderer/meeting-notes").index(text).records.length) return { error: "invalid" };
+    return { path: selected, stamp, text };
+  } catch {
+    return { error: "invalid" };
+  }
+}
+
+// Only the native picker can grant a file link. Never accept a path from the renderer.
+async function meetingLibrary(op, contents, link) {
+  const { app, safeStorage, powerMonitor, dialog, BrowserWindow } = require("electron");
+  const file = path.join(app.getPath("userData"), "meeting-notes.enc");
+  const locked = () => powerMonitor.getSystemIdleState(1) === "locked";
+  try {
+    if (process.platform !== "win32" || locked()) return { error: "locked" };
     if (op === "forgetNotes") {
       await fs.rm(file, { force: true });
       await fs.rm(file + ".tmp", { force: true });
+      link.path = link.stamp = undefined;
       return { ok: true };
+    }
+    if (op === "refreshNotes") {
+      if (!link.path) return { unchanged: true };
+      const result = await readLibrary(link.path, link.stamp);
+      if (!result.unchanged) link.stamp = result.stamp;
+      return result.error ? { error: "unavailable", path: link.path } : result;
     }
     if (!await safeStorage.isAsyncEncryptionAvailable()) return { error: "storage" };
     if (op === "loadNotes") {
+      link.path = link.stamp = undefined;
       const decrypted = await safeStorage.decryptStringAsync(await fs.readFile(file));
-      return { text: decrypted.result };
+      if (!decrypted.result.startsWith(linkPrefix)) return { text: decrypted.result };
+      link.path = decrypted.result.slice(linkPrefix.length);
+      const result = await readLibrary(link.path);
+      link.stamp = result.stamp;
+      return result.error ? { error: "unavailable", path: link.path } : result;
     }
-    if (typeof text !== "string" || !text.trim() || Buffer.byteLength(text) > 1024 * 1024) return { error: "invalid" };
-    await fs.writeFile(file + ".tmp", await safeStorage.encryptStringAsync(text), { mode: 0o600 });
+    const choice = await dialog.showOpenDialog(BrowserWindow.fromWebContents(contents), {
+      properties: ["openFile"], defaultPath: link.path,
+      filters: [{ name: "Markdown / Text", extensions: ["md", "txt"] }]
+    });
+    if (choice.canceled || locked()) return { canceled: true };
+    const result = await readLibrary(choice.filePaths[0]);
+    if (result.error) return result;
+    const encrypted = await safeStorage.encryptStringAsync(linkPrefix + result.path);
+    await fs.writeFile(file + ".tmp", encrypted, { mode: 0o600 });
     await fs.rename(file + ".tmp", file);
-    return { ok: true };
+    link.path = result.path;
+    link.stamp = result.stamp;
+    return result;
   } catch (error) {
     return op === "loadNotes" && error.code === "ENOENT" ? { text: "" } : { error: "storage" };
   }
@@ -36,6 +75,7 @@ function installDesktopVoice({ ipcMain, contents, entry, findPython, backend, or
   const sessions = new Map();
   let capture;
   let notesIdle = Promise.resolve();
+  const link = {};
 
   async function signal(request) {
     try {
@@ -102,8 +142,8 @@ function installDesktopVoice({ ipcMain, contents, entry, findPython, backend, or
     if (event.sender !== contents || event.senderFrame !== contents.mainFrame ||
         event.senderFrame.url !== page) return { error: "invalid" };
     const { op, source, id } = request;
-    if (["loadNotes", "saveNotes", "forgetNotes"].includes(op)) {
-      const result = notesIdle.then(() => meetingLibrary(op, request.text));
+    if (["loadNotes", "importNotes", "refreshNotes", "forgetNotes"].includes(op)) {
+      const result = notesIdle.then(() => meetingLibrary(op, contents, link));
       notesIdle = result.then(() => {});
       return result;
     }
