@@ -2,6 +2,7 @@
 from research_checkpoint import POLICY as RESEARCH_CHECKPOINT_POLICY
 
 PHONE_PLANNER_PREFIX = "phone-planner-v1:"
+PAIRED_EXECUTOR_PREFIX = "paired-codex-v1:"
 VOICE_EXECUTOR_PREFIX = "voice-executor-v1:"
 VOICE_EXECUTOR_POLICY = (
     "You are executing a task delegated through a live GalaxySSI call. Choose the tools yourself, "
@@ -110,6 +111,10 @@ def is_voice_executor(conversation_id: str) -> bool:
     return str(conversation_id or "").startswith(VOICE_EXECUTOR_PREFIX)
 
 
+def is_paired_executor(conversation_id: str) -> bool:
+    return str(conversation_id or "").startswith(PAIRED_EXECUTOR_PREFIX + "client:")
+
+
 def is_phone_planner(conversation_id: str) -> bool:
     # Authenticated MQTT client scopes remain phone-owned even if an older client
     # omitted the structured planner marker. Desktop-local conversations are unchanged.
@@ -150,7 +155,7 @@ def isolated_phone_config(base: dict) -> dict:
 def thread_sandbox(conversation_id: str, desktop_sandbox: str) -> str | None:
     # A full executor grant permits using the local Codex profile, not overriding it.
     # App Server accepts null for the native sandbox on both start and resume.
-    if is_voice_executor(conversation_id) and desktop_sandbox == "danger-full-access":
+    if (is_voice_executor(conversation_id) or is_paired_executor(conversation_id)) and desktop_sandbox == "danger-full-access":
         return None
     return "read-only" if is_phone_planner(conversation_id) or is_private_report(conversation_id) else desktop_sandbox
 

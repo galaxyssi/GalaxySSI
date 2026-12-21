@@ -693,7 +693,7 @@ internal fun MobileNativeAgent.executeParallelActions(
 private fun AgentPlanExecutionParallelMode.auditValue(): String = name.lowercase()
 
 private fun MobileNativeAgent.materializeCurrentInput(plan: AgentPlan, action: AgentAction): AgentAction {
-    if (VoiceTaskRoute.isDirect(activeConversationTurnId)) return action
+    if (VoiceTaskRoute.isDirect(activeConversationTurnId) || AgentCodexExecution.owns(action)) return action
     val supervised = action.isSupervisedProjectConnector()
     return plan.materializeToolInput(action, supervised || AgentModelPlannerSettingsStore(appContext).load().multiAgentCoordination)
 }
@@ -1323,10 +1323,10 @@ internal fun MobileNativeAgent.acceptConnectorResponseInternal(
     ) {
         return snapshot()
     }
-    val directVoice = VoiceTaskRoute.isDirect(turnId)
-    val rawResponse = if (directVoice) content else content.trim().take(MAX_CONNECTOR_RESPONSE_CHARACTERS)
+    val directResult = VoiceTaskRoute.isDirect(turnId) || AgentCodexExecution.owns(completedAction)
+    val rawResponse = if (directResult) content else content.trim().take(MAX_CONNECTOR_RESPONSE_CHARACTERS)
     val normalizedRichOutput = AgentRichContentCodec.normalize(richOutputJson)
-    val responseSelfCheck = if (success && !supervisedProjectResponse && !directVoice) {
+    val responseSelfCheck = if (success && !supervisedProjectResponse && !directResult) {
         AgentResponseSelfCheck.evaluate(
             latestRequest = currentGoal,
             response = rawResponse,
@@ -1391,7 +1391,7 @@ internal fun MobileNativeAgent.acceptConnectorResponseInternal(
                 "non_retriable" to providerFailure.permanent.toString()
             )
         )
-        continueWithConnectorFallback(plan, failedResult)?.let { return it }
+        if (!directResult) continueWithConnectorFallback(plan, failedResult)?.let { return it }
     }
     val completedMetadata = pendingResult.metadata - setOf(
         "timeout_stage",
@@ -1542,7 +1542,7 @@ internal fun MobileNativeAgent.acceptConnectorResponseInternal(
     }
     val preservesToolGraph = effectiveSuccess && responsePlan.hasOutputHandoffFrom(actionId)
     // A terminal Codex error is the result of the relay, not a request to execute again.
-    val shouldReplan = !directVoice && ((hasPendingActions && !preservesToolGraph) || !effectiveSuccess)
+    val shouldReplan = !directResult && ((hasPendingActions && !preservesToolGraph) || !effectiveSuccess)
     val continuedPlan = if (shouldReplan) {
         if (!advanceExecutionLoop(
                 nextPhase = AgentExecutionLoopPhase.REPLAN,

@@ -527,6 +527,15 @@ class AndroidAgentActionExecutor(private val context: Context) : AgentActionExec
         // A restored ordinary plan is not authority to dispatch a different team or connector in a confirmed chat.
         val chat = action.parameters[INTERNAL_CONVERSATION_ID].orEmpty()
         val turn = action.parameters[INTERNAL_TURN_ID].orEmpty()
+        if (AgentCodexExecution.owns(action)) {
+            val goal = action.parameters["original_goal"].orEmpty()
+            if (!runCatching { AgentCodexExecution.verified(context, action, chat, turn, goal) }.getOrDefault(false)) {
+                val reason = if (action.parameters["destination_ambiguous"] == "true")
+                    R.string.agent_codex_destination_ambiguous else R.string.agent_codex_destination_missing
+                return AgentActionResult(action.id, false, context.getString(reason), mapOf("non_retriable" to "true"))
+            }
+            return dispatchContactTask(action, action.parameters.getValue("connector_id"), goal)
+        }
         if (VoiceTaskRoute.isDirect(turn)) {
             val contact = action.parameters["connector_id"].orEmpty()
             val goal = action.parameters["original_goal"].orEmpty()
@@ -1185,8 +1194,11 @@ class AndroidAgentActionExecutor(private val context: Context) : AgentActionExec
                 .put("at", System.currentTimeMillis())
                 .put("detail", action.target))
         val direct = VoiceTaskRoute.isDirect(turnId)
+        val codexExecution = AgentCodexExecution.owns(action)
         val messageId = if (direct) {
             VoiceTaskRoute.directSource(turnId)
+        } else if (codexExecution) {
+            AgentTeamDispatchIds.sourceMessageId("agent-codex:" + turnId)
         } else if (managedTeamAction) {
             val stableIdentity = action.parameters["idempotency_key"].orEmpty().ifBlank { action.id }
             AgentTeamDispatchIds.sourceMessageId("member:$stableIdentity")
@@ -1195,7 +1207,7 @@ class AndroidAgentActionExecutor(private val context: Context) : AgentActionExec
         }
         traceDispatchStage("message_id_reserved")
         val pinned = PinnedDesktopTeam.PIN in action.parameters
-        val observed = if (pinned || direct || VoiceScheduleBinding.isScope(conversationId) ||
+        val observed = if (pinned || direct || codexExecution || VoiceScheduleBinding.isScope(conversationId) ||
             PhoneAssistantTaskControl.isIndependentReadOnlyRequest(action)) emptyList()
             else observationContextStore.peek(observationTargetId, conversationId)
         traceDispatchStage("observed_context_loaded")
@@ -1246,7 +1258,7 @@ class AndroidAgentActionExecutor(private val context: Context) : AgentActionExec
         }
         traceDispatchStage("run_bridge_ready")
         val promptAssemblyStartedAt = SystemClock.elapsedRealtime()
-        val outboundPrompt = if (pinned || direct) prompt else promptWithConversationContext(
+        val outboundPrompt = if (pinned || direct || codexExecution) prompt else promptWithConversationContext(
             action,
             promptWithObservedContext(prompt, observed),
             managedByDesktop = AppStore.usesPcConnectorTunnel(context, contactId)

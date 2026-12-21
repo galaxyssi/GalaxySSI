@@ -1428,9 +1428,10 @@ internal fun MainActivity.submitAgentGoal(
     }
     // Only the user's composer/dictation may choose a new execution destination.
     // Never promote model-generated overrides, screen contents or file recovery text.
-    val delegation = if (voiceRoute == null && healthCareSubmission == null && fileReadSource == null &&
+    val ordinaryInput = voiceRoute == null && healthCareSubmission == null && fileReadSource == null &&
         (goalOverride == null || userDictation || voiceTraceId.isNotBlank()) &&
-        this !is ScreenAssistantChatActivity && conversation.globalTopicKey.isBlank()) {
+        this !is ScreenAssistantChatActivity && conversation.globalTopicKey.isBlank()
+    val delegation = if (ordinaryInput) {
         AgentCodexDelegation.parse(goal, explicitMembers)
     } else null
     val directVoice = voiceRoute?.direct == true || delegation != null
@@ -1486,7 +1487,9 @@ internal fun MainActivity.submitAgentGoal(
     val submittedModel = AgentModelSelectionSettings.selection(this, conversation.id)
     if (delegation == null) AgentTurnReceipt.begin(this, conversation.id, turnId, submittedModel,
         voice = voiceTraceId.isNotBlank() || voiceRoute != null, voiceRoute = voiceRoute,
-        allowVoiceRecall = voiceRoute != null && VoicePriorTask.allowed(conversation))
+        allowVoiceRecall = voiceRoute != null && VoicePriorTask.allowed(conversation),
+        agentInput = goal.takeIf { ordinaryInput && attachments.isEmpty() && requestedMembers.isEmpty() &&
+            explicitMembers.isEmpty() && pinnedGroup == null }.orEmpty())
     onAgentTurnSubmitted(conversation.id, turnId, goal, attachments)
     if (fileReadSource != null) AgentTurnReceipt.bindFileRead(this, fileReadSource, turnId)
     onTurnCreated?.invoke(turnId)
