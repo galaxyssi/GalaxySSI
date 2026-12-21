@@ -1379,7 +1379,8 @@ internal fun MainActivity.submitAgentGoal(
     healthCareSubmission: HealthCareDiscussionPreview? = null,
     fileReadSource: AgentFileKey? = null,
     voiceRoute: VoiceTaskRoute? = null,
-    voiceWritten: VoiceWrittenInput? = null
+    voiceWritten: VoiceWrittenInput? = null,
+    userDictation: Boolean = false
 ) {
     if (isSubmissionCancelled()) return
     val submissionStartedAt = SystemClock.elapsedRealtime()
@@ -1425,17 +1426,24 @@ internal fun MainActivity.submitAgentGoal(
         }
         return
     }
-    val directVoice = voiceRoute?.direct == true
+    // Only the user's composer/dictation may choose a new execution destination.
+    // Never promote model-generated overrides, screen contents or file recovery text.
+    val delegation = if (voiceRoute == null && healthCareSubmission == null && fileReadSource == null &&
+        (goalOverride == null || userDictation || voiceTraceId.isNotBlank()) &&
+        this !is ScreenAssistantChatActivity && conversation.globalTopicKey.isBlank()) {
+        AgentCodexDelegation.parse(goal, explicitMembers)
+    } else null
+    val directVoice = voiceRoute?.direct == true || delegation != null
     if (!directVoice && !ensureCollaborationLoaded(conversation.id) {
         if (goalOverride != null || (agentTranscriptStore.activeConversation().id == conversation.id &&
             agentGoalInput.text?.toString()?.trim() == goal)) {
             submitAgentGoal(voiceTraceId, pendingVoiceDedupeKey, pendingVoiceConversationId, goalOverride,
                 attachmentsOverride, displayGoalOverride, onTurnCreated, isSubmissionCancelled, healthCareSubmission, fileReadSource,
-                voiceRoute, voiceWritten)
+                voiceRoute, voiceWritten, userDictation)
         }
     }) return
     val pinnedGroup = CollaborationGroupStore.cached(conversation.id)?.takeIf { !directVoice && it.confirmedDesktopTurn.isNotBlank() }
-    if (pinnedGroup == null && goalOverride == null && handleAutoGoalTeam(conversation, goal,
+    if (!directVoice && pinnedGroup == null && goalOverride == null && handleAutoGoalTeam(conversation, goal,
             attachments.isNotEmpty() || explicitMembers.isNotEmpty())) return
     if (pinnedGroup != null) {
         val refusal = when {
@@ -1453,7 +1461,7 @@ internal fun MainActivity.submitAgentGoal(
         }
     }
     val requestedMembers = if (directVoice) emptyList() else collaborationRequestedMembers(conversation.id, explicitMembers, goalOverride == null)
-    if (pinnedGroup == null && healthCareSubmission == null && goalOverride == null && attachments.isEmpty() && conversation.globalTopicKey.isBlank()) {
+    if (!directVoice && pinnedGroup == null && healthCareSubmission == null && goalOverride == null && attachments.isEmpty() && conversation.globalTopicKey.isBlank()) {
         if (CollaborationGroupStore.cached(conversation.id) != null || requestedMembers.isNotEmpty()) {
             if (offerPrivateLabQuery(conversation.id, goal)) return
         } else if (submitLocalHealthQuery(conversation.id, goal)) return
@@ -1471,11 +1479,12 @@ internal fun MainActivity.submitAgentGoal(
         return
     }
     if (voiceRoute != null && (pinnedGroup != null || requestedMembers.isNotEmpty())) return
-    val turnId = healthCareSubmission?.grant?.turnId ?: voiceRoute?.newTurn() ?: UUID.randomUUID().toString()
+    val turnId = if (delegation != null) VoiceTaskRoute.newDirectTurn()
+        else healthCareSubmission?.grant?.turnId ?: voiceRoute?.newTurn() ?: UUID.randomUUID().toString()
     if (healthCareSubmission != null && (healthCareSubmission.grant.conversationId != conversation.id ||
             healthCareSubmission.question != goal)) return
     val submittedModel = AgentModelSelectionSettings.selection(this, conversation.id)
-    AgentTurnReceipt.begin(this, conversation.id, turnId, submittedModel,
+    if (delegation == null) AgentTurnReceipt.begin(this, conversation.id, turnId, submittedModel,
         voice = voiceTraceId.isNotBlank() || voiceRoute != null, voiceRoute = voiceRoute,
         allowVoiceRecall = voiceRoute != null && VoicePriorTask.allowed(conversation))
     onAgentTurnSubmitted(conversation.id, turnId, goal, attachments)
@@ -1486,13 +1495,13 @@ internal fun MainActivity.submitAgentGoal(
     agentVoiceConversation?.onTurnSubmitted(voiceTraceId, turnId, displayGoal)
     AppVoiceControlBridge.bindTurn(voiceTraceId, conversation.id, turnId)
     AgentTurnMentionRegistry.put(turnId, requestedMembers)
-    val preparedContext = if (initialAgentHydrationPending || fileReadSource != null || pinnedGroup != null || voiceRoute != null) {
+    val preparedContext = if (initialAgentHydrationPending || fileReadSource != null || pinnedGroup != null || voiceRoute != null || directVoice) {
         null
     } else {
         agentTranscriptStore.preparedContext(conversation.id)
     }
     preparedContext?.let { prepared -> agentContextBeforeTurn[turnId] = prepared }
-    val cachedPriorVisualReference = if (pinnedGroup == null && voiceRoute == null && attachments.isEmpty()) {
+    val cachedPriorVisualReference = if (!directVoice && pinnedGroup == null && voiceRoute == null && attachments.isEmpty()) {
         AgentConversationVisualContext.latest(preparedContext)
             ?: agentTranscriptWindow.takeIf { it.conversationId == conversation.id }?.let { window ->
                 AgentConversationVisualContext.latest(window.entries)
@@ -1534,7 +1543,7 @@ internal fun MainActivity.submitAgentGoal(
         1 -> "[${attachments.first().displayName}]"
         else -> getString(R.string.agent_attachment_count, attachments.size)
     }
-    if (voiceRoute == null) AgentTurnAttachmentRegistry.put(turnId, attachments)
+    if (voiceRoute == null && !directVoice) AgentTurnAttachmentRegistry.put(turnId, attachments)
     if (goalOverride == null) {
         agentGoalInput.setText("")
         agentInputAttachments.clear()
@@ -1555,13 +1564,21 @@ internal fun MainActivity.submitAgentGoal(
     }
     val submittedText = displayGoal.ifBlank { attachmentLabel }
     val modelReviewRevision = conversationWindow.teamReview.revision.takeIf {
-        goalOverride == null && displayGoalOverride == null && voiceTraceId.isBlank() && pendingVoiceDedupeKey.isBlank() &&
+        !directVoice && goalOverride == null && displayGoalOverride == null && voiceTraceId.isBlank() && pendingVoiceDedupeKey.isBlank() &&
             healthCareSubmission == null && fileReadSource == null && this !is ScreenAssistantChatActivity &&
             allowsModelTeamTurn(conversation, goal, attachments.isNotEmpty(), requestedMembers.isNotEmpty() ||
                 explicitMembers.isNotEmpty() || CollaborationGroupStore.cached(conversation.id) != null)
     }
     val richOutputJson = AgentRichContentCodec.encode(attachments.map(AgentInputAttachment::richBlock))
     agentSubmissionExecutor.execute {
+        val previous = if (delegation == AgentCodexDelegation.PREVIOUS && attachments.isEmpty()) {
+            runCatching {
+                val entry = agentTranscriptStore.page(conversation.id).entries.lastOrNull {
+                    it.role == AgentTranscriptRole.USER && (pendingVoiceDedupeKey.isEmpty() || it.dedupeKey != pendingVoiceDedupeKey)
+                }
+                if (entry != null && entry.textChunkCount > 0) agentTranscriptStore.fullEntry(entry.id) else entry
+            }.getOrNull()
+        } else null
         if (pendingVoiceDedupeKey.isNotBlank()) {
             agentTranscriptStore.upsert(
                 AgentTranscriptRole.USER,
@@ -1591,32 +1608,56 @@ internal fun MainActivity.submitAgentGoal(
             routePinnedDesktopFollowup(pinnedGroup, turnId, goal, isSubmissionCancelled)
             return@execute
         }
-        val phoneClock = voiceRoute?.let { route ->
+        fun notSent(reason: Int) {
+            AgentTurnAttachmentRegistry.remove(turnId)
+            AgentTurnMentionRegistry.remove(turnId)
+            agentTranscriptStore.upsert(AgentTranscriptRole.ASSISTANT, getString(reason),
+                dedupeKey = "delivery-failed:voice-$turnId", conversationId = conversation.id,
+                turnId = turnId, taskId = turnId)
+            AgentTurnReceipt.voicePhase(this, conversation.id, turnId, AgentPhase.FAILED)
+            runOnUiThread {
+                pendingAgentReplyIndicators.remove(turnId)
+                agentVoiceConversation?.taskPhase(conversation.id, turnId, AgentPhase.FAILED)
+                if (!isDestroyed && agentTranscriptStore.activeConversation().id == conversation.id)
+                    refreshAgentTranscriptWindow(conversation.id)
+            }
+        }
+        val route = if (delegation == null) voiceRoute else {
+            val targets = runCatching {
+                val preferred = explicitMembers.singleOrNull()?.agentId?.takeIf { it.endsWith(":codex") }
+                    ?: submittedModel.targetId
+                CodexVoiceLink.pairedTargets(applicationContext, preferred).filter { it.fullExecutor }
+            }.getOrDefault(emptyList())
+            val selected = targets.singleOrNull()?.directRoute()
+            AgentTurnReceipt.begin(this, conversation.id, turnId, submittedModel,
+                voice = userDictation || voiceTraceId.isNotBlank(), voiceRoute = selected)
+            if (selected == null) {
+                notSent(if (targets.isEmpty()) R.string.agent_codex_destination_missing
+                    else R.string.agent_codex_destination_ambiguous)
+                return@execute
+            }
+            selected
+        }
+        val phoneClock = voiceRoute?.takeUnless { it.direct }?.let { route ->
             VoiceTimerIntent.parse(route.target, goal, attachments.isNotEmpty())
                 ?.bind(AgentDeviceOperationStore(applicationContext).timers(conversation.id))
                 ?: VoiceClockIntent.parse(route.target, goal, attachments.isNotEmpty())?.action()
         }
-        val voiceGoal = if (voiceRoute != null && attachments.isNotEmpty()) {
+        val voiceGoal = if (route != null && attachments.isNotEmpty()) {
             val manifest = runCatching {
                 VoiceTaskFiles.stage(applicationContext, conversation.id, turnId, attachments, voiceWritten)
             }.getOrElse {
-                AgentTurnAttachmentRegistry.remove(turnId)
-                AgentTurnMentionRegistry.remove(turnId)
-                agentTranscriptStore.upsert(AgentTranscriptRole.ASSISTANT, getString(R.string.voice_task_file_failed),
-                    dedupeKey = "delivery-failed:voice-$turnId", conversationId = conversation.id,
-                    turnId = turnId, taskId = turnId)
-                AgentTurnReceipt.voicePhase(this, conversation.id, turnId, AgentPhase.FAILED)
-                runOnUiThread {
-                    pendingAgentReplyIndicators.remove(turnId)
-                    agentVoiceConversation?.taskPhase(conversation.id, turnId, AgentPhase.FAILED)
-                    if (!isDestroyed && agentTranscriptStore.activeConversation().id == conversation.id)
-                        refreshAgentTranscriptWindow(conversation.id)
-                }
+                notSent(R.string.voice_task_file_failed)
                 return@execute
             }
             AgentVisualTurnPolicy.goalWithAttachmentEvidence(goal, attachments, manifest)
+        } else if (delegation != null) {
+            delegation.instruction(goal, conversation.id, previous) ?: run {
+                notSent(R.string.agent_codex_previous_missing)
+                return@execute
+            }
         } else goal
-        val priorVisualReference = if (voiceRoute == null && attachments.isEmpty()) {
+        val priorVisualReference = if (route == null && attachments.isEmpty()) {
             cachedPriorVisualReference ?: AgentConversationVisualContext.latest(
                 agentTranscriptStore.context(
                     conversationId = conversation.id,
@@ -1636,13 +1677,13 @@ internal fun MainActivity.submitAgentGoal(
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
             if (isSubmissionCancelled()) {
-                if (voiceRoute?.target == "desktop") {
+                if (route?.target == "desktop") {
                     AgentTurnAttachmentRegistry.remove(turnId)
                     VoiceDesktopStop.beforeDispatch(applicationContext, conversation.id, turnId)
                 }
                 return@runOnUiThread
             }
-            if (voiceRoute != null) {
+            if (route != null) {
                 val mode = mobileNativeAgent.safetySettings().taskExecutionMode
                 if (phoneClock != null && !PhoneAssistantTaskControl.isReadOnly(turnId) &&
                     AgentTaskExecutionModePolicy.resolve(goal, mode).mode != AgentTaskExecutionMode.PLAN_ONLY) {
@@ -1655,9 +1696,9 @@ internal fun MainActivity.submitAgentGoal(
                     agentInputAttachments.removeAll(attachments.toSet())) renderAgentInputAttachments()
                 executeConcurrentAgentGoal(
                     voiceGoal, AgentConversationContext(conversation.id, "", emptyList(), privateMode = true, trackingPaused = true),
-                    conversation.id, turnId, deterministicAction = voiceRoute.planner(submittedModel),
+                    conversation.id, turnId, deterministicAction = route.planner(submittedModel),
                     isSubmissionCancelled = isSubmissionCancelled,
-                    executionMode = mode, voiceRoute = voiceRoute
+                    executionMode = mode, voiceRoute = route
                 )
                 refreshAgentTranscriptWindow(conversation.id)
                 return@runOnUiThread

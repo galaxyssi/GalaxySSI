@@ -668,6 +668,9 @@
     <string name="security_revoked_all_pc">已撤销所有 PC 配对</string>
     <string name="status_unknown">未知</string>
     <string name="agent_tab_title">GalaxySSI</string>
+    <string name="agent_codex_destination_missing">未发送。当前没有可用的已授权 Codex 电脑，请检查配对和 Desktop 连接。</string>
+    <string name="agent_codex_destination_ambiguous">未发送。有多台可用电脑，请在模型选择中指定目标电脑上的 Codex。</string>
+    <string name="agent_codex_previous_missing">未发送。无法确定上一条请求，请在发给 Codex 的指令中写明任务。</string>
     <string name="agent_brand_subtitle">超级智能体</string>
     <string name="agent_more_actions">Agent 更多操作</string>
     <string name="agent_tab_subtitle">手机本体超级智能体</string>

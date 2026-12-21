@@ -297,6 +297,7 @@ internal fun MainActivity.handleAgentVoiceResult(text: String) {
     } else {
         submitAgentGoal(
             goalOverride = text,
+            userDictation = true,
             attachmentsOverride = agentInputAttachments.toList()
         )
     }
