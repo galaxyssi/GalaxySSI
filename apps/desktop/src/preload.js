@@ -6,6 +6,11 @@ contextBridge.exposeInMainWorld("galaxyssi", {
   synthesizeSpeech: (payload) => ipcRenderer.invoke("tts:synthesize", payload),
   transcribeSpeech: (payload) => ipcRenderer.invoke("stt:transcribe", payload),
   desktopVoice: (request) => ipcRenderer.invoke("desktop-voice", request),
+  onDesktopDraft: (handler) => {
+    const listener = (_event, data) => handler(data);
+    ipcRenderer.on("desktop-draft", listener);
+    return () => ipcRenderer.removeListener("desktop-draft", listener);
+  },
   onDesktopAudio: (handler) => {
     const listener = (_event, data) => handler(data);
     ipcRenderer.on("desktop-audio", listener);

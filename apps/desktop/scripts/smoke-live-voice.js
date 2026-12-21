@@ -45,7 +45,7 @@ async function prepare(locale, restored) {
   const tracks = [], operations = [];
   const drafts = [];
   const filePath = restored?.path || "C:\\Meeting\\notes.md";
-  let saved = restored?.text || "", edited = "", failNext = false;
+  let saved = restored?.text || "", edited = "", failNext = false, preview, releaseDraft;
   Object.defineProperty(navigator, "mediaDevices", { value: {
     enumerateDevices: async () => [{ kind: "audioinput", deviceId: "usb", label: "USB Microphone" }],
     getUserMedia: async () => {
@@ -62,10 +62,11 @@ async function prepare(locale, restored) {
     onSensitiveStateClear(fn) { window.clearVoice = fn; },
     onSensitiveStateResume(fn) { window.unlockVoice = fn; },
     onDesktopAudio(fn) { push = fn; return () => { push = null; }; },
+    onDesktopDraft(fn) { preview = fn; },
     async desktopVoice(req) {
       operations.push(req.op + "-" + req.source);
       if (req.op === "importNotes") {
-        saved = "## Queue latency\nI measured queue time and removed a wait.\n## Cooking\nPrivate recipe.";
+        saved = "Q: How did you improve queue latency?\nA: I measured queue time.\n## Cooking\nPrivate recipe.";
         return { text: saved, path: filePath };
       }
       if (req.op === "loadNotes") return { text: saved, path: saved && filePath };
@@ -77,6 +78,13 @@ async function prepare(locale, restored) {
       }
       if (req.op === "suggest") {
         drafts.push(req);
+        if (drafts.length === 1 || drafts.length === 2) {
+          if (drafts.length === 2) {
+            preview({ key: drafts[0].draftKey, sentence: "Retired answer." });
+            preview({ key: req.draftKey, sentence: "Removing that extra wait shortened the queue." });
+          }
+          await new Promise(resolve => { releaseDraft = resolve; });
+        }
         if (failNext) { failNext = false; return { error: "suggestion" }; }
         if (req.previousAnswer) return { english: "Removing that extra wait shortened the queue.",
           chinese: "去掉多余的等待后，排队时间缩短了。", topicTranslation: "你是怎么降低排队延迟的？", source: 1 };
@@ -238,6 +246,9 @@ async function prepare(locale, restored) {
     if (drafts.length) throw new Error("Microphone triggered a draft");
     change("Language", "original");
     say("system", "latency", "How did you improve queue latency?");
+    await until(() => el("Partial").textContent.includes("I measured queue time."));
+    if (!operations.includes("warmDraft-system") || el("History").childElementCount) throw new Error("Unexpected cold start or unverified history");
+    releaseDraft();
     await until(() => last(".lv-answer").includes("queue time"));
     if (drafts.length !== 1 || drafts[0].source !== "system" || drafts[0].notes.length !== 1 ||
         JSON.stringify(drafts).includes("recipe") || JSON.stringify(drafts).includes("review the timing") ||
@@ -253,7 +264,11 @@ async function prepare(locale, restored) {
       }
     }
     el("Retry").click();
+    await until(() => el("Partial").textContent.includes("extra wait"));
+    if (el("Partial").textContent.includes("Retired") || last(".lv-answer").includes("extra wait")) throw new Error("Wrong provisional draft");
+    releaseDraft();
     await until(() => last(".lv-answer").includes("extra wait"));
+    if (el("Partial").textContent) throw new Error("Preview remained after completion");
     if (drafts[1].topic !== drafts[0].topic || !drafts[1].previousAnswer.includes("queue time") ||
         el("History").querySelectorAll(".lv-topic").length !== 1 || !el("History").innerText.includes("queue time")) throw new Error("Lost first draft");
     failNext = true;

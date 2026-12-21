@@ -73,7 +73,9 @@
 }
 #liveDraft { overflow-y: auto; overflow-wrap: anywhere; padding: 10px 6px 12px 0; overscroll-behavior: contain; }
 #liveDraft p:empty, #liveProgress:empty, #liveFileStatus:empty { display: none; }
-#liveHistory article + article { border-top: 1px solid var(--line); margin-top: 15px; padding-top: 15px; }
+#liveHistory article + article, #liveHistory:not(:empty) + #livePartial .lv-question {
+  border-top: 1px solid var(--line); margin-top: 15px; padding-top: 15px;
+}
 .lv-question { position: relative; color: #2f69b0; border-left: 3px solid currentColor; padding-left: 10px; }
 .lv-question:has(#liveRetry) { padding-right: 36px; min-height: 30px; }
 .lv-topic, .lv-answer { font-weight: 550; }
