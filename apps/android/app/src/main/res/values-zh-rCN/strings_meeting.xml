@@ -126,6 +126,8 @@
     <string name="meeting_ask">追问</string>
     <string name="meeting_private_draft">拟稿</string>
     <string name="meeting_minutes">会议纪要</string>
+    <string name="meeting_minutes_generating">正在整理会议纪要…</string>
+    <string name="meeting_back_captions">返回字幕</string>
     <string name="meeting_continue_voice">开启实时对话，安排后续任务</string>
     <string name="meeting_not_offered">当前通话无法选择这份纪要，未共享文字。</string>
     <string name="meeting_from">开始时间</string>

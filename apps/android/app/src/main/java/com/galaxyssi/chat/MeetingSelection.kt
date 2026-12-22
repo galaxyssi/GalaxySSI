@@ -37,7 +37,18 @@ internal class MeetingSelection(lines: List<MeetingTranscript.Line>, start: Int 
         return result.toString()
     }
 
-    /** A separate, explicit preview action for a long meeting. Never used by submission. */
+    /** Never split a caption or silently omit an oversized section. */
+    fun minuteRanges(): List<IntRange> {
+        val ranges = mutableListOf<IntRange>()
+        var next = 0
+        while (next < sections.size) {
+            val range = segment(next) ?: return emptyList()
+            ranges.add(range)
+            next = range.last + 1
+        }
+        return ranges
+    }
+
     fun segment(first: Int): IntRange? {
         if (first !in sections.indices) return null
         var bytes = 0

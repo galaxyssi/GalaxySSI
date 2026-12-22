@@ -41,6 +41,9 @@ internal class MeetingAssistant(
     private val answers = MeetingResults()
     private var pendingKey: MeetingResults.Key? = null
     private var offerOnConnect: MeetingResults.Key? = null
+    private var pendingFinished = CompletableDeferred<Unit>()
+    private var phoneResult: MeetingResults.Key? = null
+    val hasPhoneMinutes get() = phoneResult != null
 
     fun disconnected() {
         offerOnConnect = null
@@ -69,6 +72,9 @@ internal class MeetingAssistant(
             target = next
             pending = null
             pendingKey = null
+            phoneResult = null
+            pendingFinished.complete(Unit)
+            pendingFinished = CompletableDeferred()
             answers.clear()
         }
         label = link?.label.orEmpty()
@@ -108,6 +114,9 @@ internal class MeetingAssistant(
         pendingKey?.let { answers.put(it, result, answered) }
         pendingKey = null
         pending = null
+        val finished = pendingFinished
+        pendingFinished = CompletableDeferred()
+        finished.complete(Unit)
         showAnswer?.invoke()
     }
 
@@ -134,6 +143,87 @@ internal class MeetingAssistant(
         setLineSpacing(0f, 1.15f)
         setPadding(0, host.dp(6), 0, host.dp(6))
         isSaveEnabled = false
+    }
+
+    /** One tap requests just this finished phone meeting, never other scenes in the journal. */
+    suspend fun phoneMinutes(first: Int, focused: () -> Boolean, render: (String, Boolean) -> Unit) {
+        phoneResult = null
+        if (!visible() || !ended() || panel != null) return render(host.getString(R.string.meeting_not_started), true)
+        val selection = MeetingSelection(transcript.lines, maxOf(start, first))
+        val ranges = selection.minuteRanges()
+        val chat = conversation
+        val route = target
+        val body = StringBuilder()
+        fun status(message: Int, retry: Boolean = false) {
+            render(body.toString() + host.getString(message), retry)
+        }
+        if (ranges.isEmpty()) return status(if (selection.sections.isEmpty())
+            R.string.meeting_empty_range else R.string.meeting_shorten_range)
+        if (chat == null || route == null) return status(R.string.meeting_not_paired, true)
+        fun active() = visible() && ended() && focused() && target == route
+        for (range in ranges) {
+            val material = selection.selected(range.first, range.last) ?: return status(R.string.meeting_shorten_range)
+            val key = answers.key(true, material)
+            val title = host.getString(R.string.meeting_minutes_range,
+                selection.sections[range.first].first, selection.sections[range.last].last)
+            if (ranges.size > 1) body.append(title).append('\n')
+            if (answers[key]?.answered != true) {
+                status(R.string.meeting_minutes_generating)
+                val existing = pendingKey == key
+                if (pending != null) pendingFinished.await()
+                if (!existing && answers[key]?.answered != true) {
+                    if (!active()) return status(R.string.meeting_not_started, true)
+                    if (!VoiceInlineInput.supportsQuestions(route.route) && samePeer(chat, route)) {
+                        runCatching {
+                            GalaxySSIMqttClient.requestDesktopTools(host.applicationContext, route.desktop)
+                            withTimeoutOrNull(4500L) {
+                                while (!VoiceInlineInput.supportsQuestions(route.route)) delay(150)
+                            }
+                        }.onFailure { if (it is CancellationException) throw it }
+                    }
+                    if (!active() || !ready(chat, route)) return status(R.string.meeting_not_paired, true)
+                    val created = CompletableDeferred<Unit>()
+                    val job = currentCoroutineContext().job
+                    var accepting = true
+                    try {
+                        host.submitAgentGoal(pendingVoiceConversationId = chat,
+                            goalOverride = host.getString(R.string.meeting_minutes_prompt),
+                            attachmentsOverride = emptyList(), voiceRoute = route,
+                            voiceWritten = VoiceWrittenInput(material), displayGoalOverride = title,
+                            isSubmissionCancelled = {
+                                !created.isCompleted && (!job.isActive || !accepting || !active() || !ready(chat, route))
+                            },
+                            onTurnCreated = { turn ->
+                                if (target == route && accepting && !created.isCompleted) {
+                                    pending = MeetingAnswer(chat, turn)
+                                    pendingKey = key
+                                    created.complete(Unit)
+                                }
+                            })
+                        if (withTimeoutOrNull(10_000L) { created.await() } == null)
+                            return status(R.string.meeting_not_started, true)
+                    } finally {
+                        accepting = false
+                    }
+                    if (pendingKey == key) pendingFinished.await()
+                }
+            }
+            val result = answers[key] ?: return status(R.string.agent_status_failed, true)
+            if (!result.answered) return render(body.toString() + result.text, true)
+            body.append(result.text).append("\n\n")
+        }
+        val summary = body.toString().trimEnd()
+        phoneResult = answers.key(true, "summary\u0000$summary").also { answers.put(it, summary, true) }
+        render(summary, false)
+    }
+
+    fun followUpPhoneMinutes(text: String) {
+        val key = phoneResult ?: return
+        val route = target ?: return
+        if (!visible() || !ended() || conversation == null || !samePeer(conversation, route) ||
+            pending != null || answers[key]?.text != text || text.isBlank()) return
+        offerOnConnect = key
+        continueByVoice()
     }
 
     fun open(minutes: Boolean) {

@@ -126,6 +126,8 @@
     <string name="meeting_ask">Ask</string>
     <string name="meeting_private_draft">Draft</string>
     <string name="meeting_minutes">Minutes</string>
+    <string name="meeting_minutes_generating">Preparing meeting minutes…</string>
+    <string name="meeting_back_captions">Back to captions</string>
     <string name="meeting_continue_voice">Start voice chat to assign a follow-up</string>
     <string name="meeting_not_offered">Minutes unavailable for selection. No text was shared.</string>
     <string name="meeting_from">Start time</string>

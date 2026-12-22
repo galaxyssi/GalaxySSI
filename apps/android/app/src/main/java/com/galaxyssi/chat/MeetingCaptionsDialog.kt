@@ -105,6 +105,10 @@ internal class MeetingCaptionsDialog(
     private val muted = host.getColor(R.color.agent_model_picker_muted)
     private val ink = host.getColor(R.color.text_primary)
     private val surface = host.getColor(R.color.surface_bg)
+    private val pages = FrameLayout(host)
+    private var minutesPage: View? = null
+    private var minutesJob: Job? = null
+    private var minutesAddedSecure = false
     private val root = LinearLayout(host).apply {
         orientation = LinearLayout.VERTICAL
         setBackgroundColor(surface)
@@ -263,7 +267,8 @@ internal class MeetingCaptionsDialog(
     }
 
     init {
-        setContentView(root)
+        pages.addView(root, -1, -1)
+        setContentView(pages)
         window?.apply {
             setLayout(-1, -1)
             statusBarColor = surface
@@ -392,6 +397,7 @@ internal class MeetingCaptionsDialog(
 
     private fun switchScene(next: MeetingScene) {
         if (scene == next) return
+        hidePhoneMinutes()
         assistant.dismiss()
         hideUsage()
         val wasPaused = state == State.PAUSED || (state == State.LIVE && microphoneOff)
@@ -513,7 +519,8 @@ internal class MeetingCaptionsDialog(
                 muteCall()
                 render()
             }
-            !chat && state == State.ENDED && hasMeetingContent() -> assistant.open(minutes = true)
+            !chat && state == State.ENDED && hasMeetingContent() ->
+                if (phone) showPhoneMinutes() else assistant.open(minutes = true)
             else -> startCall()
         }
     }
@@ -533,8 +540,89 @@ internal class MeetingCaptionsDialog(
         if (android.os.Build.VERSION.SDK_INT >= 26) tooltipText = contentDescription
     }
 
-    private fun hasMeetingContent() = transcript.lines.any {
-        it.speaker.isBlank() && !it.written && it.original.isNotBlank()
+    private fun hasMeetingContent() = (transcript.lines.lastIndex downTo (if (phone) floating.first else 0)).any {
+        val line = transcript.lines[it]
+        line.speaker.isBlank() && !line.written && line.original.isNotBlank()
+    }
+
+    private fun showPhoneMinutes() {
+        if (minutesPage != null || !isShowing || closing || disposed) return
+        val secure = WindowManager.LayoutParams.FLAG_SECURE
+        minutesAddedSecure = ((window?.attributes?.flags ?: 0) and secure) == 0
+        window?.addFlags(secure)
+        val page = LinearLayout(host).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(surface)
+            setPadding(dp(16), dp(4), dp(16), dp(14))
+        }
+        page.addView(row().apply {
+            addView(ImageButton(host).apply {
+                setImageResource(R.drawable.ic_navigation_back)
+                setColorFilter(ink)
+                setBackgroundColor(Color.TRANSPARENT)
+                contentDescription = host.getString(R.string.meeting_back_captions)
+                setOnClickListener { hidePhoneMinutes() }
+            }, dp(40), dp(48))
+            addView(label(19, ink, true).apply { setText(R.string.meeting_minutes) }, flex())
+        }, -1, -2)
+        val result = label(17, ink).apply {
+            isSaveEnabled = false
+            setTextIsSelectable(true)
+            setLineSpacing(0f, 1.2f)
+            setPadding(0, dp(12), 0, dp(12))
+        }
+        page.addView(ScrollView(host).apply { addView(result, -1, -2) }, LinearLayout.LayoutParams(-1, 0, 1f))
+        val action = label(16, accent, true).apply {
+            minHeight = dp(48)
+            gravity = Gravity.CENTER
+            filterTouchesWhenObscured = true
+        }
+        page.addView(action, -1, -2)
+        minutesPage = page
+        root.visibility = View.GONE
+        pages.addView(page, -1, -1)
+        fun focused() = minutesPage === page && window?.decorView?.hasWindowFocus() == true
+        fun generate() {
+            if (minutesJob?.isActive == true) return
+            action.visibility = View.GONE
+            result.setText(R.string.meeting_minutes_generating)
+            minutesJob = scope.launch {
+                var canRetry = false
+                try {
+                    assistant.phoneMinutes(floating.first, ::focused) { text, retry ->
+                        if (minutesPage === page) {
+                            result.text = text
+                            canRetry = retry
+                        }
+                    }
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    result.setText(R.string.agent_status_failed)
+                    canRetry = true
+                }
+                if (canRetry) {
+                    action.setText(R.string.common_retry)
+                    action.setOnClickListener { if (focused()) generate() }
+                    action.visibility = View.VISIBLE
+                } else if (assistant.hasPhoneMinutes) {
+                    action.setText(R.string.meeting_continue_voice)
+                    action.setOnClickListener { if (focused()) assistant.followUpPhoneMinutes(result.text.toString()) }
+                    action.visibility = View.VISIBLE
+                }
+            }
+        }
+        generate()
+    }
+
+    private fun hidePhoneMinutes() {
+        val page = minutesPage ?: return
+        minutesPage = null
+        minutesJob?.cancel()
+        minutesJob = null
+        pages.removeView(page)
+        root.visibility = View.VISIBLE
+        if (minutesAddedSecure) window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
     }
 
     private fun render() {
@@ -642,6 +730,7 @@ internal class MeetingCaptionsDialog(
             else -> R.string.common_retry
         })
         primary.isEnabled = state != State.CONNECTING
+        primary.filterTouchesWhenObscured = phone && hasHistory
         primary.alpha = if (primary.isEnabled) 1f else .55f
         if (!hasHistory && !phone) primary.symbol(if (active && state != State.PAUSED)
             R.drawable.ic_rich_pause else R.drawable.ic_rich_play, surface)
@@ -694,6 +783,7 @@ internal class MeetingCaptionsDialog(
     }
 
     fun connecting() {
+        hidePhoneMinutes()
         historyNotice = 0
         reconnecting = false
         phoneInput = PhoneMeetingAudio.Input.WAITING
@@ -1051,6 +1141,7 @@ internal class MeetingCaptionsDialog(
     }
 
     override fun onBackPressed() {
+        if (minutesPage != null) return hidePhoneMinutes()
         if (usagePane.visibility == View.VISIBLE) hideUsage() else returnToAgent()
     }
 
@@ -1180,6 +1271,7 @@ internal class MeetingCaptionsDialog(
         if (disposed || !isShowing && !minimized) return
         disposed = true
         closeOverlay()
+        hidePhoneMinutes()
         assistant.dismiss()
         hideUsage()
         minimized = false
