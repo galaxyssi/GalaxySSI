@@ -22,7 +22,7 @@ internal class MqttPoolTransport(
         val bootstrap: Boolean = false, val preferredBroker: String? = null,
         val authorizedPaths: Map<String, Long>? = null,
         val attemptedBrokers: Set<String> = emptySet(), val onPath: ((String, Long) -> Unit)? = null,
-        val chunk: MqttChunkThroughput.Chunk? = null)
+        val chunk: MqttChunkThroughput.Chunk? = null, val preferMqtt: Boolean = false)
     interface Listener {
         fun onConnectionChanged(connected: Boolean) = Unit
         fun onSubscriptionsChanged() = Unit
@@ -262,10 +262,11 @@ internal class MqttPoolTransport(
             return publish(topic, message, context, callback, publication)
         val paths = policy.plan(publication.peer, publication.messageId, publication.traffic,
             mqttPublishPacketBytes(topic, message.payload.size).toInt(), publication.receiveTopics, now(),
-            attempted = publication.attemptedBrokers, authorizedPaths = publication.authorizedPaths)
+            attempted = publication.attemptedBrokers, authorizedPaths = publication.authorizedPaths,
+            mqttOnly = publication.preferMqtt)
             .filter { it.delayMs == 0L && publication.authorizedPaths[it.brokerId] == it.generation }
             .map { it.brokerId to it.generation }.distinct()
-        if (paths.isEmpty()) return publish(topic, message, context, callback, publication)
+        if (paths.isEmpty()) return publish(topic, message, context, callback, publication.copy(preferMqtt = false))
         var accepted: IMqttDeliveryToken? = null
         var lastError: Exception? = null
         for ((broker, generation) in paths) {
@@ -300,7 +301,7 @@ internal class MqttPoolTransport(
             .map { it.key to it.value }
         else policy.plan(descriptor.peer, descriptor.messageId, descriptor.traffic, size.toInt(),
             descriptor.receiveTopics, at, descriptor.preferredBroker, attempted = descriptor.attemptedBrokers,
-            authorizedPaths = descriptor.authorizedPaths).filter { it.delayMs == 0L }
+            authorizedPaths = descriptor.authorizedPaths, mqttOnly = descriptor.preferMqtt).filter { it.delayMs == 0L }
             .filter { descriptor.authorizedPaths == null || descriptor.authorizedPaths[it.brokerId] == it.generation }
             .map { it.brokerId to it.generation }
         var attemptedPhysicalPublish = false
@@ -325,7 +326,7 @@ internal class MqttPoolTransport(
         val congested = !descriptor.bootstrap && choices.isEmpty() && policy.plan(
             descriptor.peer, descriptor.messageId, descriptor.traffic, size.toInt(),
             descriptor.receiveTopics, at, authorizedPaths = descriptor.authorizedPaths,
-            includeCongested = true).isNotEmpty()
+            includeCongested = true, mqttOnly = descriptor.preferMqtt).isNotEmpty()
         if (!attemptedPhysicalPublish && (choices.isNotEmpty() || congested)) throw BackpressureException()
         throw MqttException(MqttException.REASON_CODE_CLIENT_NOT_CONNECTED.toInt())
     }

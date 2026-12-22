@@ -116,6 +116,17 @@ class TransientPathRaceTest(unittest.TestCase):
         self.assertNotIn(changed[0], {item[0] for item in self.pool.sent})
 
     def test_registered_query_encrypts_once_and_races_same_wire_without_outbox(self):
+        self.assert_raced_payload({"type": "agent_task_evidence", "request_id": "fixture"})
+
+    def test_alternate_meeting_ack_uses_verified_mqtt_even_when_direct_looks_live(self):
+        self.client.policy.direct_generation = lambda peer: 42
+        self.assert_raced_payload({"type": "codex_voice_event", "op": "alive_ack", "pulse_v1": 8,
+                                   "session_id": "a"*32, "alternate_v1": True})
+        self.assertEqual(set(BROKER_IDS), {item[0] for item in self.pool.sent})
+        normal = self.client.policy.plan("left", "next", Traffic.CONTROL, 512, set(), now=0)
+        self.assertEqual(["tail"], [item.broker_id for item in normal])
+
+    def assert_raced_payload(self, payload):
         binding = self.fixture.endpoint.binding
         paired = {"client_route_id": binding.scope, "signal_name": "phone", "link_secret": binding.secret,
                   "local_identity_fingerprint": binding.sender, "identity_fingerprint": binding.receiver}
@@ -124,8 +135,7 @@ class TransientPathRaceTest(unittest.TestCase):
                 patch.object(bridge, "_topics_for_client", return_value=SimpleNamespace(send="to-right")), \
                 patch.object(bridge, "encrypt_signal_payload", return_value=wire) as encrypt, \
                 patch.object(bridge, "queue_outbound") as queue:
-            result = bridge._publish_to_registered_client(self.client, paired,
-                {"type": "agent_task_evidence", "request_id": "fixture"}, durable=False)
+            result = bridge._publish_to_registered_client(self.client, paired, payload, durable=False)
         self.assertEqual(0, result.rc)
         encrypt.assert_called_once()
         queue.assert_not_called()

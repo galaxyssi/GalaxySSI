@@ -422,6 +422,72 @@ class VoiceTests(unittest.TestCase):
         self.assertTrue(self.server.negotiate.call_args.kwargs["meeting"])
         self.assertIsNone(self.server.negotiate.call_args.kwargs["history"])
 
+    def meeting_packet(self, op, binding="binding", key="1"*32, **fields):
+        self.calls.receive("phone", binding, {"op": op, "session_id": key, **fields},
+                           lambda msg: self.events.put(msg) or True, lambda: self.authorized)
+
+    def keepalive_meeting(self):
+        self.server.signals.put(("sdp", {"sdp": "meeting-answer"}))
+        self.meeting_packet("start", sdp=OFFER, mode="meeting", meeting_keepalive_v1=True)
+        self.assertIs(self.events.get(timeout=3)["meeting_keepalive_v1"], True)
+        call = self.calls.calls["phone"]
+        # The signal queue publishes the answer just before attaching the server.
+        for _ in range(100):
+            if call.limits_server is self.server:
+                break
+            time.sleep(0.01)
+        self.assertIs(self.server, call.limits_server)
+        return call
+
+    def test_phone_meeting_recovers_after_75_seconds_without_replacing_peer(self):
+        call = self.keepalive_meeting()
+        call.expires = time.monotonic() - 15
+        self.assertFalse(self.done.wait(0.7))
+        self.meeting_packet("alive", pulse_v1=9, alternate_v1=True)
+        self.assertEqual(self.events.get(timeout=1), {"type": "codex_voice_event", "op": "alive_ack",
+                                                     "session_id": call.key, "pulse_v1": 9, "alternate_v1": True})
+        self.assertGreater(call.expires, time.monotonic() + 55)
+        self.factory.assert_called_once()
+        self.send("stop")
+        self.assertTrue(self.done.wait(3))
+        self.meeting_packet("alive", pulse_v1=10)
+        self.assertTrue(self.events.empty())
+
+    def test_pulses_are_scoped_monotonic_and_cannot_renew_by_replay(self):
+        call = self.keepalive_meeting()
+        self.meeting_packet("alive", pulse_v1=2)
+        self.assertEqual(2, self.events.get(timeout=1)["pulse_v1"])
+        call.expires = deadline = time.monotonic() + 10
+        self.meeting_packet("alive", pulse_v1=2)
+        self.assertEqual(2, self.events.get(timeout=1)["pulse_v1"])
+        for invalid in (None, True, 0, 1, 3.0, "3", 2**53):
+            self.meeting_packet("alive", pulse_v1=invalid)
+        self.meeting_packet("alive", key="3"*32, pulse_v1=3)
+        self.meeting_packet("alive", binding="another", pulse_v1=3)
+        self.assertTrue(self.events.empty())
+        self.assertEqual(deadline, call.expires)
+        call.expires = time.monotonic() - 5
+        self.authorized = False
+        self.meeting_packet("alive", pulse_v1=4)
+        self.assertTrue(self.done.wait(3))
+        self.assertTrue(self.events.empty())
+
+    def test_phone_meeting_orphan_is_released_after_repair_window(self):
+        call = self.keepalive_meeting()
+        call.expires = time.monotonic() - 121
+        self.meeting_packet("alive", pulse_v1=1)
+        self.assertTrue(self.done.wait(3))
+        self.assertEqual("closed", self.events.get(timeout=1)["op"])
+        self.assertTrue(self.events.empty())
+
+    def test_voice_does_not_negotiate_phone_meeting_keepalive(self):
+        self.server.signals.put(("sdp", {"sdp": "voice-answer"}))
+        self.meeting_packet("start", sdp=OFFER, mode="voice", meeting_keepalive_v1=True)
+        self.assertNotIn("meeting_keepalive_v1", self.events.get(timeout=3))
+        self.send("alive")
+        self.assertTrue(self.events.empty())
+        self.assertFalse(self.calls.calls["phone"].meeting_keepalive)
+
     def test_only_bound_owner_can_end_and_no_duplicate_or_late_restart(self):
         self.server.signals.put(("sdp", {"sdp": "answer"}))
         self.send()

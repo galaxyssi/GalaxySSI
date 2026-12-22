@@ -57,6 +57,7 @@ class Publication:
     attempted_brokers: frozenset[str] = frozenset()
     on_path: object = None
     chunk: ChunkAttempt | None = None
+    prefer_mqtt: bool = False
 
 
 class MqttPoolClient:
@@ -280,7 +281,8 @@ class MqttPoolClient:
             plans = [(item.broker_id, item.generation) for item in self.policy.plan(
                 publication.peer, publication.message_id, publication.traffic, size,
                 set(publication.receive_topics), now=now, ingress=publication.preferred_broker,
-                attempted=publication.attempted_brokers, authorized_paths=publication.authorized_paths)
+                attempted=publication.attempted_brokers, authorized_paths=publication.authorized_paths,
+                mqtt_only=publication.prefer_mqtt)
                 if item.delay == 0]
             if publication.authorized_paths is not None:
                 plans = [item for item in plans if item in publication.authorized_paths]
@@ -324,7 +326,7 @@ class MqttPoolClient:
             publication.peer, publication.message_id, publication.traffic, size,
             set(publication.receive_topics), now=now, ingress=publication.preferred_broker,
             attempted=publication.attempted_brokers, authorized_paths=publication.authorized_paths,
-            include_congested=True))
+            include_congested=True, mqtt_only=publication.prefer_mqtt))
         if congested:
             info.reason_code = "path_capacity_deferred"
         info.rc = mqtt.MQTT_ERR_QUEUE_SIZE if plans or congested else mqtt.MQTT_ERR_NO_CONN
@@ -341,10 +343,11 @@ class MqttPoolClient:
             return self.publish(topic, encoded, publication=publication)
         paths = tuple(dict.fromkeys((item.broker_id, item.generation) for item in self.policy.plan(
             publication.peer, publication.message_id, publication.traffic, size, set(publication.receive_topics),
-            now=time.monotonic(), attempted=publication.attempted_brokers, authorized_paths=publication.authorized_paths)
+            now=time.monotonic(), attempted=publication.attempted_brokers, authorized_paths=publication.authorized_paths,
+            mqtt_only=publication.prefer_mqtt)
             if item.delay == 0 and (item.broker_id, item.generation) in publication.authorized_paths))
         if not paths:
-            return self.publish(topic, encoded, publication=publication)
+            return self.publish(topic, encoded, publication=replace(publication, prefer_mqtt=False))
         results = []
         authorization_error = None
         for path in paths:

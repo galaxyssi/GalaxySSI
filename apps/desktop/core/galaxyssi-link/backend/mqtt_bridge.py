@@ -3061,6 +3061,7 @@ def _publish_mqtt_wire_payload(
     timing_scope: tuple[str, str] | None = None,
     transport_traffic: str = "message",
     transient_identity: tuple[str, str, str, str] | None = None,
+    alternate_heartbeat: bool = False,
 ):
     raw_packets = encode_wire_payload(wire_payload)
     packets = [
@@ -3087,6 +3088,8 @@ def _publish_mqtt_wire_payload(
                                                                        authenticated_identity=transient_identity)
                 if publication is None:
                     return _DeferredPublishInfo()
+                if alternate_heartbeat:
+                    publication = replace(publication, prefer_mqtt=True)
                 info = mqttc.publish_transient_control(topic, packets[0], publication=publication)
             else:
                 info = mqttc.publish(topic, packets[0], qos=MQTT_QOS)
@@ -9477,6 +9480,9 @@ def _publish_to_registered_client(
         if not durable:
             from mqtt_query_delivery import transient_traffic
             traffic = transient_traffic(payload.get("type"))
+            heartbeat = payload.get("type") == "codex_voice_event" and payload.get("op") == "alive_ack"
+            if heartbeat:
+                traffic = "control"
             if (payload.get("type") == "agent_task_event" and payload.get("event_type") == "partial_result"
                     and payload.get("task_status") == "running" and payload.get("partial_result")):
                 traffic = "control"
@@ -9487,6 +9493,7 @@ def _publish_to_registered_client(
                 link_secret,
                 transport_traffic=traffic,
                 transient_identity=_chunk_peer_identity(paired_client) if traffic != "message" else None,
+                alternate_heartbeat=heartbeat and payload.get("alternate_v1") is True,
             )
         queue_outbound(
             client_route_id,

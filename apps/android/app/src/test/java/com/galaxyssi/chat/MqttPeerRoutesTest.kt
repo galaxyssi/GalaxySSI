@@ -54,6 +54,23 @@ class MqttPeerRoutesTest {
         routes.handleVerified(ours.scope, payload, rig.ingress(broker), ours.identity)
     private fun sentCount() = rig.clients.values.flatten().sumOf { it.sent.size }
 
+    @Test fun unansweredHeartbeatCanUseAuthenticatedMqttWhileDirectStillLooksConnected() {
+        start()
+        receive(ack())
+        rig.transport.policy.directGeneration = { 42L }
+        routes.refreshControlLease("outbox")
+        val bytes = "heartbeat-test".toByteArray()
+        val descriptor = routes.transientPublication("outbox", bytes, binding.secret)!!
+        assertEquals(42L, descriptor.authorizedPaths?.get("tail"))
+        val before = sentCount()
+        rig.transport.publishTransientControl("outbox", MqttMessage(bytes).apply { qos = 1 },
+            publication = descriptor.copy(preferMqtt = true))
+        assertEquals(before + 1, sentCount())
+        assertArrayEquals(bytes, rig.clients.getValue("hivemq").last().sent.last().message.payload)
+        assertEquals("tail", rig.transport.policy.plan(binding.scope, "normal",
+            MqttMultipathPolicy.Traffic.CONTROL, bytes.size, binding.receiveTopics, 1).single().brokerId)
+    }
+
     @Test fun transientQueryRacesIdenticalCiphertextButRegistersOnlyOnePhysicalToken() {
         start()
         receive(ack(advertisement = remote(brokers = MqttBrokerCatalog.brokers.keys)))
