@@ -2,6 +2,14 @@
   "schema": "galaxyssi.i18n-linguistic-data.v1",
   "files": [
     {
+      "path": "apps/android/app/src/main/java/com/galaxyssi/chat/VoiceConversationHistory.kt",
+      "reason": "Bilingual decision markers for selecting prior dialogue, not interface text"
+    },
+    {
+      "path": "apps/android/app/src/main/java/com/galaxyssi/chat/VoiceDisplayHistory.kt",
+      "reason": "Recognizes the stored speaker label in historical bilingual transcripts, not UI copy"
+    },
+    {
       "path": "apps/android/app/src/main/java/com/galaxyssi/chat/VoiceDelegationLexicon.kt",
       "reason": "Exact bilingual spoken mail answers, delegation grammar and risk-trigger vocabulary; never displayed or synthesized"
     },
