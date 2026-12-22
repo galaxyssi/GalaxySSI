@@ -8,7 +8,7 @@ internal class VoiceTaskProgress(private val conversation: String, private val r
                       val partial: Boolean = false, val projectFailure: Boolean = false,
                       val timerSelectionBlocked: Boolean = false, val windowIssue: Int? = null,
                       val delivery: VoiceFileDelivery? = null, val desktopRequest: String? = null,
-                      val failureReason: String? = null) {
+                      val failureReason: String? = null, val visuals: List<AgentRichBlock> = emptyList()) {
         val readFailure get() = projectFailure || timerSelectionBlocked || windowIssue != null
     }
 
@@ -502,7 +502,8 @@ internal class VoiceTaskProgress(private val conversation: String, private val r
             val blocks = AgentRichContentCodec.decode(entry.richOutputJson)
             if (blocks.any { it.type == AgentRichBlockType.APPROVAL }) continue
             val files = blocks.filter { it.type in CONTEXT_ARTIFACT_TYPES }
-            if (files.isEmpty() && !AgentTurnReceipt.isReplyText(entry)) continue
+            val visuals = VoiceAnswerBlocks.readOnly(blocks)
+            if (files.isEmpty() && !VoiceAnswerBlocks.hasResult(visuals) && !AgentTurnReceipt.isReplyText(entry)) continue
             // File cards and body text can arrive in separate transcript snapshots, in either order.
             val attachments = (previous?.attachments.orEmpty() + received[turn].orEmpty() + files).distinctBy {
                 AgentDesktopArtifactStore.sourceUri(it).ifBlank { it.id.ifBlank { it.uri.ifBlank { it.title } } }
@@ -530,14 +531,17 @@ internal class VoiceTaskProgress(private val conversation: String, private val r
             if (turn in desktopChanges && AgentTurnReceipt.isReplyText(entry))
                 answerBodies.putIfAbsent(turn, entry.text)
             val body = answerBodies[turn] ?: previous?.text?.takeIf { it.isNotBlank() } ?: entry.text.trim()
-            if (previous != null && previous.attachments == attachments && previous.text == body) continue
+            val presentation = visuals.ifEmpty { previous?.visuals.orEmpty() }
+            if (previous != null && previous.attachments == attachments && previous.text == body &&
+                previous.visuals == presentation) continue
             val item = active.remove(turn)
             val delivery = VoiceFileDelivery.from(turn, attachments, previous?.delivery)
             if (delivery != null && delivery !== previous?.delivery) inspect.add(turn)
             val change = Change(item?.token ?: previous!!.token, R.string.voice_task_reply, body, attachments,
                 if (item != null) "answered" else pending[turn]?.notice,
                 partial = turn in incompleteCoverage && body.isNotBlank(), delivery = delivery,
-                desktopRequest = previous?.desktopRequest ?: item?.goal?.takeIf { turn in desktopChanges })
+                desktopRequest = previous?.desktopRequest ?: item?.goal?.takeIf { turn in desktopChanges },
+                visuals = presentation)
             replies[turn] = change
             record(turn, change)
         }
