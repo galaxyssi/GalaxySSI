@@ -23,6 +23,11 @@ internal fun MainActivity.bindAgentFileCaptions(row: View, entry: AgentTranscrip
             val view = captions[block.id] ?: continue
             val key = AgentFileKey(chat, turn, block.id)
             val item = AgentFileReceipt.item(data, key)
+            val stats = AgentUploadMeter.snapshot(key)
+            if (blocks.size == 1 && item == null && stats == null) {
+                view.visibility = View.GONE
+                continue
+            }
             val wire = item?.optString("wire").orEmpty()
             val hasRead = item?.optString("reading").orEmpty()
             val inFlight = wire == "uploading" || wire == "retrying"
@@ -32,7 +37,12 @@ internal fun MainActivity.bindAgentFileCaptions(row: View, entry: AgentTranscrip
                 "failed" -> R.string.agent_file_failed
                 "closed" -> R.string.agent_file_closed
                 "retrying" -> R.string.agent_file_resuming
-                else -> R.string.agent_file_no_receipt
+                else -> when {
+                    stats?.done == true -> R.string.agent_file_stored
+                    stats?.failed == true -> R.string.agent_file_failed
+                    stats != null -> R.string.agent_file_uploading
+                    else -> R.string.agent_file_no_receipt
+                }
             }
             val readId = when (hasRead) {
                 "recognized" -> R.string.agent_file_read
@@ -40,12 +50,20 @@ internal fun MainActivity.bindAgentFileCaptions(row: View, entry: AgentTranscrip
                 else -> if (item?.has("read_turn") == true) R.string.agent_file_requested else 0
             }
             val action = when {
+                blocks.size == 1 && item == null -> 0
                 wire == "failed" -> R.string.agent_file_resume
                 inFlight || hasRead == "recognized" -> 0
                 else -> R.string.agent_file_read_one
             }
             view.visibility = View.VISIBLE
-            view.text = listOf(textId, readId, action).filter { it != 0 }.joinToString(" · ") { getString(it) }
+            val metrics = stats?.let {
+                val speed = if (it.bytesPerSecond == 0L) "" else android.text.format.Formatter
+                    .formatShortFileSize(this, it.bytesPerSecond) + "/s"
+                listOf(it.route, "${it.percent}%", speed, getString(R.string.agent_file_retries, it.retries))
+                    .filter { s -> s.isNotEmpty() }.joinToString(" · ")
+            }
+            view.text = listOfNotNull(getString(textId), metrics, readId.takeIf { it != 0 }?.let { getString(it) },
+                action.takeIf { it != 0 }?.let { getString(it) }).joinToString(" · ")
             view.contentDescription = block.title + "，" + view.text
             view.setOnClickListener(null)
             view.isClickable = action != 0

@@ -160,11 +160,22 @@ class LinkTopics:
         )
 
 
-def _wire_plaintext(payload: bytes) -> bytes:
-    required = _WIRE_HEADER.size + len(payload)
+def _wire_bucket(length: int) -> int:
+    required = _WIRE_HEADER.size + length
     bucket = next((candidate for candidate in _WIRE_BUCKETS if required <= candidate), None)
     if bucket is None:
         raise ValueError("wire payload exceeds opaque packet limit")
+    return bucket
+
+
+def wire_packet_size(payload_bytes: int) -> int:
+    # Unpadded base64url of the nonce, padded ciphertext and GCM tag.
+    return ((_wire_bucket(payload_bytes) + 12 + 16) * 4 + 2) // 3
+
+
+def _wire_plaintext(payload: bytes) -> bytes:
+    required = _WIRE_HEADER.size + len(payload)
+    bucket = _wire_bucket(len(payload))
     padding = secrets.token_bytes(bucket - required)
     return _WIRE_HEADER.pack(_WIRE_VERSION, len(payload)) + payload + padding
 
@@ -182,7 +193,10 @@ def seal_wire_packet(payload: str | bytes, secret: str) -> str:
 
 def open_wire_packet(wire: str | bytes, secret: str) -> bytes:
     encoded = wire.decode("ascii") if isinstance(wire, bytes) else str(wire or "")
-    sealed = _b64url_decode(encoded)
+    return open_wire_bytes(_b64url_decode(encoded), secret)
+
+
+def open_wire_bytes(sealed: bytes, secret: str) -> bytes:
     if len(sealed) < 12 + 16 + _WIRE_HEADER.size:
         raise ValueError("opaque packet is truncated")
     nonce, ciphertext = sealed[:12], sealed[12:]

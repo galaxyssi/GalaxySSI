@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MqttOutboxRetryWindowTest {
+    @Test fun streamingKeepsCommandCreditAndRefillsWithoutAPacingTimer() {
+        val gate = MqttOutboxRetryWindow(clock = { 100L })
+        repeat(15) { assertEquals(0L, gate.acquire("pc", "part$it", chunk = true, streaming = true)) }
+        assertTrue(gate.acquire("pc", "waiting", chunk = true, streaming = true) > 0)
+        assertEquals(0L, gate.acquire("pc", "control", streaming = true))
+        gate.release("part0")
+        gate.release("part1")
+        assertEquals(0L, gate.acquire("pc", "waiting", chunk = true, streaming = true))
+    }
+
     @Test fun backlogCannotFloodOneRouteAndOtherRoutesRemainIndependent() {
         val gate = MqttOutboxRetryWindow({ 0L }, capacity = 2)
         assertEquals(0L, gate.acquire("a", "one"))
@@ -34,6 +44,22 @@ class MqttOutboxRetryWindowTest {
         assertEquals(1_000L, gate.acquire("a", "two"))
         now = 30_000L
         assertEquals(0L, gate.acquire("a", "two"))
+    }
+
+    @Test fun partialRepairAdvancesOnlyItsOwnCreditAndOnlyForTwoRounds() {
+        var now = 0L
+        val gate = MqttOutboxRetryWindow({ now })
+        gate.acquire("pc", "image", true)
+        gate.acquire("pc", "another", true)
+        now = 1000L
+        gate.shorten("image", GalaxySSILinkRetryPolicy.delayMillis(1, true))
+        assertEquals(5_000L, gate.acquire("pc", "image", true))
+        assertEquals(29_000L, gate.acquire("pc", "another", true))
+        now = 6000L
+        assertEquals(0L, gate.acquire("pc", "image", true))
+        assertEquals(10_000L, GalaxySSILinkRetryPolicy.delayMillis(2, true))
+        assertEquals(30_000L, GalaxySSILinkRetryPolicy.delayMillis(3, true))
+        assertEquals(30_000L, GalaxySSILinkRetryPolicy.delayMillis(1))
     }
 
     @Test fun onlyRecomputableQueriesAreTransient() {

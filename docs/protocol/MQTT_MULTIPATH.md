@@ -17,6 +17,36 @@ shipping installation or complete-feature release is claimed.
 - Pairing identity, Signal, and the existing outer relationship AEAD remain in
   place. This change must not restore local attachment AES encryption.
 
+## Preferred Tailscale transport
+
+For an enabled, paired relationship, an authenticated Tailscale socket takes
+priority over broker routes for Link traffic regardless of message size.
+Installing Tailscale alone does not establish a route. MQTT remains available
+for discovery, standby probes and recovery. WebRTC media is not encapsulated
+in Link frames.
+
+- The listener uses TCP 42974 on the VPN address. On Windows an optional
+  Tailscale Serve forwarder can relay the private port to a loopback listener.
+  Android phones exchange the listener IPv4 address in authenticated resume
+  traffic. The smaller local fingerprint dials the larger one. An advertised
+  address is only a hint; the peer must still authenticate the relationship.
+- The 32-byte server challenge advertises capabilities. A Desktop prefix of
+  `GSSIBIN1` permits five consecutive 44 KiB checkpoints per binary frame;
+  `GSSIBIN1WIDE` permits eleven. Without a recognized prefix, use ordinary
+  sealed data frames. Phones use ordinary data frames in both directions.
+- `GSSIBIN1WIDE+` (Desktop) and `GSSIPEER+` (phone) allow a second socket.
+  Its client nonce begins with `GSSILANE` and its handshake uses the live
+  primary session key. It shares the primary generation and delivery ID
+  allocator but has independent frame sequencing and writes. The file lane
+  cannot replace or outlive the primary. Without it, files use the primary.
+- A binary `B` frame carries a sealed range with a two-byte big-endian JSON
+  header length, the header (endpoints, first index, total size and chunk
+  query), then consecutive wire bytes. The receiver validates the manifest,
+  endpoints and current pairing before committing the range in one transaction.
+  Both transports use the same durable checkpoint indices and transfer hash.
+  A socket ACK only acknowledges transport acceptance. Application delivery
+  still requires Signal processing and the durable inbox receipt.
+
 ## Catalog
 
 `config/mqtt-multipath.json` is the source of truth. Run

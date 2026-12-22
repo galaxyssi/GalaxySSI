@@ -24,7 +24,8 @@ internal class MqttPeerRoutes(
         fun forget(peer: String)
     }
     data class Binding(val scope: String, val sender: String, val receiver: String, val secret: String,
-        val sendTopic: String, val sendTopics: Set<String>, val receiveTopics: Set<String>, val enabled: Boolean = true) {
+        val sendTopic: String, val sendTopics: Set<String>, val receiveTopics: Set<String>, val enabled: Boolean = true,
+        val phone: Boolean = false) {
         val identity get() = listOf(scope, sender, receiver, secret)
     }
     private class Peer(var binding: Binding) {
@@ -38,6 +39,7 @@ internal class MqttPeerRoutes(
         var readyLeaseUntil = 0L
         var readyGenerations: Map<String, Long> = emptyMap()
         var nextSend = 0L
+        var advertisedAddress: String? = null
         var failureUntil = 0L
         var lastVerifiedAt = Long.MIN_VALUE
         var blockedSince = Long.MIN_VALUE
@@ -147,6 +149,12 @@ internal class MqttPeerRoutes(
                 val previous = peer.local
                 val advertisement = local(peer, wall()) ?: continue
                 changed = previous !== advertisement
+                val address = phoneAddress(peer.binding)
+                if (peer.advertisedAddress != address) {
+                    peer.advertisedAddress = address
+                    peer.confirmedEpoch = 0
+                    peer.nextSend = 0
+                }
                 if (previous === advertisement && (peer.confirmedEpoch == advertisement.epoch || now() < peer.nextSend)) continue
                 peer.nextSend = now() + 5_000
                 publication = peer.binding to advertisement
@@ -162,8 +170,12 @@ internal class MqttPeerRoutes(
         }
     }
 
+    private fun phoneAddress(binding: Binding) =
+        if (binding.enabled && binding.phone) transport.tail?.listeningAddress else null
+
     private fun control(binding: Binding, payload: JSONObject, broker: String) {
         if (broker !in transport.readyPathGenerations(binding.receiveTopics)) return
+        phoneAddress(binding)?.let { payload.put("tailscale_ipv4", it) }
         val raw = payload.put("link_chunks_v1", true).toString()
         val hash = MqttRouteAdvertisement.sha256(raw)
         val descriptor = MqttPoolTransport.Publication(binding.scope, hash, hash, MqttMultipathPolicy.Traffic.CONTROL,
@@ -394,9 +406,10 @@ internal class MqttPeerRoutes(
             }
         }
         val longest = MqttBrokerCatalog.brokers.keys.maxBy { it.length }
-        val preview = encode(MqttDeliveryEnvelope.Frame(message,
-            MqttDeliveryEnvelope.Attempt("0".repeat(32), longest, MqttDeliveryEnvelope.MAX_SAFE_INTEGER)))
-        val size = mqttPublishPacketBytes(topic, preview.size)
+        val preview = MqttDeliveryEnvelope.Frame(message,
+            MqttDeliveryEnvelope.Attempt("0".repeat(32), longest, MqttDeliveryEnvelope.MAX_SAFE_INTEGER))
+            .attach(immutable).toString().toByteArray()
+        val size = mqttPublishPacketBytes(topic, GalaxySSILinkProtocol.wirePacketSize(preview.size))
         require(size <= Int.MAX_VALUE)
         return MqttDeliveryDispatch.Delivery(binding.scope, message, binding.receiveTopics, encode, authorized, size.toInt())
     }
@@ -486,8 +499,16 @@ internal class MqttPeerRoutes(
                 MqttChunkReceipts.fromChunk(payload)?.let { observation = MqttChunkThroughput.Chunk(chunk.transfer, it.request, chunk.index, attempted.isEmpty()) }
                 Triple("${chunk.transfer}:${chunk.index}", chunk.digest, MqttMultipathPolicy.Traffic.CHUNK)
             }
+            // Queued fragments can outlive a direct connection or a broker generation.
+            val current = { peer.lock.withLock {
+                if (peer.binding == binding && topic in binding.sendTopics) authorizedPaths(peer) else emptyMap()
+            } }
             MqttPoolTransport.Publication(binding.scope, id, digest, traffic, binding.receiveTopics,
-                authorizedPaths = authorizedPaths(peer), attemptedBrokers = attempted, onPath = onPath, chunk = observation)
+                authorizedPaths = authorizedPaths(peer), attemptedBrokers = attempted, chunk = observation,
+                currentPaths = current, onPath = { broker, generation ->
+                    check(current()[broker] == generation) { "Chunk route changed before dispatch" }
+                    onPath(broker, generation)
+                })
         }
     }
 

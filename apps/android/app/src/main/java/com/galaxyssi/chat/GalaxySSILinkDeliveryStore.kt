@@ -405,16 +405,26 @@ object GalaxySSILinkDeliveryStore {
     }
 
     @Synchronized
-    fun markPublished(context: Context, messageId: String) {
+    fun markPublished(context: Context, messageId: String, partial: Boolean = false) {
         updateOutbox(context, messageId) { item ->
             if (item.optString("status") == "held_unclassified") return@updateOutbox
             val attempts = item.optInt("attempts").coerceAtLeast(1)
+            val delay = GalaxySSILinkRetryPolicy.delayMillis(attempts, partial)
+            if (partial) retryWindow.shorten(messageId, delay)
             item.put("status", "published")
-                .put(
-                    "next_attempt_at",
-                    System.currentTimeMillis() + GalaxySSILinkRetryPolicy.delayMillis(attempts)
-                )
+                .put("next_attempt_at", System.currentTimeMillis() + delay)
                 .put("updated_at", System.currentTimeMillis())
+        }
+    }
+
+    @Synchronized
+    internal fun interruptedStream(context: Context, messageId: String) {
+        retryWindow.release(messageId)
+        updateOutbox(context, messageId) { item ->
+            if (item.optString("status") == "publishing") {
+                // Leave time for the last authenticated bitmap to arrive over the backup path.
+                item.put("next_attempt_at", System.currentTimeMillis() + 1000L)
+            }
         }
     }
 
@@ -1053,7 +1063,9 @@ internal object GalaxySSILinkRetryPolicy {
     private const val INITIAL_DELAY_MILLIS = 2_000L
     private const val MAX_DELAY_MILLIS = 300_000L
 
-    fun delayMillis(attempt: Int): Long {
+    fun delayMillis(attempt: Int, partial: Boolean = false): Long {
+        // Only an authenticated partial bitmap permits early selective repair.
+        if (partial && attempt in 1..2) return 5_000L * attempt
         val exponent = (attempt.coerceAtLeast(1) - 1).coerceAtMost(8)
         // Allow the peer receipt round trip before resending a broker-accepted packet.
         return (INITIAL_DELAY_MILLIS shl exponent).coerceIn(30_000L, MAX_DELAY_MILLIS)

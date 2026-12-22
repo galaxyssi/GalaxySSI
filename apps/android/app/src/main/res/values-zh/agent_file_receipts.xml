@@ -1,6 +1,7 @@
 <resources>
     <string name="agent_file_no_receipt">暂无单文件回执</string>
     <string name="agent_file_stored">已送达</string>
+    <string name="agent_file_retries">重试 %1$d 次</string>
     <string name="agent_file_uploading">传输中</string>
     <string name="agent_file_failed">传输失败</string>
     <string name="agent_file_closed">传输已结束</string>

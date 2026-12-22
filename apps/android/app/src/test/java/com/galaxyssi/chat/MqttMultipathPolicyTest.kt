@@ -35,6 +35,41 @@ class MqttMultipathPolicyTest {
         assertFalse(plan(policy, MqttMultipathPolicy.Traffic.CHUNK, size = 87419, now = 32000).isEmpty())
     }
 
+    @Test fun lostFeedbackAllowsOnlyPacedProbesOnAnIdleBrokerWithoutCreditingDelivery() {
+        val policy = ready()
+        val traffic = MqttMultipathPolicy.Traffic.CHUNK
+        val chunk = MqttChunkThroughput.Chunk("image", "q", 0, true)
+        fun choose(now: Long) = policy.plan("peer", "next", traffic, 87419, setOf("inbox"), now,
+            authorizedPaths = mapOf("emqx" to 1L))
+        fun submit(i: Int, now: Long) {
+            assertTrue(policy.reserve("part-$i", attempt(size = 87419, traffic = traffic).copy(startedAt = now)))
+            policy.trackChunk("peer", chunk.copy(index = i), "emqx", 1, 87419, now)
+        }
+        submit(0, 1000)
+        submit(1, 1000)
+        assertTrue(choose(3000).isEmpty())
+        repeat(2) { assertTrue(policy.brokerAck("part-$it", "emqx", 1)) }
+        assertTrue(choose(2999).isEmpty())
+        assertEquals("emqx", choose(3000).single().brokerId)
+        submit(2, 3000)
+        assertTrue(policy.brokerAck("part-2", "emqx", 1))
+        assertTrue(choose(3001).isEmpty())
+        assertTrue(policy.diagnostics(3001).verifiedDelivery.values.all { it.samples == 0 })
+        policy.confirmChunkState("peer", "image", "q", listOf(0, 1, 2), 3100)
+        assertFalse(choose(3101).isEmpty())
+    }
+
+    @Test fun retiredGenerationCannotStallReplacementBroker() {
+        val policy = ready()
+        policy.trackChunk("peer", MqttChunkThroughput.Chunk("image", "q", 0, true), "emqx", 1, 500000, 1000)
+        assertTrue(policy.disconnected("emqx", 1))
+        assertTrue(policy.connected("emqx", 2))
+        assertTrue(policy.subscribed("emqx", 2, setOf("inbox")))
+        val next = policy.plan("peer", "next", MqttMultipathPolicy.Traffic.CHUNK, 87419, setOf("inbox"),
+            1200, authorizedPaths = mapOf("emqx" to 2L))
+        assertEquals(2L, next.single().generation)
+    }
+
     @Test fun brokerAckDoesNotReleaseThePeerChunkWindow() {
         val policy = ready()
         val chunk = MqttChunkThroughput.Chunk("transfer", "request", 0, true)

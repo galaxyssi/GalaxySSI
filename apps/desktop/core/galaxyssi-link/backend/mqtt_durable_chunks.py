@@ -69,10 +69,15 @@ class Chunk:
         if (not data or len(data) > min(CHUNK_DATA_BYTES, total) or _sha256(data) != digest
                 or base64.b64encode(data).decode("ascii") != encoded):
             raise ValueError("MQTT chunk integrity check failed")
-        pieces = [transfer, str(count), str(total), source, target]
+        manifest = cls.compute_manifest(transfer, count, total, source, target)
+        return cls(transfer, manifest, count, total, index, digest, data, source, target)
+
+    @staticmethod
+    def compute_manifest(transfer, count, total, source, target):
+        pieces = [transfer, str(count), str(total), _text(source), _text(target)]
         canonical = b"GalaxySSI/WireChunkManifest/v1\0" + b"".join(
             str(len(raw)).encode("ascii") + b":" + raw for raw in (piece.encode("utf-8") for piece in pieces))
-        return cls(transfer, _sha256(canonical), count, total, index, digest, data, source, target)
+        return _sha256(canonical)
 
 
 class DurableChunkAssembler:
@@ -128,7 +133,16 @@ class DurableChunkAssembler:
                 raise ValueError("Durable MQTT fragment capacity exceeded")
 
     def accept(self, scope, wire):
-        chunk = Chunk.parse(wire)  # Validation precedes any durable reservation.
+        return self.accept_batch(scope, (Chunk.parse(wire),))
+
+    def accept_batch(self, scope, chunks):
+        """Commit one validated contiguous range, sharing checkpoints with MQTT retries."""
+        if not 1 <= len(chunks) <= 11:
+            raise ValueError("Invalid chunk batch size")
+        chunk = chunks[0]
+        if any(part.manifest_hash != chunk.manifest_hash or part.index != chunk.index + offset
+               or not 0 <= part.index < chunk.count for offset, part in enumerate(chunks)):
+            raise ValueError("Invalid chunk batch layout")
         scope = self.scope_key(scope)
         with closing(self.connect()) as db:
             self.initialize(db)
@@ -153,24 +167,27 @@ class DurableChunkAssembler:
                         db.commit()
                         return None
                     stored = row[1]
-                old = db.execute("SELECT chunk_hash,data FROM mqtt_wire_parts WHERE scope_digest=? AND transfer_id=? AND chunk_index=?",
-                                 (scope, chunk.transfer, chunk.index)).fetchone()
-                if old is not None:
-                    if old[0] != chunk.digest:
+                previous = {i: (digest, data) for i, digest, data in db.execute(
+                    "SELECT chunk_index,chunk_hash,data FROM mqtt_wire_parts WHERE scope_digest=? AND transfer_id=? "
+                    "AND chunk_index BETWEEN ? AND ?", (scope, chunk.transfer, chunk.index, chunks[-1].index))}
+                changes, added = [], 0
+                for part in chunks:
+                    old = previous.get(part.index)
+                    if old is None:
+                        added += len(part.data)
+                    elif old[0] != part.digest:
                         raise ValueError("Conflicting MQTT chunk duplicate")
-                    if bytes(old[1]) != chunk.data:
-                        if _sha256(old[1]) == old[0]:
-                            raise ValueError("Conflicting MQTT chunk duplicate")
-                        db.execute("UPDATE mqtt_wire_parts SET data=? WHERE scope_digest=? AND transfer_id=? AND chunk_index=?",
-                                   (chunk.data, scope, chunk.transfer, chunk.index))
-                        db.execute("UPDATE mqtt_wire_transfers SET revision=revision+1 WHERE scope_digest=? AND transfer_id=?", (scope, chunk.transfer))
-                else:
-                    if stored + len(chunk.data) > chunk.total:
-                        raise ValueError("MQTT transfer length check failed")
-                    db.execute("INSERT INTO mqtt_wire_parts VALUES(?,?,?,?,?)",
-                               (scope, chunk.transfer, chunk.index, chunk.digest, chunk.data))
-                    db.execute("UPDATE mqtt_wire_transfers SET stored_bytes=stored_bytes+?,revision=revision+1 WHERE scope_digest=? AND transfer_id=?",
-                               (len(chunk.data), scope, chunk.transfer))
+                    elif old[1] == part.data:
+                        continue
+                    elif _sha256(old[1]) == old[0]:
+                        raise ValueError("Conflicting MQTT chunk duplicate")
+                    changes.append((scope, chunk.transfer, part.index, part.digest, part.data))
+                if stored + added > chunk.total:
+                    raise ValueError("MQTT transfer length check failed")
+                if changes:
+                    db.executemany("INSERT OR REPLACE INTO mqtt_wire_parts VALUES(?,?,?,?,?)", changes)
+                    db.execute("UPDATE mqtt_wire_transfers SET stored_bytes=stored_bytes+?,revision=revision+? WHERE scope_digest=? AND transfer_id=?",
+                               (added, len(changes), scope, chunk.transfer))
                 count = db.execute("SELECT COUNT(*) FROM mqtt_wire_parts WHERE scope_digest=? AND transfer_id=?", (scope, chunk.transfer)).fetchone()[0]
                 result = None
                 if count == chunk.count:

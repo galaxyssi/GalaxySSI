@@ -22,7 +22,8 @@ internal class MqttPoolTransport(
         val bootstrap: Boolean = false, val preferredBroker: String? = null,
         val authorizedPaths: Map<String, Long>? = null,
         val attemptedBrokers: Set<String> = emptySet(), val onPath: ((String, Long) -> Unit)? = null,
-        val chunk: MqttChunkThroughput.Chunk? = null, val preferMqtt: Boolean = false)
+        val chunk: MqttChunkThroughput.Chunk? = null, val preferMqtt: Boolean = false,
+        val currentPaths: (() -> Map<String, Long>)? = null)
     interface Listener {
         fun onConnectionChanged(connected: Boolean) = Unit
         fun onSubscriptionsChanged() = Unit
@@ -293,7 +294,7 @@ internal class MqttPoolTransport(
         val size = mqttPublishPacketBytes(topic, payload.size)
         require(size <= MqttBrokerCatalog.PACKET_BYTES)
         val descriptor = publication ?: classify(topic, payload) ?: throw MqttException(MqttException.REASON_CODE_CLIENT_NOT_CONNECTED.toInt())
-        val token = existing ?: LogicalToken(nextId(), message, arrayOf(topic), context, callback)
+        val authorized = descriptor.currentPaths?.invoke() ?: descriptor.authorizedPaths
         val at = now()
         val choices = if (descriptor.bootstrap) readyPathGenerations(descriptor.receiveTopics).entries
             .sortedWith(compareBy<Map.Entry<String, Long>> { it.key != descriptor.preferredBroker }
@@ -301,8 +302,8 @@ internal class MqttPoolTransport(
             .map { it.key to it.value }
         else policy.plan(descriptor.peer, descriptor.messageId, descriptor.traffic, size.toInt(),
             descriptor.receiveTopics, at, descriptor.preferredBroker, attempted = descriptor.attemptedBrokers,
-            authorizedPaths = descriptor.authorizedPaths, mqttOnly = descriptor.preferMqtt).filter { it.delayMs == 0L }
-            .filter { descriptor.authorizedPaths == null || descriptor.authorizedPaths[it.brokerId] == it.generation }
+            authorizedPaths = authorized, mqttOnly = descriptor.preferMqtt).filter { it.delayMs == 0L }
+            .filter { authorized == null || authorized[it.brokerId] == it.generation }
             .map { it.brokerId to it.generation }
         var attemptedPhysicalPublish = false
         for ((broker, generation) in choices) {
@@ -313,19 +314,25 @@ internal class MqttPoolTransport(
                 policy.discardAttempt(attempt)
                 throw error
             }
+            val token = existing ?: LogicalToken(nextId(), message, arrayOf(topic), context, callback)
             val fallback = descriptor.takeIf { existing == null && broker == "tail" &&
                 it.traffic != MqttMultipathPolicy.Traffic.RECEIPT }
             synchronized(lock) { publications[attempt] = Pending(token, broker, generation, notify && !descriptor.bootstrap, fallback) }
             descriptor.chunk?.let { policy.trackChunk(descriptor.peer, it, broker, generation, size.toInt(), at) }
             attemptedPhysicalPublish = true
-            if (send(broker, generation, topic, payload, attempt, descriptor.traffic) != null) return token
+            if (send(broker, generation, topic, payload, attempt, descriptor.traffic) != null) {
+                descriptor.chunk?.let { AgentUploadMeter.path(it.transfer, it.request, broker) }
+                if (descriptor.traffic == MqttMultipathPolicy.Traffic.CHUNK)
+                    listener.onPathState(MqttBrokerPool.Ingress(broker, generation, at), "chunk-sent", "mid=${token.messageId}")
+                return token
+            }
             descriptor.chunk?.let { policy.discardChunk(descriptor.peer, it) }
             synchronized(lock) { publications.remove(attempt) }
             policy.discardAttempt(attempt)
         }
         val congested = !descriptor.bootstrap && choices.isEmpty() && policy.plan(
             descriptor.peer, descriptor.messageId, descriptor.traffic, size.toInt(),
-            descriptor.receiveTopics, at, authorizedPaths = descriptor.authorizedPaths,
+            descriptor.receiveTopics, at, authorizedPaths = authorized,
             includeCongested = true, mqttOnly = descriptor.preferMqtt).isNotEmpty()
         if (!attemptedPhysicalPublish && (choices.isNotEmpty() || congested)) throw BackpressureException()
         throw MqttException(MqttException.REASON_CODE_CLIENT_NOT_CONNECTED.toInt())

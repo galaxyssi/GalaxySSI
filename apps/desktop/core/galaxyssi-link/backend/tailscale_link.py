@@ -17,6 +17,8 @@ import time
 from mqtt_broker_catalog import CATALOG
 from mqtt_broker_pool import Ingress, PublishReceipt, publish_packet_bytes
 from mqtt_multipath_policy import PhysicalKey
+from tailscale_serve import TailnetForwarder, check_source
+from tailscale_stream import STREAM_PREFIX, MAX_BLOCK, StreamPacket
 
 PORT = 42974
 NETWORK = ipaddress.ip_network("100.64.0.0/10")
@@ -25,11 +27,14 @@ WINDOW = CATALOG["limits"]["global_inflight_packets"]
 MAGIC = b"GalaxySSI/Tail/1\0"
 
 
-def local_address():
+def _executable():
     if os.name == "nt":
-        exe = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Tailscale" / "tailscale.exe"
-    else:
-        exe = shutil.which("tailscale") or "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+        return str(Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Tailscale" / "tailscale.exe")
+    return shutil.which("tailscale") or "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+
+
+def local_address():
+    exe = _executable()
     try:
         result = subprocess.run([str(exe), "ip", "-4"], stdin=subprocess.DEVNULL, capture_output=True,
                                 timeout=3, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -65,19 +70,20 @@ def _close(sock):
 
 
 class _Session:
-    def __init__(self, owner, sock, binding, generation, key):
+    def __init__(self, owner, sock, binding, generation, key, parent=None):
         self.owner, self.sock, self.binding = owner, sock, binding
         self.generation, self.key = generation, key
         self.pending = {}
         self.outbox = queue.PriorityQueue(WINDOW * 2 + 2)
         self.queue_order = itertools.count()
-        self.sequence = itertools.count(1)
+        self.parent, self.bulk = parent, None
+        self.sequence = parent.sequence if parent else itertools.count(1)
         self.last_seen = time.monotonic()
 
     def ready(self):
         now = time.monotonic()
-        return (self.sock.fileno() >= 0 and now - self.last_seen < 10 and
-                all(now - started < 10 for _, started in self.pending.values()))
+        return (self.sock.fileno() >= 0 and now - self.last_seen < 30 and
+                all(started is None or now - started < 45 for _, started in self.pending.values()))
 
     def enqueue(self, body, *, chunk=False):
         # Only reorder whole, unsent packets. Wire sequence numbers are assigned
@@ -91,7 +97,7 @@ class _Session:
         header = topic.encode()
         self.enqueue(b"D" + struct.pack(">QH", mid, len(header)) + header + packet, chunk=chunk)
         physical = PhysicalKey("tail", self.generation, mid)
-        self.pending[mid] = PublishReceipt(mid, physical, attempt, True), time.monotonic()
+        self.pending[mid] = PublishReceipt(mid, physical, attempt, True), None
         return physical
 
     def write_loop(self):
@@ -106,6 +112,11 @@ class _Session:
                         break
                 mac = tag(self.key, b"S", struct.pack(">Q", seq) + body)
                 self.sock.sendall(struct.pack(">I", len(body)) + body + mac)
+                if body[:1] == b"D":
+                    mid, = struct.unpack_from(">Q", body, 1)
+                    with self.owner.lock:
+                        if mid in self.pending:  # A fast ACK may already have removed it.
+                            self.pending[mid] = self.pending[mid][0], time.monotonic()
         except OSError:
             pass
         finally:
@@ -135,11 +146,16 @@ class _Session:
                     accepted = self.pending.pop(mid, None)
                 if accepted:
                     self.owner.published(accepted[0])
-            elif data[:1] == b"D" and size > 11:
+            elif data[:1] in (b"D", b"B") and size > 11:
                 n, = struct.unpack_from(">H", data, 9)
                 topic, packet = data[11:11+n].decode(), data[11+n:]
-                if (not packet or topic not in self.binding.receive_topics
-                        or publish_packet_bytes(topic, len(packet)) > LIMIT):
+                if not packet or topic not in self.binding.receive_topics:
+                    return
+                if data[:1] == b"B":
+                    if len(packet) > MAX_BLOCK:
+                        return
+                    packet = StreamPacket(packet)
+                elif publish_packet_bytes(topic, len(packet)) > LIMIT:
                     return
                 self.owner.packet(Ingress("tail", self.generation, self.last_seen), topic, packet)
                 # Transport acceptance only. Business delivery still requires a signed peer receipt.
@@ -162,17 +178,31 @@ class TailServer:
         self.state = "unavailable"
         self.enabled = True
         self.preference = None
+        self.use_serve = False
+        self.forwarder = None
 
     def start(self):
         from pairing_state import DATA_DIR
         self.preference = Path(DATA_DIR) / "mqtt-only"
         self.enabled = not self.preference.exists()
+        self.use_serve = os.name == "nt" and self.preference.with_name("tailscale-serve").is_file()
         threading.Thread(target=self._listen, name="galaxyssi-tail", daemon=True).start()
 
-    def configure(self, enabled):
+    def configure(self, enabled, *, serve=None):
         with self.lock:
             if not self.preference or self.closed.is_set():
                 raise RuntimeError("Link is not running")
+            if serve is not None and serve != self.use_serve:
+                marker = self.preference.with_name("tailscale-serve")
+                if serve:
+                    if os.name != "nt" or not enabled:
+                        raise ValueError("Serve requires Tailscale on Windows")
+                    marker.touch()
+                else:
+                    marker.unlink(missing_ok=True)
+                self.use_serve = serve
+                self._stop_listener()
+                self.state = "starting"
             if enabled:
                 self.preference.unlink(missing_ok=True)
             else:
@@ -194,6 +224,8 @@ class TailServer:
                 self.wake.set()
 
     def current(self, session):
+        if session.parent:
+            return session.parent.bulk is session and self.current(session.parent)
         return (self.enabled and not self.closed.is_set() and self.sessions.get(session.binding.scope) is session
                 and self.bindings.get(session.binding.scope) == session.binding)
 
@@ -210,15 +242,18 @@ class TailServer:
 
     def status(self):
         with self.lock:
+            live = [s for s in self.sessions.values() if self.current(s) and s.ready()]
             return dict(address=self.address, port=PORT, state=self.state, enabled=self.enabled,
-                        connected=sum(bool(self.generation(p)) for p in self.sessions))
+                        serve=self.use_serve, serve_supported=os.name == "nt",
+                        connected=len(live), bulk_connected=sum(1 for s in live if s.bulk and s.bulk.ready()))
 
     def publish(self, generation, topic, packet, attempt, *, chunk=False):
         with self.lock:
             for session in self.sessions.values():
                 if session.generation == generation and self.current(session):
                     try:
-                        return session.send(topic, packet, attempt, chunk=chunk)
+                        lane = session.bulk if chunk and session.bulk and session.bulk.ready() else session
+                        return lane.send(topic, packet, attempt, chunk=chunk)
                     except queue.Full:
                         _close(session.sock)
         return None
@@ -236,24 +271,53 @@ class TailServer:
                     return
                 if not self.enabled:
                     continue
-                if address != self.address:
+                if address != self.address or (self.forwarder and not self.forwarder.running()):
                     self._stop_listener()
                 if not address:
                     self.state = "unavailable" if self.bindings else "unpaired"
                 elif self.listener is None:
-                    listener = socket.socket()
-                    try:
-                        listener.bind((address, PORT))
-                        listener.listen(8)
-                        listener.settimeout(1)
-                        self.address, self.listener, self.state = address, listener, "listening"
-                        threading.Thread(target=self._accept, args=(listener,), daemon=True).start()
-                    except OSError:
-                        listener.close()
-                        self.state = "bind_failed"
+                    self.state = "starting"
+                start = bool(address and self.listener is None)
+                use_serve = self.use_serve
+            if start:
+                self._open_listener(address, use_serve)
             self.wake.wait(15)
 
-    def _accept(self, listener):
+    def _open_listener(self, address, use_serve):
+        # The CLI can take seconds to start. Keep it outside the transport lock.
+        listener, forwarder = None, None
+        try:
+            listener = socket.socket()
+            if use_serve:
+                if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                    listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                listener.bind(("127.0.0.1", 0))
+            else:
+                listener.bind((address, PORT))
+            listener.listen(8)
+            listener.settimeout(1)
+            if use_serve:
+                forwarder = TailnetForwarder(_executable(), PORT, listener.getsockname()[1])
+            with self.lock:
+                if (self.closed.is_set() or not self.enabled or not self.bindings
+                        or self.use_serve != use_serve or self.listener is not None):
+                    return
+                self.address, self.listener, self.forwarder = address, listener, forwarder
+                self.state = "listening"
+                threading.Thread(target=self._accept, args=(listener, address if use_serve else None),
+                                 daemon=True).start()
+                listener = forwarder = None
+        except (OSError, ValueError, subprocess.SubprocessError):
+            with self.lock:
+                if self.enabled and self.use_serve == use_serve and self.listener is None:
+                    self.state = "serve_failed" if use_serve else "bind_failed"
+        finally:
+            if forwarder:
+                forwarder.close()
+            if listener:
+                listener.close()
+
+    def _accept(self, listener, proxy_address=None):
         while self.listener is listener:
             try:
                 sock, (remote, _) = listener.accept()
@@ -265,15 +329,21 @@ class TailServer:
                         self._stop_listener()
                         self.wake.set()
                 return
-            if ipaddress.ip_address(remote) not in NETWORK or not self.slots.acquire(False):
+            allowed = remote == "127.0.0.1" if proxy_address else ipaddress.ip_address(remote) in NETWORK
+            if not allowed or not self.slots.acquire(False):
                 sock.close()
                 continue
-            threading.Thread(target=self._serve, args=(sock, listener), daemon=True).start()
+            threading.Thread(target=self._serve, args=(sock, listener, proxy_address), daemon=True).start()
 
-    def _serve(self, sock, listener):
+    def _serve(self, sock, listener, proxy_address=None):
         try:
+            if proxy_address and not check_source(sock, proxy_address, NETWORK, PORT):
+                return
             self.serve(sock, listener)
+        except (OSError, ValueError):
+            pass
         finally:
+            _close(sock)
             self.slots.release()
 
     def serve(self, sock, listener):
@@ -281,31 +351,46 @@ class TailServer:
         try:
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             sock.settimeout(5)
-            challenge = secrets.token_bytes(32)
+            challenge = STREAM_PREFIX + secrets.token_bytes(32 - len(STREAM_PREFIX))
             sock.sendall(MAGIC + challenge)
             nonce, proof = read(sock, 32), read(sock, 32)
             seed = challenge + nonce
+            # A second socket keeps interactive traffic out of a large TCP write.
+            # It authenticates against the live parent and shares its generation.
             with self.lock:
-                candidates = list(self.bindings.values())
-            binding = next((item for item in candidates if hmac.compare_digest(
-                proof, tag(item.secret.encode(), b"phone", seed))), None)
-            if binding is None:
+                if nonce.startswith(b"GSSILANE"):
+                    candidates = [(s.binding, s.key, s) for s in self.sessions.values() if s.ready()]
+                else:
+                    candidates = [(item, item.secret.encode(), None) for item in self.bindings.values()]
+            match = next((entry for entry in candidates if hmac.compare_digest(
+                proof, tag(entry[1], b"phone", seed))), None)
+            if match is None:
                 return
-            key = tag(binding.secret.encode(), b"session", seed)
+            binding, secret, parent = match
+            key = tag(secret, b"session", seed)
             sock.sendall(tag(key, b"desktop", seed))
             if not hmac.compare_digest(read(sock, 32), tag(key, b"ready", seed)):
                 return
-            sock.settimeout(10)
+            sock.settimeout(30)
             with self.lock:
                 if (not self.enabled or self.closed.is_set() or listener is not self.listener
                         or self.bindings.get(binding.scope) != binding):
                     return
-                previous = self.sessions.get(binding.scope)
-                if previous:
-                    _close(previous.sock)
-                session = _Session(self, sock, binding, next(self.generations), key)
-                self.sessions[binding.scope] = session
-            self.changed()
+                if parent:
+                    if not self.current(parent) or not parent.ready():
+                        return
+                    if parent.bulk:
+                        _close(parent.bulk.sock)
+                    session = _Session(self, sock, binding, parent.generation, key, parent)
+                    parent.bulk = session
+                else:
+                    previous = self.sessions.get(binding.scope)
+                    if previous:
+                        _close(previous.sock)
+                    session = _Session(self, sock, binding, next(self.generations), key)
+                    self.sessions[binding.scope] = session
+            if not parent:
+                self.changed()
             session.run()
         except (EOFError, OSError, ValueError, queue.Full):
             pass
@@ -313,17 +398,25 @@ class TailServer:
             _close(sock)
             if session:
                 with self.lock:
+                    if session.bulk:
+                        _close(session.bulk.sock)
+                    if session.parent and session.parent.bulk is session:
+                        session.parent.bulk = None
                     if self.sessions.get(binding.scope) is session:
                         self.sessions.pop(binding.scope)
                     pending = list(session.pending.values())
                     session.pending.clear()
                 try:
-                    self.changed()
+                    if not session.parent:
+                        self.changed()
                 finally:
                     for receipt, _ in pending:
                         self.published(PublishReceipt(receipt.logical_id, receipt.physical, receipt.attempt_id, False))
 
     def _stop_listener(self):
+        if self.forwarder:
+            self.forwarder.close()
+            self.forwarder = None
         if self.listener:
             self.listener.close()
         self.address, self.listener = "", None

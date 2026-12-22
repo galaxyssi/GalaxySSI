@@ -245,7 +245,7 @@ internal fun MainActivity.agentUserTranscriptRow(entry: AgentTranscriptEntry): V
     ).apply { topMargin = dp(14) }
     val blocks = AgentRichContentCodec.decode(entry.richOutputJson)
         .filter { it.type == AgentRichBlockType.IMAGE || it.type == AgentRichBlockType.FILE }
-    val tracked = AgentFileReceipt.originals(entry).takeIf { it.size >= 2 }.orEmpty().mapTo(hashSetOf()) { it.id }
+    val tracked = AgentFileReceipt.originals(entry).mapTo(hashSetOf()) { it.id }
     val captions = mutableMapOf<String, TextView>()
     blocks.forEach { block ->
         val imageAttachment = block.type == AgentRichBlockType.IMAGE

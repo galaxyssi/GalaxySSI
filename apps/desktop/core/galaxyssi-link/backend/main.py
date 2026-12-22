@@ -496,6 +496,7 @@ def api_agent_memory_telemetry(request: Request):
 
 class ChannelSettings(BaseModel):
     enabled: bool = Field(strict=True)
+    serve: bool | None = Field(default=None, strict=True)
 
 
 @app.put("/api/link/channels")
@@ -504,7 +505,7 @@ def api_link_channels(req: ChannelSettings, request: Request):
     from mqtt_bridge import client
     if not client or not getattr(client, "tail", None):
         raise HTTPException(status_code=503, detail="Link is not running")
-    client.tail.configure(req.enabled)
+    client.tail.configure(req.enabled, serve=req.serve)
     return client.tail.status()
 
 

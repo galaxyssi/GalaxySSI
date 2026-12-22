@@ -5,7 +5,7 @@ import android.content.Context
 import android.text.InputType
 import android.widget.EditText
 
-internal class CommunicationChannels(context: Context) {
+internal class CommunicationChannels(private val context: Context) {
     private val prefs = context.getSharedPreferences("communication_channels", Context.MODE_PRIVATE)
     var automatic: Boolean
         get() = prefs.getBoolean("auto", true)
@@ -24,6 +24,16 @@ internal class CommunicationChannels(context: Context) {
     }
     fun address(scope: String) = manual(scope).ifEmpty { prefs.getString("learned:$scope", "").orEmpty() }
     fun endpoint(scope: String) = if (automatic) address(scope) else null
+
+    fun localVpnAddress(): String? {
+        if (!automatic) return null
+        val networks = context.getSystemService(android.net.ConnectivityManager::class.java)
+        val active = networks.activeNetwork ?: return null
+        if (networks.getNetworkCapabilities(active)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) != true)
+            return null
+        return networks.getLinkProperties(active)?.linkAddresses?.mapNotNull { it.address.hostAddress }
+            ?.firstOrNull { TailscaleLink.valid(it) }
+    }
 }
 
 internal fun MainActivity.channelSummary(): String {

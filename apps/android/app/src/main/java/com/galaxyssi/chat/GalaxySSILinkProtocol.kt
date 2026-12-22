@@ -174,10 +174,20 @@ object GalaxySSILinkProtocol {
     }
 
     fun sealWirePacket(payload: String, secret: String): String {
-        val raw = payload.toByteArray(Charsets.UTF_8)
-        val required = 5 + raw.size
-        val bucket = wireBuckets.firstOrNull { required <= it }
+        val encoded = b64Url(sealWireBytes(payload.toByteArray(Charsets.UTF_8), secret))
+        require(encoded.length <= MAX_OPAQUE_PACKET_BYTES) { "Opaque packet exceeds broker limit" }
+        return encoded
+    }
+
+    private fun wireBucket(size: Int) = wireBuckets.firstOrNull { size in 0..(it - 5) }
             ?: throw IllegalArgumentException("Wire payload exceeds opaque packet limit")
+
+    // Unpadded base64url of the nonce, padded ciphertext and GCM tag.
+    internal fun wirePacketSize(size: Int) = ((wireBucket(size) + 12 + 16) * 4 + 2) / 3
+
+    internal fun sealWireBytes(raw: ByteArray, secret: String): ByteArray {
+        val required = 5 + raw.size
+        val bucket = wireBucket(raw.size)
         val plaintext = ByteBuffer.allocate(bucket)
             .put(VERSION.toByte())
             .putInt(raw.size)
@@ -191,11 +201,7 @@ object GalaxySSILinkProtocol {
             SecretKeySpec(kdf(secretBytes(secret), "wire-aead".toByteArray()), "AES"),
             GCMParameterSpec(128, nonce)
         )
-        val encoded = b64Url(nonce + cipher.doFinal(plaintext))
-        require(encoded.toByteArray(Charsets.US_ASCII).size <= MAX_OPAQUE_PACKET_BYTES) {
-            "Opaque packet exceeds broker limit"
-        }
-        return encoded
+        return nonce + cipher.doFinal(plaintext)
     }
 
     fun openWirePacket(wire: ByteArray, secret: String): String {

@@ -129,6 +129,8 @@ internal class MqttDeliveryDispatch(
                 val result = runCatching {
                     publish(plan.brokerId, plan.generation, job.topic, encoded, attemptId, traffic(message))
                 }.getOrNull()
+                if (result != null && message.traffic == "chunk")
+                    AgentUploadMeter.path(message.messageId, attemptId, plan.brokerId)
                 if (result == null) synchronized(lock) {
                     sent.remove(attemptId)
                     job.attempts.remove(attemptId)

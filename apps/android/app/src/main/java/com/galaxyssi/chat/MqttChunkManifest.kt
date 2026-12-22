@@ -28,6 +28,11 @@ internal data class MqttChunkManifest(val transfer: String, val manifestHash: St
             val data = Base64.getDecoder().decode(encoded)
             require(data.isNotEmpty() && data.size <= minOf(DATA_BYTES, total) && hash(data) == digest &&
                 Base64.getEncoder().encodeToString(data) == encoded) { "MQTT chunk integrity check failed" }
+            return MqttChunkManifest(transfer, manifestHash(transfer, count, total, source, target),
+                count, total, index, digest, data, source, target)
+        }
+
+        fun manifestHash(transfer: String, count: Int, total: Int, source: String, target: String): String {
             val canonical = ByteArrayOutputStream().apply {
                 write("GalaxySSI/WireChunkManifest/v1\u0000".toByteArray(Charsets.US_ASCII))
                 for (value in listOf(transfer, count.toString(), total.toString(), source, target)) {
@@ -35,7 +40,7 @@ internal data class MqttChunkManifest(val transfer: String, val manifestHash: St
                     write("${bytes.size}:".toByteArray(Charsets.US_ASCII)); write(bytes)
                 }
             }.toByteArray()
-            return MqttChunkManifest(transfer, hash(canonical), count, total, index, digest, data, source, target)
+            return hash(canonical)
         }
         fun hash(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
         fun checkedHash(value: Any?): String {

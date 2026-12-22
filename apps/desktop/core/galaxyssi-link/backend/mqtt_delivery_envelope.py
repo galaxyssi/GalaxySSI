@@ -20,6 +20,7 @@ MAX_WIRE_BODY = 4 * 1024 * 1024
 MAX_SAFE_INTEGER = 9_007_199_254_740_991
 HASH = re.compile(r"[a-f0-9]{64}")
 TOKEN = re.compile(r"[a-f0-9]{32}")
+CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 TRAFFIC = frozenset({"control", "message", "final", "progress", "chunk", "receipt"})
 TEXT_FIELDS = ("scheme", "from", "to", "signal_type", "type", "body", "protocol")
 NUMBER_FIELDS = ("message_type", "messageType", "device_id", "version")
@@ -27,7 +28,7 @@ NUMBER_FIELDS = ("message_type", "messageType", "device_id", "version")
 
 def _string(value, *, maximum=256):
     if (not isinstance(value, str) or not value or len(value.encode("utf-8")) > maximum
-            or any(ord(char) < 32 or ord(char) == 127 for char in value)):
+            or CONTROL_CHARS.search(value)):
         raise ValueError("Invalid delivery string")
     return value
 
@@ -54,8 +55,8 @@ def content_hash(wire: dict) -> str:
     """
     if not isinstance(wire, dict) or wire.get("scheme") != "signal":
         raise ValueError("A Signal wire envelope is required")
-    for key in ("from", "to", "body"):
-        _string(wire.get(key), maximum=MAX_WIRE_BODY if key == "body" else 512)
+    if not all(key in wire for key in ("from", "to", "body")):
+        raise ValueError("Invalid delivery string")
     digest = hashlib.sha256(b"GalaxySSI/SignalWireReceipt/v1\0")
     for key in (*TEXT_FIELDS, *NUMBER_FIELDS):
         if key not in wire:
@@ -67,7 +68,8 @@ def content_hash(wire: dict) -> str:
         else:
             encoded = str(_integer(value)).encode("ascii")
             kind = b"i"
-        digest.update(f"{len(key)}:{key}".encode("ascii") + kind + str(len(encoded)).encode("ascii") + b":" + encoded)
+        digest.update(f"{len(key)}:{key}".encode("ascii") + kind + str(len(encoded)).encode("ascii") + b":")
+        digest.update(encoded)
     return digest.hexdigest()
 
 

@@ -2775,19 +2775,23 @@ function renderGateway() {
 
 let channelRequest = 0;
 let channelPending = false;
-async function refreshChannels(preference) {
+async function refreshChannels(preference, servePreference) {
   if (channelPending && typeof preference !== "boolean") return;
   channelPending = true;
   const sequence = ++channelRequest;
   const toggle = $("#channelAuto");
-  if (typeof preference === "boolean") toggle.disabled = true;
+  const serve = $("#channelServe");
+  if (typeof preference === "boolean") toggle.disabled = serve.disabled = true;
   try {
-    if (typeof preference === "boolean") await window.galaxyssi.setLinkChannels(preference);
+    if (typeof preference === "boolean") await window.galaxyssi.setLinkChannels(preference, servePreference);
     const { mqtt } = await window.galaxyssi.getLinkTransportDiagnostics();
     if (sequence !== channelRequest) return;
     const direct = mqtt.tailscale || {};
     toggle.checked = direct.enabled === true;
     toggle.disabled = typeof direct.enabled !== "boolean";
+    $("#channelServeRow").hidden = !direct.serve_supported;
+    serve.checked = direct.serve === true;
+    serve.disabled = !toggle.checked || !direct.serve_supported;
     const primary = direct.connected > 0;
     const backup = Object.values(mqtt.paths || {}).some(path => path.state === "receive_ready");
     const mixed = primary && mqtt.peers?.ready > direct.connected;
@@ -2796,6 +2800,7 @@ async function refreshChannels(preference) {
     $("#settingsChannelCurrent").textContent = $("#channelCurrent").textContent;
     $("#channelTail").textContent = primary ? t("{count} connected", { count: direct.connected }) :
       t(({ disabled: "Off", unpaired: "No phone paired", listening: "Waiting for phone",
+        serve_failed: "Tailscale Serve unavailable", starting: "Connecting",
         bind_failed: "Cannot listen on Tailscale" })[direct.state] || "Tailscale unavailable");
     $("#channelAddress").textContent = direct.address ? direct.address + ":" + direct.port : "";
     $("#channelBackup").textContent = !backup ? t("Offline") : t(primary && !mixed ? "Standby" : "Channel ready");
@@ -2816,7 +2821,7 @@ async function refreshChannels(preference) {
     $("#channelError").textContent = "";
   } catch {
     if (sequence !== channelRequest) return;
-    toggle.disabled = true;
+    toggle.disabled = serve.disabled = true;
     $("#channelCurrent").textContent = "";
     $("#settingsChannelCurrent").textContent = "";
     $("#channelPaths").replaceChildren();
@@ -5864,6 +5869,7 @@ function bindEvents() {
     if ($("#gatewayPanel").classList.contains("active")) section.scrollIntoView({ block: "nearest" });
   });
   $("#channelAuto").addEventListener("change", event => void refreshChannels(event.target.checked));
+  $("#channelServe").addEventListener("change", event => void refreshChannels($("#channelAuto").checked, event.target.checked));
   $("#channelSettings").addEventListener("toggle", event => {
     if (event.target.open) void refreshChannels();
   });

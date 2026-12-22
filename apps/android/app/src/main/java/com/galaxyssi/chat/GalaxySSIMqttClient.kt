@@ -127,6 +127,7 @@ object GalaxySSIMqttClient {
     private val pairingClaimRetryRunnable = Runnable { flushPendingPairingClaim() }
     private val phonePairingRetryRunnable = Runnable { flushPendingOpaquePackets() }
     private val listeners = CopyOnWriteArraySet<Listener>()
+    private val outboxReconciler = MqttOutboxReconciler(attachmentTransferExecutor, listeners)
     private val deliveryMessageIds = ConcurrentHashMap<Int, String>()
     private val attachmentRetryRunnables = ConcurrentHashMap<String, Runnable>()
     private val outboxDispatchLock = Any()
@@ -389,6 +390,7 @@ object GalaxySSIMqttClient {
             onChanged = { schedulePoolStateRefresh() })
         val channels = CommunicationChannels(context.applicationContext)
         mqtt.attachDirect(channels::endpoint)
+        mqtt.tail?.enablePhonePeers(channels::localVpnAddress)
         mqtt.learnAddress = channels::learn
         client = mqtt
         peerRoutes = routes
@@ -404,8 +406,7 @@ object GalaxySSIMqttClient {
     private fun refreshPoolBindings(context: Context): AndroidMqttPeerBindings.Snapshot =
         AndroidMqttPeerBindings.load(context).also { snapshot ->
             peerRoutes?.replace(snapshot.bindings)
-            val desktops = snapshot.desktops.map { GalaxySSILinkDeliveryStore.peerScope(it.routes) }.toSet()
-            client?.tail?.replace(snapshot.bindings.filter { it.scope in desktops })
+            client?.tail?.replace(snapshot.bindings)
         }
 
     private fun schedulePoolStateRefresh(recover: Boolean = false) {
@@ -741,6 +742,7 @@ object GalaxySSIMqttClient {
                 return disclosureFailed("Attachment transfer journal could not be saved")
             }
             val queuedTask = synchronized(outboxDispatchLock) {
+                outboundAttachments.filterNot { it.transferId in blobIds }.forEach(AgentUploadMeter::start)
                 for (attachmentStep in AgentAttachmentPublishOrder.initialSteps(outboundAttachments.filterNot { it.transferId in blobIds })) {
                     if (!publishJsonResult(
                             attachmentStep.payload(),
@@ -1322,6 +1324,9 @@ object GalaxySSIMqttClient {
                     !usesPcConnectorTunnel(contactId)
             )
         )) return MqttPublishResult.BACKPRESSURE
+        if (payload.optString("type") == "input_attachment_chunk") {
+            AgentUploadMeter.bind(attachmentTransferId, payload.optInt("chunk_index", -1), messageId, wirePayload)
+        }
         if (payload.optString("type") == "text" && payload.optString("task_id").isNotBlank())
             VoiceDesktopProgress.queuedDirect(payload.optString("conversation_id"), payload.optString("turn_id"), messageId)
         if (!payload.optBoolean("peer_chat")) {
@@ -1387,46 +1392,10 @@ object GalaxySSIMqttClient {
             context,
             MAX_OUTBOX_DELIVERY_ATTEMPTS,
             MAX_ATTACHMENT_OUTBOX_DELIVERY_ATTEMPTS,
-            activeMessageIds = deliveryMessageIds.values.toSet() + synchronized(fragmentTransferLock) {
+            activeMessageIds = deliveryMessageIds.values.toSet() + streamingUploads.toSet() + synchronized(fragmentTransferLock) {
                 fragmentTransfers.values.mapNotNull { it.durableMessageId }.toSet()
             }
-        ).forEach { exhausted ->
-            if (exhausted.attachmentTransferId.isNotEmpty()) {
-                attachmentTransferExecutor.execute {
-                    AgentOutboundAttachmentTransferStore.find(context, exhausted.attachmentTransferId)?.let {
-                        AgentFileReceipt.update(context, it, if (exhausted.awaitingFileRetry) "failed" else "closed")
-                    }
-                }
-                if (exhausted.awaitingFileRetry) return@forEach
-            }
-            if (exhausted.recovering) {
-                Log.w(TAG, "Agent delivery confirmation pending source=${exhausted.clientSourceMessageId} message=${exhausted.messageId}; original request retained")
-                AndroidAgentRecoveryWake.request(context)
-                return@forEach
-            }
-            if (AgentConnectorResponseStore.hasReceivedDelivery(context, exhausted.clientSourceMessageId, exhausted.contactId)) {
-                Log.i(TAG, "Ignored late transport failure for received Agent request source=${exhausted.clientSourceMessageId}")
-                return@forEach
-            }
-            if (exhausted.attachmentTransferId.isBlank() && AgentDeliveryRetryPolicy.awaitOriginal(
-                    context, exhausted.clientSourceMessageId, exhausted.contactId)) return@forEach
-            Log.e(
-                TAG,
-                "MQTT delivery exhausted message=${exhausted.messageId} " +
-                    "contact=${exhausted.contactId} attempts=${exhausted.attempts}"
-            )
-            listeners.forEach { listener ->
-                listener.onDeliveryFailed(
-                    exhausted.clientSourceMessageId,
-                    exhausted.contactId,
-                    if (exhausted.attachmentTransferId.isBlank()) {
-                        "delivery_retry_exhausted"
-                    } else {
-                        "attachment_delivery_retry_exhausted"
-                    }
-                )
-            }
-        }
+        ).forEach { outboxReconciler.exhausted(context, it) }
         val mediaProfile = AgentMediaNetworkDetector.detect(context)
         var submitted = 0
         for (
@@ -1443,43 +1412,7 @@ object GalaxySSIMqttClient {
             if (pending.topic.isBlank() || pending.wirePayload.isBlank()) continue
             if (isFragmentTransferActive(pending.messageId) ||
                 deliveryMessageIds.containsValue(pending.messageId)) continue
-            val permanentRejection =
-                GalaxySSIMqttWireChunking.permanentRejectionReason(pending.wirePayload)
-            if (permanentRejection != null) {
-                GalaxySSILinkDeliveryStore.discard(context, pending.messageId)
-                Log.e(
-                    TAG,
-                    "Discarded permanently rejected MQTT outbox message=${pending.messageId} " +
-                        "contact=${pending.contactId} reason=$permanentRejection"
-                )
-                listeners.forEach { listener ->
-                    listener.onDeliveryFailed(
-                        pending.clientSourceMessageId,
-                        pending.contactId,
-                        "delivery_payload_rejected"
-                    )
-                }
-                continue
-            }
-            if (AgentConnectorResponseStore.hasReceivedDelivery(context, pending.clientSourceMessageId, pending.contactId)) {
-                if (pending.attachmentTransferId.isBlank()) {
-                    GalaxySSILinkDeliveryStore.acknowledge(context, pending.messageId)
-                    continue
-                }
-            }
-            if (AgentTerminalDeliveryStore.isTerminal(context, pending.clientSourceMessageId)) {
-                GalaxySSILinkDeliveryStore.discard(context, pending.messageId)
-                continue
-            }
-            if (pending.attachmentTransferId.isBlank() &&
-                AgentDeliveryRetryPolicy.eligible(context, pending.clientSourceMessageId, pending.contactId) &&
-                AgentDeliveryRetryPolicy.expired(pending.recoveryFirstAttemptMillis, System.currentTimeMillis())) {
-                GalaxySSILinkDeliveryStore.discard(context, pending.messageId)
-                if (AgentDeliveryRetryPolicy.awaitOriginal(context, pending.clientSourceMessageId, pending.contactId)) continue
-                listeners.forEach { it.onDeliveryFailed(pending.clientSourceMessageId,
-                    pending.contactId, "delivery_recovery_expired") }
-                continue
-            }
+            if (outboxReconciler.resolved(context, pending)) continue
             // Never fall back to a stale mailbox after a relationship was revoked/replaced.
             val currentTopic = if (pending.contactId.isNotBlank()) {
                 outgoingTopic(pending.contactId)
@@ -1496,7 +1429,14 @@ object GalaxySSIMqttClient {
                 GalaxySSILinkDeliveryStore.waitForPeerRoute(context, pending.messageId)
                 continue
             }
-            val creditDelay = GalaxySSILinkDeliveryStore.retryWindow.acquire(currentTopic, pending.messageId, pending.isChunk)
+            if (pending.messageId in streamingUploads) {
+                GalaxySSILinkDeliveryStore.waitForReceiptCredit(context, pending.messageId, 1000)
+                continue
+            }
+            val binary = mqtt.tail?.let { tail ->
+                peerRoutes?.chunkBinding(currentTopic)?.let { tail.supportsStream(it.scope) }
+            } == true
+            val creditDelay = GalaxySSILinkDeliveryStore.retryWindow.acquire(currentTopic, pending.messageId, pending.isChunk, binary)
             if (creditDelay > 0L) {
                 GalaxySSILinkDeliveryStore.waitForReceiptCredit(context, pending.messageId, creditDelay)
                 continue
@@ -1521,8 +1461,11 @@ object GalaxySSIMqttClient {
             )
             if (!published) break
             submitted += 1
+            if (binary && submitted == MAX_OUTBOX_RETRY_BATCH) refillOutbox.set(true)
         }
     }
+
+    private val refillOutbox = AtomicBoolean(false)
 
     private fun dispatchPendingMessages() {
         if (!connected || !outboxDispatchRunning.compareAndSet(false, true)) return
@@ -1531,6 +1474,7 @@ object GalaxySSIMqttClient {
                 retryPendingMessages()
             } finally {
                 outboxDispatchRunning.set(false)
+                if (refillOutbox.getAndSet(false)) dispatchPendingMessages()
                 retryHandler.post { scheduleOutboxRetries() }
             }
         }
@@ -1554,6 +1498,8 @@ object GalaxySSIMqttClient {
         )
     }
 
+    private val streamingUploads = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
     private fun publishWirePayload(
         mqtt: MqttPoolTransport,
         topic: String,
@@ -1574,23 +1520,38 @@ object GalaxySSIMqttClient {
             Log.w(TAG, "Opaque publish rejected: relationship key not found")
             return false
         }
+        val tail = mqtt.tail
+        if (serverLink != null && tail != null && transportTraffic == "chunk" && !durableMessageId.isNullOrBlank() &&
+            wirePayload.length > MqttWireSizingPolicy.DIRECT_BYTES && receiptAttempt == null) {
+            if (!streamingUploads.add(durableMessageId)) return true
+            val accepted = runCatching {
+                AndroidMqttChunks.stream(context, topic, wirePayload, linkSecret, peerRoutes, tail) { ok ->
+                    outboxDispatchExecutor.execute {
+                        try {
+                            if (ok) brokerAccepted(context, durableMessageId)
+                            else GalaxySSILinkDeliveryStore.interruptedStream(context, durableMessageId)
+                        } finally {
+                            streamingUploads.remove(durableMessageId)
+                            retryHandler.post { scheduleOutboxRetries() }
+                        }
+                    }
+                }
+            }.onFailure { Log.w(TAG, "Stream unavailable: ${it.javaClass.simpleName}") }.getOrDefault(false)
+            if (accepted) return true
+            streamingUploads.remove(durableMessageId)
+        }
         val rawPackets = runCatching {
             AndroidMqttChunks.encode(context, topic, wirePayload, linkSecret, peerRoutes, !durableMessageId.isNullOrBlank())
         }
             .onFailure { Log.e(TAG, "MQTT wire payload rejected purpose=$purpose", it) }.getOrNull() ?: return false
-        var packets = runCatching {
-            rawPackets.map { packet ->
-                GalaxySSILinkProtocol.sealWirePacket(packet, linkSecret)
+        if (receiptAttempt != null && rawPackets.size != 1) return false
+        if (rawPackets.size == 1) {
+            val packet = if (!durableMessageId.isNullOrBlank() && receiptAttempt == null) null else {
+                runCatching { GalaxySSILinkProtocol.sealWirePacket(rawPackets.single(), linkSecret) }
+                    .onFailure { Log.e(TAG, "Wire rejected purpose=$purpose", it) }.getOrNull() ?: return false
             }
-        }
-            .onFailure { Log.e(TAG, "MQTT wire payload rejected purpose=$purpose", it) }
-            .getOrNull() ?: return false
-        if (BuildConfig.DEBUG) Log.d(TAG, "MQTT wire prepared purpose=$purpose packets=${packets.size} " +
-            "max_packet_bytes=${packets.maxOf { it.length }} pending_ack=${brokerAckWatchdog.pendingCount()}")
-        if (receiptAttempt != null && packets.size != 1) return false
-        if (packets.size == 1) {
-            val transientPublication = if (transientControl) peerRoutes?.transientPublication(
-                topic, packets.first().toByteArray(Charsets.UTF_8), linkSecret)
+            val transientPublication = if (transientControl && packet != null) peerRoutes?.transientPublication(
+                topic, packet.toByteArray(Charsets.UTF_8), linkSecret)
                 ?.copy(preferMqtt = alternateHeartbeat) ?: return false else null
             val delivery = if (durableMessageId.isNullOrBlank() || receiptAttempt != null) null else {
                 runCatching { peerRoutes?.prepareDelivery(topic, JSONObject(wirePayload), durableMessageId,
@@ -1603,7 +1564,7 @@ object GalaxySSIMqttClient {
             val token = publishSafely(
                 mqtt,
                 topic,
-                mqttMessage(packets.first()),
+                packet?.let { mqttMessage(it) },
                 purpose,
                 timing,
                 delivery,
@@ -1625,11 +1586,14 @@ object GalaxySSIMqttClient {
         }
 
         val key = durableMessageId?.let { "durable:$it" } ?: "ephemeral:${UUID.randomUUID()}"
+        val packets: List<String>
         synchronized(fragmentTransferLock) {
             if (fragmentTransfers.containsKey(key)) return true
             val routed = if (durableMessageId.isNullOrBlank()) emptyList() else
                 AndroidMqttChunks.prepare(context, topic, rawPackets, linkSecret, peerRoutes) ?: return false
-            if (routed.isNotEmpty()) packets = routed.map { it.first }
+            packets = if (routed.isNotEmpty()) routed.map { it.first } else runCatching {
+                rawPackets.map { GalaxySSILinkProtocol.sealWirePacket(it, linkSecret) }
+            }.getOrNull() ?: return false
             fragmentTransfers[key] = OutboundFragmentTransfer(
                 key = key,
                 durableMessageId = durableMessageId,
@@ -1650,7 +1614,7 @@ object GalaxySSIMqttClient {
         }
         Log.i(
             TAG,
-            "MQTT fragmented transfer queued purpose=$purpose chunks=${packets.size} " +
+            "Link fragmented transfer queued purpose=$purpose chunks=${packets.size} " +
                 "wire_bytes=${wirePayload.toByteArray(Charsets.UTF_8).size}"
         )
         return true
@@ -1715,7 +1679,7 @@ object GalaxySSIMqttClient {
     }
 
     private fun completeFragmentDelivery(context: Context, mid: Int, generation: Long): Boolean {
-        var completedMessageId: String? = null
+        var completed: OutboundFragmentTransfer? = null
         var failedMessageId: String? = null
         synchronized(fragmentTransferLock) {
             if (brokerTransportGeneration.get() != generation) return true
@@ -1731,10 +1695,10 @@ object GalaxySSIMqttClient {
                 transfer.nextPacketIndex >= transfer.packets.size && transfer.outstanding == 0 -> {
                     fragmentTransfers.remove(key)
                     AgentLatencyTelemetry.transport.broker(transfer.timing)
-                    completedMessageId = transfer.durableMessageId
+                    completed = transfer
                     Log.i(
                         TAG,
-                        "MQTT fragmented transfer broker-acked chunks=${transfer.packets.size} " +
+                        "Link transfer transport-acked chunks=${transfer.packets.size} " +
                             "purpose=${transfer.purpose} " +
                             "elapsed_ms=${SystemClock.elapsedRealtime() - transfer.queuedAtElapsedMillis}"
                     )
@@ -1742,14 +1706,16 @@ object GalaxySSIMqttClient {
             }
             client?.takeIf { it.isConnected }?.let(::pumpFragmentTransfersLocked)
         }
-        completedMessageId?.let { brokerAccepted(context, it) }
+        completed?.let { t -> t.durableMessageId?.let {
+            brokerAccepted(context, it, runCatching { AndroidMqttChunks.hasGaps(context, t, peerRoutes) }.getOrDefault(false))
+        } }
         if (failedMessageId != null) scheduleOutboxRetries()
         return true
     }
 
-    private fun brokerAccepted(context: Context, messageId: String) {
+    private fun brokerAccepted(context: Context, messageId: String, partial: Boolean = false) {
         VoiceDesktopProgress.brokerAccepted(messageId)
-        GalaxySSILinkDeliveryStore.markPublished(context, messageId)
+        GalaxySSILinkDeliveryStore.markPublished(context, messageId, partial)
     }
 
     private fun trackBrokerDelivery(
@@ -2359,6 +2325,7 @@ object GalaxySSIMqttClient {
             if (GalaxySSILinkDeliveryStore.acknowledgeVerified(context, link.routes, payload)) {
                 AndroidMqttDelivery.acceptedMessage(client, link.routes, payload)
                 AgentLatencyTelemetry.transport.received(sourceDesktopId, payload.getString("transport_message_id"))
+                if (streamingUploads.isNotEmpty()) dispatchPendingMessages()
                 retryHandler.post { scheduleOutboxRetries() }
                 notifyMessageListeners(payload)
             }
@@ -2793,6 +2760,7 @@ object GalaxySSIMqttClient {
                     payload.optString("attachment_id") != transfer.attachmentId) return
             }
             val acknowledgement = AgentOutboundAttachmentTransferStore.acknowledgeStored(context, payload) ?: return
+            AgentUploadMeter.stored(transfer.transferId)
             Log.i(TAG, "Stored attachment: matched=${acknowledgement.matchedMessages} released=${acknowledgement.releasedMessages}")
         }
         val progress = payload.optInt("progress", -1).takeIf { it >= 0 }

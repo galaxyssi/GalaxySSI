@@ -1,6 +1,8 @@
 {
   "Communication channels": "通信通道",
   "Prefer Tailscale": "优先使用 Tailscale",
+  "Use Tailscale Serve": "使用 Tailscale Serve",
+  "Tailscale Serve unavailable": "Tailscale Serve 不可用",
   "Waiting for phone": "等待手机连接",
   "Cannot listen on Tailscale": "Tailscale 端口不可用",
   "Tailscale unavailable": "未检测到 Tailscale 地址",
