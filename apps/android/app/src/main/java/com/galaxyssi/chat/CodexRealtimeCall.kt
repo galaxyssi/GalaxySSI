@@ -65,6 +65,31 @@ internal class CodexRealtimeCall(
 
     fun returned() = handoff?.returned()
 
+    // Ordinary meetings acquire a foreground microphone lease only on explicit minimization.
+    fun prepareCaptionOverlay(title: Int, ready: () -> Unit): Boolean {
+        if (ended || !connected) return false
+        if (ownsService) {
+            ready()
+            return true
+        }
+        ownsService = RealtimeVoiceService.acquire(activity, {
+            if (!ended && ownsService) {
+                RealtimeVoiceService.markConnected(conversation)
+                ready()
+            }
+        }, false, title) {
+            finish()
+            meeting.dismiss()
+        }
+        return ownsService
+    }
+
+    fun releaseCaptionOverlay() {
+        if (chat || phone || !ownsService) return
+        ownsService = false
+        RealtimeVoiceService.release(activity)
+    }
+
     private fun startPeer() {
         if (ended) return
         val attempt = recovery.generation
@@ -266,6 +291,7 @@ internal class CodexRealtimeCall(
                         }
                     "input", "output" -> if (connected && !muted && (chat || name == "input"))
                         meeting.caption(value, reply = name == "output")
+                    "caption_preview" -> if (connected && !muted) meeting.captionPreview(value)
                     "written" -> if (connected && !muted && chat) meeting.displayText(value)
                     "failed" -> {
                         val cause = when (value) {

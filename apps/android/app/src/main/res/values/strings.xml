@@ -683,7 +683,7 @@
     <string name="agent_codex_destination_missing">Not sent. No authorized Codex desktop is available. Check the paired Desktop connection.</string>
     <string name="agent_codex_destination_ambiguous">Not sent. More than one computer is available. Select the intended Codex desktop in the model picker.</string>
     <string name="agent_codex_previous_missing">Not sent. I could not identify the previous request. Include the task in the instruction to Codex.</string>
-    <string name="agent_brand_subtitle">Superintelligent agent</string>
+    <string name="agent_brand_subtitle">Super agent</string>
     <string name="agent_more_actions">Agent actions</string>
     <string name="agent_tab_subtitle">Phone-native super agent</string>
     <string name="agent_status_observing">Observing current screen</string>

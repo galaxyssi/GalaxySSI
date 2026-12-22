@@ -79,6 +79,12 @@
     <string name="meeting_live">Transcribing</string>
     <string name="meeting_source">Original</string>
     <string name="meeting_both">Both</string>
+    <string name="meeting_float">Minimize to bilingual captions</string>
+    <string name="meeting_float_return">Return to full captions</string>
+    <string name="meeting_float_permission">Allow GalaxySSI to display over other apps for floating captions.</string>
+    <string name="meeting_float_error">Could not show floating captions. Return to the meeting and try again.</string>
+    <string name="meeting_float_translating">Translating…</string>
+    <string name="meeting_float_failed">Translation unavailable</string>
     <string name="meeting_zh">Chinese</string>
     <string name="meeting_direction">English ↔ Chinese</string>
     <string name="meeting_direction_zh">English → Chinese</string>

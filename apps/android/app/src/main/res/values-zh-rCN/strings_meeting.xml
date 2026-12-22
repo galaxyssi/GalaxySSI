@@ -79,6 +79,12 @@
     <string name="meeting_live">正在转写</string>
     <string name="meeting_source">原文</string>
     <string name="meeting_both">双语</string>
+    <string name="meeting_float">最小化为双语悬浮字幕</string>
+    <string name="meeting_float_return">返回完整字幕</string>
+    <string name="meeting_float_permission">请允许 GalaxySSI 显示在其他应用上层，以使用悬浮字幕。</string>
+    <string name="meeting_float_error">未能打开悬浮字幕，请回到会议重试。</string>
+    <string name="meeting_float_translating">正在翻译…</string>
+    <string name="meeting_float_failed">翻译暂不可用</string>
     <string name="meeting_zh">中文</string>
     <string name="meeting_direction">英语 ↔ 中文</string>
     <string name="meeting_direction_zh">英语 → 中文</string>
