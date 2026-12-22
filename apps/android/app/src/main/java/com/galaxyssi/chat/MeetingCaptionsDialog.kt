@@ -1089,7 +1089,7 @@ internal class MeetingCaptionsDialog(
                 if (!RealtimeVoiceService.returnToMeeting(host)) {
                     Toast.makeText(host, R.string.meeting_float_error, Toast.LENGTH_SHORT).show()
                 }
-            }, ::overlayFailed)
+            }, ::overlayFailed, phone = phone)
             refreshOverlay()
             overlay?.show()
         } catch (_: RuntimeException) {
@@ -1097,16 +1097,13 @@ internal class MeetingCaptionsDialog(
         }
         preparingOverlay = false
         if (!minimize()) return closeOverlay()
-        val pair = floating.slots()
-        pair.previous?.let(::enqueue)
-        pair.current?.let(::enqueue)
+        floating.recentIndices().forEach { enqueue(it) }
         host.agentVoiceConversation?.updateVoiceIcon()
         host.moveTaskToBack(true)
     }
 
     private fun refreshOverlay() {
         val window = overlay ?: return
-        val pair = floating.slots()
         val idle = if (state == State.LIVE && !microphoneOff && !reconnecting &&
             !restoringMicrophone && (!phone || phoneInput == PhoneMeetingAudio.Input.SIGNAL))
             host.getString(R.string.meeting_wait) else status.text.toString()
@@ -1115,9 +1112,8 @@ internal class MeetingCaptionsDialog(
             notice.text == host.getString(R.string.meeting_download) -> R.string.meeting_download
             else -> R.string.meeting_float_failed
         }
-        window.update(pair.previous?.let { transcript.lines[it] },
-            floating.preview ?: pair.current?.let { transcript.lines[it] },
-            idle, host.getString(placeholder))
+        window.update(floating.block(idle, host.getString(placeholder)),
+            restoring = phone && (reconnecting || phoneInput == PhoneMeetingAudio.Input.RESTORING))
     }
 
     private fun closeOverlay() {

@@ -81,6 +81,7 @@
     <string name="meeting_both">Both</string>
     <string name="meeting_float">Minimize to bilingual captions</string>
     <string name="meeting_float_return">Return to full captions</string>
+    <string name="meeting_float_reveal">Show floating captions</string>
     <string name="meeting_float_permission">Allow GalaxySSI to display over other apps for floating captions.</string>
     <string name="meeting_float_error">Could not show floating captions. Return to the meeting and try again.</string>
     <string name="meeting_float_translating">Translating…</string>

@@ -1,11 +1,16 @@
 package com.galaxyssi.chat
 
+import java.text.BreakIterator
+import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** Keep the transcript's line identity: a delayed translation must never fill the other slot. */
+/** Compose a rolling view, leaving the journal and pending translation identities intact. */
 internal class FloatingCaptions(private val transcript: MeetingTranscript) {
-    data class Pairing(val previous: Int?, val current: Int?)
-    private var first = 0
+    data class Block(val original: String, val translated: String)
+    private val sentences by lazy { BreakIterator.getSentenceInstance(Locale.ROOT) }
+    var first = 0
+        private set
     private var previewId = ""
     var preview: MeetingTranscript.Line? = null
         private set
@@ -35,13 +40,65 @@ internal class FloatingCaptions(private val transcript: MeetingTranscript) {
         if (final) transcript.boundary()
     }
 
-    fun slots(): Pairing {
-        val lines = transcript.lines
-        val last = (lines.lastIndex downTo first).firstOrNull { !lines[it].written }
-            ?: return Pairing(null, null)
-        if (preview != null || !transcript.openSpeech || last != lines.lastIndex)
-            return Pairing(last, null)
-        return Pairing((last - 1 downTo first).firstOrNull { !lines[it].written }, last)
+    fun recentIndices(): List<Int> = (transcript.lines.lastIndex downTo first).asSequence()
+        .filterNot { transcript.lines[it].written }.take(4).toList().asReversed()
+
+    fun block(status: String, placeholder: String): Block {
+        val lines = recentIndices().mapTo(ArrayList()) { transcript.lines[it] }
+        preview?.let { lines.add(it) }
+        val original = rollingText(lines.map { it.original })
+        val translated = rollingText(lines.mapNotNull { it.displayTranslation })
+        val latest = lines.lastOrNull()
+        return Block(original, when {
+            latest == null -> status
+            translated.isNotBlank() -> translated
+            latest.translation != null || MeetingTranscript.chineseSource(original) == null -> ""
+            else -> placeholder
+        })
+    }
+
+    // Each transcript row already begins after a pause, a speaker change or an ASR boundary.
+    // Also split full sentences delivered together in a single recognition result.
+    private fun rollingText(parts: List<String>): String {
+        val tail = ArrayDeque<String>(4)
+        for (part in parts) {
+            sentences.setText(part)
+            var begin = sentences.first()
+            var end = sentences.next()
+            while (end != BreakIterator.DONE) {
+                val sentence = part.substring(begin, end).trim()
+                if (sentence.isNotEmpty()) {
+                    if (tail.size == 4) tail.removeFirst()
+                    tail.addLast(sentence)
+                }
+                begin = end
+                end = sentences.next()
+            }
+        }
+        sentences.setText("")
+        return tail.joinToString("\n")
+    }
+}
+
+/** Lock to the initial drag axis so repositioning never turns into a swipe mid-gesture. */
+internal class CaptionDrag(private val slop: Int, private val swipe: Int, private val phone: Boolean) {
+    enum class Action { NONE, MOVE, COLLAPSE, EXPAND }
+    private var horizontal: Boolean? = null
+
+    fun reset() { horizontal = null }
+
+    fun action(dx: Float, dy: Float, collapsed: Boolean, released: Boolean): Action {
+        if (horizontal == null) {
+            if (maxOf(abs(dx), abs(dy)) <= slop) return Action.NONE
+            horizontal = phone && abs(dx) > abs(dy) * 1.25f
+        }
+        if (horizontal != true) return Action.MOVE
+        if (!released) return Action.NONE
+        return when {
+            !collapsed && dx >= swipe -> Action.COLLAPSE
+            collapsed && dx <= -swipe / 2f -> Action.EXPAND
+            else -> Action.NONE
+        }
     }
 }
 
