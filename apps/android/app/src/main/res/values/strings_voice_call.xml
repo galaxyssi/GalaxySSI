@@ -1,5 +1,10 @@
 <resources>
     <string name="codex_voice_connecting">Connecting to GalaxySSI…</string>
+    <string name="codex_voice_reconnecting">Reconnecting to GalaxySSI…</string>
+    <string name="voice_history_ready">Previous dialogue from this chat is available.</string>
+    <string name="voice_history_unverified">Could not verify that earlier dialogue was loaded.</string>
+    <string name="voice_history_error">Could not load the previous dialogue. Your saved messages have not been deleted.</string>
+    <string name="voice_history_off">Chat history is disabled for this conversation.</string>
     <string name="codex_voice_listening">GalaxySSI · Listening</string>
     <string name="codex_voice_local">Start standard voice mode</string>
     <string name="codex_voice_timeout">GalaxySSI voice timed out. Check your connection and update GalaxySSI Desktop.</string>

@@ -22,7 +22,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
-/** Each selected scene owns its peer. Phone captions retain their service across transport retries. */
+/** Chat and phone captions keep the same call owner while replacing a lost transport. */
 internal class CodexRealtimeCall(
     private val activity: MainActivity,
     val conversation: String,
@@ -42,6 +42,8 @@ internal class CodexRealtimeCall(
     private var lookup: Job? = null
     private var ended = false
     private var connected = false
+    private var historyItems = 0
+    private var historyStatus = 0
     private var muted = false
     private var ownsService = false
     private var chooser: AlertDialog? = null
@@ -94,6 +96,9 @@ internal class CodexRealtimeCall(
 
     private fun startPeer() {
         if (ended) return
+        if (chat && recovery.target != null && (activity.runtimePlaintextCleared ||
+                activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED))
+            return finish(R.string.codex_voice_failed)
         val attempt = recovery.generation
         activity.handler.postDelayed(timeout, 45_000)
         lookup = activity.voiceAssistantScope.launch(Dispatchers.Main.immediate) {
@@ -107,8 +112,8 @@ internal class CodexRealtimeCall(
                 }.getOrDefault(emptyList())
             }
             if (ended || attempt != recovery.generation) return@launch
-            if (phone && recovery.target != null) {
-                val previous = targets.singleOrNull { recovery.target == it.phoneTarget() }
+            if (recovery.target != null) {
+                val previous = targets.singleOrNull { recovery.target == it.recoveryTarget() }
                 return@launch if (previous == null) finish(R.string.codex_voice_offline) else connect(previous)
             }
             if (targets.isEmpty()) return@launch finish(R.string.codex_voice_offline)
@@ -120,11 +125,11 @@ internal class CodexRealtimeCall(
         }
     }
 
-    private fun CodexVoiceLink.phoneTarget() = PhoneMeetingRecovery.Target(desktop, route, contact, fingerprint)
+    private fun CodexVoiceLink.recoveryTarget() = PhoneMeetingRecovery.Target(desktop, route, contact, fingerprint)
 
     private fun connect(target: CodexVoiceLink) {
         if (ended) return
-        if (phone) recovery.pin(target.phoneTarget())
+        if (phone) recovery.pin(target.recoveryTarget())
         activity.handler.removeCallbacks(timeout)
         activity.handler.postDelayed(timeout, 45_000)
         link = target
@@ -172,7 +177,7 @@ internal class CodexRealtimeCall(
                 if (request.isForMainFrame) view.post { if (view === peer) finish(R.string.codex_voice_failed) }
             }
             override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
-                if (view === peer) finish(R.string.codex_voice_failed)
+                if (view === peer) finish(R.string.codex_voice_failed, transportLost = true)
                 return true
             }
         }
@@ -279,6 +284,50 @@ internal class CodexRealtimeCall(
         }
     }
 
+    private fun offer(view: WebView, sdp: String) {
+        val target = link ?: return finish(R.string.codex_voice_failed)
+        lookup = activity.voiceAssistantScope.launch(Dispatchers.Main.immediate) {
+            // The last caption block may still be waiting for the journal's debounced write.
+            historyItems = 0
+            historyStatus = 0
+            val saved = !chat || meeting.flushDialogue()
+            val (history, owner) = if (chat) withContext(Dispatchers.IO) {
+                val job = coroutineContext[Job]
+                try {
+                    VoiceConversationHistory.snapshot(activity.agentTranscriptStore, conversation) {
+                        job?.isActive == true
+                    } to activity.agentTranscriptStore.conversation(conversation)
+                } catch (failure: CancellationException) {
+                    throw failure
+                } catch (failure: Exception) {
+                    android.util.Log.w("GalaxySSIVoice", "History read failed: " + failure.javaClass.simpleName)
+                    null to null
+                }
+            } else null to null
+            if (ended || peer !== view || link !== target) return@launch
+            if (chat) {
+                historyItems = history?.length() ?: 0
+                historyStatus = when {
+                    owner?.privateMode == true || owner?.trackingPaused == true -> R.string.voice_history_off
+                    !saved || owner == null || (historyItems == 0 && owner.latestMessageEntryId.isNotBlank()) ->
+                        R.string.voice_history_error
+                    historyItems > 0 -> R.string.voice_history_unverified
+                    else -> 0
+                }
+                android.util.Log.i("GalaxySSIVoice", "History prepared items=$historyItems saved=$saved")
+            }
+            if (!target.offer(sdp, !chat, phone = phone) {
+                history?.takeIf {
+                    !activity.runtimePlaintextCleared && activity.agentTranscriptStore.conversation(conversation)?.let { latest ->
+                        latest.id == conversation && latest.status == AgentConversationStatus.ACTIVE &&
+                            !latest.privateMode && !latest.trackingPaused
+                    } == true
+                }
+            })
+                finish(R.string.codex_voice_failed)
+        }
+    }
+
     private inner class Bridge(private val view: WebView) {
         @JavascriptInterface fun event(name: String, value: String) {
             activity.handler.post {
@@ -291,17 +340,17 @@ internal class CodexRealtimeCall(
                         meeting.microphoneRecovery(name == "capture_lost")
                         if (name == "capture_lost") handoff?.microphoneLost()
                     }
-                    "offer" -> if (link?.offer(value, !chat, phone = phone) {
-                        VoiceConversationHistory.snapshot(activity.agentTranscriptStore, conversation)
-                    } != true) finish(R.string.codex_voice_failed)
+                    "offer" -> offer(view, value)
                     "connected" -> if (!connected) {
                         connected = true
                         if (ownsService) RealtimeVoiceService.markConnected(conversation)
                         activity.handler.removeCallbacks(timeout)
                         if (phone) link?.startMeetingHeartbeat()
                         else activity.handler.postDelayed(heartbeat, 15_000)
-                        meeting.connected(link)
-                        if (phone) {
+                        meeting.connected(link, historyStatus)
+                        // A first failed connection is not consent to keep retrying in the background.
+                        if (chat) recovery.pin(requireNotNull(link).recoveryTarget())
+                        if (phone || chat) {
                             recovery.connected(SystemClock.elapsedRealtime())
                             updateAudio()
                         }
@@ -337,7 +386,7 @@ internal class CodexRealtimeCall(
                             else -> "media"
                         }
                         android.util.Log.i("GalaxySSIVoice", "Call ended: $cause")
-                        finish(R.string.codex_voice_failed)
+                        finish(R.string.codex_voice_failed, transportLost = cause != "media")
                     }
                 }
             }
@@ -366,8 +415,14 @@ internal class CodexRealtimeCall(
                     return finish(R.string.meeting_update_desktop)
                 val answer = message.optString("sdp")
                 if (answer.length > 64000 || !answer.startsWith("v=0")) return finish(R.string.codex_voice_failed)
+                if (chat) {
+                    val accepted = message.optInt("history_items_v1", -1)
+                    if (historyStatus == R.string.voice_history_unverified && accepted == historyItems)
+                        historyStatus = R.string.voice_history_ready
+                    android.util.Log.i("GalaxySSIVoice", "History accepted items=$accepted expected=$historyItems")
+                }
                 // Set the saved gain before the first remote track can start playback.
-                val initial = if (chat) "muteVoice(false, ${meeting.repliesMuted}, ${meeting.replyGain});" else ""
+                val initial = if (chat) "muteVoice(${meeting.microphoneOff}, ${meeting.repliesMuted}, ${meeting.replyGain});" else ""
                 peer?.evaluateJavascript(initial + "voiceAnswer(" + JSONObject.quote(answer) + ")", null)
             }
             "closed" -> {
@@ -376,13 +431,14 @@ internal class CodexRealtimeCall(
             }
             "error" -> {
                 android.util.Log.i("GalaxySSIVoice", "Call ended: desktop_error")
-                finish(when (message.optString("reason")) {
+                val reason = message.optString("reason")
+                finish(when (reason) {
                     "busy" -> R.string.codex_voice_busy
                     "offline" -> R.string.codex_voice_offline
                     "login" -> R.string.codex_voice_login
                     "unsupported" -> R.string.codex_voice_unsupported
                     else -> R.string.codex_voice_failed
-                })
+                }, transportLost = reason == "unavailable")
             }
         }
     }
@@ -408,14 +464,16 @@ internal class CodexRealtimeCall(
         peer?.evaluateJavascript("muteVoice(${meeting.microphoneOff}, ${meeting.repliesMuted}, ${meeting.replyGain})", null)
     }
 
-    fun finish(message: Int = 0) {
+    fun finish(message: Int = 0, transportLost: Boolean = false) {
         if (ended) return
-        if (phone && ownsService && message in setOf(R.string.codex_voice_failed, R.string.codex_voice_closed,
-                R.string.codex_voice_busy, R.string.codex_voice_offline, R.string.codex_voice_timeout)) {
+        val transient = message in setOf(R.string.codex_voice_closed, R.string.codex_voice_busy,
+            R.string.codex_voice_offline, R.string.codex_voice_timeout)
+        if (ownsService && (phone && (transient || message == R.string.codex_voice_failed) ||
+                chat && (transient || transportLost))) {
             val wait = recovery.retry(SystemClock.elapsedRealtime())
             if (wait != null) {
                 releasePeer()
-                meeting.reconnectingPhone()
+                if (chat) meeting.reconnectingChat() else meeting.reconnectingPhone()
                 activity.handler.removeCallbacks(reconnect)
                 activity.handler.postDelayed(reconnect, wait)
                 return

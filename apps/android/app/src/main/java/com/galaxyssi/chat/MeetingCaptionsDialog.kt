@@ -61,7 +61,7 @@ internal class MeetingCaptionsDialog(
     val phone get() = scene == MeetingScene.PHONE
     val persistent get() = scene.persistent
     private var phoneInput = PhoneMeetingAudio.Input.WAITING
-    private var phoneReconnecting = false
+    private var reconnecting = false
     private var chatMicOff = false
     var restoringMicrophone = false
         private set
@@ -401,7 +401,7 @@ internal class MeetingCaptionsDialog(
         floating.newScene()
         if (active && !resumeWithNewPeer) stopCall()
         scene = next
-        phoneReconnecting = false
+        reconnecting = false
         scene.remember(host)
         error = 0
         if (phone) {
@@ -480,8 +480,25 @@ internal class MeetingCaptionsDialog(
         floating.clearPreview()
         if (!phone || disposed || closing) return
         transcript.boundary()
-        phoneReconnecting = true
+        reconnecting = true
         phoneInput = PhoneMeetingAudio.Input.WAITING
+        render()
+    }
+
+    suspend fun flushDialogue() = !chat || journal?.flush() != false
+
+    private var historyNotice = 0
+
+    fun reconnectingChat() {
+        if (!chat || disposed || closing) return
+        floating.clearPreview()
+        transcript.boundary()
+        restoringMicrophone = false
+        assistant.disconnected()
+        usageLink = null
+        // Do not call connecting(): it resets the user's microphone and speaker switches.
+        state = State.CONNECTING
+        reconnecting = true
         render()
     }
 
@@ -531,7 +548,7 @@ internal class MeetingCaptionsDialog(
         val silenced = phoneLive && phoneInput == PhoneMeetingAudio.Input.SILENCED
         source.setText(scene.title)
         minimizeButton.visibility = if (active && !resumeWithNewPeer) View.VISIBLE else View.GONE
-        minimizeButton.isEnabled = state == State.LIVE && !phoneReconnecting && !preparingOverlay
+        minimizeButton.isEnabled = state == State.LIVE && !reconnecting && !preparingOverlay
         minimizeButton.alpha = if (minimizeButton.isEnabled) 1f else .45f
         displayMode.setText(modes[rows.mode])
         if (silenced || (persistent && (microphoneOff || restoringMicrophone))) status.symbol(R.drawable.ic_voice_call_mic_off)
@@ -540,7 +557,7 @@ internal class MeetingCaptionsDialog(
         status.setText(when {
             error != 0 -> error
             phone && microphoneOff -> R.string.meeting_mic_off
-            phone && phoneReconnecting -> R.string.meeting_phone_reconnecting
+            reconnecting -> if (chat) R.string.codex_voice_reconnecting else R.string.meeting_phone_reconnecting
             phoneLive && phoneInput == PhoneMeetingAudio.Input.RESTORING -> R.string.meeting_mic_restoring
             silenced -> R.string.meeting_phone_silenced
             phoneLive && phoneInput == PhoneMeetingAudio.Input.WAITING -> R.string.meeting_phone_wait_audio
@@ -555,7 +572,7 @@ internal class MeetingCaptionsDialog(
             state == State.ENDED -> R.string.meeting_finished
             else -> R.string.meeting_route
         })
-        elapsed.visibility = if (state == State.LIVE) View.VISIBLE else View.GONE
+        elapsed.visibility = if (state == State.LIVE || (chat && reconnecting)) View.VISIBLE else View.GONE
         usageButton.visibility = if (!chat && usageLink != null && !phone) View.VISIBLE else View.GONE
         renderDirection()
         direction.visibility = if (error != 0 || (!chat && rows.mode == 0) || (phone && !active)) View.GONE else View.VISIBLE
@@ -564,7 +581,7 @@ internal class MeetingCaptionsDialog(
         (empty.parent as View).visibility = empty.visibility
         headline.setText(when {
             phone && microphoneOff -> R.string.meeting_mic_off
-            phone && phoneReconnecting -> R.string.meeting_phone_reconnecting
+            reconnecting -> if (chat) R.string.codex_voice_reconnecting else R.string.meeting_phone_reconnecting
             phoneLive && phoneInput == PhoneMeetingAudio.Input.RESTORING -> R.string.meeting_mic_restoring
             silenced -> R.string.meeting_phone_blocked
             phone && !active -> R.string.meeting_phone_ready
@@ -579,6 +596,7 @@ internal class MeetingCaptionsDialog(
             silenced -> R.string.meeting_phone_blocked_info
             phone && !active -> R.string.meeting_phone_info
             phone -> R.string.meeting_phone_capturing
+            chat && historyNotice != 0 -> historyNotice
             chat -> R.string.meeting_chat_notice
             else -> R.string.meeting_notice
         })
@@ -676,7 +694,8 @@ internal class MeetingCaptionsDialog(
     }
 
     fun connecting() {
-        phoneReconnecting = false
+        historyNotice = 0
+        reconnecting = false
         phoneInput = PhoneMeetingAudio.Input.WAITING
         restoringMicrophone = false
         chatMicOff = false
@@ -692,8 +711,9 @@ internal class MeetingCaptionsDialog(
         runCatching { host.agentTranscriptStore.conversation(id)?.let { VoicePriorTask.allowed(it) } }.getOrNull()
     } == true
 
-    fun connected(link: CodexVoiceLink? = null) {
-        phoneReconnecting = false
+    fun connected(link: CodexVoiceLink? = null, historyStatus: Int = 0) {
+        historyNotice = historyStatus
+        reconnecting = false
         floating.clearPreview()
         transcript.newConnection()
         if (chat) assistant.chatConnected(link) else assistant.connect(link)
@@ -710,7 +730,7 @@ internal class MeetingCaptionsDialog(
 
     fun disconnected(message: Int) {
         closeOverlay()
-        phoneReconnecting = false
+        reconnecting = false
         restoringMicrophone = false
         assistant.disconnected()
         hideUsage()
@@ -1087,7 +1107,7 @@ internal class MeetingCaptionsDialog(
     private fun refreshOverlay() {
         val window = overlay ?: return
         val pair = floating.slots()
-        val idle = if (state == State.LIVE && !microphoneOff && !phoneReconnecting &&
+        val idle = if (state == State.LIVE && !microphoneOff && !reconnecting &&
             !restoringMicrophone && (!phone || phoneInput == PhoneMeetingAudio.Input.SIGNAL))
             host.getString(R.string.meeting_wait) else status.text.toString()
         val placeholder = when {
