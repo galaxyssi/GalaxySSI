@@ -1,8 +1,8 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { matchDisplay, tailCandidates } = require("../src/desktop_video");
-const { frameBudget } = require("../src/remote-video/sender");
+const { matchDisplay, tailCandidates, configureDesktopCapture, videoStatsLine } = require("../src/desktop_video");
+const { frameBudget, captureScaler } = require("../src/remote-video/sender");
 
 test("sustained encoder lag reduces pixel load and recovers for text", () => {
   const adapt = frameBudget(30, 1440);
@@ -16,12 +16,84 @@ test("sustained encoder lag reduces pixel load and recovers for text", () => {
   assert.equal(adapt(still), 1);
 });
 
-test("idle, source-limited and already scaled streams don't lose detail", () => {
+test("idle and already scaled streams don't lose detail", () => {
   const adapt = frameBudget(30, 1440);
   const sample = { captured: 8, encoded: 8, encodeMs: 4, reason: "none", height: 1440, width: 2560 };
-  for (const stats of [sample, { ...sample, captured: 30, height: 720 }, { ...sample, captured: 0, encoded: 0 }]) {
+  for (const stats of [{ ...sample, captured: 30, height: 720 }, { ...sample, captured: 0, encoded: 0 }]) {
     for (let i = 0; i < 8; ++i) assert.equal(adapt(stats), null);
   }
+});
+
+const slowSource = { captured: 7, encoded: 7, reason: "none", width: 2560, height: 1440, encodeMs: 8 };
+test("probe slow sources once, undo unhelpful resizes and don't flap", () => {
+  const adapt = frameBudget(30, 1440);
+  assert.equal(adapt(slowSource), null);
+  assert.equal(adapt(slowSource), 4 / 3);
+  const reduced = { ...slowSource, width: 1920, height: 1080 };
+  assert.equal(adapt(reduced), null);
+  assert.equal(adapt(reduced), 1);
+  for (let i = 0; i < 15; i++) assert.equal(adapt(slowSource), null);
+});
+
+test("keep a useful source adjustment until motion stops, then restore full resolution", () => {
+  const adapt = frameBudget(30, 1440);
+  adapt(slowSource);
+  assert.equal(adapt(slowSource), 4 / 3);
+  for (let i = 0; i < 8; i++) {
+    assert.equal(adapt({ ...slowSource, width: 1920, height: 1080, captured: 29, encoded: 29 }), null);
+  }
+  const still = { ...slowSource, captured: 0, encoded: 0 };
+  assert.equal(adapt(still), null);
+  assert.equal(adapt(still), 1);
+  assert.equal(adapt(slowSource), null);
+  assert.equal(adapt(slowSource), 4 / 3);
+});
+
+test("change the source first without touching audio or applying two scales", async () => {
+  const constraints = [];
+  const track = { applyConstraints: async options => constraints.push(options) };
+  const resize = captureScaler(track, null, 30, 2560, 1440);
+  await resize(4 / 3);
+  await resize(1);
+  assert.deepEqual(constraints[0], { width: { max: 1920 }, height: { max: 1080 },
+    frameRate: { ideal: 30, max: 30 } });
+  assert.equal(constraints[1].width.max, 2560);
+});
+
+test("if the capture driver rejects constraints use RTP scaling relative to actual source size", async () => {
+  const changes = [];
+  const track = { applyConstraints: async () => { throw new Error("not supported"); },
+    getSettings: () => ({ width: 1920, height: 1080 }) };
+  const sender = { getParameters: () => ({ encodings: [{}] }),
+    setParameters: async p => changes.push(p.encodings[0].scaleResolutionDownBy) };
+  const resize = captureScaler(track, sender, 30, 2560, 1440);
+  await resize(2);
+  await resize(1);
+  assert.deepEqual(changes, [1.5, 1]);
+});
+
+test("GPU texture capture preserves other switches and respects feature opt-out", () => {
+  const flags = new Map([["enable-features", "Other"]]);
+  const commandLine = { getSwitchValue: k => flags.get(k) || "", hasSwitch: k => flags.has(k),
+    appendSwitch: (k, v) => flags.set(k, v) };
+  configureDesktopCapture(commandLine, 22631);
+  assert.equal(flags.get("enable-features"), "Other");
+  flags.set("disable-features", "WebRtcAllowWgcUsingTexture");
+  configureDesktopCapture(commandLine, 26100);
+  assert.equal(flags.get("enable-features"), "Other");
+  flags.clear();
+  flags.set("enable-features", "Other");
+  configureDesktopCapture(commandLine, 26100);
+  configureDesktopCapture(commandLine, 26100);
+  assert.equal(flags.get("enable-features"), "Other,WebRtcAllowWgcUsingTexture");
+});
+
+test("only bounded sender metrics reach logs", () => {
+  const line = videoStatsLine({ captured: 8, sent: 7, codec: "H264", hardware: true,
+    reason: "untrusted", address: "untrusted", width: "untrusted", target: 30 });
+  assert.match(line, /target=30 captured=8 encoded=- sent=7/);
+  assert.match(line, /codec=H264 hardware=true limit=unknown/);
+  assert.doesNotMatch(line, /untrusted/);
 });
 
 const area = { left: -1920, top: 30, width: 1920, height: 1080 };

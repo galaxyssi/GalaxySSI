@@ -5,6 +5,27 @@ const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const entry = path.join(__dirname, "remote-video", "index.html");
 
+// On Windows 11 24H2+ Chromium can pass WGC frames as shared GPU textures
+// instead of reading the full desktop back to the CPU on each capture.
+function configureDesktopCapture(commandLine, build = Number(os.release().split(".")[2])) {
+  if (!(build >= 26100) || commandLine.hasSwitch("disable-gpu")) return;
+  const feature = "WebRtcAllowWgcUsingTexture";
+  const enabled = commandLine.getSwitchValue("enable-features");
+  const flags = [enabled, commandLine.getSwitchValue("disable-features")].join(",").split(",");
+  if (flags.some(flag => flag.trim().split(/[<:]/)[0] === feature)) return;
+  commandLine.appendSwitch("enable-features", [enabled, feature].filter(Boolean).join(","));
+}
+
+function videoStatsLine(data) {
+  // Never persist the offer, device identifiers, addresses or renderer strings.
+  const metrics = ["target", "captured", "encoded", "sent", "encodeMs", "width", "height", "kbps", "rttMs"];
+  const numbers = metrics.map(key => key + "=" + (Number.isSafeInteger(data?.[key]) ? data[key] : "-"));
+  const codec = ["H264", "VP8", "VP9", "AV1", "H265"].includes(data?.codec) ? data.codec : "unknown";
+  const limit = ["cpu", "bandwidth", "none", "other"].includes(data?.reason) ? data.reason : "unknown";
+  const hardware = typeof data?.hardware === "boolean" ? data.hardware : "unknown";
+  return "Remote video " + numbers.join(" ") + " codec=" + codec + " hardware=" + hardware + " limit=" + limit + "\n";
+}
+
 function matchDisplay(bounds, displays, toDip, sources) {
   // Fractional scaling rounds Electron's DIP bounds. Converting those back to
   // pixels can grow a 3840x2160 display to 3842x2161. Compare in DIP instead.
@@ -45,7 +66,7 @@ function tailCandidates(sdp, interfaces = os.networkInterfaces()) {
   return lines.join("\r\n");
 }
 
-function installDesktopVideo({ request, allowed }) {
+function installDesktopVideo({ request, allowed, log }) {
   const { BrowserWindow, desktopCapturer, screen, session } = require("electron");
   const isolated = session.fromPartition("galaxyssi-display-receiver", { cache: false });
   const peers = new Map();
@@ -102,6 +123,13 @@ function installDesktopVideo({ request, allowed }) {
     page.on("render-process-gone", () => stop(item));
     win.on("closed", () => stop(item));
     page.ipc.once("display:ended", () => stop(item));
+    let lastStats = 0;
+    page.ipc.on("display:stats", (event, stats) => {
+      if (peers.get(item.id) !== item || event.senderFrame !== page.mainFrame ||
+          Date.now() - lastStats < 3500) return;
+      lastStats = Date.now();
+      log?.(Buffer.from(videoStatsLine(stats)));
+    });
     page.ipc.once("display:answer", async (event, sdp) => {
       if (peers.get(item.id) !== item || event.senderFrame !== page.mainFrame ||
           !permitted(page, "display-capture") || typeof sdp !== "string") return stop(item);
@@ -158,4 +186,4 @@ function installDesktopVideo({ request, allowed }) {
   } };
 }
 
-module.exports = { installDesktopVideo, matchDisplay, tailCandidates };
+module.exports = { configureDesktopCapture, videoStatsLine, installDesktopVideo, matchDisplay, tailCandidates };
