@@ -1,10 +1,13 @@
 package com.galaxyssi.chat
 
 import android.app.Dialog
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -80,6 +83,12 @@ internal class MeetingCaptionsDialog(
     private val reverseTranslator = AttentionMlKitTranslator(toEnglish = true)
     private var volumeHint: Job? = null
     private val transcript = journal?.transcript ?: MeetingTranscript()
+    private val floating = FloatingCaptions(transcript)
+    private var overlay: MeetingCaptionOverlay? = null
+    private var preparingOverlay = false
+    private var awaitingOverlayPermission = false
+    val canRunInBackground get() = persistent || preparingOverlay || overlay != null
+    private val translationMode get() = if (overlay != null) 1 else rows.mode
     private var closing = false
     val assistant = MeetingAssistant(host, scope, transcript, ownerConversation,
         external = { scene == MeetingScene.EXTERNAL }, releaseMic = ::pauseForDictation,
@@ -89,7 +98,7 @@ internal class MeetingCaptionsDialog(
     }
     private val notes = ImageButton(host)
     private val rows = MeetingCaptionRows(host, transcript)
-    private val pending = linkedSetOf<Int>()
+    private val pending = linkedMapOf<MeetingTranscript.Line, Int?>()
     private var translateJob: Job? = null
     private var translationTick: Job? = null
     private val accent = host.getColor(R.color.agent_model_picker_accent)
@@ -105,6 +114,7 @@ internal class MeetingCaptionsDialog(
     private val source = label(19, ink, true)
     private val modes = intArrayOf(R.string.meeting_source, R.string.meeting_both, R.string.meeting_zh)
     private val displayMode = label(15, accent, true)
+    private val minimizeButton = ImageButton(host)
     internal var picker: PopupWindow? = null
         private set
     private val status = label(13, accent, true)
@@ -277,6 +287,15 @@ internal class MeetingCaptionsDialog(
                     setOnClickListener { showPicker(source) }
                 }, -2, -2)
             }, flex())
+            addView(minimizeButton.apply {
+                setImageResource(R.drawable.ic_meeting_minimize)
+                setColorFilter(accent)
+                setPadding(dp(11), dp(12), dp(11), dp(12))
+                setBackgroundColor(Color.TRANSPARENT)
+                contentDescription = host.getString(R.string.meeting_float)
+                tooltipText = contentDescription
+                setOnClickListener { requestOverlay() }
+            }, dp(45), dp(48))
             addView(displayMode.apply {
                 minHeight = dp(48)
                 symbol(R.drawable.ic_settings_language)
@@ -378,6 +397,8 @@ internal class MeetingCaptionsDialog(
         val wasPaused = state == State.PAUSED || (state == State.LIVE && microphoneOff)
         val active = state == State.CONNECTING || state == State.LIVE || wasPaused
         // Switching modes retires the previous peer, unlike changing subtitle language or app focus.
+        closeOverlay()
+        floating.newScene()
         if (active && !resumeWithNewPeer) stopCall()
         scene = next
         phoneReconnecting = false
@@ -456,6 +477,7 @@ internal class MeetingCaptionsDialog(
     }
 
     fun reconnectingPhone() {
+        floating.clearPreview()
         if (!phone || disposed || closing) return
         transcript.boundary()
         phoneReconnecting = true
@@ -508,6 +530,9 @@ internal class MeetingCaptionsDialog(
         val phoneLive = phone && state == State.LIVE
         val silenced = phoneLive && phoneInput == PhoneMeetingAudio.Input.SILENCED
         source.setText(scene.title)
+        minimizeButton.visibility = if (active && !resumeWithNewPeer) View.VISIBLE else View.GONE
+        minimizeButton.isEnabled = state == State.LIVE && !phoneReconnecting && !preparingOverlay
+        minimizeButton.alpha = if (minimizeButton.isEnabled) 1f else .45f
         displayMode.setText(modes[rows.mode])
         if (silenced || (persistent && (microphoneOff || restoringMicrophone))) status.symbol(R.drawable.ic_voice_call_mic_off)
         else if (state == State.LIVE) status.symbol(R.drawable.ic_voice_call_wave)
@@ -605,6 +630,7 @@ internal class MeetingCaptionsDialog(
         else primary.setCompoundDrawablesRelative(null, null, null, null)
         end.contentDescription = host.getString(if (chat) R.string.meeting_chat_stop else R.string.meeting_stop)
         end.visibility = if (active) View.VISIBLE else View.GONE
+        refreshOverlay()
     }
 
     private fun renderDirection() {
@@ -668,6 +694,7 @@ internal class MeetingCaptionsDialog(
 
     fun connected(link: CodexVoiceLink? = null) {
         phoneReconnecting = false
+        floating.clearPreview()
         transcript.newConnection()
         if (chat) assistant.chatConnected(link) else assistant.connect(link)
         meter = VoiceUsage()
@@ -682,6 +709,7 @@ internal class MeetingCaptionsDialog(
     }
 
     fun disconnected(message: Int) {
+        closeOverlay()
         phoneReconnecting = false
         restoringMicrophone = false
         assistant.disconnected()
@@ -834,6 +862,14 @@ internal class MeetingCaptionsDialog(
         return true
     }
 
+    fun captionPreview(raw: String) {
+        if (overlay == null || state != State.LIVE || microphoneOff) return
+        val data = runCatching { JSONArray(raw) }.getOrNull() ?: return
+        floating.delta(data.optString(0), data.optString(1), if (chat) host.getString(R.string.meeting_you) else "")
+        refreshOverlay()
+        scheduleTranslation()
+    }
+
     fun caption(raw: String, reply: Boolean = false) {
         if (state != State.LIVE || (reply && !chat) || (!reply && microphoneOff)) return
         val data = runCatching { JSONArray(raw) }.getOrNull() ?: return
@@ -841,8 +877,11 @@ internal class MeetingCaptionsDialog(
         val start = offset + data.optLong(1, SystemClock.elapsedRealtime() - connectionStart)
         val count = transcript.lines.size
         val speaker = if (!chat) "" else host.getString(if (reply) R.string.app_name else R.string.meeting_you)
+        val id = data.optString(3).takeUnless { it == "null" }.orEmpty()
         if (!transcript.append(data.optString(0), start, offset + data.optLong(2, start - offset),
-                data.optString(3).takeUnless { it == "null" }.orEmpty(), speaker)) return
+                id, speaker, partial = data.optBoolean(5))) return
+        floating.received(data.optBoolean(4), id)
+        refreshOverlay()
         journal?.changed(transcript.lines.lastIndex)
         if (transcript.lines.size > count) {
             val position = rows.itemCount - 1
@@ -855,11 +894,17 @@ internal class MeetingCaptionsDialog(
             }
         } else rows.textChanged(count - 1)
         follow()
+        if (overlay != null && data.optBoolean(4)) enqueue(transcript.lines.lastIndex)
+        scheduleTranslation()
+    }
+
+    private fun scheduleTranslation() {
         // Sample continuous speech too; restarting a debounce on every token can starve translation.
         if (translationTick?.isActive != true) {
             translationTick = scope.launch {
-                delay(500)
-                enqueue(transcript.lines.lastIndex)
+                delay(if (overlay != null) 300L else 500L)
+                if (transcript.lines.isNotEmpty()) enqueue(transcript.lines.lastIndex)
+                floating.preview?.let { enqueue(null, it) }
             }
         }
     }
@@ -883,6 +928,7 @@ internal class MeetingCaptionsDialog(
             rows.notifyItemInserted(position)
             if (count == 0) render()
         }
+        refreshOverlay()
         if (minimized || host.runtimePlaintextCleared) return
         val layout = list.layoutManager as LinearLayoutManager
         if (following) layout.scrollToPositionWithOffset(position, 0)
@@ -909,12 +955,13 @@ internal class MeetingCaptionsDialog(
         list.postInvalidateOnAnimation()
     }
 
-    private fun enqueue(index: Int) {
-        val line = transcript.lines[index]
-        if (line.written || line.translation != null || rows.mode == 0) return
+    private fun enqueue(index: Int) = enqueue(index, transcript.lines[index])
+
+    private fun enqueue(index: Int?, line: MeetingTranscript.Line) {
+        if (line.written || line.translation != null || translationMode == 0) return
         val chinese = MeetingTranscript.chineseSource(line.original) ?: return
-        if (chinese && rows.mode != 1) return
-        pending.add(index)
+        if (chinese && translationMode != 1) return
+        pending[line] = index
         if (notice.text.isEmpty()) translatePending()
     }
 
@@ -931,21 +978,23 @@ internal class MeetingCaptionsDialog(
                 notice.text = ""
                 notice.visibility = View.GONE
                 while (pending.isNotEmpty()) {
-                    val i = pending.first()
-                    pending.remove(i)
-                    val line = transcript.lines[i]
+                    val line = if (overlay != null) pending.keys.last() else pending.keys.first()
+                    val i = pending.remove(line)
+                    if (i == null && line !== floating.preview) continue
                     val text = line.original
                     val chinese = MeetingTranscript.chineseSource(text)
-                    if (line.translation != null || rows.mode == 0 || chinese == null || chinese && rows.mode != 1) continue
+                    if (line.translation != null || translationMode == 0 || chinese == null || chinese && translationMode != 1) continue
                     val translated = try {
                         if (chinese) reverseTranslator.translate(text)
                         else translator.translate(MeetingTranscript.translationInput(text))
                     } catch (failure: Exception) {
-                        pending.add(i)
+                        if (i != null || line === floating.preview) pending[line] = i
                         throw failure
                     }
                     val before = line.displayTranslation
                     if (line.acceptTranslation(text, translated)) {
+                        refreshOverlay()
+                        if (i == null) continue
                         if (line.original == text) journal?.changed(i)
                         if (before != line.displayTranslation || line.original == text && before == null) {
                             rows.textChanged(i)
@@ -979,8 +1028,91 @@ internal class MeetingCaptionsDialog(
         if (usagePane.visibility == View.VISIBLE) hideUsage() else returnToAgent()
     }
 
+    private fun requestOverlay() {
+        if (preparingOverlay || overlay != null || !isShowing || state != State.LIVE || closing || disposed) return
+        preparingOverlay = true
+        val prepared = host.agentVoiceConversation?.prepareCaptionOverlay(this, scene.title) {
+            if (!preparingOverlay || disposed || closing) return@prepareCaptionOverlay
+            if (Settings.canDrawOverlays(host)) {
+                openOverlay()
+            } else {
+                awaitingOverlayPermission = true
+                Toast.makeText(host, R.string.meeting_float_permission, Toast.LENGTH_LONG).show()
+                try {
+                    host.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:" + host.packageName)))
+                } catch (_: RuntimeException) {
+                    overlayFailed()
+                }
+            }
+        }
+        if (prepared != true) overlayFailed()
+    }
+
+    fun resumeOverlayPermission() {
+        if (awaitingOverlayPermission) {
+            awaitingOverlayPermission = false
+            if (Settings.canDrawOverlays(host)) openOverlay() else closeOverlay()
+        }
+    }
+
+    private fun openOverlay() {
+        if (!isShowing || state != State.LIVE || disposed || closing) return closeOverlay()
+        try {
+            overlay = MeetingCaptionOverlay(host, {
+                if (!RealtimeVoiceService.returnToMeeting(host)) {
+                    Toast.makeText(host, R.string.meeting_float_error, Toast.LENGTH_SHORT).show()
+                }
+            }, ::overlayFailed)
+            refreshOverlay()
+            overlay?.show()
+        } catch (_: RuntimeException) {
+            return overlayFailed()
+        }
+        preparingOverlay = false
+        if (!minimize()) return closeOverlay()
+        val pair = floating.slots()
+        pair.previous?.let(::enqueue)
+        pair.current?.let(::enqueue)
+        host.agentVoiceConversation?.updateVoiceIcon()
+        host.moveTaskToBack(true)
+    }
+
+    private fun refreshOverlay() {
+        val window = overlay ?: return
+        val pair = floating.slots()
+        val idle = if (state == State.LIVE && !microphoneOff && !phoneReconnecting &&
+            !restoringMicrophone && (!phone || phoneInput == PhoneMeetingAudio.Input.SIGNAL))
+            host.getString(R.string.meeting_wait) else status.text.toString()
+        val placeholder = when {
+            notice.text.isEmpty() -> R.string.meeting_float_translating
+            notice.text == host.getString(R.string.meeting_download) -> R.string.meeting_download
+            else -> R.string.meeting_float_failed
+        }
+        window.update(pair.previous?.let { transcript.lines[it] },
+            floating.preview ?: pair.current?.let { transcript.lines[it] },
+            idle, host.getString(placeholder))
+    }
+
+    private fun closeOverlay() {
+        if (!preparingOverlay && overlay == null) return
+        awaitingOverlayPermission = false
+        preparingOverlay = false
+        floating.clearPreview()
+        overlay?.close()
+        overlay = null
+        host.agentVoiceConversation?.releaseCaptionOverlay(this)
+    }
+
+    private fun overlayFailed() {
+        // The return intent must consume the original lease before restore() releases it.
+        if (!minimized || !RealtimeVoiceService.returnToMeeting(host)) closeOverlay()
+        Toast.makeText(host, R.string.meeting_float_error, Toast.LENGTH_LONG).show()
+    }
+
     fun restore() {
         if (!minimized || disposed || closing) return
+        closeOverlay()
         minimized = false
         show()
         render()
@@ -988,7 +1120,7 @@ internal class MeetingCaptionsDialog(
     }
 
     fun minimize(): Boolean {
-        if (!persistent || closing || disposed || state !in setOf(State.LIVE, State.PAUSED, State.CONNECTING)) return false
+        if (!canRunInBackground || closing || disposed || state !in setOf(State.LIVE, State.PAUSED, State.CONNECTING)) return false
         if (!minimized) {
             minimized = true
             hideUsage()
@@ -1025,6 +1157,7 @@ internal class MeetingCaptionsDialog(
     override fun dismiss() {
         if (disposed || !isShowing && !minimized) return
         disposed = true
+        closeOverlay()
         assistant.dismiss()
         hideUsage()
         minimized = false

@@ -281,6 +281,27 @@ test("barge-in only attenuates the remote reply, leaving user gain and encoder l
   assert.equal(scope.sender.track.enabled, true);
 });
 
+test("partial ASR is display-only and completed captions carry a final marker", () => {
+  const html = require("node:fs").readFileSync(path.resolve(__dirname,
+    "../../apps/android/app/src/main/res/raw/codex_realtime.html"), "utf8");
+  const events = [];
+  const scope = {send: (name, json) => events.push([name, JSON.parse(json)]),
+    paused:false, meeting:true, ended:false};
+  require("node:vm").runInNewContext(
+    html.slice(html.indexOf("const metered ="), html.indexOf("function checkConnection(")), scope);
+  const asr = (kind, data) => scope.receive({data: JSON.stringify({
+    type:"conversation.item.input_audio_transcription." + kind, item_id:"turn", ...data
+  })});
+  asr("delta", {delta:"Wait"});
+  assert.deepEqual(events, [["caption_preview", ["turn","Wait"]]]);
+  asr("completed", {transcript:"Wait here."});
+  assert.deepEqual(events.at(-1), ["input", ["Wait here.", null, null, "turn", true]]);
+  const count = events.length;
+  scope.paused = true;
+  asr("delta", {delta:"Muted"});
+  assert.equal(events.length, count);
+});
+
 test("a missing VAD stop only releases the matching playback gate, never an approval", () => {
   const html = require("node:fs").readFileSync(path.resolve(__dirname,
     "../../apps/android/app/src/main/res/raw/codex_realtime.html"), "utf8");

@@ -54,7 +54,10 @@ internal class MeetingTranscript {
     }
     val lines = ArrayList<Line>()
     private val seen = linkedSetOf<String>()
+    fun hasInput(id: String, speaker: String) = "$speaker:$id" in seen
     private var separate = true
+    // A caption is still revisable until a turn boundary or the next segment.
+    val openSpeech get() = !separate && lines.lastOrNull()?.written == false
     private var lastWritten = -1
     private val currentWritten = ArrayList<Written>()
     // Identity, not matching text, binds review to this connection and this exact row.
@@ -80,7 +83,12 @@ internal class MeetingTranscript {
         return ordered.joinToString("\n\n") { it.text }
     }
 
-    fun boundary() { separate = true }
+    private var revisableId: String? = null
+    private var revisablePrefix = ""
+    fun boundary() {
+        separate = true
+        revisableId = null
+    }
     fun newConnection() {
         boundary()
         seen.clear()
@@ -130,8 +138,20 @@ internal class MeetingTranscript {
         }
     }
 
-    fun append(fragment: String, start: Long, end: Long, id: String, speaker: String = ""): Boolean {
-        if (fragment.isEmpty() || id.isNotBlank() && !seen.add("$speaker:$id")) return false
+    fun append(fragment: String, start: Long, end: Long, id: String, speaker: String = "",
+               partial: Boolean = false): Boolean {
+        if (fragment.isEmpty()) return false
+        val key = "$speaker:$id"
+        // Only explicitly unfinished transcript snapshots can revise their own last fragment.
+        if (id.isNotBlank() && key == revisableId && openSpeech) {
+            val line = lines.last()
+            line.original = revisablePrefix + if (revisablePrefix.isEmpty()) fragment.trimStart() else fragment
+            line.end = maxOf(line.end, end)
+            if (!partial) revisableId = null
+            return true
+        }
+        if (id.isNotBlank() && !seen.add(key)) return false
+        revisableId = null
         if (seen.size > 128) seen.remove(seen.first())
         val last = lines.lastOrNull()
         // V3 can put the previous sentence's punctuation on the next speech fragment.
@@ -151,8 +171,13 @@ internal class MeetingTranscript {
             lines.add(Line(time, text.trimStart(), end, speaker))
             separate = false
         } else {
+            if (partial) revisablePrefix = last.original
             last.original += text
             last.end = maxOf(last.end, end)
+        }
+        if (partial && id.isNotBlank()) {
+            if (lines.last() !== last) revisablePrefix = ""
+            revisableId = key
         }
         return true
     }

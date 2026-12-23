@@ -330,7 +330,7 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
         if (!value) {
             meeting?.hideUsage()
             meeting?.assistant?.dismiss()
-            if (meeting?.persistent != true) realtime?.finish()
+            if (meeting?.canRunInBackground != true) realtime?.finish()
             reminders.setActive(false)
             resumeAfterPageChange = session.active && !session.muted
             panel.transcript.text = ""
@@ -368,6 +368,7 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
             onCameraPermission(true)
         }
         if (value) {
+            meeting?.resumeOverlayPermission()
             onNavigationChanged()
             handleVoiceReturn(activity.intent)
             realtime?.returned()
@@ -381,7 +382,7 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
     fun onNavigationChanged() {
         realtime?.let {
             if (!hasAgentSurface() || it.conversation != activity.agentTranscriptStore.activeConversation().id) {
-                if (meeting?.persistent == true) meeting?.minimize() else it.finish()
+                if (meeting?.canRunInBackground == true) meeting?.minimize() else it.finish()
             }
         }
         if (session.active && activity.agentTranscriptStore.activeConversation().id != session.conversationId) end()
@@ -399,7 +400,14 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
         refreshWake()
     }
 
-    fun inRealtimeChat() = realtime != null && meeting?.persistent == true
+    fun inRealtimeChat() = realtime != null && meeting?.canRunInBackground == true
+
+    internal fun prepareCaptionOverlay(dialog: MeetingCaptionsDialog, title: Int, ready: () -> Unit): Boolean =
+        meeting === dialog && foreground && realtime?.prepareCaptionOverlay(title, ready) == true
+
+    internal fun releaseCaptionOverlay(dialog: MeetingCaptionsDialog) {
+        if (meeting === dialog) realtime?.releaseCaptionOverlay()
+    }
 
     fun handleMinimizedVolume(event: android.view.KeyEvent) =
         foreground && hasAgentSurface() && meeting?.takeIf { it.minimized }?.handleVolumeKey(event) == true
@@ -417,7 +425,7 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
     }
 
     private fun restoreChat(): Boolean {
-        val dialog = meeting?.takeIf { it.persistent } ?: return false
+        val dialog = meeting?.takeIf { it.canRunInBackground || it.minimized } ?: return false
         val owner = dialog.ownerConversation ?: return false
         if (!hasAgentSurface() || owner != activity.agentTranscriptStore.activeConversation().id) {
             activity.openAgentConversation(owner)
