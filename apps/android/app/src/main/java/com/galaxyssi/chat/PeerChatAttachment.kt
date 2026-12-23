@@ -64,7 +64,7 @@ data class PeerChatAttachment(
             sizeBytes = value.optLong("size_bytes", value.optLong("size", 0L)),
             uri = value.optString("uri"),
             artifactUri = value.optString("artifact_uri"),
-            transferId = value.optString("transfer_id"),
+            transferId = value.optString("transfer_id").ifBlank { value.optString("artifact_id") },
             sha256 = value.optString("sha256"),
             durationMillis = value.optLong("duration_ms", 0L),
             transferProgress = value.optInt("transfer_progress", -1).coerceIn(-1, 100),

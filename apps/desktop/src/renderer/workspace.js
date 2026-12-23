@@ -246,6 +246,8 @@ const state = {
   evolutionHealth: null,
   tasks: [],
   peerMessages: [],
+  peerFiles: new Map(),
+  preparingRoute: "",
   peerDirectoryRefreshPromise: null,
   activePeerRouteId: "",
   peerSendPending: false,
@@ -812,6 +814,51 @@ function peerMessagesFor(routeId = state.activePeerRouteId) {
     .sort((a, b) => Number(a.created_at_ms) - Number(b.created_at_ms));
 }
 
+function transferKey(route, direction, id) {
+  return JSON.stringify([route, direction, id]);
+}
+
+function fileProgressHtml(file) {
+  const received = Math.min(file.size_bytes, file.received_bytes);
+  const percent = file.complete ? 100 : Math.min(99, Math.floor(100 * received / Math.max(file.size_bytes, 1)));
+  const status = file.complete ? t("File received") : received === file.size_bytes ? t("Verifying file")
+    : file.direction === "inbound" ? t("Receiving") : t("Sending");
+  const rate = file.speed > 0 ? formatBytes(file.speed) + "/s" : "";
+  const info = [status, file.path, rate].filter(Boolean).join(" · ");
+  return `<progress max="100" value="${percent}" aria-label="${escapeHtml(status)}"></progress>
+    <span>${escapeHtml(info)}</span><b>${percent}%</b>`;
+}
+
+function rememberPeerFile(file, refresh = true) {
+  const key = transferKey(file.client_route_id, file.direction, file.file_id);
+  const prior = state.peerFiles.get(key);
+  if (prior?.complete || prior?.received_bytes > file.received_bytes) return;
+  state.peerFiles.set(key, file);
+  if (state.peerFiles.size > 128) state.peerFiles.delete(state.peerFiles.keys().next().value);
+  if (!refresh || file.client_route_id !== state.activePeerRouteId) return;
+  const row = Array.from(elements.messages.querySelectorAll("[data-peer-transfer]"))
+    .find(node => node.dataset.peerTransfer === key);
+  if (row) row.innerHTML = fileProgressHtml(file);
+  else renderPeerConversation();
+}
+
+function peerFileRows(messages, route) {
+  const known = new Set(messages.flatMap(message => (message.attachments || []).map(file =>
+    transferKey(message.client_route_id, message.direction, file.transfer_id || file.artifact_id))));
+  const rows = [...messages];
+  if (route && state.preparingRoute === route) {
+    rows.push({message_id: "preparing", direction: "outbound", client_route_id: route,
+      delivery_status: "sending", created_at_ms: state.preparingAt, content: t("Preparing file")});
+  }
+  for (const [key, file] of state.peerFiles) {
+    if (file.client_route_id !== route || file.direction !== "inbound" || known.has(key)) continue;
+    rows.push({message_id: "receiving:" + file.file_id, client_route_id: route, direction: "inbound",
+      created_at_ms: file.created_at_ms,
+      attachments: [{name: file.name, size_bytes: file.size_bytes, transfer_id: file.file_id, available: false}]});
+  }
+  return rows.sort((a, b) => a.created_at_ms - b.created_at_ms);
+}
+
 function renderPeerAttachments(message) {
   const attachments = Array.isArray(message.attachments) ? message.attachments : [];
   if (!attachments.length) return "";
@@ -842,6 +889,12 @@ function renderPeerAttachments(message) {
     return `<button class="peer-attachment" data-open-peer-attachment="${index}" data-peer-attachment-index="${index}" data-peer-message-id="${escapeHtml(message.message_id)}" ${file.available === false ? "disabled" : ""}>
       <span>${escapeHtml(kind)}</span><b>${escapeHtml(file.name || t("File"))}</b><small>${escapeHtml(formatBytes(file.size_bytes))}</small>
     </button>`;
+  }).map((html, i) => {
+    const file = attachments[i];
+    const key = transferKey(message.client_route_id, message.direction, file.transfer_id || file.artifact_id);
+    const progress = state.peerFiles.get(key);
+    if (!progress || ["failed", "file_failed_pending", "file_failed"].includes(message.delivery_status)) return html;
+    return html + `<div class="peer-file-progress" data-peer-transfer="${escapeHtml(key)}">${fileProgressHtml(progress)}</div>`;
   }).join("")}</div>`;
 }
 
@@ -993,21 +1046,23 @@ async function saveViewedPeerImage() {
 }
 
 function peerDeliveryLabel(status) {
-  const labels = { sent: "Sent", failed: "Failed", delivered: "Delivered", read: "Read" };
+  const labels = { sending: "Sending", sent: "Sent", failed: "Failed", delivered: "Delivered", read: "Read",
+    file_failed: "File transfer failed", file_failed_pending: "File transfer failed" };
   return t(Object.hasOwn(labels, status) ? labels[status] : "Queued");
 }
 
 function renderPeerConversation(force = false) {
   syncPromptPlaceholder();
   const client = pairedClients().find((item) => item.client_route_id === state.activePeerRouteId);
-  const messages = peerMessagesFor();
+  const messages = peerFileRows(peerMessagesFor(), state.activePeerRouteId);
   const signature = JSON.stringify(messages.map((message) => [
     message.message_id,
     message.created_at_ms,
     message.delivery_status,
     message.content,
     (message.attachments || []).map((file) => [
-      file.name, file.mime_type, file.size_bytes, file.duration_ms, file.sha256, file.available
+      file.name, file.mime_type, file.size_bytes, file.duration_ms, file.sha256, file.available,
+      state.peerFiles.has(transferKey(message.client_route_id, message.direction, file.transfer_id || file.artifact_id))
     ])
   ]));
   if (!force && signature === state.renderingSignature) return;
@@ -1018,7 +1073,12 @@ function renderPeerConversation(force = false) {
   elements.empty.querySelector("p").textContent = t("Messages and files are end-to-end encrypted between paired devices.");
   elements.messages.innerHTML = messages.map((message, index) => {
     const createdAt = Number(message.created_at_ms) || Date.now();
+    const transferring = message.attachments?.some(file => file.link_file) &&
+      ["sending", "queued", "sent"].includes(message.delivery_status);
     const deliveryLabel = peerDeliveryLabel(message.delivery_status);
+    const fileStatus = transferring ? t("Awaiting file receipt") : deliveryLabel;
+    const hasMeter = transferring && message.attachments.some(file =>
+      state.peerFiles.has(transferKey(message.client_route_id, message.direction, file.artifact_id)));
     const voiceOnly = !message.content && (message.attachments || []).length > 0 &&
       (message.attachments || []).every((file) => String(file.mime_type || "").toLowerCase().startsWith("audio/"));
     const imageOnly = !message.content && (message.attachments || []).length > 0 &&
@@ -1031,7 +1091,7 @@ function renderPeerConversation(force = false) {
       ${message.content ? `<p>${escapeHtml(message.content)}</p>` : ""}
       ${renderPeerAttachments(message)}
     </div>
-    ${message.direction === "outbound" ? `<small class="peer-message-delivery">${escapeHtml(deliveryLabel)}</small>` : ""}
+    ${message.direction === "outbound" && !hasMeter ? `<small class="peer-message-delivery">${escapeHtml(fileStatus)}</small>` : ""}
   </article>`;
   }).join("");
   hydratePeerImagePreviews();
@@ -1064,6 +1124,7 @@ async function refreshPeerMessages() {
   try {
     const response = await window.galaxyssi.listPeerMessages("", 2000);
     state.peerMessages = Array.isArray(response.messages) ? response.messages : [];
+    for (const file of response.peer_files || []) rememberPeerFile(file, false);
     observeConversationUnread("messages", state.peerMessages);
     renderHistory();
     if (state.activePeerRouteId) renderPeerConversation();
@@ -1084,6 +1145,8 @@ function clearPeerRuntimePlaintext() {
   if (state.peerVoiceRecorder?.state === "recording") state.peerVoiceRecorder.stop();
   state.peerVoiceStream?.getTracks().forEach((track) => track.stop());
   state.peerMessages = [];
+  state.peerFiles.clear();
+  state.preparingRoute = "";
   state.attachments = [];
   state.attachmentDetails.clear();
   state.renderingSignature = "";
@@ -1594,6 +1657,8 @@ async function connectTaskStream() {
       if (payload.type === "desktop_tasks_snapshot" && Array.isArray(payload.tasks)) {
         state.tasks = payload.tasks;
         state.peerMessages = Array.isArray(payload.peer_messages) ? payload.peer_messages : [];
+        state.peerFiles.clear();
+        for (const file of payload.peer_files || []) rememberPeerFile(file, false);
         window.GalaxySSIPeerReminders?.restore(payload.peer_reminders);
         observeConversationUnread("tasks", state.tasks);
         observeConversationUnread("messages", state.peerMessages);
@@ -1604,7 +1669,11 @@ async function connectTaskStream() {
         mergeTaskUpdate(payload.task);
       } else if (payload.type === "desktop_peer_reminder") {
         window.GalaxySSIPeerReminders?.receive(payload.reminder);
+      } else if (payload.type === "desktop_peer_message" && payload.message?.file_progress) {
+        rememberPeerFile(payload.message.file_progress);
       } else if (payload.type === "desktop_peer_message" && payload.message?.message_id) {
+        if (payload.message.direction === "outbound" && payload.message.client_route_id === state.preparingRoute &&
+            payload.message.attachments?.length) state.preparingRoute = "";
         observeConversationUnread("messages", [payload.message], false);
         const index = state.peerMessages.findIndex((item) => item.message_id === payload.message.message_id);
         if (index >= 0) state.peerMessages[index] = mergePeerDelivery(state.peerMessages[index], payload.message);
@@ -1770,6 +1839,11 @@ async function sendTask() {
     if (state.peerSendPending) return;
     state.peerSendPending = true;
     const attachments = [...state.attachments];
+    if (attachments.length) {
+      state.preparingRoute = state.activePeerRouteId;
+      state.preparingAt = Date.now();
+      renderPeerConversation(true);
+    }
     const attachmentMetadata = attachments.map((path) => state.attachmentDetails.get(path) || {});
     elements.prompt.value = "";
     state.attachments = [];
@@ -1799,6 +1873,8 @@ async function sendTask() {
       showToast(`${t("Could not send message")}: ${t(error.message || String(error))}`);
     } finally {
       state.peerSendPending = false;
+      state.preparingRoute = "";
+      if (attachments.length && state.activePeerRouteId) renderPeerConversation();
       updateSendState();
     }
     return;
@@ -5780,6 +5856,10 @@ function bindEvents() {
     });
   });
   window.galaxyssi.onPeerMessageDeleted?.((messageId) => {
+    const removed = state.peerMessages.find(message => message.message_id === messageId);
+    for (const file of removed?.attachments || []) {
+      state.peerFiles.delete(transferKey(removed.client_route_id, removed.direction, file.transfer_id || file.artifact_id));
+    }
     state.peerMessages = state.peerMessages.filter((message) => message.message_id !== messageId);
     state.renderingSignature = "";
     renderHistory();

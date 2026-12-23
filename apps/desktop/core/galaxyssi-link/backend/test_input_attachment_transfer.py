@@ -44,6 +44,22 @@ class InputAttachmentTransferTests(unittest.TestCase):
         self.assertEqual("missing", receipt.status)
         self.assertEqual(((0, 2),), receipt.missing_ranges)
 
+    def test_peer_refills_while_half_window_still_in_flight(self):
+        content = b"p" * (ATTACHMENT_CHUNK_BYTES * 25)
+        manifest = self._manifest(content)
+        manifest.update(conversation_id=f"peer:{self.route_id}", task_id="peer:123")
+        manifest["transfer_id"] = transfer_id_for(*(manifest[key] for key in (
+            "client_route_id", "conversation_id", "task_id", "turn_id", "attachment_id", "sha256")))
+        initial = ingest_manifest(manifest, client_route_id=self.route_id)
+        self.assertEqual(((0, 15),), initial.missing_ranges)
+        requested = []
+        for index in [7, 7, *range(7), *range(8, 25)]:
+            receipt = ingest_chunk(self._chunk(manifest, content, index), client_route_id=self.route_id)
+            if receipt and receipt.status == "missing":
+                requested.append((index, receipt.missing_ranges))
+        self.assertEqual([(6, ((16, 23),)), (15, ((24, 24),))], requested)
+        self.assertEqual("stored", receipt.status)
+
     def test_large_transfer_requests_bounded_windows_and_reports_real_progress(self):
         chunk_count = ATTACHMENT_REQUEST_WINDOW_CHUNKS + 2
         content = b"w" * (ATTACHMENT_CHUNK_BYTES * chunk_count)

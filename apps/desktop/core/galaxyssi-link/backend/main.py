@@ -811,8 +811,10 @@ def api_peer_messages(
     require_desktop_api_token(request)
     from peer_chat_store import peer_chat_store
     from peer_delivery_status import reconcile
+    from peer_file_progress import peer_files
 
     return {
+        "peer_files": peer_files.snapshot(client_route_id),
         "messages": reconcile(peer_chat_store(), peer_chat_store().list_messages(client_route_id, limit)),
     }
 
@@ -4131,8 +4133,10 @@ async def desktop_task_stream(ws: WebSocket):
     reminder_subscription_id = reminders.subscribe(lambda value: offer_update({"type": "desktop_peer_reminder", "reminder": value}))
     try:
         tasks = await asyncio.to_thread(_desktop_task_rows, 500, evolution_manager)
+        from peer_file_progress import peer_files
         await ws.send_json({
             "type": "desktop_tasks_snapshot",
+            "peer_files": peer_files.snapshot(),
             "tasks": tasks,
             "peer_messages": peers.list_messages(limit=2_000),
             "peer_reminders": reminders.active(),

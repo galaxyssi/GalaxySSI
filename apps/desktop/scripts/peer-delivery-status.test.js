@@ -33,3 +33,21 @@ test("contact rendering uses the shared label function", () => {
   assert.match(source.slice(end, source.indexOf("function openPeerConversation", end)),
     /const deliveryLabel = peerDeliveryLabel\(message\.delivery_status\)/);
 });
+
+test("a live file placeholder is scoped to its peer and folded into the final attachment", () => {
+  const state = {peerFiles: new Map(), activePeerRouteId: "background"};
+  const view = vm.createContext({state, t: text => text, escapeHtml: text => text, formatBytes: n => String(n)});
+  vm.runInContext(source.slice(source.indexOf("function transferKey("), source.indexOf("function renderPeerAttachments(")), view);
+  const file = {client_route_id: "a", direction: "inbound", file_id: "x", size_bytes: 500,
+    received_bytes: 250, speed: 100, path: "Tailscale", created_at_ms: 2};
+  view.rememberPeerFile(file);
+  assert.equal(view.peerFileRows([], "b").length, 0);
+  assert.equal(view.peerFileRows([], "a").length, 1);
+  assert.match(view.fileProgressHtml(file), /Tailscale .*100\/s.*50%/s);
+  const row = {client_route_id: "a", direction: "inbound", attachments: [{transfer_id: "x"}]};
+  assert.deepEqual([...view.peerFileRows([row], "a")], [row]);
+  assert.match(view.fileProgressHtml({...file, received_bytes: 500}), /Verifying file.*99%/s);
+  assert.match(view.fileProgressHtml({...file, received_bytes: 500, complete: true}), /File received.*100%/s);
+  view.rememberPeerFile({...file, received_bytes: 0});
+  assert.equal([...state.peerFiles.values()][0].received_bytes, 250);
+});

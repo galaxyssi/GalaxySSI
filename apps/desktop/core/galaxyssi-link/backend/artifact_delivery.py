@@ -259,6 +259,20 @@ def matches_registered_delivery(task_id: str, client_route_id: str, artifacts: l
         return False
 
 
+def files_stored(route, task, attachments):
+    """Check every original recipient, artifact and digest against durable receipts."""
+    if not attachments or not all(item.get("artifact_id") for item in attachments):
+        return False
+    with _ledger_lock:
+        ledger = _read_ledger()
+        for file in attachments:
+            entry = ledger.get(_delivery_key(file["artifact_id"], route)) or {}
+            if (entry.get("task_id") != task or entry.get("client_route_id") != route or
+                    entry.get("sha256") != file.get("sha256") or entry.get("state") != "stored"):
+                return False
+        return True
+
+
 def acknowledge_artifact(payload: dict, *, client_route_id: str, delivery_scope: str = "") -> bool:
     artifact_id = str(payload.get("artifact_id") or "").lower()
     digest = str(payload.get("sha256") or "").lower()

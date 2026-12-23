@@ -20,7 +20,8 @@ internal data class AgentDesktopArtifactIngestResult(
     val artifactId: String,
     val artifactUri: String,
     val sha256: String,
-    val taskId: String
+    val taskId: String,
+    val receivedBytes: Long = 0
 )
 
 internal object AgentDesktopArtifactStore {
@@ -115,14 +116,20 @@ internal object AgentDesktopArtifactStore {
         } finally {
             bytes.fill(0)
         }
-        val complete = (0 until chunkCount).all { index ->
+        // Do not open every encrypted file on every block. Check all lengths
+        // and the assembled digest before publishing the completed artifact.
+        val names = incoming.list().orEmpty().toHashSet()
+        val received = (0 until chunkCount).sumOf { index ->
+            if ("$index.chunk.sasie" in names) expectedArtifactChunkSize(sizeBytes, index) else 0L
+        }
+        val complete = received == sizeBytes && (0 until chunkCount).all { index ->
             runCatching {
                 AttachmentLocalStore.metadata(File(incoming, "$index.chunk.sasie")).plaintextLength ==
                     expectedArtifactChunkSize(sizeBytes, index)
             }.getOrDefault(false)
         }
         if (!complete) {
-            return AgentDesktopArtifactIngestResult(false, artifactId, artifactUri, digest, taskId)
+            return AgentDesktopArtifactIngestResult(false, artifactId, artifactUri, digest, taskId, received)
         }
 
         val filesDirectory = File(root(context), "files").apply { require(exists() || mkdirs()) }

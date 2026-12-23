@@ -75,6 +75,7 @@ from link_delivery import (
     remove_task_result,
 )
 from mqtt_pool_client import MqttPoolClient, Publication
+from peer_file_progress import peer_files
 from mqtt_peer_routes import PeerBinding, PeerRoutes
 from mqtt_multipath_policy import Traffic
 from link_protocol import (
@@ -3066,6 +3067,18 @@ def _publish_mqtt_wire_payload(
     transient_identity: tuple[str, str, str, str] | None = None,
     alternate_heartbeat: bool = False,
 ):
+    # One existing sealed D frame fits a 256 KiB artifact block. The durable
+    # outbox (not a giant broker packet) owns retry on direct path loss.
+    if (transport_traffic == "chunk" and timing_scope and isinstance(mqttc, MqttPoolClient)
+            and mqttc.tail.generation(timing_scope[0]) and len(wire_payload.encode()) <= 512 * 1024 - 8):
+        paired = get_client(timing_scope[0])
+        if not paired or paired.get("link_secret") != link_secret:
+            return _DeferredPublishInfo()
+        packet = seal_wire_packet(wire_payload, link_secret).encode("ascii")
+        direct = mqttc.peer_routes.direct_file(topic, packet, authenticated_identity=_chunk_peer_identity(paired),
+            on_path=lambda broker, _: peer_files.path(*timing_scope, broker))
+        if direct is not None:
+            return mqttc.publish(topic, packet, publication=direct)
     raw_packets = encode_wire_payload(wire_payload)
     if len(raw_packets) == 1:
         timing = transport_timing.begin(*timing_scope) if timing_scope else None
@@ -3123,7 +3136,7 @@ def _publish_mqtt_wire_payload(
                 descriptor = mqttc.peer_routes.chunk_publication(topic, payload,
                     authenticated_identity=_chunk_peer_identity(paired),
                     attempted=outbound_chunk_states.attempted(paths, index),
-                    on_path=lambda broker, _generation, i=index: outbound_chunk_states.record_path(scope, query, i, broker))
+                    on_path=lambda broker, _generation, i=index: _record_chunk_path(scope, query, i, broker, timing_scope))
                 if descriptor is None:
                     return _DeferredPublishInfo()
                 packets.append(seal_wire_packet(json.dumps(payload, separators=(",", ":")), link_secret))
@@ -3739,6 +3752,7 @@ def _peer_attachment_descriptors(
         duration_ms = max(0, int(item.get("duration_ms") or payload.get("duration_ms") or 0))
         if duration_ms and str(imported.get("mime_type") or "").startswith("audio/"):
             imported["duration_ms"] = min(duration_ms, 60 * 60 * 1000)
+        imported["transfer_id"] = item.get("transfer_id", "")
         result.append(imported)
     return result
 
@@ -3782,6 +3796,7 @@ def _route_peer_message_payload(
         if str(error) == "peer_message_deleted":
             return True
         raise
+    peer_files.imported(client_route_id, attachments)
     log.info(
         "MQTT accepted direct peer message client=%s attachments=%s chars=%s",
         client_route_id[-8:],
@@ -4831,6 +4846,10 @@ def _publish_task_artifacts(
     for artifact in artifacts:
         for payload in artifact_chunk_payloads(artifact, common=identity_common, chunk_indices=chunk_indices):
             try:
+                if payload.get("peer_chat") and durable is not False:
+                    payload["message_id"] = peer_files.reserve(identity_common["client_route_id"], payload,
+                        repair=chunk_indices is not None or str(common.get("turn_id", "")).startswith("peer-redelivery:"),
+                        status=outbound_status)
                 options = {} if durable is None else {"durable": durable}
                 all_published = _publish_phone_payload(mqttc, wire_payload, payload, **options) and all_published
             except Exception as exc:
@@ -8051,7 +8070,7 @@ def _process_message(mqttc, userdata, msg):
         phase = "application_store_dispatch"
         _deliver_stored_application(mqttc, paired_client, wire_payload, application_envelope, payload, trace,
                                     timings=timings, ciphertext_digest=ciphertext_digest, delivery_frame=delivery_frame,
-                                    chunk_transfer=chunk_transfer)
+                                    chunk_transfer=chunk_transfer, ingress_broker=getattr(msg, "broker_id", ""))
         phase = "chunk_receipt"
         _publish_chunk_state(mqttc, paired_client, chunk_query, msg)
     except Exception as e:
@@ -8131,7 +8150,7 @@ def _ack_stored_application(mqttc, wire_payload, envelope, payload, trace, *, du
         log.warning("Stored-message receipt deferred (%s)", type(exc).__name__)
 
 
-def _deliver_stored_application(mqttc, paired_client, wire_payload, envelope, payload, trace, *, admission_token="", timings=(), ciphertext_digest="", delivery_frame=None, chunk_transfer=None):
+def _deliver_stored_application(mqttc, paired_client, wire_payload, envelope, payload, trace, *, admission_token="", timings=(), ciphertext_digest="", delivery_frame=None, chunk_transfer=None, ingress_broker=""):
     import signal_receive_dispatch as dispatch
     from collaboration_receive_observation import observe
 
@@ -8201,6 +8220,8 @@ def _deliver_stored_application(mqttc, paired_client, wire_payload, envelope, pa
             else:
                 # Do not accept a clock from the envelope, another process lifetime or a partial transfer.
                 tool_timing = {}
+                if control_type in (INPUT_ATTACHMENT_MANIFEST_TYPE, INPUT_ATTACHMENT_CHUNK_TYPE):
+                    tool_timing["ingress_broker"] = ingress_broker
                 if (control_type == DESKTOP_TOOL_CALL_REQUEST_TYPE and payload.get("timing_v1") is True
                         and timings and not claim.recovered and chunk_transfer is None):
                     tool_timing["received_ns"] = dict(timings).get("desktop_request_received")
@@ -8265,7 +8286,7 @@ def flush_pending_inbound_messages(mqttc) -> int:
 
 
 def _dispatch_application_payload(mqttc, paired_client, wire_payload, application_envelope, payload, trace,
-                                  *, received_ns=None):
+                                  *, received_ns=None, ingress_broker=""):
     client_route_id = str(paired_client["client_route_id"])
     channel = "control"
     from agent_worker_mqtt import route_worker_payload
@@ -8337,6 +8358,10 @@ def _dispatch_application_payload(mqttc, paired_client, wire_payload, applicatio
         from artifact_delivery import acknowledge_artifact
 
         accepted = acknowledge_artifact(payload, client_route_id=client_route_id)
+        if accepted:
+            from peer_delivery_status import project_files
+            peer_files.complete(client_route_id, payload["artifact_id"])
+            project_files(client_route_id, str(payload.get("task_id") or ""))
         if not accepted:
             log.warning(
                 "Rejected artifact receipt artifact_id=%s client=%s",
@@ -8428,7 +8453,7 @@ def _dispatch_application_payload(mqttc, paired_client, wire_payload, applicatio
             wire_payload,
             [artifact],
             common=redelivery_common,
-            **({"chunk_indices": indices, "durable": False} if missing_only else {}),
+            **({"chunk_indices": indices, "durable": bool(redelivery_common.get("peer_chat"))} if missing_only else {}),
         )
         return
 
@@ -8471,6 +8496,8 @@ def _dispatch_application_payload(mqttc, paired_client, wire_payload, applicatio
                 payload,
                 client_route_id=client_route_id,
             )
+        else:
+            peer_files.inbound(client_route_id, payload, ingress_broker, getattr(receipt, "status", "") == "stored")
         if receipt is not None:
             attachment_request_broker.accept_receipt(receipt)
             _publish_phone_payload(mqttc, wire_payload, receipt.payload())
@@ -9460,11 +9487,27 @@ def _receipt_binding_for_client(paired_client):
                            paired_client["identity_fingerprint"], paired_client["link_secret"])
 
 
+def _record_chunk_path(scope, query, index, broker, timing_scope):
+    outbound_chunk_states.record_path(scope, query, index, broker)
+    peer_files.path(*timing_scope, broker)
+
+
 def _acknowledge_registered_outbound(paired_client, payload):
     from peer_chat_store import peer_chat_store
     route = paired_client["client_route_id"]
-    return acknowledge_verified_outbound(route, payload, _receipt_binding_for_client(paired_client),
-        before_retire=lambda message_id: peer_chat_store().mark_outbound_stored(route, message_id))
+    card = None
+    def project(message_id):
+        nonlocal card
+        card = peer_chat_store().mark_outbound_stored(route, message_id)
+    accepted = acknowledge_verified_outbound(route, payload, _receipt_binding_for_client(paired_client),
+        before_retire=project)
+    if accepted:
+        message = payload["transport_message_id"]
+        peer_files.ack(route, message)
+        if card and card.get("delivery_status") in {"sent", "file_failed"}:
+            from peer_delivery_status import project_files
+            project_files(route, message)
+    return accepted
 
 
 def _publish_to_registered_client(
@@ -9636,7 +9679,7 @@ def flush_outbound_messages(
             broker_priorities = dict(pending_outbound_priorities) | dict(outbound_publish_reservations)
         from peer_chat_store import peer_chat_store
         for exhausted in fail_exhausted_outbound(active_messages=broker_owned_messages,
-                before_quarantine=lambda route, message: peer_chat_store().mark_outbound_failed(route, message)):
+                before_quarantine=lambda route, message: peer_files.exhausted(peer_chat_store(), route, message)):
             log.error(
                 "MQTT durable delivery exhausted client=%s message=%s attempts=%s",
                 str(exhausted["client_route_id"])[-8:],
@@ -9666,11 +9709,13 @@ def flush_outbound_messages(
             )
             route_available = max(0, MAX_DURABLE_OUTBOUND_INFLIGHT_PER_CLIENT - route_inflight)
             route_reserved_available = max(0, MAX_DURABLE_OUTBOUND_INFLIGHT_PER_CLIENT + 1 - route_inflight)
+            direct_files = isinstance(mqttc, MqttPoolClient) and mqttc.tail.generation(client_route_id)
+            file_slots = 2 if direct_files else MAX_ARTIFACT_OUTBOUND_INFLIGHT_PER_CLIENT
             candidates = pending_outbound(
                 limit=MAX_DURABLE_OUTBOUND_BATCH,
                 client_route_id=client_route_id,
                 artifact_priority=OUTBOUND_PRIORITY_ARTIFACT,
-                artifact_limit=MAX_ARTIFACT_OUTBOUND_INFLIGHT_PER_CLIENT,
+                artifact_limit=file_slots,
                 active_messages=broker_owned_messages,
             )
             accepted: list[dict] = []
@@ -9694,9 +9739,9 @@ def flush_outbound_messages(
                                 active_messages=broker_owned_messages, awaiting_broker_only=True,
                                 active_priorities=broker_priorities))
                     if route_artifact_available is None:
-                        route_artifact_available = max(0, MAX_ARTIFACT_OUTBOUND_INFLIGHT_PER_CLIENT -
+                        route_artifact_available = max(0, file_slots -
                             outbound_inflight_count(client_route_id=client_route_id, priority=OUTBOUND_PRIORITY_ARTIFACT,
-                                active_messages=broker_owned_messages, awaiting_broker_only=True,
+                                active_messages=broker_owned_messages, awaiting_broker_only=not direct_files,
                                 active_priorities=broker_priorities))
                     if artifact_available > 0 and route_artifact_available > 0:
                         file_candidates.append(candidate)
@@ -9803,6 +9848,8 @@ def _publish_reserved_outbound(mqttc, selected: list[dict]) -> dict[tuple[str, s
                 mark_outbound_deferred(client_route_id, message_id)
                 continue
             if info.rc == mqtt.MQTT_ERR_SUCCESS:
+                if pending.get("transport_traffic") == "chunk" and isinstance(getattr(info, "broker_id", None), str):
+                    peer_files.path(client_route_id, message_id, info.broker_id)
                 track_outbound_publish(info, client_route_id, message_id,
                                        mqttc=mqttc, generation=generation)
         except Exception as exc:
@@ -10404,7 +10451,7 @@ def _local_peer_attachment_descriptors(
 ) -> list[dict]:
     """Keep local integrity metadata when image transport uses compressed bytes."""
     return [
-        {**transport_descriptor, **stored_attachment}
+        {**transport_descriptor, **stored_attachment, "link_file": True}
         for stored_attachment, transport_descriptor in zip(
             stored_attachments,
             transport_descriptors,
