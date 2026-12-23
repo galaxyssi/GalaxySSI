@@ -15,7 +15,7 @@ internal object AndroidMqttPeerBindings {
         // Match phoneRoutesForIdentity: a current contact wins over its older pairing request.
         val phones = AppStore.phoneTransportBindings(context).distinctBy { it.first }
         val bindings = desktops.map { binding(it.routes, it.paired) } + phones.map {
-            binding(it.second, AppStore.canCommunicateWith(context, it.first))
+            binding(it.second, AppStore.canCommunicateWith(context, it.first)).copy(phone = true)
         }
         return Snapshot(desktops, phones, bindings.distinct())
     }

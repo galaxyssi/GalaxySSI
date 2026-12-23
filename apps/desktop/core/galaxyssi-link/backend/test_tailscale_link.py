@@ -63,6 +63,14 @@ class TailscaleLinkTest(unittest.TestCase):
         self.worker.join(3)
         self.assertFalse(self.worker.is_alive())
         self.assertFalse(self.client.is_connected())
+
+    def test_unsent_packets_do_not_expire_while_waiting_for_file_writes(self):
+        session = _Session(self.server, self.peer, self.binding, 1, b"fixture")
+        session.send("down", b"queued", "first", chunk=True)
+        with patch("tailscale_link.time.monotonic", return_value=session.last_seen + 20):
+            self.assertTrue(session.ready())
+        with patch("tailscale_link.time.monotonic", return_value=session.last_seen + 31):
+            self.assertFalse(session.ready())
         self.assertFalse(self.routes.ready("phone"))
 
     def test_direct_without_broker_and_pair_removal(self):
@@ -81,6 +89,35 @@ class TailscaleLinkTest(unittest.TestCase):
         self.assertFalse(self.worker.is_alive())
         self.assertFalse(self.routes.ready("phone"))
         self.assertFalse(self.client.is_connected())
+
+    def test_secondary_socket_cannot_replace_primary_and_is_revoked_with_it(self):
+        self.authenticate()
+        parent = self.server.sessions["phone"]
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            with socket.create_connection(listener.getsockname(), timeout=3) as client:
+                accepted, _ = listener.accept()
+                worker = threading.Thread(target=self.server.serve, args=(accepted, None), daemon=True)
+                worker.start()
+                self.assertEqual(MAGIC, read(client, len(MAGIC)))
+                nonce = b"GSSILANE" + b"x" * 24
+                seed = read(client, 32) + nonce
+                client.sendall(nonce + tag(parent.key, b"phone", seed))
+                key = tag(parent.key, b"session", seed)
+                self.assertEqual(tag(key, b"desktop", seed), read(client, 32))
+                client.sendall(tag(key, b"ready", seed))
+                client.settimeout(7)
+                self.assertEqual(b"P", read(client, 5)[-1:])
+                self.assertIs(self.server.sessions["phone"], parent)
+                self.assertIsNotNone(parent.bulk)
+                self.assertEqual(1, self.server.status()["connected"])
+                self.assertEqual(1, self.server.status()["bulk_connected"])
+                self.assertEqual(parent.generation, parent.bulk.generation)
+                self.assertNotEqual(next(parent.sequence), next(parent.bulk.sequence))
+                self.peer.close()
+                worker.join(3)
+                self.assertFalse(worker.is_alive())
 
     def test_disable_closes_sessions_and_preserves_preference(self):
         self.authenticate()

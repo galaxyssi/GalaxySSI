@@ -11,7 +11,7 @@ import org.eclipse.paho.client.mqttv3.MqttMessage
 internal fun publishSafely(
     mqtt: MqttPoolTransport,
     topic: String,
-    message: MqttMessage,
+    message: MqttMessage?,
     purpose: String,
     timing: AgentTransportTiming.Attempt? = null,
     delivery: MqttDeliveryDispatch.Delivery? = null,
@@ -27,10 +27,12 @@ internal fun publishSafely(
             AgentLatencyTelemetry.transport.broker(timing, "failed")
         }
     }
-    val token = if (raceTransientControl && delivery == null && publication != null)
-        mqtt.publishTransientControl(topic, message, timing, callback, publication)
-        else if (delivery == null) mqtt.publish(topic, message, timing, callback, publication)
-        else mqtt.publishDelivery(topic, delivery, timing, callback)
+    val token = when {
+        delivery != null -> mqtt.publishDelivery(topic, delivery, timing, callback)
+        raceTransientControl && publication != null ->
+            mqtt.publishTransientControl(topic, requireNotNull(message), timing, callback, publication)
+        else -> mqtt.publish(topic, requireNotNull(message), timing, callback, publication)
+    }
     token.exception?.let { throw it }
     token
 }.onFailure {

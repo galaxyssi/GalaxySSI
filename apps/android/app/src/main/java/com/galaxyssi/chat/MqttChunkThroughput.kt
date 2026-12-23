@@ -44,7 +44,7 @@ internal class MqttChunkThroughput {
         }
     }
     fun pendingBytes(broker: String) = flights.values.filter { it.broker == broker }.sumOf { it.bytes.toLong() }
-    fun canSend(peer: String, broker: String, bytes: Int): Boolean {
+    fun canSend(peer: String, broker: String, bytes: Int, idleAt: Long? = null): Boolean {
         // Only MQTT brokers need the striping window. Direct still uses the
         // transport's per-peer and global in-flight limits.
         if (broker == "tail") return true
@@ -52,7 +52,14 @@ internal class MqttChunkThroughput {
         // ACK-clocked growth avoids stop-and-wait when one privacy bucket exceeds 64 KiB.
         val window = rates[peer to broker]?.window ?: INITIAL_WINDOW
         // Admit one oversized legacy fragment, but do not queue more behind it.
-        return pending == 0L || pending + bytes <= window
+        if (pending == 0L || pending + bytes <= window) return true
+        // An idle relay may have lost the cumulative bitmap. One paced fragment can
+        // elicit a fresh one without crediting any undelivered bytes or speed samples.
+        if (idleAt == null || bytes > window || pending + bytes > MqttBrokerCatalog.PEER_INFLIGHT_BYTES) return false
+        return flights.values.none { it.broker == broker && (it.bytes > window || idleAt - it.started < PROBE_AFTER_MS) }
+    }
+    fun retire(broker: String, generation: Long) {
+        flights.values.removeAll { it.broker == broker && it.generation == generation }
     }
     fun rate(peer: String, broker: String): Double = rates[peer to broker]?.takeIf { it.samples >= MqttBrokerCatalog.CHUNK_MIN_SAMPLES }
         ?.bytesPerSecond ?: MqttBrokerCatalog.UNMEASURED_CHUNK_BYTES_PER_SECOND.toDouble()
@@ -62,6 +69,7 @@ internal class MqttChunkThroughput {
     }
     fun reset() { flights.clear(); rates.clear() }
     private companion object {
+        const val PROBE_AFTER_MS = 2_000L
         const val INITIAL_WINDOW = 262144L
         const val MIN_WINDOW = 131072L
         const val MAX_WINDOW = 524288L

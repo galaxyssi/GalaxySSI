@@ -1,15 +1,18 @@
 """Actual Desktop ingress, pair AEAD and SQLite; Signal JNI is a durable fixture."""
 import base64
 import json
+import struct
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import link_delivery
 from link_protocol import seal_wire_packet
 import mqtt_bridge as bridge
 from mqtt_delivery_envelope import content_hash
-from mqtt_durable_chunks import DurableChunkAssembler
+from mqtt_durable_chunks import Chunk, DurableChunkAssembler
+from mqtt_chunk_receipts import FIELD, Query
+from tailscale_stream import STRIDE, StreamPacket
 from mqtt_wire_chunking import encode_wire_payload
 import test_mqtt_stored_dispatch as stored_fixture
 
@@ -48,6 +51,47 @@ class DurableChunkBridgeTest(unittest.TestCase):
         self.assertEqual((), reopened.stored_indices(self.scope, self.transfer))
         for part in self.parts:
             self.send(part, broker="mosquitto")
+        self.base.decrypt.assert_called_once()
+        self.base.handle.assert_called_once()
+        self.assertEqual(("dispatched", 1), self.base.state())
+
+    def test_stream_ingress_resumes_on_mqtt_and_hands_off_once(self):
+        parts = [json.loads(p) for p in encode_wire_payload(
+            self.wire, direct_limit_bytes=60 * 1024, chunk_data_bytes=STRIDE)]
+        first = Chunk.parse(parts[0])
+        query = Query(first.transfer, first.manifest_hash, first.count, "b" * 32)
+        client = Mock(spec=bridge.MqttPoolClient)
+        routes = client.peer_routes = Mock()
+        routes.handle_verified.return_value = False
+        routes.accept_delivery_receipt.return_value = (False, False)
+        routes.chunk_ingress.return_value = True
+        header = json.dumps({FIELD: query.wire(), "from": "phone", "to": "desktop",
+                             "total": len(self.wire), "first": 0}).encode()
+        raw = struct.pack(">H", len(header)) + header + self.wire.encode()[:11 * STRIDE]
+        sealed = seal_wire_packet(raw, self.base.paired["link_secret"])
+        msg = SimpleNamespace(topic="up", broker_id="tail", broker_generation=1,
+                              payload=StreamPacket(base64.urlsafe_b64decode(sealed + "==")))
+        with patch.object(bridge, "_queue_inbound_message", return_value=True) as queue:
+            self.assertTrue(bridge.on_mqtt_message(client, None, msg))
+            queued = queue.call_args.args[2]
+            msg.broker_id = "emqx"
+            self.assertFalse(bridge.on_mqtt_message(client, None, msg))
+            msg.payload = bytes(msg.payload)
+            self.assertFalse(bridge.on_mqtt_message(client, None, msg))
+            queue.assert_called_once()
+        routes.chunk_ingress.return_value = False
+        bridge.on_message(client, None, queued)
+        self.assertEqual((), self.store.stored_indices(self.scope, first.transfer))
+        routes.chunk_ingress.return_value = True
+        bridge.on_message(client, None, queued)
+        self.base.log.error.assert_not_called()
+        self.assertEqual(tuple(range(11)), self.store.stored_indices(self.scope, first.transfer))
+        for part in parts[10:]:
+            part[FIELD] = query.wire()
+            bridge.on_message(client, None, SimpleNamespace(topic="up", broker_id="emqx", broker_generation=2,
+                payload=seal_wire_packet(json.dumps(part), self.base.paired["link_secret"]).encode()))
+        bridge.on_message(client, None, queued)
+        self.base.log.error.assert_not_called()
         self.base.decrypt.assert_called_once()
         self.base.handle.assert_called_once()
         self.assertEqual(("dispatched", 1), self.base.state())

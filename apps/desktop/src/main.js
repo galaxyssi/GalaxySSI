@@ -2940,10 +2940,11 @@ ipcMain.handle("agents:codex:voice-projects", (_event, { operation, target }) =>
     method: "POST", cache: "no-store", body: JSON.stringify({ operation, target })
   }));
 ipcMain.handle("link:transport-diagnostics", getLinkTransportDiagnostics);
-ipcMain.handle("link:channels", async (_, enabled) => {
+ipcMain.handle("link:channels", async (_, enabled, serve) => {
   if (typeof enabled !== "boolean") throw new TypeError("Expected a channel preference");
+  if (serve !== undefined && typeof serve !== "boolean") throw new TypeError("Expected a Serve preference");
   await startBackend();
-  return fetchJson("/api/link/channels", { method: "PUT", body: JSON.stringify({ enabled }) });
+  return fetchJson("/api/link/channels", { method: "PUT", body: JSON.stringify({ enabled, serve }) });
 });
 ipcMain.handle("agents:execution-log", (_event, limit) => getAgentExecutionLog(limit));
 ipcMain.handle("agents:performance-lab", (_event, window) => getAgentPerformanceLab(window));

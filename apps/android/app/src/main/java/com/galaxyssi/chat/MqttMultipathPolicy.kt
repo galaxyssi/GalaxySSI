@@ -92,6 +92,7 @@ internal class MqttMultipathPolicy(
     }
 
     private fun releasePath(broker: String, generation: Long) {
+        chunks.retire(broker, generation)
         attempts.values.filter { it.brokerId == broker && it.generation == generation }
             .forEach { it.slotHeld = false }
         attempts.entries.removeAll { it.value.peerAccepted && !it.value.slotHeld }
@@ -176,6 +177,11 @@ internal class MqttMultipathPolicy(
         return attempts.values.count { it.slotHeld && it.brokerId == broker } < (limit - others).coerceAtLeast(fairShare)
     }
 
+    private fun chunkAllowed(peer: String, broker: String, bytes: Int, now: Long): Boolean {
+        val busy = attempts.values.any { it.slotHeld && it.brokerId == broker && it.traffic == Traffic.CHUNK }
+        return chunks.canSend(peer, broker, bytes, if (busy) null else now)
+    }
+
     @Synchronized fun plan(
         peer: String, messageId: String, traffic: Traffic, wireBytes: Int, receiveTopics: Set<String>,
         now: Long, ingress: String? = null, attempted: Set<String> = emptySet(),
@@ -197,7 +203,7 @@ internal class MqttMultipathPolicy(
             .filter { wireBytes <= paths.getValue(it).packetBytes &&
                 (authorizedPaths == null || authorizedPaths[it] == paths.getValue(it).generation) }
         val common = eligible.filter { includeCongested || (pathHeadroom(it, traffic) &&
-            (traffic != Traffic.CHUNK || chunks.canSend(peer, it, wireBytes))) }
+            (traffic != Traffic.CHUNK || chunkAllowed(peer, it, wireBytes, now))) }
         val unused = common.filterNot(attempted::contains)
         val candidates = (unused.ifEmpty { common }).sortedWith(
             compareBy<String> { score(peer, it, now, traffic, wireBytes) }.thenBy { tie(peer, messageId, it) }
@@ -245,7 +251,8 @@ internal class MqttMultipathPolicy(
             attempt.wireBytes !in 1..MqttBrokerCatalog.PACKET_BYTES) return false
         val path = if (attempt.brokerId == "tail") Path(directGeneration(attempt.peer) ?: return false, true)
             else paths[attempt.brokerId] ?: return false
-        if (attempt.traffic == Traffic.CHUNK && !chunks.canSend(attempt.peer, attempt.brokerId, attempt.wireBytes)) return false
+        if (attempt.traffic == Traffic.CHUNK &&
+            !chunkAllowed(attempt.peer, attempt.brokerId, attempt.wireBytes, attempt.startedAt)) return false
         val reserve = attempt.traffic.reservedSlots
         val trackingLimit = MqttBrokerCatalog.MAX_ATTEMPTS - reserve
         if (!path.connected || path.generation != attempt.generation || attempt.wireBytes > path.packetBytes ||

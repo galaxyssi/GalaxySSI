@@ -104,6 +104,7 @@ from mqtt_wire_chunking import (
     is_chunk as is_mqtt_chunk,
 )
 from mqtt_durable_chunks import DurableChunkAssembler
+from tailscale_stream import StreamPacket, StreamBlock, decode_block
 from mqtt_chunk_receipts import OutgoingChunks, Query as ChunkQuery, PROBE as CHUNK_PROBE, STATE as CHUNK_STATE
 from pairing_state import (
     DATA_DIR,
@@ -517,6 +518,8 @@ class _InboundMqttMessage:
     received_at_ns: int = 0
     broker_id: str = ""
     broker_generation: int = 0
+    stream: StreamBlock | None = None
+    stream_binding: str = ""
 
 
 @dataclass(frozen=True)
@@ -3064,11 +3067,7 @@ def _publish_mqtt_wire_payload(
     alternate_heartbeat: bool = False,
 ):
     raw_packets = encode_wire_payload(wire_payload)
-    packets = [
-        seal_wire_packet(packet, link_secret)
-        for packet in raw_packets
-    ]
-    if len(packets) == 1:
+    if len(raw_packets) == 1:
         timing = transport_timing.begin(*timing_scope) if timing_scope else None
         generation = mqtt_connection_generation
         try:
@@ -3081,18 +3080,20 @@ def _publish_mqtt_wire_payload(
                     return _DeferredPublishInfo()
             if delivery is not None and delivery.size_bound <= mqttc.policy.limits.small_packet_bytes:
                 info = mqttc.publish_delivery(topic, delivery)
-            elif isinstance(mqttc, MqttPoolClient) and transient_identity is not None:
-                from mqtt_multipath_policy import Traffic
-                packet = packets[0].encode("utf-8") if isinstance(packets[0], str) else packets[0]
-                publication = mqttc.peer_routes.transient_publication(topic, packet, Traffic(transport_traffic),
-                                                                       authenticated_identity=transient_identity)
-                if publication is None:
-                    return _DeferredPublishInfo()
-                if alternate_heartbeat:
-                    publication = replace(publication, prefer_mqtt=True)
-                info = mqttc.publish_transient_control(topic, packets[0], publication=publication)
             else:
-                info = mqttc.publish(topic, packets[0], qos=MQTT_QOS)
+                sealed = seal_wire_packet(raw_packets[0], link_secret)
+                if isinstance(mqttc, MqttPoolClient) and transient_identity is not None:
+                    from mqtt_multipath_policy import Traffic
+                    packet = sealed.encode("utf-8") if isinstance(sealed, str) else sealed
+                    publication = mqttc.peer_routes.transient_publication(topic, packet, Traffic(transport_traffic),
+                                                                           authenticated_identity=transient_identity)
+                    if publication is None:
+                        return _DeferredPublishInfo()
+                    if alternate_heartbeat:
+                        publication = replace(publication, prefer_mqtt=True)
+                    info = mqttc.publish_transient_control(topic, sealed, publication=publication)
+                else:
+                    info = mqttc.publish(topic, sealed, qos=MQTT_QOS)
         except Exception:
             transport_timing.broker(timing, "failed")
             raise
@@ -3127,6 +3128,8 @@ def _publish_mqtt_wire_payload(
                     return _DeferredPublishInfo()
                 packets.append(seal_wire_packet(json.dumps(payload, separators=(",", ":")), link_secret))
                 publications.append(descriptor)
+        else:
+            packets = [seal_wire_packet(packet, link_secret) for packet in raw_packets]
         buffered = sum(sum(len(packet) for packet in item.packets)
                        for item in fragment_publish_transfers.values())
         if (len(fragment_publish_transfers) >= MAX_FRAGMENT_PENDING_TRANSFERS
@@ -7821,9 +7824,17 @@ def _process_message(mqttc, userdata, msg):
         client_route_id = str(paired_client.get("client_route_id") or "")
         channel = "control"
         wire_open_started_ns = timing_now_ns()
+        stream = getattr(msg, "stream", None)
         try:
-            inner_wire = open_wire_packet(msg.payload, str(paired_client.get("link_secret") or ""))
-            wire_payload = json.loads(inner_wire.decode("utf-8"))
+            if stream is not None:
+                if msg.broker_id != "tail" or msg.stream_binding != _receipt_binding_for_client(paired_client):
+                    return
+                part = stream.chunks[0]
+                wire_payload = {"protocol": PROTOCOL_NAME, "version": PROTOCOL_VERSION,
+                                "from": part.source, "to": part.target, "transfer_id": part.transfer}
+            else:
+                inner_wire = open_wire_packet(msg.payload, str(paired_client.get("link_secret") or ""))
+                wire_payload = json.loads(inner_wire.decode("utf-8"))
         except Exception as exc:
             log.warning("MQTT opaque packet rejected client=%s error=%s", client_route_id[-8:], exc)
             return
@@ -7880,7 +7891,7 @@ def _process_message(mqttc, userdata, msg):
             delivery_frame = parse_verified_frame(wire_payload,
                 sender=str(paired_client.get("identity_fingerprint") or ""),
                 receiver=str(paired_client.get("local_identity_fingerprint") or ""), ingress_broker=getattr(msg, "broker_id", ""))
-        if is_mqtt_chunk(wire_payload):
+        if stream is not None or is_mqtt_chunk(wire_payload):
             phase = "chunk_assembly"
             local_id = desktop_id()
             source = str(wire_payload.get("from") or "")
@@ -7896,13 +7907,27 @@ def _process_message(mqttc, userdata, msg):
                 log.warning("Rejected MQTT chunk with mismatched protocol or endpoint identity")
                 return
             try:
-                chunk_query = ChunkQuery.from_chunk(wire_payload)
+                chunk_query = stream.query if stream is not None else ChunkQuery.from_chunk(wire_payload)
                 if chunk_query is not None and (not isinstance(mqttc, MqttPoolClient) or not mqttc.peer_routes.chunk_ingress(
                         client_route_id, broker_id=getattr(msg, "broker_id", ""), generation=getattr(msg, "broker_generation", 0),
                         authenticated_identity=_chunk_peer_identity(paired_client))):
                     return
                 chunk_transfer = (_receipt_binding_for_client(paired_client), wire_payload["transfer_id"])
-                assembled = inbound_chunk_assembler.accept(chunk_transfer[0], wire_payload)
+                if stream is not None:
+                    before = timing_now_ns()
+                    assembled = inbound_chunk_assembler.accept_batch(chunk_transfer[0], stream.chunks)
+                    log.info("Link stream route=tail transfer=%s first=%d last=%d count=%d wire_bytes=%d received_ms=%d queue_ms=%d commit_ms=%d",
+                             chunk_query.transfer[:12], part.index + 1, stream.chunks[-1].index + 1, chunk_query.count,
+                             part.total, msg.received_at_ms, (before - msg.received_at_ns) // 1000000,
+                             (timing_now_ns() - before) // 1000000)
+                else:
+                    assembled = inbound_chunk_assembler.accept(chunk_transfer[0], wire_payload)
+                if stream is None and chunk_query is not None:
+                    ingress = getattr(msg, "broker_id", "")
+                    log.info("Link checkpoint route=%s transfer=%s part=%d/%d wire_bytes=%d received_ms=%d",
+                             "tail" if ingress == "tail" else ("mqtt" if ingress else "unknown"),
+                             chunk_query.transfer[:12], wire_payload["chunk_index"] + 1,
+                             chunk_query.count, wire_payload["total_bytes"], int(time.time() * 1000))
             except ValueError as exc:
                 link_transport_diagnostics().record(
                     classify_fragment_error(exc),
@@ -8797,6 +8822,8 @@ def _queue_inbound_message(mqttc, route_key: str, message: _InboundMqttMessage |
             inbound_route_pool = _new_inbound_pool()
         size = (message.byte_count if isinstance(message, _StoredInboxMessage)
                 else len(message.payload) + len(message.topic.encode("utf-8"))) + 256
+        if isinstance(message, _InboundMqttMessage) and message.stream is not None:
+            size += sum(len(part.data) + 256 for part in message.stream.chunks)
         result = inbound_route_pool.submit(route_key, (mqttc, message), size, key=dedup_key)
         should_log = result not in {"accepted", "coalesced"} and time.monotonic() - inbound_rejection_last_log >= 5.0
         if should_log:
@@ -8810,7 +8837,7 @@ def on_mqtt_message(mqttc, userdata, msg):
     """Keep the Paho network loop responsive while preserving Signal order per route."""
     if _handle_transport_probe_message(msg):
         return
-    payload = bytes(msg.payload or b"")
+    payload = msg.payload if isinstance(msg.payload, StreamPacket) else bytes(msg.payload or b"")
     if len(payload) > MAX_MQTT_WIRE_BYTES:
         log.warning("MQTT message rejected: envelope exceeds size limit")
         return False
@@ -8826,7 +8853,19 @@ def on_mqtt_message(mqttc, userdata, msg):
     route_key = (f"signal:{identity}" if route_kind == "client" else
                  "pair:" + hashlib.sha256(str(route_data.get("token") or "").encode("utf-8")).hexdigest())
     dedup_key = None
-    if route_kind == "client":
+    stream, stream_binding = None, ""
+    if isinstance(payload, StreamPacket):
+        if route_kind != "client" or getattr(msg, "broker_id", "") != "tail":
+            return False
+        try:
+            stream = decode_block(payload, route_data["link_secret"])
+            stream_binding = _receipt_binding_for_client(route_data)
+            dedup_key = hashlib.sha256(payload).digest()
+            payload = b""
+        except (ValueError, KeyError, TypeError):
+            log.warning("Link stream authentication or manifest rejected")
+            return False
+    elif route_kind == "client":
         from mqtt_ingress_admission import classify
         try:
             lane, dedup_key, deferred = classify(payload, route_data, _signal_ciphertext_digest, decrypt_backoff)
@@ -8846,6 +8885,7 @@ def on_mqtt_message(mqttc, userdata, msg):
             received_at_ns=getattr(msg, "received_at_ns", 0) or timing_now_ns(),
             broker_id=str(getattr(msg, "broker_id", "") or ""),
             broker_generation=int(getattr(msg, "broker_generation", 0) or 0),
+            stream=stream, stream_binding=stream_binding,
         ),
         dedup_key=dedup_key,
     )

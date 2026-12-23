@@ -9,7 +9,7 @@ import logging
 import threading
 import time
 
-from link_protocol import seal_wire_packet, valid_link_secret
+from link_protocol import seal_wire_packet, valid_link_secret, wire_packet_size
 from mqtt_broker_catalog import CATALOG
 from mqtt_multipath_policy import PeerRoute, Traffic
 from mqtt_broker_pool import publish_packet_bytes
@@ -404,9 +404,11 @@ class PeerRoutes:
         immutable = json.loads(json.dumps(wire, ensure_ascii=False))
         message = Message(message_id, content_hash(immutable), binding.sender, binding.receiver, traffic.value)
 
+        def serialize(frame):
+            return json.dumps(frame.attach(immutable), ensure_ascii=False, separators=(",", ":"))
+
         def encode(frame):
-            return seal_wire_packet(json.dumps(frame.attach(immutable), ensure_ascii=False,
-                                               separators=(",", ":")), binding.secret)
+            return seal_wire_packet(serialize(frame), binding.secret)
 
         def authorized(broker, generation):
             with peer.lock:
@@ -415,8 +417,8 @@ class PeerRoutes:
         # Bound final AEAD/base64/MQTT bytes with the longest catalog ID and
         # maximum representable generation. Signal encryption is never repeated.
         longest = max(CATALOG["brokers"], key=len)
-        preview = encode(Frame(message, Attempt("0" * 32, longest, MAX_SAFE_INTEGER)))
-        size = publish_packet_bytes(topic, len(preview.encode("utf-8") if isinstance(preview, str) else preview))
+        preview = serialize(Frame(message, Attempt("0" * 32, longest, MAX_SAFE_INTEGER)))
+        size = publish_packet_bytes(topic, wire_packet_size(len(preview.encode("utf-8"))))
         return Delivery(binding.scope, message, binding.receive_topics, encode, authorized, size)
 
     def accept_delivery_receipt(self, scope, payload, *, broker_id, generation, authenticated_identity, commit):

@@ -14,6 +14,16 @@ import pairing_state
 
 
 class LinkProtocolTests(unittest.TestCase):
+    def test_wire_size_matches_every_padding_boundary(self):
+        secret = link_protocol.new_link_secret()
+        for bucket in link_protocol._WIRE_BUCKETS:
+            for length in (bucket - 6, bucket - 5, bucket - 4):
+                if length <= 524283:
+                    packet = link_protocol.seal_wire_packet(b"x" * length, secret)
+                    self.assertEqual(len(packet), link_protocol.wire_packet_size(length))
+        with self.assertRaises(ValueError):
+            link_protocol.wire_packet_size(524284)
+
     def test_route_ids_are_128_bit_base64url(self):
         values = {link_protocol.new_route_id() for _ in range(100)}
         self.assertEqual(100, len(values))

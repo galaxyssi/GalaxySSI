@@ -33,6 +33,27 @@ internal object AndroidMqttChunks {
     private fun identity(routes: GalaxySSILinkProtocol.Routes) = listOf(GalaxySSILinkDeliveryStore.peerScope(routes),
         routes.localFingerprint.lowercase(), routes.remoteFingerprint.lowercase(), routes.linkSecret)
 
+    fun stream(context: Context, topic: String, wire: String, secret: String, peers: MqttPeerRoutes?,
+               tail: TailscaleLink, complete: (Boolean) -> Unit): Boolean {
+        val binding = peers?.chunkBinding(topic) ?: return false
+        val limit = tail.blockLimit(binding.scope)
+        if (binding.secret != secret || limit == 0) return false
+        val bytes = wire.toByteArray()
+        if (bytes.size !in (MqttWireSizingPolicy.DIRECT_BYTES + 1)..(512 * 1024)) return false
+        val manifest = TailUpload.manifest(bytes)
+        val key = MqttDeliveryEnvelope.receiptBinding(binding.scope, binding.sender, binding.receiver, secret)
+        val state = sender(context)
+        val stride = state.chunkDataBytes(key, manifest.transfer)
+        if (stride != null && stride != MqttWireSizingPolicy.CHUNK_BYTES) return false
+        val selection = state.select(key, manifest)
+        if (selection.missing.isEmpty()) return false // The ordinary probe requests the final receipt.
+        val blocks = TailUpload.blocks(bytes, manifest, selection, secret, limit)
+        if (peers.chunkBinding(topic) != binding || !tail.stream(binding.scope, topic, blocks, complete)) return false
+        AgentUploadMeter.path(selection.query.transfer, selection.query.request, "tail")
+        Log.i("GalaxySSITransfer", "path=tail binary_blocks=${blocks.size} missing=${selection.missing.size}/${manifest.count} sealed_bytes=${blocks.sumOf { it.size }}")
+        return true
+    }
+
     fun encode(context: Context, topic: String, wire: String, secret: String, peers: MqttPeerRoutes?, durable: Boolean = true): List<String>? {
         if (!durable) return GalaxySSIMqttWireChunking.encode(wire)
         // Direct delivery owns readiness probing; only fragments need a persisted layout.
@@ -60,6 +81,15 @@ internal object AndroidMqttChunks {
         }
     }
 
+    fun hasGaps(context: Context, transfer: OutboundFragmentTransfer, peers: MqttPeerRoutes?): Boolean {
+        val first = transfer.publications.firstOrNull() ?: return false
+        val chunk = first.chunk ?: return false
+        val binding = peers?.chunkBinding(transfer.topic) ?: return false
+        if (binding.scope != first.peer) return false
+        val key = MqttDeliveryEnvelope.receiptBinding(binding.scope, binding.sender, binding.receiver, binding.secret)
+        return sender(context).hasGaps(key, chunk)
+    }
+
     fun receive(context: Context, routes: GalaxySSILinkProtocol.Routes, wire: JSONObject, ingress: MqttBrokerPool.Ingress,
                 peers: MqttPeerRoutes?, expectedSource: String, expectedTarget: String,
                 onWire: (JSONObject, String) -> Unit, repeatReceipt: (String) -> Unit): Boolean = try {
@@ -81,8 +111,10 @@ internal object AndroidMqttChunks {
         val identity = identity(routes)
         if (!router.chunkIngress(peer, ingress, identity)) return true
         if (type == MqttChunkReceipts.STATE) {
-            if (sender(context).accept(MqttDeliveryEnvelope.receiptBinding(peer, identity[1], identity[2], identity[3]), wire))
+            if (sender(context).accept(MqttDeliveryEnvelope.receiptBinding(peer, identity[1], identity[2], identity[3]), wire)) {
+                AgentUploadMeter.receipt(MqttChunkReceipts.parseState(wire))
                 router.committedChunkState(peer, wire)
+            }
             return true
         }
         val query: MqttChunkReceipts.Query?

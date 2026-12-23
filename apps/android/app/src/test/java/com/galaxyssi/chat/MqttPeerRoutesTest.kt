@@ -54,6 +54,36 @@ class MqttPeerRoutesTest {
         routes.handleVerified(ours.scope, payload, rig.ingress(broker), ours.identity)
     private fun sentCount() = rig.clients.values.flatten().sumOf { it.sent.size }
 
+    @Test fun queuedImageRefreshesAuthenticatedPathsButNeverCrossesPairings() {
+        start()
+        receive(ack())
+        val wire = JSONObject().put("scheme", "signal").put("from", "phone").put("to", "pc")
+            .put("body", "x".repeat(70000)).toString()
+        val raw = JSONObject(MqttWireSizingPolicy.encode(wire).first())
+        val seen = mutableListOf<String>()
+        fun prepare() = routes.chunkPublication("outbox", raw, binding.identity, emptySet()) { path, _ ->
+            seen.add(path)
+        }!!
+        val queued = prepare()
+        assertNull(queued.authorizedPaths?.get("tail"))
+        rig.transport.policy.directGeneration = { 42L }
+        val direct = prepare()
+        assertEquals(42L, queued.currentPaths!!()["tail"])
+        rig.transport.policy.directGeneration = { 43L }
+        assertEquals(43L, direct.currentPaths!!()["tail"])
+        assertThrows(IllegalStateException::class.java) { direct.onPath!!("tail", 42L) }
+        rig.transport.policy.directGeneration = { null }
+        val message = MqttMessage("sealed-image".toByteArray()).apply { qos = 1 }
+        rig.transport.publish("outbox", message, publication = direct.copy(authorizedPaths = mapOf("tail" to 42L)))
+        assertEquals(listOf("hivemq"), seen)
+        routes.replace(listOf(binding.copy(secret = "f".repeat(43))))
+        assertTrue(queued.currentPaths.invoke().isEmpty())
+        assertThrows(org.eclipse.paho.client.mqttv3.MqttException::class.java) {
+            rig.transport.publish("outbox", message, publication = queued)
+        }
+        assertEquals(1, seen.size)
+    }
+
     @Test fun unansweredHeartbeatCanUseAuthenticatedMqttWhileDirectStillLooksConnected() {
         start()
         receive(ack())
