@@ -28,6 +28,9 @@ const PACKAGED_BACKEND_DIR = path.resolve(APP_ROOT, "..", "galaxyssi-link", "bac
 const BACKEND_DIR = fs.existsSync(DEV_BACKEND_DIR) ? DEV_BACKEND_DIR : PACKAGED_BACKEND_DIR;
 const RUNTIME_ROOT = fs.existsSync(DEV_BACKEND_DIR) ? APP_ROOT : path.resolve(APP_ROOT, "..");
 const UI_SMOKE = process.env.GALAXYSSI_UI_SMOKE === "1";
+if (!UI_SMOKE && process.platform === "win32") {
+  require("./desktop_video").configureDesktopCapture(app.commandLine);
+}
 if (UI_SMOKE) {
   if (BACKEND_PORT === 8765) throw new Error("UI smoke requires a separate backend port");
   const smokeUserData = path.join(process.env.GALAXYSSI_STATE_DIR
@@ -3130,6 +3133,7 @@ app.whenReady().then(async () => {
   if (!UI_SMOKE && process.platform === "win32") {
     const endpoint = BACKEND_ORIGIN + "/api/desktop-control/video";
     displayVideo = require("./desktop_video").installDesktopVideo({
+      log: backendLogger(path.join(app.getPath("userData"), "backend.log")),
       allowed: () => !appIsQuitting && !sleeping && !screenLocked &&
         powerMonitor.getSystemIdleState(1) !== "locked" && Boolean(mainWindow && !mainWindow.isDestroyed()),
       async request(payload, active) {
