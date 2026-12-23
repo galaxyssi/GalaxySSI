@@ -94,6 +94,65 @@ class DeliveryBridgeTest(TestCase):
                 "phone-pair", stored_receipt(frame.message.message_id, frame.message.content_hash),
                 receipt_binding(*self.phone_binding.identity)))
 
+    def test_tail_lost_receipt_retries_same_command_on_mqtt_once_and_switches_back(self):
+        from mqtt_broker_pool import PublishReceipt
+        from mqtt_multipath_policy import PhysicalKey
+        generation = 1
+        direct = []
+        for client in (self.desktop, self.phone):
+            client.policy.direct_generation = lambda peer: generation
+
+            def capture(gen, topic, data, attempt, owner=client):
+                direct.append(("tail", gen, topic, data, attempt))
+                owner._published(PublishReceipt(1, PhysicalKey("tail", gen, 1), attempt, True))
+                return 1
+            client.tail.publish = capture
+        self.send_phone(Traffic.CONTROL)
+        self.assertEqual([], self.phone._pool.sent)
+        self.assertEqual(1, len(direct))
+        self.deliver_desktop(direct[0])
+        self.base.handle.assert_called_once()
+        self.assertEqual(2, len(direct))
+        self.assertEqual([], self.desktop._pool.sent)
+        # The receiver has already executed. Lose the return packet, then drop the VPN.
+        generation = None
+        self.phone._direct_changed()
+        self.phone._tick()
+        self.assertGreater(len(self.phone._pool.sent), 0)
+        for packet in self.phone._pool.sent:
+            self.deliver_desktop(packet)
+        self.base.handle.assert_called_once()
+        self.assertEqual((True, True), self.receipt_phone(self.desktop._pool.sent[-1]))
+        self.assertIsNone(link_delivery.outbound_status("phone-pair", self.base.mid))
+        generation = 2
+        count = len(self.phone._pool.sent)
+        self.phone.publish("to-desktop", b"new packet", qos=1)
+        self.assertEqual(count, len(self.phone._pool.sent))
+        self.assertEqual(("tail", 2, "to-desktop", b"new packet"), direct[-1][:4])
+
+    def test_unacknowledged_transient_falls_back_with_exact_packet_and_one_callback(self):
+        from mqtt_broker_pool import PublishReceipt
+        from mqtt_multipath_policy import PhysicalKey
+        generation = 4
+        self.phone.policy.direct_generation = lambda peer: generation
+        self.phone.tail.publish = Mock(return_value=1)
+        self.phone.on_publish = Mock()
+        payload = b"sealed control"
+        descriptor = self.phone.peer_routes.transient_publication(
+            "to-desktop", payload, Traffic.CONTROL, authenticated_identity=self.phone_binding.identity)
+        info = self.phone.publish_transient_control("to-desktop", payload, publication=descriptor)
+        self.assertFalse(self.phone._pool.sent)
+        self.phone.tail.publish.assert_called_once()
+        lost = PublishReceipt(1, PhysicalKey("tail", generation, 1), self.phone.tail.publish.call_args.args[-1], False)
+        generation = None
+        self.phone._published(lost)
+        self.phone._published(lost)
+        self.assertTrue(info.is_published())
+        self.assertEqual(1, len(self.phone._pool.sent))
+        self.assertEqual(payload, self.phone._pool.sent[0][3])
+        self.phone.on_publish.assert_called_once()
+        self.assertEqual(info.mid, self.phone.on_publish.call_args.args[2])
+
     def test_actual_bridge_stores_before_receipt_and_sender_retires_exact_outbox(self):
         info = self.send_phone()
         self.assertTrue(info.is_published())

@@ -200,6 +200,23 @@ internal class MqttDeliveryDispatch(
             it.delivery.message.contentHash == contentHash }.forEach { it.accepted = true; it.scheduled.clear() }
     }
 
+    fun recoverDirect() {
+        val waiting = synchronized(lock) {
+            sent.values.filter { it.frame.attempt.brokerId == "tail" && !it.job.accepted && it.job.attempts.size == 1 }
+                .map { it.job to it.frame.attempt.generation }
+        }
+        for ((job, generation) in waiting) {
+            if (policy.directGeneration(job.delivery.peer) == generation) continue
+            val at = now()
+            val fallback = plans(job.delivery, at)
+            synchronized(lock) {
+                if (!closed && jobs[job.key] === job && !job.accepted && job.scheduled.isEmpty()) {
+                    job.scheduled.addAll(fallback.map { Scheduled(at + it.delayMs, it) })
+                }
+            }
+        }
+    }
+
     fun tick() {
         val at = now()
         val selected = synchronized(lock) {

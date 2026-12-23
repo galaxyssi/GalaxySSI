@@ -33,6 +33,7 @@ contextBridge.exposeInMainWorld("galaxyssi", {
   getCodexLimits: () => ipcRenderer.invoke("agents:codex:limits"),
   voiceProjects: request => ipcRenderer.invoke("agents:codex:voice-projects", request),
   getLinkTransportDiagnostics: () => ipcRenderer.invoke("link:transport-diagnostics"),
+  setLinkChannels: enabled => ipcRenderer.invoke("link:channels", enabled),
   getAgentExecutionLog: (limit) => ipcRenderer.invoke("agents:execution-log", limit),
   getAgentPerformanceLab: (window = "7d") =>
     ipcRenderer.invoke("agents:performance-lab", window),

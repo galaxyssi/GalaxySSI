@@ -115,7 +115,8 @@ class MultipathPolicy:
         self._routes: dict[str, PeerRoute] = {}
         self._attempts: dict[str, Attempt] = {}
         self._rtt: dict[tuple[str, str], deque[tuple[float, float]]] = {}
-        self._delivery_samples = {broker: deque(maxlen=32) for broker in BROKER_IDS}
+        self._delivery_samples = {broker: deque(maxlen=32) for broker in BROKER_IDS | {"tail"}}
+        self.direct_generation = lambda peer: None
         self._lock = threading.RLock()
         self._tie_seed = tie_seed if tie_seed is not None else secrets.token_bytes(16)
         self._network = ""
@@ -256,6 +257,14 @@ class MultipathPolicy:
             return ()
         with self._lock:
             self.chunks.expire(now)
+            generation = self.direct_generation(peer)
+            if generation is not None:
+                if authorized_paths is not None and ("tail", generation) not in authorized_paths:
+                    return ()
+                if not include_congested and (not self._path_headroom("tail", traffic) or
+                        (traffic == Traffic.CHUNK and not self.chunks.can_send(peer, "tail", wire_bytes))):
+                    return ()
+                return (Dispatch("tail", generation, 0),)
             route = self._routes.get(peer)
             if route is None or route.expires_at <= now or wire_bytes > route.packet_bytes:
                 return ()
@@ -311,6 +320,8 @@ class MultipathPolicy:
             return "invalid_attempt"
         with self._lock:
             path = self.paths.get(attempt.path)
+            if attempt.path == "tail" and self.direct_generation(attempt.peer) == attempt.generation:
+                path = Path(generation=attempt.generation, connected=True, packet_bytes=self.limits.packet_bytes)
             priority = attempt.traffic in {Traffic.CONTROL, Traffic.RECEIPT, Traffic.FINAL}
             tracking_limit = self.limits.max_attempts - (0 if priority else self.limits.control_reserve)
             if path is None or not path.connected or path.generation != attempt.generation:
@@ -393,7 +404,8 @@ class MultipathPolicy:
 
     def track_chunk(self, peer, chunk, broker, generation, size, now):
         with self._lock:
-            if peer in self._routes and self.paths[broker].generation == generation:
+            if ((broker == "tail" and self.direct_generation(peer) == generation)
+                    or (peer in self._routes and broker in self.paths and self.paths[broker].generation == generation)):
                 self.chunks.track(peer, chunk, broker, generation, size, now)
 
     def discard_chunk(self, peer, chunk):
@@ -404,6 +416,7 @@ class MultipathPolicy:
         """Called only after the solicited, pair-authenticated bitmap commit succeeded."""
         with self._lock:
             generations = {key: value.generation for key, value in self.paths.items() if value.connected}
+            generations["tail"] = self.direct_generation(peer)
             self.chunks.confirmed(peer, transfer, request, indices, generations, now)
 
     def pending(self, peer: str, message_id: str) -> bool:

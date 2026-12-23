@@ -30,6 +30,7 @@ internal class MqttPeerRoutes(
     private class Peer(var binding: Binding) {
         val lock = ReentrantLock()
         var active = true
+        var linkChunks = false
         var local: MqttRouteAdvertisement? = null
         var generations: Map<String, Long> = emptyMap()
         var confirmedEpoch = 0L
@@ -163,7 +164,7 @@ internal class MqttPeerRoutes(
 
     private fun control(binding: Binding, payload: JSONObject, broker: String) {
         if (broker !in transport.readyPathGenerations(binding.receiveTopics)) return
-        val raw = payload.toString()
+        val raw = payload.put("link_chunks_v1", true).toString()
         val hash = MqttRouteAdvertisement.sha256(raw)
         val descriptor = MqttPoolTransport.Publication(binding.scope, hash, hash, MqttMultipathPolicy.Traffic.CONTROL,
             binding.receiveTopics, bootstrap = true, preferredBroker = broker)
@@ -214,6 +215,8 @@ internal class MqttPeerRoutes(
                     expedite = true
                 }
             }
+            peer.linkChunks = payload.optBoolean("link_chunks_v1")
+            transport.learnAddress(scope, payload.optString("tailscale_ipv4"))
             if (type == "link_resume_ack") {
                 // A lease renewal or one flapping broker is not a new application
                 // connection while a previously verified path still survives.
@@ -246,9 +249,17 @@ internal class MqttPeerRoutes(
     // Renewals must not revoke a still-live, authenticated physical generation.
     // New generations are admitted only after their own resume acknowledgement.
     private fun authorizedPaths(peer: Peer): Map<String, Long> {
-        if (!peer.active || !peer.binding.enabled || peer.readyLeaseUntil <= wall()) return emptyMap()
+        if (!peer.active || !peer.binding.enabled) return emptyMap()
+        val direct = transport.policy.directGeneration(peer.binding.scope)?.let { mapOf("tail" to it) }.orEmpty()
+        if (peer.readyLeaseUntil <= wall()) return direct
         val current = transport.readyPathGenerations(peer.binding.receiveTopics)
-        return peer.readyGenerations.filter { (broker, generation) -> current[broker] == generation }
+        return direct + peer.readyGenerations.filter { (broker, generation) -> current[broker] == generation }
+    }
+
+    fun supportsLinkChunks(scope: String): Boolean {
+        val peer = synchronized(lock) { peers[scope] } ?: return false
+        return peer.lock.withLock { peer.active && peer.binding.enabled &&
+            (peer.linkChunks || transport.policy.directGeneration(scope) != null) }
     }
 
     fun ready(scope: String): Boolean {
@@ -386,7 +397,7 @@ internal class MqttPeerRoutes(
         return peer.lock.withLock {
             val binding = peer.binding
             require(peer.active && binding.enabled && binding.identity == identity) { "Receipt pair authentication changed" }
-            if (transport.readyPathGenerations(binding.receiveTopics)[ingress.brokerId] != ingress.generation) return true to false
+            if (!transport.currentIngress(binding, ingress)) return true to false
             val frame = MqttDeliveryEnvelope.parseVerifiedReceipt(payload, binding.sender, binding.receiver)
             true to transport.delivery.acceptVerifiedReceipt(scope, frame) { commit(frame) }
         }
@@ -472,7 +483,7 @@ internal class MqttPeerRoutes(
     fun chunkIngress(scope: String, ingress: MqttBrokerPool.Ingress, identity: List<String>): Boolean {
         val peer = synchronized(lock) { peers[scope] } ?: return false
         return peer.lock.withLock { peer.active && peer.binding.enabled && peer.binding.identity == identity &&
-            transport.readyPathGenerations(peer.binding.receiveTopics)[ingress.brokerId] == ingress.generation }
+            transport.currentIngress(peer.binding, ingress) }
     }
 
     fun committedChunkState(scope: String, payload: JSONObject) {

@@ -97,7 +97,7 @@ class Attempt:
     def __post_init__(self):
         if not isinstance(self.attempt_id, str) or not TOKEN.fullmatch(self.attempt_id):
             raise ValueError("Invalid delivery attempt")
-        if not isinstance(self.broker_id, str) or self.broker_id not in BROKER_IDS:
+        if not isinstance(self.broker_id, str) or self.broker_id not in BROKER_IDS | {"tail"}:
             raise ValueError("Unknown delivery broker")
         _integer(self.generation)
 

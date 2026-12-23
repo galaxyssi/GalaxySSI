@@ -9,7 +9,7 @@ internal object MqttChunkReceipts {
     const val FIELD = "_mqtt_chunks"
     const val PROBE = "link_chunk_probe"
     const val STATE = "link_chunk_state"
-    val brokers = MqttBrokerCatalog.brokers.keys.sorted()
+    val brokers = MqttBrokerCatalog.brokers.keys.sorted() + "tail"
     private val hash = Regex("[a-f0-9]{64}")
     private val nonce = Regex("[a-f0-9]{32}")
     fun newRequest() = UUID.randomUUID().toString().replace("-", "")

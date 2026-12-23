@@ -49,6 +49,33 @@ class ChunkExchangeTest(unittest.TestCase):
             authenticated_identity=self.base.phone_binding.identity, broker_id=packet[0], urgent=True)
         self.base.deliver_desktop(self.base.phone._pool.sent[-1])
 
+    def test_tail_interruption_resumes_missing_chunk_on_mqtt_and_returns_to_tail(self):
+        from mqtt_broker_pool import PublishReceipt
+        from mqtt_multipath_policy import PhysicalKey
+        desktop = self.base.desktop
+        generation = 1
+        direct = []
+        desktop.policy.direct_generation = lambda peer: generation
+
+        def capture(gen, topic, data, attempt):
+            direct.append(("tail", gen, topic, data, attempt))
+            desktop._published(PublishReceipt(1, PhysicalKey("tail", gen, 1), attempt, True))
+            return 1
+
+        desktop.tail.publish = capture
+        self.assertEqual([], self.send_desktop())
+        self.assertEqual(2, len(direct))
+        self.phone_stored(direct[0])
+        generation = None
+        desktop._direct_changed()
+        fallback = self.send_desktop()
+        self.assertEqual([1], [self.decoded(part)["chunk_index"] for part in fallback])
+        self.phone_stored(fallback[0])
+        generation = 2
+        self.assertEqual([], self.send_desktop())
+        self.assertEqual(PROBE, self.decoded(direct[-1])["type"])
+        self.assertEqual(2, direct[-1][1])
+
     def test_actual_sender_retries_only_missing_fragment_on_another_broker(self):
         first = self.send_desktop()
         self.assertEqual(2, len(first))

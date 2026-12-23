@@ -175,6 +175,17 @@
     <section id="gatewayPanel" class="drawer-panel">
       <div id="gatewaySummary" class="gateway-summary"><span class="status-orb"></span><div><strong>GalaxySSI Link</strong><p data-i18n="Checking device connections">Checking device connections</p></div><div class="gateway-summary-actions"><button id="pairDeviceButton" class="secondary-button pair-device-button" data-i18n="Pair device">Pair device</button><button id="refreshGatewayButton" class="secondary-button" data-i18n="Refresh">Refresh</button></div></div>
       <div id="pairedClientList" class="paired-client-list"></div>
+      <details class="drawer-details" id="channelSettings">
+        <summary><span data-i18n="Communication channels">Communication channels</span> <small id="channelCurrent"></small></summary>
+        <div class="form-stack">
+          <label class="check-row"><input id="channelAuto" type="checkbox" disabled><span data-i18n="Prefer Tailscale">Prefer Tailscale</span></label>
+          <div class="channel-line"><strong>Tailscale</strong><span id="channelTail"></span></div>
+          <small id="channelAddress"></small>
+          <div class="channel-line"><strong>MQTT</strong><span id="channelBackup"></span></div>
+          <div id="channelPaths"></div>
+          <small id="channelError" role="status"></small>
+        </div>
+      </details>
       <details class="drawer-details" id="blobSettingsSection">
         <summary data-i18n="Attachment Relay">Attachment Relay</summary>
         <form id="blobSettingsForm" class="form-stack" autocomplete="off">
@@ -409,6 +420,13 @@
         <label class="setting-row"><span><strong data-i18n="Model response language">Model response language</strong><small data-i18n="Language requested from models and Agents">Language requested from models and Agents</small></span><select id="responseLanguageSelect"><option value="auto" data-i18n="Automatic (follow system)">Automatic (follow system)</option><option value="zh-CN" data-i18n="Simplified Chinese">Simplified Chinese</option><option value="en-US" data-i18n="English (United States)">English (United States)</option><option value="zh-HK" data-i18n="Traditional Chinese (Hong Kong)">Traditional Chinese (Hong Kong)</option><option value="zh-TW" data-i18n="Traditional Chinese (Taiwan)">Traditional Chinese (Taiwan)</option></select></label>
         <label class="setting-row"><span><strong data-i18n="ASR language">ASR language</strong><small data-i18n="Language used for speech recognition">Language used for speech recognition</small></span><select id="asrLanguageSelect"><option value="auto" data-i18n="Automatic (follow system)">Automatic (follow system)</option><option value="zh-CN" data-i18n="Simplified Chinese">Simplified Chinese</option><option value="en-US" data-i18n="English (United States)">English (United States)</option><option value="zh-HK" data-i18n="Traditional Chinese (Hong Kong)">Traditional Chinese (Hong Kong)</option><option value="zh-TW" data-i18n="Traditional Chinese (Taiwan)">Traditional Chinese (Taiwan)</option></select></label>
         <label class="setting-row"><span><strong data-i18n="TTS language">TTS language</strong><small data-i18n="Language used when reading replies aloud">Language used when reading replies aloud</small></span><select id="ttsLanguageSelect"><option value="auto" data-i18n="Automatic (follow system)">Automatic (follow system)</option><option value="zh-CN" data-i18n="Simplified Chinese">Simplified Chinese</option><option value="en-US" data-i18n="English (United States)">English (United States)</option><option value="zh-HK" data-i18n="Traditional Chinese (Hong Kong)">Traditional Chinese (Hong Kong)</option><option value="zh-TW" data-i18n="Traditional Chinese (Taiwan)">Traditional Chinese (Taiwan)</option></select></label>
+      </div>
+      <div class="settings-group">
+        <button id="openChannelSettings" class="setting-row" type="button">
+          <span><strong data-i18n="Communication channels">Communication channels</strong><small>Tailscale / MQTT</small></span>
+          <span id="settingsChannelCurrent"></span>
+          <svg class="lucide lucide-chevron-right" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+        </button>
       </div>
       <div class="settings-group">
         <div class="settings-group-heading">

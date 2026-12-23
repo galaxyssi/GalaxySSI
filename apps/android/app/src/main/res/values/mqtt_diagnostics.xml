@@ -1,5 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="communication_channels">Communication channels</string>
+    <string name="channel_auto">Prefer Tailscale</string>
+    <string name="channel_fallback">Automatic MQTT fallback · MQTT only when off</string>
+    <string name="channel_detect">Auto-detect</string>
+    <string name="channel_check">Check connection</string>
+    <string name="channel_address">Desktop Tailscale IPv4 address</string>
+    <string name="channel_invalid">Enter a Tailscale address between 100.64.0.0 and 100.127.255.255</string>
     <string name="mqtt_diagnostics_delivery_title">Recent verified delivery</string>
     <string name="mqtt_diagnostics_no_delivery_samples">No recent peer-confirmed delivery samples</string>
     <string name="mqtt_diagnostics_insufficient_samples">At least 30 samples required</string>

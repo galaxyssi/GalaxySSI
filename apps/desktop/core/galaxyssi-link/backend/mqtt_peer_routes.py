@@ -53,6 +53,8 @@ class _Peer:
     active: bool = True
     last_response: dict = field(default_factory=dict)
     lock: threading.RLock = field(default_factory=threading.RLock)
+    advertised_address: str = ""
+    link_chunks: bool = False
 
 
 class PeerRoutes:
@@ -122,6 +124,8 @@ class PeerRoutes:
             existing = set(existing_order)
             self._rotation = deque(existing_order + [scope for scope in retained if scope not in existing])
             self._urgent = {scope: True for scope in self._urgent if scope in retained}
+            if getattr(self.client, "tail", None):
+                self.client.tail.replace([peer.binding for peer in retained.values()])
 
     def request(self, scope):
         with self._lock:
@@ -179,8 +183,10 @@ class PeerRoutes:
                     continue
                 changed = advertisement is not previous
                 confirmed = peer.local_confirmed_epoch == advertisement.epoch
-                if not changed and (confirmed or now < peer.next_send):
+                address = getattr(getattr(self.client, "tail", None), "address", "")
+                if not changed and address == peer.advertised_address and (confirmed or now < peer.next_send):
                     continue
+                peer.advertised_address = address
                 payload = advertisement.to_wire()
                 binding = peer.binding
                 peer.next_send = now + 5.0
@@ -201,7 +207,9 @@ class PeerRoutes:
     def _publish_control(self, binding, payload, broker):
         if broker not in self.client.policy.ready_brokers(set(binding.receive_topics)):
             return
-        encoded = json.dumps(payload, separators=(",", ":"))
+        if getattr(self.client, "tail", None) and self.client.tail.address:
+            payload = dict(payload, tailscale_ipv4=self.client.tail.address)
+        encoded = json.dumps(dict(payload, link_chunks_v1=True), separators=(",", ":"))
         digest = hashlib.sha256(encoded.encode()).hexdigest()
         descriptor = Publication(binding.scope, digest, digest, Traffic.CONTROL,
                                  binding.receive_topics, bootstrap=True, preferred_broker=broker)
@@ -248,6 +256,7 @@ class PeerRoutes:
             result = record_verified_resume(scope, advertisement, now_ms=now_ms)
             if result in {ResumeResult.STALE, ResumeResult.CONFLICT}:
                 return True
+            peer.link_chunks = payload.get("link_chunks_v1") is True
             if advertisement.epoch > peer.remote_epoch:
                 remaining = min(CATALOG["timing"]["resume_ttl_seconds"],
                                 (advertisement.expires_at_ms - now_ms) / 1000)
@@ -282,13 +291,27 @@ class PeerRoutes:
             self._on_ready(scope)
         return True
 
+    def supports_link_chunks(self, scope):
+        with self._lock:
+            peer = self._peers.get(scope)
+        return bool(peer and peer.active and (peer.link_chunks or self.client.policy.direct_generation(scope)))
+
     def _authorized_paths(self, peer):
         # Retain only live generations from an unexpired authenticated lease.
-        if not peer.active or peer.ready_lease_until <= self._wall() * 1000:
+        if not peer.active:
             return {}
+        direct = self.client.policy.direct_generation(peer.binding.scope)
+        paths = {"tail": direct} if direct else {}
+        if peer.ready_lease_until <= self._wall() * 1000:
+            return paths
         current = self.client.ready_path_generations(peer.binding.receive_topics)
-        return {broker: generation for broker, generation in peer.ready_generations.items()
+        return paths | {broker: generation for broker, generation in peer.ready_generations.items()
                 if current.get(broker) == generation}
+
+    def _ingress_generation(self, binding, broker):
+        if broker == "tail":
+            return self.client.policy.direct_generation(binding.scope)
+        return self.client.ready_path_generations(binding.receive_topics).get(broker)
 
     def ready(self, scope):
         return self.admission_state(scope) == "ready"
@@ -303,6 +326,8 @@ class PeerRoutes:
             local = peer.local
             if not peer.active:
                 return "inactive_binding"
+            if self.client.policy.direct_generation(scope):
+                return "ready"
             if not local:
                 return "missing_local_advertisement"
             if local.expires_at_ms <= self._wall() * 1000:
@@ -405,7 +430,7 @@ class PeerRoutes:
             binding = peer.binding
             if not peer.active or binding.identity != authenticated_identity:
                 raise ValueError("Receipt authentication no longer matches the configured pair")
-            if self.client.ready_path_generations(binding.receive_topics).get(broker_id) != generation:
+            if self._ingress_generation(binding, broker_id) != generation:
                 return True, False
             frame = parse_verified_receipt(payload, original_sender=binding.sender, original_receiver=binding.receiver)
             accepted = self.client.delivery.accept_verified_receipt(scope, frame, lambda: commit(frame))
@@ -503,7 +528,7 @@ class PeerRoutes:
             return False
         with peer.lock:
             return (peer.active and peer.binding.identity == authenticated_identity
-                    and self.client.ready_path_generations(peer.binding.receive_topics).get(broker_id) == generation)
+                    and self._ingress_generation(peer.binding, broker_id) == generation)
 
     def publish_chunk_state(self, scope, payload, *, authenticated_identity, broker_id, urgent=False):
         from mqtt_chunk_receipts import parse_state

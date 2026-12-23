@@ -63,7 +63,9 @@ internal object AgentDesktopArtifactRecovery {
                 val size = manifest.optLong("size_bytes")
                 val count = manifest.optInt("chunk_count")
                 if (manifest.optString("artifact_id") != directory.name || !hash.matches(manifest.optString("sha256")) ||
-                    size !in 1..(64L * 1024 * 1024) || count !in 1..256 || (size + 262143) / 262144 != count.toLong()) return@runCatching
+                    size !in 1..AgentDesktopArtifactStore.MAX_ARTIFACT_BYTES ||
+                    count !in 1..AgentDesktopArtifactStore.MAX_CHUNK_COUNT ||
+                    (size + 262143) / 262144 != count.toLong()) return@runCatching
                 val missing = (0 until count).filter { index ->
                     runCatching { AttachmentLocalStore.metadata(File(directory, "$index.chunk.sasie")).plaintextLength }
                         .getOrNull() != minOf(262144L, size - index * 262144L)

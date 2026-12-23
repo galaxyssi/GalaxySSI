@@ -2937,6 +2937,7 @@ def mqtt_bridge_status() -> dict[str, Any]:
     status["scheduling"] = active_client.policy.diagnostics() if isinstance(active_client, MqttPoolClient) else None
     peers = active_client.peer_routes.status() if isinstance(active_client, MqttPoolClient) else {"configured": 0, "ready": 0}
     status["peers"] = peers
+    status["tailscale"] = active_client.tail.status() if isinstance(active_client, MqttPoolClient) else {}
     status["ready"] = bool(status["connected"] and peers["ready"])
     return status
 
@@ -2997,7 +2998,10 @@ def _recover_after_mqtt_connect(mqttc) -> None:
 
 
 def _recover_after_subscriptions_ready(mqttc, generation: int) -> None:
-    if not mqtt_subscriptions_ready.wait(MQTT_SUBSCRIPTION_ACK_TIMEOUT_SECONDS):
+    # Broker-only probes and pairing topics cannot receive SUBACKs during a
+    # broker outage. A verified direct peer already has an active inbox.
+    direct_ready = isinstance(mqttc, MqttPoolClient) and mqttc.tail.active_topics()
+    if not direct_ready and not mqtt_subscriptions_ready.wait(MQTT_SUBSCRIPTION_ACK_TIMEOUT_SECONDS):
         return
     if not _mqtt_connection_is_current(mqttc, generation):
         return
@@ -8774,11 +8778,11 @@ def on_mqtt_message(mqttc, userdata, msg):
     payload = bytes(msg.payload or b"")
     if len(payload) > MAX_MQTT_WIRE_BYTES:
         log.warning("MQTT message rejected: envelope exceeds size limit")
-        return
+        return False
     resolved = _resolve_inbound_topic(str(msg.topic or ""))
     if resolved is None:
         log.warning("MQTT message rejected: unknown opaque mailbox")
-        return
+        return False
     transport_probe_state.observe_transport_activity(time.monotonic())
     route_kind, route_data = resolved
     identity = str(route_data.get("signal_name") or "")
@@ -10240,7 +10244,7 @@ def publish_peer_message(
                               if str(item.get("mime_type") or "").startswith("audio/")), 0)
     if voice_duration_ms > 0:
         payload["duration_ms"] = voice_duration_ms
-    if artifacts:
+    if artifacts and not all(item.link_chunks for item in artifacts):
         from blob_artifact_peer import try_publish
         from blob_protocol import BlobError
         try:
@@ -10250,7 +10254,7 @@ def publish_peer_message(
         if blob_result is not None:
             return blob_result
     from artifact_delivery import MAX_ARTIFACT_BYTES
-    if any(artifact.size_bytes > MAX_ARTIFACT_BYTES for artifact in artifacts):
+    if any(artifact.size_bytes > MAX_ARTIFACT_BYTES and not artifact.link_chunks for artifact in artifacts):
         return attachment_failure("artifact_blob_transport_required")
     register_artifact_batch(artifacts, client_route_id=route_id, retain_on_desktop=False)
     stored = store.append(
@@ -10747,6 +10751,10 @@ def start():
         mqttc.on_publish = on_publish
         mqttc.on_subscribe = on_subscribe
         _refresh_pool_peers(mqttc)
+        if (isinstance(mqttc, MqttPoolClient) and os.environ.get("GALAXYSSI_DESKTOP_MANAGED") == "1"
+                and os.environ.get("GALAXYSSI_UI_SMOKE") != "1"
+                and os.environ.get("GALAXYSSI_DISABLE_EXTERNAL_SERVICES") != "1"):
+            mqttc.tail.start()
         mqttc.loop_forever()
     except Exception as exc:
         _record_mqtt_disconnected(str(exc))

@@ -620,6 +620,7 @@ internal fun MainActivity.handleControlCenterAction(actionId: String) {
         "advanced.watch_setup" -> startActivity(Intent(this, WatchSetupActivity::class.java))
         "advanced.glasses_setup" -> startActivity(Intent(this, WatchSetupActivity::class.java).putExtra(WatchSetupActivity.EXTRA_GLASSES, true))
         "advanced.protocol" -> openExistingControlCenterPage { showSignalLinkProtocolPage() }
+        "advanced.channels" -> openExistingControlCenterPage { showCommunicationChannelsPage() }
         "advanced.web_sources" -> openExistingControlCenterPage { showWebIntelligenceSourcesPage() }
         "advanced.voice_performance" -> openExistingControlCenterPage { showVoicePerformanceDashboardPage() }
         "advanced.app_details" -> startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {

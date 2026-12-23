@@ -33,8 +33,36 @@ internal class MqttPoolTransport(
     }
     private data class Path(var generation: Long = 0, var connected: Boolean = false,
                             val topics: MutableSet<String> = mutableSetOf())
-    private data class Pending(val token: LogicalToken, val broker: String, val generation: Long, val notify: Boolean)
+    private data class Pending(val token: LogicalToken, val broker: String, val generation: Long, val notify: Boolean,
+                               val fallback: Publication? = null)
     val policy = MqttMultipathPolicy()
+    @Volatile var tail: TailscaleLink? = null
+        private set
+    @Volatile var learnAddress: (String, String) -> Unit = { _, _ -> }
+    private var directTopics = emptySet<String>()
+    fun attachDirect(endpoint: (String) -> String?) {
+        check(tail == null)
+        tail = TailscaleLink(endpoint, listener::onPacket, ::onPhysicalPublished, ::directChanged)
+        policy.directGeneration = { tail?.generation(it) }
+    }
+
+    private fun directChanged() {
+        val active = tail?.activeTopics().orEmpty()
+        delivery.recoverDirect()
+        val transition = synchronized(lock) {
+            if (closed) return
+            val before = directTopics.isNotEmpty()
+            directTopics = active
+            paths.values.none { it.connected } && before != active.isNotEmpty()
+        }
+        if (transition) listener.onConnectionChanged(isConnected)
+        completeSubscriptions()
+        listener.onSubscriptionsChanged()
+    }
+
+    fun currentIngress(binding: MqttPeerRoutes.Binding, ingress: MqttBrokerPool.Ingress): Boolean =
+        if (ingress.brokerId == "tail") policy.directGeneration(binding.scope) == ingress.generation
+        else readyPathGenerations(binding.receiveTopics)[ingress.brokerId] == ingress.generation
     private val lock = Any()
     private val paths = MqttBrokerCatalog.brokers.keys.associateWith { Path() }
     private val desired = mutableMapOf<String, Int>()
@@ -57,7 +85,7 @@ internal class MqttPoolTransport(
             synchronized(lock) {
                 val path = paths.getValue(ingress.brokerId)
                 if (ingress.generation < path.generation || (closed && state != "disconnected")) return
-                before = paths.values.any { it.connected }
+                before = directTopics.isNotEmpty() || paths.values.any { it.connected }
                 if (state == "connected") {
                     if (ingress.generation == path.generation || !policy.connected(ingress.brokerId, ingress.generation)) return
                     path.generation = ingress.generation
@@ -69,7 +97,7 @@ internal class MqttPoolTransport(
                     path.connected = false
                     path.topics.clear()
                 }
-                after = paths.values.any { it.connected }
+                after = directTopics.isNotEmpty() || paths.values.any { it.connected }
             }
             listener.onPathState(ingress, state, reason)
             if (before != after) listener.onConnectionChanged(after)
@@ -90,7 +118,11 @@ internal class MqttPoolTransport(
             listener.onPacket(ingress, topic, payload)
         override fun onPublish(receipt: MqttBrokerPool.PublishReceipt) = onPhysicalPublished(receipt)
     })
-    val delivery = MqttDeliveryDispatch(policy, pool::publish, { token, accepted ->
+    private fun send(broker: String, generation: Long, topic: String, payload: ByteArray, attempt: String): Long? =
+        if (broker == "tail") tail?.publish(generation, topic, payload, attempt)
+        else pool.publish(broker, generation, topic, payload, attempt)
+
+    val delivery = MqttDeliveryDispatch(policy, ::send, { token, accepted ->
         (token as LogicalToken).finish(accepted)
         listener.onPublished(token, accepted)
     }, now)
@@ -105,11 +137,26 @@ internal class MqttPoolTransport(
         }
         if (receipt.brokerAcked) policy.brokerAck(receipt.attemptId, pending.broker, pending.generation)
         policy.discardAttempt(receipt.attemptId)
+        if (!receipt.brokerAcked && pending.fallback != null && isConnected) {
+            // A transient packet has no durable dispatcher. Retry its exact bytes once,
+            // after re-checking the current pairing, keeping the original logical token.
+            val previous = pending.fallback
+            val topic = pending.token.topics.single()
+            val message = pending.token.message
+            val retried = runCatching {
+                val live = classify(topic, message.payload) ?: return@runCatching false
+                if (live.peer != previous.peer || live.authorizedPaths?.containsKey("tail") != false) return@runCatching false
+                publishPacket(topic, message, null, null, previous.copy(authorizedPaths = live.authorizedPaths),
+                    pending.notify, pending.token)
+                true
+            }.getOrDefault(false)
+            if (retried) return
+        }
         pending.token.finish(receipt.brokerAcked)
         if (pending.notify) listener.onPublished(pending.token, receipt.brokerAcked)
     }
 
-    val isConnected: Boolean get() = synchronized(lock) { !closed && paths.values.any { it.connected } }
+    val isConnected: Boolean get() = synchronized(lock) { !closed && (directTopics.isNotEmpty() || paths.values.any { it.connected }) }
 
     fun start() {
         val first = synchronized(lock) { check(!closed); (!started).also { started = true } }
@@ -157,7 +204,7 @@ internal class MqttPoolTransport(
 
     private fun completeSubscriptions() {
         val complete = synchronized(lock) {
-            subscriptions.values.filter { readyPathGenerations(it.intent.keys).isNotEmpty() }.also {
+            subscriptions.values.filter { directTopics.containsAll(it.intent.keys) || readyPathGenerations(it.intent.keys).isNotEmpty() }.also {
                 it.forEach { pending -> subscriptions.remove(pending.token.messageId) }
             }
         }
@@ -238,13 +285,13 @@ internal class MqttPoolTransport(
     }
 
     private fun publishPacket(topic: String, message: MqttMessage, context: Any?, callback: IMqttActionListener?,
-                              publication: Publication?, notify: Boolean): IMqttDeliveryToken {
+                              publication: Publication?, notify: Boolean, existing: LogicalToken? = null): IMqttDeliveryToken {
         require(message.qos == 1 && !message.isRetained)
         val payload = message.payload
         val size = mqttPublishPacketBytes(topic, payload.size)
         require(size <= MqttBrokerCatalog.PACKET_BYTES)
         val descriptor = publication ?: classify(topic, payload) ?: throw MqttException(MqttException.REASON_CODE_CLIENT_NOT_CONNECTED.toInt())
-        val token = LogicalToken(nextId(), message, arrayOf(topic), context, callback)
+        val token = existing ?: LogicalToken(nextId(), message, arrayOf(topic), context, callback)
         val at = now()
         val choices = if (descriptor.bootstrap) readyPathGenerations(descriptor.receiveTopics).entries
             .sortedWith(compareBy<Map.Entry<String, Long>> { it.key != descriptor.preferredBroker }
@@ -264,10 +311,12 @@ internal class MqttPoolTransport(
                 policy.discardAttempt(attempt)
                 throw error
             }
-            synchronized(lock) { publications[attempt] = Pending(token, broker, generation, notify && !descriptor.bootstrap) }
+            val fallback = descriptor.takeIf { existing == null && broker == "tail" &&
+                it.traffic != MqttMultipathPolicy.Traffic.RECEIPT }
+            synchronized(lock) { publications[attempt] = Pending(token, broker, generation, notify && !descriptor.bootstrap, fallback) }
             descriptor.chunk?.let { policy.trackChunk(descriptor.peer, it, broker, generation, size.toInt(), at) }
             attemptedPhysicalPublish = true
-            if (pool.publish(broker, generation, topic, payload, attempt) != null) return token
+            if (send(broker, generation, topic, payload, attempt) != null) return token
             descriptor.chunk?.let { policy.discardChunk(descriptor.peer, it) }
             synchronized(lock) { publications.remove(attempt) }
             policy.discardAttempt(attempt)
@@ -293,6 +342,7 @@ internal class MqttPoolTransport(
     override fun close() {
         synchronized(lock) { if (closed) return; closed = true }
         maintenance.shutdownNow()
+        tail?.close()
         delivery.close()
         pool.close()
         val cancelled = synchronized(lock) { subscriptions.values.toList().also { subscriptions.clear() } }

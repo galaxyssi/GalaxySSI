@@ -13,7 +13,7 @@ from mqtt_durable_chunks import Chunk, DurableChunkAssembler, _hash
 FIELD = "_mqtt_chunks"
 PROBE = "link_chunk_probe"
 STATE = "link_chunk_state"
-BROKERS = tuple(sorted(BROKER_IDS))
+BROKERS = tuple(sorted(BROKER_IDS)) + ("tail",)
 
 
 def _nonce(value):

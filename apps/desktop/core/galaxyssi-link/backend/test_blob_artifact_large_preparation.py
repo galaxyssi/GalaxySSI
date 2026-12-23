@@ -116,6 +116,21 @@ class BlobArtifactLargePreparationTests(unittest.TestCase):
         self.bridge._publish_task_artifacts.assert_not_called()
         self.bridge._publish_to_registered_client.assert_not_called()
 
+    def test_new_link_peer_uses_same_streamed_chunks_above_legacy_relay_boundary(self):
+        from mqtt_pool_client import MqttPoolClient
+        self.grow(delivery.MAX_ARTIFACT_BYTES + 1)
+        transport = Mock(spec=MqttPoolClient)
+        transport.peer_routes = Mock()
+        transport.peer_routes.supports_link_chunks.return_value = True
+        with patch.object(self.bridge, "client", transport):
+            items = publication.prepare_for_route(self.bridge, self.route, self.artifact.task_id,
+                [{"relative_path": self.artifact.relative_path}])
+        self.assertTrue(items[0].link_chunks)
+        self.assertEqual(257, items[0].chunk_count)
+        last = next(delivery.artifact_chunk_payloads(items[0], chunk_indices=[256]))
+        self.assertEqual(1, last["chunk_size_bytes"])
+        self.assertEqual(256, last["chunk_index"])
+
     def test_large_prepared_file_never_becomes_legacy_chunk_payloads(self):
         oversized = replace(self.artifact, size_bytes=delivery.MAX_ARTIFACT_BYTES + 1)
         with self.assertRaisesRegex(BlobError, "artifact_blob_transport_required"):

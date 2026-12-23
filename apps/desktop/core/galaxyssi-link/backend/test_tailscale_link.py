@@ -1,0 +1,96 @@
+"""Isolated tests: loopback sockets, ephemeral preferences, no user pairing or broker."""
+from pathlib import Path
+import socket
+import tempfile
+import threading
+import unittest
+from unittest.mock import Mock, patch
+
+from mqtt_multipath_policy import Traffic
+from mqtt_peer_routes import PeerBinding, PeerRoutes
+from mqtt_pool_client import MqttPoolClient
+from tailscale_link import MAGIC, TailServer, local_address, read, tag
+from tests.mqtt_pool_fixture import ManualPool
+
+
+class TailscaleLinkTest(unittest.TestCase):
+    def setUp(self):
+        self.client = MqttPoolClient(classify_publication=lambda *args: self.routes.classify(*args),
+                                     pool_factory=ManualPool)
+        self.addCleanup(self.client.disconnect)
+        self.routes = PeerRoutes(self.client)
+        self.binding = PeerBinding("phone", "a" * 64, "b" * 64, "k" * 43, "down", frozenset({"up"}))
+        self.routes.replace([self.binding])
+        self.client.subscribe("up")
+        self.server = self.client.tail
+        listener = socket.socket()
+        self.addCleanup(listener.close)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        self.peer = socket.create_connection(listener.getsockname(), timeout=3)
+        self.addCleanup(self.peer.close)
+        accepted, _ = listener.accept()
+        self.worker = threading.Thread(target=self.server.serve, args=(accepted, None), daemon=True)
+        self.worker.start()
+        self.assertEqual(MAGIC, read(self.peer, len(MAGIC)))
+        self.nonce = b"x" * 32
+        self.seed = read(self.peer, 32) + self.nonce
+
+    def authenticate(self):
+        ready = threading.Event()
+        self.client.on_connect = lambda *_: ready.set()
+        key = self.binding.secret.encode()
+        self.peer.sendall(self.nonce + tag(key, b"phone", self.seed))
+        session = tag(key, b"session", self.seed)
+        self.assertEqual(tag(session, b"desktop", self.seed), read(self.peer, 32))
+        self.assertFalse(self.routes.ready("phone"))
+        self.peer.sendall(tag(session, b"ready", self.seed))
+        self.assertTrue(ready.wait(3))
+        self.assertTrue(self.routes.ready("phone"))
+
+    def test_no_business_readiness_for_wrong_pair(self):
+        self.peer.sendall(self.nonce + tag(b"j" * 43, b"phone", self.seed))
+        self.worker.join(3)
+        self.assertFalse(self.worker.is_alive())
+        self.assertFalse(self.client.is_connected())
+        self.assertFalse(self.routes.ready("phone"))
+
+    def test_direct_without_broker_and_pair_removal(self):
+        self.authenticate()
+        self.assertEqual({}, self.client.ready_path_generations({"up"}))
+        self.assertEqual({"up"}, self.client.active_topics())
+        self.assertEqual([], self.client._pool.sent)
+        for traffic in Traffic:
+            for size in (128, 65537, 512000, 1048576):
+                plan = self.client.policy.plan("phone", "msg", traffic, size, {"up"}, now=1)
+                self.assertEqual(["tail"], [item.broker_id for item in plan])
+                self.assertFalse(self.client.policy.plan("other", "msg", traffic, size, {"up"}, now=1))
+        with patch("mqtt_peer_routes.forget_route"):
+            self.routes.replace([])
+        self.worker.join(3)
+        self.assertFalse(self.worker.is_alive())
+        self.assertFalse(self.routes.ready("phone"))
+        self.assertFalse(self.client.is_connected())
+
+    def test_disable_closes_sessions_and_preserves_preference(self):
+        self.authenticate()
+        with tempfile.TemporaryDirectory() as folder:
+            marker = self.server.preference = Path(folder) / "mqtt-only"
+            self.server.configure(False)
+            self.worker.join(3)
+            self.assertTrue(marker.exists())
+            self.assertFalse(self.server.status()["enabled"])
+            self.assertIsNone(self.server.generation("phone"))
+            self.server.configure(True)
+            self.assertFalse(marker.exists())
+            self.assertFalse(self.routes.ready("phone"))
+
+    def test_no_listener_on_lan_loopback_or_wildcard(self):
+        with patch("tailscale_link.subprocess.run") as run:
+            for address in (b"0.0.0.0", b"127.0.0.1", b"192.168.0.1", b"100.128.0.0", b"", b"::"):
+                run.return_value = Mock(stdout=address)
+                self.assertEqual("", local_address())
+            run.return_value = Mock(stdout=b"100.101.102.103\n")
+            self.assertEqual("100.101.102.103", local_address())
+            run.side_effect = FileNotFoundError()
+            self.assertEqual("", local_address())
