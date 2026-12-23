@@ -45,6 +45,8 @@ class VoiceTests(unittest.TestCase):
         self.assertFalse(start.args[1]["clientManagedHandoffs"])
         self.assertIn("delegate", start.args[1]["prompt"])
         self.assertEqual(start.args[0], "thread/realtime/start")
+        self.assertNotIn("model", thread.args[1])
+        self.assertEqual(start.args[1]["model"], "gpt-live-1.2")
         self.assertEqual(start.args[1]["transport"], {"type":"webrtc", "sdp":OFFER})
         self.assertEqual(start.args[1]["version"], "v3")
         self.assertEqual(start.args[1]["outputModality"], "audio")
@@ -53,6 +55,62 @@ class VoiceTests(unittest.TestCase):
             server._handle_event({"method":"thread/realtime/sdp","params":{"threadId":thread_id, "sdp":"ok"}})
         self.assertEqual(server.signals.get_nowait()[1]["threadId"], "voice")
         self.assertTrue(server.signals.empty())
+
+    def test_meeting_and_fallback_do_not_pin_a_voice_model(self):
+        for options in ({"meeting": True}, {"prefer_live": False}):
+            server = VoiceServer("codex", {}, Mock())
+            server._ensure_started = Mock()
+            server._request = Mock(side_effect=[{"thread": {"id": "voice"}}, {}])
+            server.negotiate(OFFER, "isolated", **options)
+            self.assertNotIn("model", server._request.call_args.args[1])
+
+    def test_rpc_rejection_before_answer_retries_default_with_the_same_history(self):
+        first = VoiceServer("codex", {}, Mock())
+        first._ensure_started = Mock()
+        first._request = Mock(side_effect=[{"thread": {"id": "voice"}}, RuntimeError("model_not_found")])
+        first.finish = Mock()
+        self.factory.side_effect = [first, self.server]
+        self.server.negotiate.return_value = 1
+        self.server.signals.put(("sdp", {"sdp": "answer"}))
+        history = [{"role": "user", "text": "Example"}]
+        self.calls.receive("phone", "binding", {"op": "start", "session_id": "1"*32, "sdp": OFFER,
+                           "voice_history_v1": history, "display_text": True},
+                           lambda msg: self.events.put(msg) or True, lambda: True)
+        event = self.events.get(timeout=3)
+        self.assertEqual("answer", event["op"])
+        self.assertEqual(1, event["history_items_v1"])
+        first.finish.assert_called_once()
+        self.assertEqual(OFFER, self.server.negotiate.call_args.args[0])
+        options = self.server.negotiate.call_args.kwargs
+        self.assertFalse(options["prefer_live"])
+        self.assertTrue(options["display"])
+        self.assertEqual(history, options["history"])
+
+    def test_pre_answer_model_notification_replaces_peer_only_once(self):
+        first = Mock(signals=queue.Queue())
+        first.signals.put(("error", {"message": "gpt-live-1.2 is not available for this account"}))
+        first.signals.put(("sdp", {"sdp": "stale"}))
+        self.factory.side_effect = [first, self.server]
+        self.server.signals.put(("error", {"message": "unsupported_model"}))
+        self.send()
+        self.assertEqual("error", self.events.get(timeout=3)["op"])
+        first.finish.assert_called_once()
+        self.assertFalse(self.server.negotiate.call_args.kwargs["prefer_live"])
+        self.assertEqual(2, self.factory.call_count)
+
+    def test_model_error_after_answer_does_not_reopen_the_call(self):
+        self.server.signals.put(("sdp", {"sdp": "answer"}))
+        self.server.signals.put(("error", {"message": "model_not_found"}))
+        self.send()
+        self.assertEqual("answer", self.events.get(timeout=3)["op"])
+        self.assertEqual("error", self.events.get(timeout=3)["op"])
+        self.factory.assert_called_once()
+
+    def test_auth_failure_is_not_retried_as_an_unsupported_model(self):
+        self.server.signals.put(("error", {"message": "401 unauthorized: model_not_found"}))
+        self.send()
+        self.assertEqual("login", self.events.get(timeout=3)["reason"])
+        self.factory.assert_called_once()
 
     def test_project_tool_is_negotiated_only_for_voice_not_meeting_or_legacy(self):
         for meeting, enabled in ((True, True), (False, False), (False, True)):

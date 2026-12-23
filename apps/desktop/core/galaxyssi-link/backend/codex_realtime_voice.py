@@ -22,6 +22,26 @@ from voice_agent_handoff import (TASK_TOOL, TASK_PROMPT, TASK_INSTRUCTIONS, Prop
 
 
 log = logging.getLogger("galaxyssi.voice")
+LIVE_VOICE_MODEL = "gpt-live-1.2"
+
+
+class VoiceModelUnavailable(RuntimeError):
+    """The realtime startup RPC rejected the per-session model override."""
+
+
+def _model_rejected(error):
+    message = str(error).lower()
+    if any(code in message for code in ("401", "unauthorized", "login required", "429", "rate limit",
+                                        "rate_limit", "insufficient_quota", "timeout", "timed out")):
+        return False
+    if any(code in message for code in ("model_not_found", "model_not_supported", "unsupported_model",
+                                        "invalid_model", "unknown model", "unsupported model")):
+        return True
+    if re.search(r"""unknown field [`'"]model[`'"]""", message):
+        return True
+    return LIVE_VOICE_MODEL in message and any(reason in message for reason in (
+        "does not exist", "not available", "not supported", "no access", "do not have access", "not found"))
+
 
 VOICE_INSTRUCTIONS = (
     "You are GalaxySSI's voice assistant. Answer briefly in the user's language. "
@@ -247,7 +267,7 @@ class VoiceServer(CodexAppServer):
 
     def negotiate(self, offer, cwd, *, meeting=False, display=False, tasks=False, history=None, controls=False,
                   questions=False, prior=False, usage=False, phone_results=False, prior_stop=False,
-                  reply_context=False, project_enabled=False):
+                  reply_context=False, project_enabled=False, prefer_live=True):
         self.signals = queue.SimpleQueue()
         self.voice_thread = ""
         self.dialogue = [] if meeting else _validated_history(history)
@@ -328,12 +348,19 @@ class VoiceServer(CodexAppServer):
         elif self.dialogue:
             options["initialItems"] = _initial_dialogue(self.dialogue)
             options["prompt"] += RECALL_RULE
-        self._request("thread/realtime/start", {
-            "threadId": self.voice_thread, "version": "v3", "outputModality": "audio",
-            "includeStartupContext": False,
-            **options,
-            "transport": {"type": "webrtc", "sdp": offer},
-        }, timeout=20)
+        if not meeting and prefer_live:
+            options["model"] = LIVE_VOICE_MODEL
+        try:
+            self._request("thread/realtime/start", {
+                "threadId": self.voice_thread, "version": "v3", "outputModality": "audio",
+                "includeStartupContext": False,
+                **options,
+                "transport": {"type": "webrtc", "sdp": offer},
+            }, timeout=20)
+        except RuntimeError as exc:
+            if "model" in options and _model_rejected(exc):
+                raise VoiceModelUnavailable() from exc
+            raise
         return len(self.dialogue)
 
     def finish(self):
@@ -943,7 +970,11 @@ class VoiceCalls:
             server = self.factory()
             with tempfile.TemporaryDirectory(prefix="galaxyssi-voice-") as cwd:
                 try:
-                    restored = server.negotiate(offer, cwd, meeting=call.meeting, display=call.display,
+                    using_default = call.meeting
+
+                    def negotiate():
+                        return server.negotiate(offer, cwd, meeting=call.meeting, display=call.display,
+                                     **({"prefer_live": False} if using_default and not call.meeting else {}),
                                      tasks=bool(call.handoff), history=history, **({"controls": True} if call.controls else {}),
                                      **({"prior": True} if call.prior else {}),
                                      **({"prior_stop": True} if call.prior_stop else {}),
@@ -952,7 +983,28 @@ class VoiceCalls:
                                      **({"project_enabled": True} if call.project_router else {}),
                                      **({"phone_results": True} if call.handoff and call.handoff.phone_results else {}),
                                      **({"questions": True} if call.questions else {}))
-                    history = None
+                    def retry_default():
+                        nonlocal server, using_default
+                        # Discard the rejected peer and its event queue before reusing the offer.
+                        using_default = True
+                        log.info("Voice start: %s rejected; retrying with Codex default", LIVE_VOICE_MODEL)
+                        rejected, server = server, None
+                        try:
+                            rejected.finish()
+                        except Exception:
+                            # A rejected peer may not have an active realtime session to stop.
+                            log.debug("Rejected voice peer already closed")
+                        if call.stopped.is_set() or not authorized():
+                            raise VoiceModelUnavailable()
+                        server = self.factory()
+                        return negotiate()
+
+                    try:
+                        restored = negotiate()
+                    except VoiceModelUnavailable:
+                        if using_default or call.stopped.is_set() or not authorized():
+                            raise
+                        restored = retry_default()
                     answered = False
                     pending = {}
                     # Wait only on the model's tool reply, never on dispatch or other turns.
@@ -1036,11 +1088,14 @@ class VoiceCalls:
                             event, params = "task", dict(params, args={"target": "desktop", "goal": goal,
                                                                      "needs_display": False})
                         if event == "sdp" and not answered:
+                            history = None
                             mode = {"mode": "meeting"} if call.meeting else {}
                             if call.meeting_keepalive:
                                 mode["meeting_keepalive_v1"] = True
                             if not call.meeting and type(restored) is int:
                                 mode["history_items_v1"] = restored
+                                log.info("Voice start: requested_model=%s initial dialogue items=%d",
+                                         "default" if using_default else LIVE_VOICE_MODEL, restored)
                             if call.progress_receipts:
                                 mode["progress_receipts_v1"] = True
                             if call.progress_resume:
@@ -1087,6 +1142,9 @@ class VoiceCalls:
                             else:
                                 server.display_receipt(params["request"], False)
                         elif event == "error":
+                            if not answered and not using_default and _model_rejected(params):
+                                restored = retry_default()
+                                continue
                             log.warning("Voice ended: realtime_error connected=%s", answered)
                             raise RuntimeError(params.get("message", ""))
                         elif event == "closed":
@@ -1100,7 +1158,8 @@ class VoiceCalls:
                 finally:
                     with self.lock:
                         call.limits_server = None
-                    server.finish()
+                    if server is not None:
+                        server.finish()
         except Exception as exc:
             # Never forward raw CLI errors: they may contain private session details.
             if not call.stopped.is_set() and authorized():
