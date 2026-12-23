@@ -15,6 +15,21 @@ already admitted Agent turns. Meeting mode (`mode: meeting`) is separate:
 do not enable chat history, assistant output or delegation in that peer.
 In chat, an omitted optional capability does not confer consent.
 
+Only Android phone meetings offer `meeting_keepalive_v1: true` in `start`.
+If echoed in `answer`, the phone sends a positive, strictly increasing
+`pulse_v1` integer in each `alive` and expects `alive_ack` with that number
+from the paired Desktop. Only a new pulse renews the lease. An equal pulse
+may be acknowledged again. Never use a broker ACK as a Desktop receipt.
+The phone sends immediately and normally every 15 s. On local failure or
+3 s without the negotiated receipt, send a fresh pulse, alternating verified
+MQTT paths (`alternate_v1: true`, echoed on the receipt) and ordinary routing.
+Do not persist pulses or replay commands. A legacy peer needs no receipt.
+
+After SDP delivery a negotiated meeting can repair its control channel for
+120 s beyond the normal 60 s lease. This is not evidence of media health.
+Stop, revocation, and provider termination still take effect during repair.
+No other voice mode or task authorization gains extra time.
+
 | Start field | Purpose |
 | --- | --- |
 | display_text | Desktop `display` is acknowledged with `displayed` and the same display_id only after presentation. |

@@ -371,6 +371,14 @@ class Call:
     closed_questions: set[tuple[str, str]] = field(default_factory=set, repr=False)
     question: CallerQuestion | None = None
     question_slot: threading.Lock = field(default_factory=threading.Lock)
+    meeting_keepalive: bool = False
+    last_pulse: int = 0
+
+    def control_deadline(self):
+        # The media peer is the phone, not this control channel. Allow a bounded
+        # repair interval only after SDP delivery; abandoned calls still expire.
+        grace = self.meeting_keepalive and self.limits_server is not None
+        return self.expires + (120 if grace else 0)
 
     def enqueue_progress(self, token, status, local_readout, progress_id=None):
         # Serialized by VoiceCalls.lock. A burst of MQTT duplicates must not crowd out another turn.
@@ -738,6 +746,30 @@ class VoiceCalls:
                         fields.pop("goal", None)  # Only the phone can supply the new utterance.
             return publish({"type": "codex_voice_event", "session_id": key, "op": event, **fields})
 
+        if op == "alive":
+            if not authorized():
+                return
+            with self.lock:
+                current = self.calls.get(route)
+                if (not current or current.key != key or current.binding != binding
+                        or current.stopped.is_set() or now >= current.control_deadline()):
+                    return
+                if not current.meeting_keepalive:
+                    current.expires = now + 60
+                    return
+                pulse = payload.get("pulse_v1")
+                if type(pulse) is not int or not 1 <= pulse < 2**53 or pulse < current.last_pulse:
+                    return
+                if pulse > current.last_pulse:
+                    if now >= current.expires:
+                        log.info("Voice meeting control restored: overdue_s=%.1f", now - current.expires)
+                    current.last_pulse = pulse
+                    current.expires = now + 60
+            if not current.stopped.is_set() and authorized():
+                alternate = {"alternate_v1": True} if payload.get("alternate_v1") is True else {}
+                emit("alive_ack", pulse_v1=pulse, **alternate)
+            return
+
         if op == "task_revision":
             return self._revise(route, binding, payload, authorized, revise)
         if op == "task_answer":
@@ -822,10 +854,6 @@ class VoiceCalls:
                 if current and current.key == key and current.binding == binding:
                     self.calls.pop(route).stopped.set()
                 return
-            if op == "alive":
-                if current and current.key == key and current.binding == binding:
-                    current.expires = now + 60
-                return
             if op != "start":
                 return
             mode = payload.get("mode", "voice")
@@ -841,6 +869,7 @@ class VoiceCalls:
                 call = None
             else:
                 call = self.calls[route] = Call(key, binding, mode == "meeting",
+                    meeting_keepalive=mode == "meeting" and payload.get("meeting_keepalive_v1") is True,
                     display=mode == "voice" and payload.get("display_text") is True)
                 if call.display and payload.get("agent_tasks") is True:
                     call.controls = payload.get("task_control_v1") is True
@@ -893,7 +922,13 @@ class VoiceCalls:
                     pending = {}
                     # Wait only on the model's tool reply, never on dispatch or other turns.
                     relay_receipts = {}
-                    while not call.stopped.is_set() and time.monotonic() < call.expires:
+                    delayed = False
+                    while not call.stopped.is_set() and time.monotonic() < call.control_deadline():
+                        if call.meeting_keepalive:
+                            overdue = time.monotonic() >= call.expires
+                            if overdue and not delayed:
+                                log.warning("Voice meeting control delayed: last_pulse=%d", call.last_pulse)
+                            delayed = overdue
                         if relay_receipts:
                             if not authorized():
                                 return
@@ -964,6 +999,8 @@ class VoiceCalls:
                                                                      "needs_display": False})
                         if event == "sdp" and not answered:
                             mode = {"mode": "meeting"} if call.meeting else {}
+                            if call.meeting_keepalive:
+                                mode["meeting_keepalive_v1"] = True
                             if call.progress_receipts:
                                 mode["progress_receipts_v1"] = True
                             if call.progress_resume:
@@ -1017,7 +1054,7 @@ class VoiceCalls:
                             emit("closed" if answered else "error")
                             return
                     if not call.stopped.is_set() and authorized():
-                        log.info("Voice ended: %s", "heartbeat_expired" if time.monotonic() >= call.expires
+                        log.info("Voice ended: %s", "heartbeat_expired" if time.monotonic() >= call.control_deadline()
                                  else "server_unavailable")
                         emit("closed")
                 finally:

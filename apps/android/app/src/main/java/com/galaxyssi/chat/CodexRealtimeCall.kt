@@ -263,14 +263,15 @@ internal class CodexRealtimeCall(
                         meeting.microphoneRecovery(name == "capture_lost")
                         if (name == "capture_lost") handoff?.microphoneLost()
                     }
-                    "offer" -> if (link?.offer(value, !chat) {
+                    "offer" -> if (link?.offer(value, !chat, phone = phone) {
                         VoiceConversationHistory.snapshot(activity.agentTranscriptStore, conversation)
                     } != true) finish(R.string.codex_voice_failed)
                     "connected" -> if (!connected) {
                         connected = true
                         if (ownsService) RealtimeVoiceService.markConnected(conversation)
                         activity.handler.removeCallbacks(timeout)
-                        activity.handler.postDelayed(heartbeat, 15_000)
+                        if (phone) link?.startMeetingHeartbeat()
+                        else activity.handler.postDelayed(heartbeat, 15_000)
                         meeting.connected(link)
                         if (phone) {
                             recovery.connected(SystemClock.elapsedRealtime())

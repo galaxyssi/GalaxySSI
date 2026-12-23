@@ -252,12 +252,12 @@ class MultipathPolicy:
     def plan(self, peer: str, message_id: str, traffic: Traffic, wire_bytes: int,
              receive_topics: set[str], *, now: float, ingress: str | None = None,
              attempted: frozenset[str] = frozenset(), authorized_paths=None,
-             include_congested=False) -> tuple[Dispatch, ...]:
+             include_congested=False, mqtt_only=False) -> tuple[Dispatch, ...]:
         if not message_id or wire_bytes <= 0 or wire_bytes > self.limits.packet_bytes:
             return ()
         with self._lock:
             self.chunks.expire(now)
-            generation = self.direct_generation(peer)
+            generation = None if mqtt_only else self.direct_generation(peer)
             if generation is not None:
                 if authorized_paths is not None and ("tail", generation) not in authorized_paths:
                     return ()

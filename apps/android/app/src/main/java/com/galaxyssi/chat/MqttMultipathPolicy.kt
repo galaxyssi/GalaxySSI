@@ -180,11 +180,11 @@ internal class MqttMultipathPolicy(
         peer: String, messageId: String, traffic: Traffic, wireBytes: Int, receiveTopics: Set<String>,
         now: Long, ingress: String? = null, attempted: Set<String> = emptySet(),
         authorizedPaths: Map<String, Long>? = null, includeCongested: Boolean = false,
-        interactiveFinal: Boolean = false
+        interactiveFinal: Boolean = false, mqttOnly: Boolean = false
     ): List<Dispatch> {
         chunks.expire(now)
         if (messageId.isBlank() || wireBytes !in 1..MqttBrokerCatalog.PACKET_BYTES) return emptyList()
-        directGeneration(peer)?.let { generation ->
+        if (!mqttOnly) directGeneration(peer)?.let { generation ->
             if (authorizedPaths != null && authorizedPaths["tail"] != generation) return emptyList()
             if (!includeCongested && (!pathHeadroom("tail", traffic) ||
                     traffic == Traffic.CHUNK && !chunks.canSend(peer, "tail", wireBytes))) return emptyList()

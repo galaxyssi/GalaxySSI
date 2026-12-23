@@ -184,6 +184,12 @@ object GalaxySSIMqttClient {
     internal fun transportDiagnostics(): MqttMultipathPolicy.Diagnostics? = client?.diagnostics()
     internal fun transportPathDiagnostics(): Map<String, MqttBrokerPool.PathSnapshot> = client?.snapshot().orEmpty()
     internal fun retryDirect() { client?.tail?.retry() }
+    internal fun recoverMeetingControl(context: Context, link: GalaxySSILinkProtocol.ServerLink) {
+        val mqtt = client ?: return connect(context)
+        mqtt.repair()
+        mqtt.tail?.retry()
+        peerRoutes?.refreshControlLease(link.routes.control)
+    }
     internal fun usesLinkChunks(link: GalaxySSILinkProtocol.ServerLink) =
         peerRoutes?.supportsLinkChunks(GalaxySSILinkDeliveryStore.peerScope(link.routes)) == true
     internal fun desktopChannel(link: GalaxySSILinkProtocol.ServerLink): String? {
@@ -309,7 +315,8 @@ object GalaxySSIMqttClient {
                 topic, wire, messageId, traffic, transientControl ->
             val mqtt = client?.takeIf { it.isConnected } ?: return@publish false
             publishWirePayload(mqtt, topic, wire, "desktop_control", messageId,
-                transportTraffic = traffic, transientControl = transientControl)
+                transportTraffic = traffic, transientControl = transientControl,
+                alternateHeartbeat = transientControl && PhoneMeetingHeartbeat.isAlternate(payload))
         }
     }
 
@@ -1556,7 +1563,8 @@ object GalaxySSIMqttClient {
         brokerAckTimeoutMillis: Long = MqttBrokerAckTimeoutPolicy.DEFAULT_TIMEOUT_MILLIS,
         receiptAttempt: LinkTransportReceiptAttempt? = null,
         transportTraffic: String = "message",
-        transientControl: Boolean = false
+        transientControl: Boolean = false,
+        alternateHeartbeat: Boolean = false
     ): Boolean {
         val context = appContext ?: return false
         val serverLink = GalaxySSILinkProtocol.allServerLinks(context).firstOrNull {
@@ -1582,7 +1590,8 @@ object GalaxySSIMqttClient {
         if (receiptAttempt != null && packets.size != 1) return false
         if (packets.size == 1) {
             val transientPublication = if (transientControl) peerRoutes?.transientPublication(
-                topic, packets.first().toByteArray(Charsets.UTF_8), linkSecret) ?: return false else null
+                topic, packets.first().toByteArray(Charsets.UTF_8), linkSecret)
+                ?.copy(preferMqtt = alternateHeartbeat) ?: return false else null
             val delivery = if (durableMessageId.isNullOrBlank() || receiptAttempt != null) null else {
                 runCatching { peerRoutes?.prepareDelivery(topic, JSONObject(wirePayload), durableMessageId,
                     MqttTrafficPolicy.parse(transportTraffic))?.copy(interactiveFinal = serverLink != null && transportTraffic == "final") }

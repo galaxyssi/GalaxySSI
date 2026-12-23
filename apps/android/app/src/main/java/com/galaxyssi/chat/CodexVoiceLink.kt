@@ -27,6 +27,8 @@ internal class CodexVoiceLink(
     @Volatile var replyContext = false
         private set
     @Volatile private var progressResume = false
+    @Volatile private var meetingReceipts = false
+    private var meetingPulse: PhoneMeetingHeartbeat? = null
     private val replies = VoiceCallerReplies(
         schedule = { delay, action -> sender.schedule(Runnable { action() }, delay, TimeUnit.MILLISECONDS) },
         clock = android.os.SystemClock::elapsedRealtime
@@ -39,14 +41,44 @@ internal class CodexVoiceLink(
             mailIssue = notice.mail, progressId = receipt, directTurn = notice.directTurn)
     }
 
-    fun offer(sdp: String, meeting: Boolean = false, history: () -> JSONArray? = { null }): Boolean {
+    fun offer(sdp: String, meeting: Boolean = false, phone: Boolean = false, history: () -> JSONArray? = { null }): Boolean {
         if (offered || !sdp.startsWith("v=0") || sdp.length > 32000 || !active.compareAndSet(null, this)) return false
         offered = true
-        send("start", sdp, meeting, history = history)
+        send("start", sdp, meeting, history = history, phone = phone)
         return true
     }
 
     fun heartbeat() = send("alive")
+
+    fun startMeetingHeartbeat() {
+        sender.execute {
+            if (active.get() !== this || meetingPulse != null) return@execute
+            meetingPulse = PhoneMeetingHeartbeat(meetingReceipts,
+                { ms, tick -> sender.schedule(Runnable { tick() }, ms, TimeUnit.MILLISECONDS) },
+                ::publishMeetingPulse).also { it.start() }
+        }
+    }
+
+    private fun publishMeetingPulse(seq: Long, alternate: Boolean): Boolean {
+        if (active.get() !== this) return false
+        return runCatching {
+            val context = GalaxySSIMqttClient.applicationContext() ?: return false
+            val paired = peer(context) ?: return false
+            if (alternate) GalaxySSIMqttClient.recoverMeetingControl(context, paired)
+            val data = JSONObject().put("type", "codex_voice").put("session_id", id)
+                .put("client_route_id", route).put("op", "alive").put("pulse_v1", seq)
+            if (alternate) data.put("alternate_v1", true)
+            if (active.get() !== this) return false
+            val sent = GalaxySSIMqttClient.publishDesktopControlPayload(desktop, data, durable = false,
+                clientRouteId = route, transient = true)
+            if (alternate || !sent) android.util.Log.i("GalaxySSIVoice",
+                "Meeting heartbeat seq=$seq alternate=$alternate submitted=$sent receipts=$meetingReceipts")
+            sent
+        }.getOrElse {
+            android.util.Log.w("GalaxySSIVoice", "Meeting heartbeat failed: " + it.javaClass.simpleName)
+            false
+        }
+    }
 
     fun limits(request: String) = send("limits", limitsRequest = request)
 
@@ -88,7 +120,11 @@ internal class CodexVoiceLink(
     fun close() {
         if (active.compareAndSet(this, null)) {
             replies.clear()
-            sender.execute { receipts.close() }
+            sender.execute {
+                meetingPulse?.close()
+                meetingPulse = null
+                receipts.close()
+            }
             send("stop")
         }
     }
@@ -98,7 +134,7 @@ internal class CodexVoiceLink(
                      localReadout: Boolean = false, control: Pair<String, String>? = null,
                      limitsRequest: String? = null, mailIssue: VoiceMailReview.Issue? = null,
                      progressId: String? = null, directTurn: String? = null,
-                     response: Pair<String, String>? = null, revision: Revision? = null) {
+                     response: Pair<String, String>? = null, revision: Revision? = null, phone: Boolean = false) {
         sender.execute {
             if (op != "stop" && active.get() !== this) return@execute
             val sent = runCatching {
@@ -106,6 +142,7 @@ internal class CodexVoiceLink(
                     .put("client_route_id", route)
                 if (sdp != null) data.put("sdp", sdp)
                 if (meeting) data.put("mode", "meeting")
+                if (meeting && phone) data.put("meeting_keepalive_v1", true)
                 if (op == "start" && !meeting) {
                     data.put("display_text", true).put("agent_tasks", true).put("language", language)
                     if (projectChat != null) data.put("project_chat_v1", projectChat).put("project_only_v2", true)
@@ -166,10 +203,18 @@ internal class CodexVoiceLink(
                         link.replies.retire(payload.optString("proposal_id"), payload.optString("question_id"))
                 }
                 "answer" -> {
+                    link.meetingReceipts = payload.opt("meeting_keepalive_v1") == true
                     link.directCodex = payload.opt("direct_codex_v1") == true
                     link.replyContext = link.directCodex && payload.opt("reply_context_v1") == true
                     link.progressReceipts = payload.opt("progress_receipts_v1") == true
                     link.progressResume = link.progressReceipts && payload.opt("progress_resume_v1") == true
+                }
+                "alive_ack" -> {
+                    val seq = payload.optLong("pulse_v1", 0)
+                    if (link.meetingReceipts && seq > 0) sender.execute {
+                        if (active.get() === link) link.meetingPulse?.acknowledge(seq)
+                    }
+                    return
                 }
                 "task_progress_ack" -> {
                     val receipt = payload.opt("progress_id") as? String ?: return

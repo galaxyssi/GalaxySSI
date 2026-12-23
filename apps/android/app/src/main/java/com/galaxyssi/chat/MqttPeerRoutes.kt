@@ -288,6 +288,17 @@ internal class MqttPeerRoutes(
 
     fun readyForTopic(topic: String): Boolean = synchronized(lock) { outgoing[topic]?.binding?.scope }?.let(::ready) == true
 
+    // Probe the standby paths without revoking a still-valid generation.
+    fun refreshControlLease(topic: String) {
+        val peer = synchronized(lock) { outgoing[topic] } ?: return
+        peer.lock.withLock {
+            if (!peer.active || !peer.binding.enabled) return
+            peer.confirmedEpoch = 0
+            peer.nextSend = 0
+        }
+        request(peer.binding.scope)
+    }
+
     fun transientPublication(topic: String, payload: ByteArray, secret: String): MqttPoolTransport.Publication? {
         val peer = synchronized(lock) { outgoing[topic] } ?: return null
         if (!ready(peer.binding.scope)) { request(peer.binding.scope); return null }
