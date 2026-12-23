@@ -7,6 +7,8 @@ import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -19,6 +21,7 @@ internal class MeetingAgentJournal(
     private val onSaved: () -> Unit
 ) {
     val transcript = MeetingTranscript()
+    private val openedAt = System.currentTimeMillis()
     private val key = UUID.randomUUID()
     private class Block(val first: Int, val dedupeKey: String, val time: Long = System.currentTimeMillis())
     private val blocks = mutableListOf<Block>()
@@ -28,6 +31,26 @@ internal class MeetingAgentJournal(
     private var writer: Job? = null
     private var timer: Job? = null
     private val blockSize = 5
+
+    suspend fun history(before: Long?): VoiceDisplayHistory.Page = withContext(Dispatchers.IO) {
+        fun allowed() = VoiceDisplayHistory.allowed(store.conversation(conversationId), conversationId)
+        val empty = VoiceDisplayHistory.Page(emptyList(), null)
+        if (!allowed()) return@withContext empty
+        var cursor = before
+        val results = mutableListOf<VoiceDisplayHistory.Row>()
+        do {
+            currentCoroutineContext().ensureActive()
+            val page = store.page(conversationId, beforeSequenceExclusive = cursor, pageSize = 24)
+            for (preview in page.entries) {
+                if (!VoiceDisplayHistory.eligible(preview, conversationId, openedAt)) continue
+                val entry = if (preview.textChunkCount > 0 || preview.richOutputChunkCount > 0)
+                    store.fullEntry(preview.id) ?: continue else preview
+                results += VoiceDisplayHistory.rows(entry, conversationId, openedAt)
+            }
+            cursor = page.nextBeforeSequence
+        } while (results.isEmpty() && cursor != null)
+        if (allowed()) VoiceDisplayHistory.Page(results, cursor) else empty
+    }
 
     fun changed(index: Int) {
         // A scene switch must not put meeting captions in a resumable chat block.

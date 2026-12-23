@@ -1718,7 +1718,8 @@ internal class VoiceTaskHandoff(
             if (!synchronizedReplies.add(reply.token)) continue
             meeting.showTaskStatus(reply.token, reply.text,
                 if (reply.partial) R.string.voice_task_partial_reply else reply.label,
-                attachments = reply.attachments, fileStatus = reply.delivery?.label(host), desktopReply = true)
+                attachments = reply.attachments, fileStatus = reply.delivery?.label(host), desktopReply = true,
+                visuals = reply.visuals)
             if (link.replyContext && reply.notice == "answered") link.localReadout(reply.token)
         }
         if (paused || !meeting.isShowing || !available()) return
@@ -1760,7 +1761,7 @@ internal class VoiceTaskHandoff(
             val label = if (change.partial) R.string.voice_task_partial_reply else change.label
             meeting.showTaskStatus(change.token, title, label, attachments = change.attachments,
                 replay = replay, stop = stop, fileStatus = change.delivery?.label(host),
-                desktopReply = change.desktopRequest != null)
+                desktopReply = change.desktopRequest != null, visuals = change.visuals)
             // The phone owns readout even when it must wait for focus or the caller.
             if (link.replyContext && change.notice == "answered" && change.token in synchronizedReplies) continue
             if (local && change.notice == "answered") link.localReadout(change.token)

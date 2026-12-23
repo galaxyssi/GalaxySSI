@@ -161,9 +161,10 @@ class AgentRichContentView(
         }
     }
 
-    fun create(entry: AgentTranscriptEntry): View {
+    fun create(entry: AgentTranscriptEntry): View = create(entry, presentationBlocks(entry))
+
+    internal fun create(entry: AgentTranscriptEntry, blocks: List<AgentRichBlock>): View {
         val scope = RenderScope(entry.conversationId, entry.taskId, entry.turnId)
-        val blocks = presentationBlocks(entry)
         val sectionLayout = AgentResponseSectionOrganizer.organize(blocks)
         val singleAnswer = finalOnly(sectionLayout)
         return ContentLayout(activity).apply {

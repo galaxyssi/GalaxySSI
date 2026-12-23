@@ -4,6 +4,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.SpannableString
 import android.text.Spanned
+import android.text.format.DateUtils
 import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
 import android.view.Gravity
@@ -45,7 +46,11 @@ internal class MeetingCaptionRows(private val host: MainActivity, private val tr
     // Tasks already have Agent entries. Keep them out of the journal, translation and export inputs.
     private data class Task(val token: String, val desktopReply: Boolean, val line: MeetingTranscript.Line,
                             val files: List<AgentRichBlock>, val replay: (() -> Unit)?, val stop: (() -> Unit)?,
+                            val visuals: List<AgentRichBlock>,
                             val open: () -> Unit)
+    // Slot indices never include history. Prepending a page cannot move a reply to a different task.
+    private val history = mutableListOf<VoiceDisplayHistory.Row>()
+    val historyCount get() = history.size
     private val tasks = mutableMapOf<Int, Task>()
     private val slots = MeetingTaskSlots(transcript)
     private val textPayload = Any()
@@ -53,7 +58,7 @@ internal class MeetingCaptionRows(private val host: MainActivity, private val tr
 
     fun replyPlayback(token: String, enabled: Boolean) {
         val changed = if (enabled) playingReplies.add(token) else playingReplies.remove(token)
-        if (changed) slots.position(token, true)?.let { notifyItemChanged(it) }
+        if (changed) slots.position(token, true)?.let { notifyItemChanged(historyCount + it) }
     }
     private val artifacts by lazy {
         AgentRichContentView(host, {}, { action ->
@@ -64,9 +69,21 @@ internal class MeetingCaptionRows(private val host: MainActivity, private val tr
         }, { _, _ -> })
     }
 
-    override fun getItemCount() = slots.size
+    fun prepend(items: List<VoiceDisplayHistory.Row>) {
+        if (items.isEmpty()) return
+        history.addAll(0, items)
+        notifyItemRangeInserted(0, items.size)
+    }
 
-    fun captionPosition(index: Int) = slots.captionPosition(index)
+    fun clearHistory() {
+        val count = historyCount
+        history.clear()
+        if (count > 0) notifyItemRangeRemoved(0, count)
+    }
+
+    override fun getItemCount() = historyCount + slots.size
+
+    fun captionPosition(index: Int) = historyCount + slots.captionPosition(index)
 
     fun textChanged(index: Int) = notifyItemChanged(captionPosition(index), textPayload)
 
@@ -77,20 +94,22 @@ internal class MeetingCaptionRows(private val host: MainActivity, private val tr
 
     fun task(token: String, heading: String, text: String, files: List<AgentRichBlock>,
              replay: (() -> Unit)? = null, stop: (() -> Unit)? = null, desktopReply: Boolean = false,
+             visuals: List<AgentRichBlock> = emptyList(),
              open: () -> Unit): Int {
         if (desktopReply && slots.position(token, true) == null) {
             slots.position(token)?.let { start ->
                 val request = tasks.getValue(start)
                 val done = MeetingTranscript.Line(host.getString(R.string.agent_task_status_completed),
                     request.line.original, 0L, request.line.speaker, written = true)
-                tasks[start] = request.copy(line = done, stop = null, replay = null, files = emptyList())
-                notifyItemChanged(start)
+                tasks[start] = request.copy(line = done, stop = null, replay = null, files = emptyList(), visuals = emptyList())
+                notifyItemChanged(historyCount + start)
             }
         }
-        val position = slots.put(token, desktopReply)
+        val slot = slots.put(token, desktopReply)
+        val position = historyCount + slot
         val speaker = if (desktopReply) "Codex" else host.getString(R.string.app_name)
         val line = MeetingTranscript.Line(heading, text, 0L, speaker, written = true)
-        val previous = tasks.put(position, Task(token, desktopReply, line, files, replay, stop, open))
+        val previous = tasks.put(slot, Task(token, desktopReply, line, files, replay, stop, visuals, open))
         if (previous == null) {
             if (position > 0) notifyItemChanged(position - 1)
             notifyItemInserted(position)
@@ -175,13 +194,29 @@ internal class MeetingCaptionRows(private val host: MainActivity, private val tr
     }
 
     override fun onBindViewHolder(holder: Row, position: Int, payloads: MutableList<Any>) {
-        if (payloads.isNotEmpty() && payloads.all { it === textPayload } && position !in tasks) {
-            bindText(holder, transcript.lines[slots.captionIndex(position)], position == itemCount - 1)
+        val slot = position - historyCount
+        if (slot >= 0 && payloads.isNotEmpty() && payloads.all { it === textPayload } && slot !in tasks &&
+            holder.files.childCount == 0 && !transcript.lines[slots.captionIndex(slot)].written) {
+            bindText(holder, transcript.lines[slots.captionIndex(slot)], position == itemCount - 1)
         } else onBindViewHolder(holder, position)
     }
 
+    private fun historicalLine(row: VoiceDisplayHistory.Row): MeetingTranscript.Line {
+        val speaker = when (row.speaker) {
+            VoiceDisplayHistory.Speaker.USER -> host.getString(R.string.meeting_you)
+            VoiceDisplayHistory.Speaker.CODEX -> "Codex"
+            VoiceDisplayHistory.Speaker.ASSISTANT -> host.getString(R.string.app_name)
+        }
+        val date = DateUtils.formatDateTime(host, row.timestamp, DateUtils.FORMAT_SHOW_DATE or
+            DateUtils.FORMAT_ABBREV_MONTH or DateUtils.FORMAT_SHOW_TIME)
+        val stamp = if (row.offset.isBlank()) date else "$date · ${row.offset}"
+        return MeetingTranscript.Line(stamp, row.text, 0L, speaker, written = true)
+    }
+
     override fun onBindViewHolder(holder: Row, position: Int) {
-        val task = tasks[position]
+        val old = history.getOrNull(position)
+        val slot = position - historyCount
+        val task = tasks[slot]
         val action = task?.stop ?: task?.replay
         holder.replay.apply {
             visibility = if (action == null) View.GONE else View.VISIBLE
@@ -204,18 +239,30 @@ internal class MeetingCaptionRows(private val host: MainActivity, private val tr
                 tooltipText = contentDescription
             }
         }
-        val caption = task?.line ?: transcript.lines[slots.captionIndex(position)]
+        val caption = old?.let(::historicalLine) ?: task?.line ?: transcript.lines[slots.captionIndex(slot)]
         val header = holder.time.parent as View
         header.setOnClickListener(task?.let { row -> View.OnClickListener { row.open() } })
         header.isClickable = task != null
         header.minimumHeight = if (task != null) host.dp(44) else 0
         holder.files.removeAllViews()
+        val blocks = when {
+            old != null -> old.blocks
+            !caption.written -> emptyList()
+            task == null || task.desktopReply || task.replay != null || task.visuals.isNotEmpty() ->
+                VoiceAnswerBlocks.presentation(caption.original, task?.visuals.orEmpty())
+            else -> emptyList()
+        }
+        if (blocks.isNotEmpty()) {
+            val entry = AgentTranscriptEntry("voice:$position", AgentTranscriptRole.ASSISTANT,
+                caption.original, old?.timestamp ?: 0L)
+            holder.files.addView(artifacts.create(entry, blocks), LinearLayout.LayoutParams(-1, -2))
+        }
         task?.files?.forEach { block ->
             holder.files.addView(artifacts.artifactBlock(block), LinearLayout.LayoutParams(-1, -2).apply {
                 topMargin = host.dp(6)
             })
         }
-        val recent = position == itemCount - 1
+        val recent = old == null && position == itemCount - 1
         holder.itemView.background = if (!recent) null else GradientDrawable().apply {
             setColor((accent and 0xffffff) or 0x19000000)
             cornerRadius = host.dp(8).toFloat()
@@ -247,7 +294,13 @@ internal class MeetingCaptionRows(private val host: MainActivity, private val tr
         holder.main.setTypeface(Typeface.DEFAULT, if (recent && !caption.written) Typeface.BOLD else Typeface.NORMAL)
         holder.main.setTextIsSelectable(caption.written)
         holder.main.setLineSpacing(if (caption.written) host.dp(4).toFloat() else 0f, 1.1f)
-        bindText(holder, caption, recent)
+        if (blocks.isEmpty()) bindText(holder, caption, recent)
+        else {
+            holder.sub.visibility = View.GONE
+            holder.main.visibility = View.GONE
+            holder.sub.text = ""
+            holder.main.text = ""
+        }
     }
 
     private fun bindText(holder: Row, caption: MeetingTranscript.Line, recent: Boolean) {

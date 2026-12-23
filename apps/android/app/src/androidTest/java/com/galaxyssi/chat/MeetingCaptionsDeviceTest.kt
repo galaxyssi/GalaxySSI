@@ -25,6 +25,59 @@ internal fun android.app.Instrumentation.awaitVoiceFocus(target: () -> android.a
 }
 
 class MeetingCaptionsDeviceTest {
+    @Test fun displayHistoryLoadsFullPagesAndKeepsLiveRowsOutOfThePast() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val store = AgentTranscriptStore(inst.targetContext, "history-" + java.util.UUID.randomUUID())
+        val id = store.createConversation(privateMode = false).id
+        val host = inst.startActivitySync(Intent(inst.targetContext, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        try {
+            val full = "Synthetic reply ".repeat(5000) + "END"
+            val table = "| Day | Count |\n| --- | --- |\n| Mon | 15 |"
+            val chart = AgentRichBlock("chart", AgentRichBlockType.CHART, columns = listOf("Day", "Count"),
+                rows = listOf(listOf("Mon", "15"), listOf("Tue", "20")))
+            val now = System.currentTimeMillis() - 10000
+            repeat(23) {
+                store.upsert(AgentTranscriptRole.USER, "Question $it", "q:$it", now + it, id)
+            }
+            store.upsert(AgentTranscriptRole.ASSISTANT, full, "full", now + 23, id)
+            store.upsert(AgentTranscriptRole.ASSISTANT, table, "table", now + 24, id)
+            store.upsert(AgentTranscriptRole.ASSISTANT, "Trend", "chart", now + 25, id,
+                richOutputJson = AgentRichContentCodec.encode(listOf(chart)))
+            val journal = MeetingAgentJournal(store, id, "History") {}
+            val recent = kotlinx.coroutines.runBlocking { journal.history(null) }
+            val older = kotlinx.coroutines.runBlocking { journal.history(requireNotNull(recent.before)) }
+            assertEquals(listOf("Question 0", "Question 1"), older.rows.map { it.text })
+            assertNull(older.before)
+            assertEquals(full, recent.rows[21].text)
+            assertTrue(journal.transcript.lines.isEmpty())
+            inst.runOnMainSync {
+                val rows = MeetingCaptionRows(host, journal.transcript)
+                val holder = rows.onCreateViewHolder(RecyclerView(host), 0)
+                rows.prepend(recent.rows)
+                assertTrue(journal.transcript.append("New question", 0, 100, "1", "You"))
+                rows.task("first", "Codex", "New reply", emptyList(), desktopReply = true) {}
+                rows.prepend(older.rows)
+                assertEquals(26, rows.captionPosition(0))
+                assertEquals(28, rows.itemCount)
+                rows.onBindViewHolder(holder, 24)
+                assertTrue(holder.files.tree().any { it is android.widget.HorizontalScrollView })
+                rows.onBindViewHolder(holder, 25)
+                assertTrue(holder.files.tree().any { it is AgentRichChartView })
+                assertEquals(View.GONE, holder.replay.visibility)
+                rows.onBindViewHolder(holder, 27)
+                assertEquals("New reply", holder.main.text.toString())
+                assertEquals(0, holder.files.childCount)
+                rows.clearHistory()
+                assertEquals(0, rows.captionPosition(0))
+                assertEquals(2, rows.itemCount)
+            }
+        } finally {
+            inst.runOnMainSync { host.finish() }
+            store.deleteConversation(id)
+        }
+    }
+
     @Test fun stoppedPhoneMeetingShowsMinutesInPlaceAndBackRestoresCaptions() {
         val inst = InstrumentationRegistry.getInstrumentation()
         val host = inst.startActivitySync(Intent(inst.targetContext, MainActivity::class.java)

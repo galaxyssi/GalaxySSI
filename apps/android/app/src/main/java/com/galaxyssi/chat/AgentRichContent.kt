@@ -99,7 +99,7 @@ data class AgentRichBlock(
 
 object AgentRichContentCodec {
     const val VERSION = 1
-    private const val MAX_BLOCKS = 100
+    internal const val MAX_BLOCKS = 100
     private const val MAX_BLOCK_TEXT = 32_000
     private const val MAX_SERIALIZED_SIZE = 640 * 1024
     private const val MAX_INLINE_DATA_CHARS = 420 * 1024

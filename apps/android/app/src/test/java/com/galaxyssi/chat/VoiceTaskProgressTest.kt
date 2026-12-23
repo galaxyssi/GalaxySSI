@@ -13,6 +13,26 @@ class VoiceTaskProgressTest {
         AgentRichBlock("first", type, title = "demo.pdf", uri = "content://synthetic/demo.pdf")))
     private val file get() = answer.copy(text = "", richOutputJson = block(AgentRichBlockType.FILE))
 
+    @Test fun chartOnlyAnswerSurvivesLateAttachmentWithoutReplayingOrClosingOnANotice() {
+        progress.drain()
+        progress.entries(listOf(answer.copy(text = "", richOutputJson = block(AgentRichBlockType.NOTICE))))
+        assertTrue(progress.awaitingBody("one"))
+        val chart = AgentRichBlock("plot", AgentRichBlockType.CHART, columns = listOf("Day", "Count"),
+            rows = listOf(listOf("Mon", "15")))
+        val reply = answer.copy(text = "", richOutputJson = AgentRichContentCodec.encode(listOf(chart)))
+        progress.entries(listOf(reply))
+        val result = progress.drain().single()
+        assertEquals("answered", result.notice)
+        assertEquals(chart.rows, result.visuals.single().rows)
+        progress.entries(listOf(reply))
+        assertFalse(progress.hasPending)
+        progress.entries(listOf(file))
+        val update = progress.drain().single()
+        assertEquals(result.visuals, update.visuals)
+        assertNull(update.notice)
+        assertEquals(1, update.attachments.size)
+    }
+
     @Test fun liveReplyFollowsInterveningCaptionsAndNeverMovesOnReceiptOrFollowup() {
         val transcript = MeetingTranscript()
         val slots = MeetingTaskSlots(transcript)

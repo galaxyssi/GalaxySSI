@@ -98,6 +98,8 @@ internal class MeetingCaptionsDialog(
     }
     private val notes = ImageButton(host)
     private val rows = MeetingCaptionRows(host, transcript)
+    private var historyPage: Job? = null
+    private var historyBefore: Long? = null
     private val pending = linkedMapOf<MeetingTranscript.Line, Int?>()
     private var translateJob: Job? = null
     private var translationTick: Job? = null
@@ -338,6 +340,12 @@ internal class MeetingCaptionsDialog(
         }, LinearLayout.LayoutParams(-1, 0, 1f))
         rows.enablePinchZoom(list) { following }
         list.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(view: RecyclerView, dx: Int, dy: Int) {
+                if (!chat || historyBefore == null || historyPage?.isActive == true) return
+                val first = (view.layoutManager as LinearLayoutManager).findFirstVisibleItemPosition()
+                if (first in 0..3 && (dy < 0 || !view.canScrollVertically(-1))) loadHistory()
+            }
+
             override fun onScrollStateChanged(view: RecyclerView, newState: Int) {
                 following = newState == RecyclerView.SCROLL_STATE_IDLE && !view.canScrollVertically(1)
             }
@@ -392,7 +400,35 @@ internal class MeetingCaptionsDialog(
         scene = initial
         render()
         show()
+        if (chat) loadHistory()
         if (scene != MeetingScene.PHONE) startCall()
+    }
+
+    private fun loadHistory() {
+        val source = journal ?: return
+        if (!chat || closing || disposed || host.runtimePlaintextCleared || historyPage?.isActive == true) return
+        val before = historyBefore
+        historyPage = scope.launch {
+            val page = try {
+                source.history(before)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (failure: Exception) {
+                android.util.Log.w("GalaxySSIVoice", "Display history unavailable: " + failure.javaClass.simpleName)
+                return@launch
+            }
+            if (!chat || closing || disposed || host.runtimePlaintextCleared || historyBefore != before) return@launch
+            historyBefore = page.before
+            if (page.rows.isEmpty()) return@launch
+            val layout = list.layoutManager as LinearLayoutManager
+            val anchor = layout.findFirstVisibleItemPosition()
+            val top = layout.findViewByPosition(anchor)?.top
+            rows.prepend(page.rows)
+            if (empty.visibility == View.VISIBLE) render()
+            if (before == null && following) follow()
+            else if (anchor >= 0 && top != null)
+                layout.scrollToPositionWithOffset(anchor + page.rows.size, top - list.paddingTop)
+        }
     }
 
     private fun switchScene(next: MeetingScene) {
@@ -406,7 +442,11 @@ internal class MeetingCaptionsDialog(
         closeOverlay()
         floating.newScene()
         if (active && !resumeWithNewPeer) stopCall()
+        historyPage?.cancel()
+        historyBefore = null
+        rows.clearHistory()
         scene = next
+        if (chat) loadHistory()
         reconnecting = false
         scene.remember(host)
         error = 0
@@ -759,12 +799,13 @@ internal class MeetingCaptionsDialog(
     fun showTaskStatus(token: String, title: String, message: Int, teamChat: String? = null,
                        attachments: List<AgentRichBlock> = emptyList(), replay: (() -> Unit)? = null,
                        stop: (() -> Unit)? = null, fileStatus: String? = null, desktopReply: Boolean = false,
+                       visuals: List<AgentRichBlock> = emptyList(),
                        select: (() -> Unit)? = null) {
         if (closing || !chat || state != State.LIVE) return
         val heading = listOfNotNull(host.getString(message), fileStatus,
             host.getString(if (select == null) R.string.meeting_exit else R.string.voice_question_manual))
             .joinToString(" · ")
-        val position = rows.task(token, heading, title, attachments, replay, stop, desktopReply) {
+        val position = rows.task(token, heading, title, attachments, replay, stop, desktopReply, visuals) {
             if (select != null) select() else returnToAgent {
                 if (teamChat != null && host.agentTranscriptStore.conversation(teamChat)?.status == AgentConversationStatus.ACTIVE)
                     host.openAgentConversation(teamChat)
@@ -1056,7 +1097,7 @@ internal class MeetingCaptionsDialog(
             scope.launch {
                 while (connection == connectionStart && state == State.LIVE && chat && !closing &&
                     isShowing && SystemClock.elapsedRealtime() < deadline) {
-                    val row = layout.findViewByPosition(position)
+                    val row = layout.findViewByPosition(rows.captionPosition(index))
                     if (row != null && list.hasWindowFocus() && !list.hasPendingAdapterUpdates() &&
                         row.isShown && row.getGlobalVisibleRect(android.graphics.Rect())) {
                         if (row.height > list.height) following = false
