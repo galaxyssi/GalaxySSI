@@ -56,6 +56,7 @@ internal data class VoiceTaskRoute(val desktop: String, val route: String, val t
     companion object {
         private const val PREFIX = "rtvoice-"
         private const val DIRECT = "rtvoice-direct-"
+        fun newDirectTurn() = DIRECT + UUID.randomUUID()
         fun isDirect(turn: String) = turn.startsWith(DIRECT)
         fun directSource(turn: String): Long {
             require(isDirect(turn))

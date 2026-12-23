@@ -189,9 +189,28 @@ internal class CodexVoiceLink(
 
         fun candidates(context: Context, conversation: String, allowProject: Boolean = false,
                        onEvent: (JSONObject) -> Unit): List<CodexVoiceLink> {
+            val preferred = AgentModelSelectionSettings.selection(context, conversation).targetId
+            return pairedTargets(context, preferred).map { target ->
+                CodexVoiceLink(target.desktop, target.route, target.contact, target.label,
+                    target.fingerprint, context.resources.configuration.locales[0].language, onEvent,
+                    if (allowProject && target.fullExecutor && conversation.isNotBlank())
+                        VoiceProjectTask.scope(conversation) else null)
+            }
+        }
+
+        internal data class PairedTarget(
+            val desktop: String, val route: String, val contact: String, val label: String,
+            val fingerprint: String, val fullExecutor: Boolean
+        ) {
+            fun directRoute(): VoiceTaskRoute? {
+                if (!fullExecutor || desktop.isBlank() || route.isBlank() || contact.isBlank() || fingerprint.isBlank()) return null
+                return VoiceTaskRoute(desktop, route, "desktop", contact, fingerprint = fingerprint)
+            }
+        }
+
+        fun pairedTargets(context: Context, preferred: String): List<PairedTarget> {
             val registry = AppStoreAgentConnectorRegistry(context)
             val contacts = AgentConnectorContactSnapshot.from(AppStore.contacts(context))
-            val preferred = AgentModelSelectionSettings.selection(context, conversation).targetId
             val blocked = EncryptedAgentDataDisclosureStore(context).blockedDestinationIds()
             return registry.availableTargets().filter { candidate ->
                 candidate.kind == AgentConnectorKind.AGENT && (candidate.id == "codex" || candidate.id.endsWith(":codex")) &&
@@ -206,10 +225,8 @@ internal class CodexVoiceLink(
                 }
                     ?: return@mapNotNull null
                 val name = contacts.contactById(contact)?.optString("desktop_name").orEmpty().ifBlank { "Desktop" }
-                CodexVoiceLink(desktop, link.routes.clientRouteId, contact, name.take(60) + " · " + desktop.takeLast(6),
-                    link.desktopFingerprint, context.resources.configuration.locales[0].language, onEvent,
-                    if (allowProject && link.fullDesktopExecutor && conversation.isNotBlank())
-                        VoiceProjectTask.scope(conversation) else null)
+                PairedTarget(desktop, link.routes.clientRouteId, contact, name.take(60) + " · " + desktop.takeLast(6),
+                    link.desktopFingerprint, link.fullDesktopExecutor)
             }.distinctBy { it.desktop }
         }
     }
