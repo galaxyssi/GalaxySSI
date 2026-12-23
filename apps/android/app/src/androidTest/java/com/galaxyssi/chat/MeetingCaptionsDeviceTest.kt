@@ -447,6 +447,52 @@ class MeetingCaptionsDeviceTest {
         }
     }
 
+    @Test fun voiceReconnectFlushesLastBlockAndRetainsBothMuteControls() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val host = inst.startActivitySync(Intent(inst.targetContext, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        val store = AgentTranscriptStore(inst.targetContext, "resume-test-" + java.util.UUID.randomUUID())
+        val chat = store.createConversation(privateMode = true)
+        val journal = MeetingAgentJournal(store, chat.id, "Synthetic call") {}
+        lateinit var dialog: MeetingCaptionsDialog
+        fun control(id: Int) = dialog.window!!.decorView.tree().first {
+            it.isShown && it.contentDescription == host.getString(id)
+        }
+        try {
+            inst.runOnMainSync {
+                dialog = MeetingCaptionsDialog(host, { dialog.connecting(); dialog.connected() },
+                    {}, { dialog.disconnected(0) }, journal) {}
+                dialog.open(MeetingScene.CHAT)
+                dialog.caption("""["选哪个房间？",0,200,"first"]""")
+                dialog.caption("""["决定用绿厅。",300,800,"second"]""", reply = true)
+                assertTrue(control(R.string.meeting_sound_disable).performClick())
+                assertTrue(control(R.string.meeting_mic_disable).performClick())
+                dialog.reconnectingChat()
+                assertTrue(dialog.window!!.decorView.tree().filterIsInstance<TextView>().any {
+                    it.isShown && it.text == host.getString(R.string.codex_voice_reconnecting)
+                })
+            }
+            kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.Main) { dialog.flushDialogue() }
+            assertNull(VoiceConversationHistory.snapshot(store, chat.id))
+            fun dialogue() = VoiceConversationHistory.recent(chat.copy(privateMode = false),
+                store.page(chat.id).entries).map { it.text }
+            assertEquals(listOf("选哪个房间？", "决定用绿厅。"), dialogue())
+            inst.runOnMainSync {
+                dialog.connected()
+                assertTrue(dialog.microphoneOff && dialog.repliesMuted)
+                dialog.caption("""["not recorded",0,100,"ignore"]""")
+                assertTrue(control(R.string.meeting_mic_enable).performClick())
+                dialog.caption("""["改成周五。",110,210,"first"]""")
+                dialog.disconnected(0)
+            }
+            kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.Main) { dialog.flushDialogue() }
+            assertEquals(listOf("选哪个房间？", "决定用绿厅。", "改成周五。"), dialogue())
+        } finally {
+            inst.runOnMainSync { dialog.dismiss(); host.finish() }
+            store.deleteConversation(chat.id)
+        }
+    }
+
     @Test fun liveVoiceSwitchesPeersAndKeepsBothSidesWithoutUnpausing() {
         val inst = InstrumentationRegistry.getInstrumentation()
         val host = inst.startActivitySync(Intent(inst.targetContext, MainActivity::class.java)

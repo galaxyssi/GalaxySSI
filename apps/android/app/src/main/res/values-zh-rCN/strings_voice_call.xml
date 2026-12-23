@@ -1,5 +1,10 @@
 <resources>
     <string name="codex_voice_connecting">正在连接 GalaxySSI…</string>
+    <string name="codex_voice_reconnecting">正在重新连接 GalaxySSI…</string>
+    <string name="voice_history_ready">已载入本会话的历史对话。</string>
+    <string name="voice_history_unverified">尚未确认历史对话是否载入。</string>
+    <string name="voice_history_error">未能载入之前的对话，原记录仍保留。</string>
+    <string name="voice_history_off">当前会话未启用历史记录。</string>
     <string name="codex_voice_listening">GalaxySSI · 正在聆听</string>
     <string name="codex_voice_local">使用原有语音模式</string>
     <string name="codex_voice_timeout">GalaxySSI 语音连接超时，请检查网络并确认 GalaxySSI Desktop 已更新。</string>
