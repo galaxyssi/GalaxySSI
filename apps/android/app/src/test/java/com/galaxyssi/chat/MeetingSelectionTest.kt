@@ -16,6 +16,7 @@ class MeetingSelectionTest {
         val selection = MeetingSelection(history.lines, 1)
         history.lines.last().original = "new text"
         assertEquals(2, selection.sections.size)
+        assertEquals(listOf(0..1), selection.minuteRanges())
         assertEquals("01:05  Friday", selection.selected(0, 0))
         assertEquals("01:05  Friday\n02:11  Alex will review", selection.selected(0, 1))
         assertNull(selection.selected(1, 0))
@@ -36,6 +37,7 @@ class MeetingSelectionTest {
         assertEquals(0..0, selection.segment(0))
         assertNull(selection.segment(1))
         assertNull(selection.segment(-1))
+        assertTrue(selection.minuteRanges().isEmpty())
     }
 
     @Test fun segmentPreviewLeavesTheNextWholeSectionForSeparateReview() {
@@ -46,6 +48,8 @@ class MeetingSelectionTest {
         assertNull(selection.selected(0, 2))
         assertEquals(0..1, selection.segment(0))
         assertEquals(2..2, selection.segment(2))
+        assertEquals(listOf(0..1, 2..2), selection.minuteRanges())
+        assertEquals(selection.sections.indices.toList(), selection.minuteRanges().flatMap { it.toList() })
         assertNull(selection.segment(3))
     }
 

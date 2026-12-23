@@ -25,6 +25,40 @@ internal fun android.app.Instrumentation.awaitVoiceFocus(target: () -> android.a
 }
 
 class MeetingCaptionsDeviceTest {
+    @Test fun stoppedPhoneMeetingShowsMinutesInPlaceAndBackRestoresCaptions() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val host = inst.startActivitySync(Intent(inst.targetContext, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        lateinit var dialog: MeetingCaptionsDialog
+        fun visible() = dialog.window!!.decorView.tree().filter { it.isShown }
+        fun text(id: Int) = visible().filterIsInstance<TextView>().first { it.text == host.getString(id) }
+        inst.runOnMainSync {
+            dialog = MeetingCaptionsDialog(host, {}, {}, {}, null) {}
+            dialog.open(MeetingScene.PHONE)
+            dialog.connecting()
+            dialog.connected()
+            dialog.caption("""["Check the timetable.",0,100,"sample",true]""")
+            dialog.disconnected(0)
+        }
+        try {
+            inst.awaitVoiceFocus { dialog }
+            repeat(2) {
+                inst.runOnMainSync { assertTrue(text(R.string.meeting_minutes).performClick()) }
+                inst.waitForIdleSync()
+                inst.runOnMainSync {
+                    assertTrue(dialog.window!!.decorView.hasWindowFocus())
+                    assertTrue(visible().any { it.contentDescription == host.getString(R.string.meeting_back_captions) })
+                    assertTrue(text(R.string.meeting_not_paired).isShown)
+                    dialog.onBackPressed()
+                    assertTrue(dialog.isShowing)
+                    assertTrue(text(R.string.meeting_minutes).isClickable)
+                }
+            }
+        } finally {
+            inst.runOnMainSync { dialog.dismiss(); host.finish() }
+        }
+    }
+
     @Test fun growingBilingualCaptionKeepsItsLastLineAboveControls() {
         val inst = InstrumentationRegistry.getInstrumentation()
         val host = inst.startActivitySync(Intent(inst.targetContext, MainActivity::class.java)
