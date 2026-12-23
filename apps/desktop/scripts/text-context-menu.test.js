@@ -157,9 +157,9 @@ test("renderer handles message whitespace, missing files, unavailable files and 
 });
 
 test("every attachment type renders a stable right-click index", () => {
-  const context = { t: (value) => value, escapeHtml: (value) => String(value),
+  const context = { state: { peerFiles: new Map() }, t: (value) => value, escapeHtml: (value) => String(value),
     formatBytes: () => "1 KB", formatDuration: () => "1s" };
-  vm.runInNewContext(workspace.slice(workspace.indexOf("function renderPeerAttachments("),
+  vm.runInNewContext(workspace.slice(workspace.indexOf("function transferKey("),
     workspace.indexOf("function peerImagePreviewKey(")), context);
   const html = context.renderPeerAttachments({ message_id: "message", attachments: [
     { name: "report.pdf", mime_type: "application/pdf" }, { name: "video.mp4", mime_type: "video/mp4" },
