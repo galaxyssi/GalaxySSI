@@ -23,6 +23,7 @@ from voice_agent_handoff import (TASK_TOOL, TASK_PROMPT, TASK_INSTRUCTIONS, Prop
 
 log = logging.getLogger("galaxyssi.voice")
 LIVE_VOICE_MODEL = "gpt-live-1.2"
+LIVE_VOICE_NAME = "juniper"
 
 
 class VoiceModelUnavailable(RuntimeError):
@@ -320,7 +321,7 @@ class VoiceServer(CodexAppServer):
             **({"dynamicTools": tools} if tools else {}),
         }, timeout=12)
         self.voice_thread = thread["thread"]["id"]
-        options = {"clientManagedHandoffs": False, "prompt": VOICE_PROMPT}
+        options = {"clientManagedHandoffs": False, "prompt": VOICE_PROMPT, "voice": LIVE_VOICE_NAME}
         if self.display:
             options["prompt"] += DISPLAY_PROMPT
         if self.tasks_enabled:

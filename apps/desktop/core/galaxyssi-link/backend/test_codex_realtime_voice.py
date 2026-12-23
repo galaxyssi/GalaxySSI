@@ -47,6 +47,7 @@ class VoiceTests(unittest.TestCase):
         self.assertEqual(start.args[0], "thread/realtime/start")
         self.assertNotIn("model", thread.args[1])
         self.assertEqual(start.args[1]["model"], "gpt-live-1.2")
+        self.assertEqual(start.args[1]["voice"], "juniper")
         self.assertEqual(start.args[1]["transport"], {"type":"webrtc", "sdp":OFFER})
         self.assertEqual(start.args[1]["version"], "v3")
         self.assertEqual(start.args[1]["outputModality"], "audio")
@@ -56,13 +57,20 @@ class VoiceTests(unittest.TestCase):
         self.assertEqual(server.signals.get_nowait()[1]["threadId"], "voice")
         self.assertTrue(server.signals.empty())
 
-    def test_meeting_and_fallback_do_not_pin_a_voice_model(self):
-        for options in ({"meeting": True}, {"prefer_live": False}):
+    def test_meetings_skip_voice_and_reconnected_calls_keep_juniper_even_on_model_fallback(self):
+        history = [{"role": "user", "text": "Earlier dialogue"}]
+        for options in ({"meeting": True}, {"history": history}, {"history": history, "prefer_live": False}):
             server = VoiceServer("codex", {}, Mock())
             server._ensure_started = Mock()
             server._request = Mock(side_effect=[{"thread": {"id": "voice"}}, {}])
             server.negotiate(OFFER, "isolated", **options)
-            self.assertNotIn("model", server._request.call_args.args[1])
+            start = server._request.call_args.args[1]
+            if options.get("meeting") or not options.get("prefer_live", True):
+                self.assertNotIn("model", start)
+            if options.get("meeting"):
+                self.assertNotIn("voice", start)
+            else:
+                self.assertEqual(start["voice"], "juniper")
 
     def test_rpc_rejection_before_answer_retries_default_with_the_same_history(self):
         first = VoiceServer("codex", {}, Mock())
