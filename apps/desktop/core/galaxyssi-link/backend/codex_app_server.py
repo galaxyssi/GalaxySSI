@@ -29,7 +29,7 @@ from agent_execution_harness import (
 from latency_feature_flags import agent_output_delta_enabled
 from codex_generated_images import capture_run_image, finalize_run_images, is_generated_image
 from codex_notification_batch import CodexNotificationBatcher, QueuedNotification
-from codex_phone_policy import (VOICE_EXECUTOR_PREFIX, VOICE_QUESTION_TOOL, is_phone_planner, is_private_report, is_result_question, is_voice_executor, isolated_read,
+from codex_phone_policy import (VOICE_EXECUTOR_PREFIX, VOICE_QUESTION_TOOL, is_paired_executor, is_phone_planner, is_private_report, is_result_question, is_voice_executor, isolated_read,
                                 permits_host_tool, thread_config, thread_policy, thread_sandbox, thread_tools)
 from model_directed_search import (
     CODEX_DYNAMIC_FETCH_TOOL,
@@ -564,14 +564,15 @@ class CodexAppServer:
             raise RuntimeError("Codex App Server did not return a thread id")
         self.on_event(task_id, {"status": "starting", "thread_id": run.thread_id, "current_step": "Starting Codex turn"})
         base_turn_prompt = prompt if reused_thread else (fresh_thread_prompt or prompt)
+        literal_executor = is_voice_executor(clean_conversation_id) or is_paired_executor(clean_conversation_id)
         if (not reused_thread and self._experiment_boundary is None and not isolated_read(clean_conversation_id)
-                and not is_voice_executor(clean_conversation_id) and not run.member_isolated):
+                and not literal_executor and not run.member_isolated):
             store = self._research_store()
             store.bind_task(run.task_id, self._research_scope(run))
             base_turn_prompt = with_handoff(base_turn_prompt, store.handoff(self._research_scope(run)))
         turn_prompt = (
             base_turn_prompt
-            if fast_chat or phone_planner or private_report or is_voice_executor(clean_conversation_id)
+            if fast_chat or phone_planner or private_report or literal_executor
             else self._with_execution_contract(base_turn_prompt, run.execution_policy)
         )
         turn_images = local_images if reused_thread else restored_images

@@ -59,10 +59,15 @@ internal fun MobileNativeAgent.executeInitialPlanning(planningPlanner: AgentPlan
         conversationContext = activeConversationContext,
         executionTurnId = activeConversationTurnId
     )
-    val planned = try { com.galaxyssi.chat.metrics.AgentLatencyTelemetry.planning(appContext, sessionId) {
+    val selectedPlan = try { com.galaxyssi.chat.metrics.AgentLatencyTelemetry.planning(appContext, sessionId) {
         planningPlanner.plan(request)
     } } catch (wait: AgentModelLoopEventWaitException) { return waitForModelToolEvent(wait) }
     if (phase in setOf(AgentPhase.PAUSED, AgentPhase.CANCELLED, AgentPhase.FAILED)) return snapshot()
+    val desktopPlan = if (healthScope == null && !pinnedGroup &&
+        (planningPlanner is GuardedModelAgentPlanner || planningPlanner is AgentPhoneReasoningProviderPlanner)) {
+        AgentCodexExecution.resolve(appContext, request, selectedPlan, activeTaskExecutionMode)
+    } else null
+    val planned = desktopPlan ?: selectedPlan
     logPlanningLatency("planner", stageStartedAt, planningStartedAt)
     stageStartedAt = SystemClock.elapsedRealtime()
     val conversationPrompt = activeConversationContext.asAgentTransportBlock(currentGoal)
@@ -126,7 +131,8 @@ internal fun MobileNativeAgent.executeInitialPlanning(planningPlanner: AgentPlan
     val draftPlan = AgentTeamPlanCompiler.compile(
         plan = contextualPlan,
         targets = targets,
-        enabled = !VoiceTaskRoute.isDirect(activeConversationTurnId) && healthScope == null && planningInputs.settings.multiAgentCoordination,
+        enabled = desktopPlan == null && !VoiceTaskRoute.isDirect(activeConversationTurnId) &&
+            healthScope == null && planningInputs.settings.multiAgentCoordination,
         registrations = planningInputs.registrations,
         requestedMembers = activeRequestedMembers,
         reputation = reputationLedger

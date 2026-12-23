@@ -5093,6 +5093,7 @@ def _interrupt_agent_runtime(task, on_event=None, *, generation: int | None = No
 @command_lookup_scope()
 def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: list[dict], content: str, msg_type: str) -> None:
     from agent_connector_modes import (
+        PAIRED_CODEX_EXECUTE,
         is_structured_connector_task_mode,
         normalize_connector_task_mode,
     )
@@ -5112,11 +5113,15 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
     requested_task_id = task_identity["task_id"]
     client_turn_id = task_identity["turn_id"]
     direct_voice = client_turn_id.startswith("rtvoice-direct-")
+    connector_task_mode = normalize_connector_task_mode(payload.get("connector_task_mode"))
+    direct_agent = connector_task_mode == PAIRED_CODEX_EXECUTE
+    literal_instruction = direct_voice or direct_agent
     result_question = client_turn_id.startswith("rtvoice-answer-")
     paired_client = get_client(client_route_id)
     full_desktop_executor = has_full_executor(paired_client)
     client_conversation_id = task_identity["conversation_id"]
-    from codex_phone_policy import HEALTH_REPORT_PREFIX, PRIVATE_REPORT_PREFIX, PUBLIC_SCHEDULE_PREFIX, VOICE_EXECUTOR_PREFIX
+    from codex_phone_policy import (HEALTH_REPORT_PREFIX, PAIRED_EXECUTOR_PREFIX, PRIVATE_REPORT_PREFIX,
+                                    PUBLIC_SCHEDULE_PREFIX, VOICE_EXECUTOR_PREFIX, is_paired_executor)
     voice_schedule = client_conversation_id.startswith("proactive:voice:")
     private_report = client_conversation_id.startswith(HEALTH_REPORT_PREFIX)
     if private_report:
@@ -5141,6 +5146,14 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
             _agent_instance_id(payload),
         )
     )
+    # Never reuse a phone planner thread (apps disabled) or accept an executor key from the wire.
+    if direct_agent:
+        executor_id = PAIRED_EXECUTOR_PREFIX + _scoped_agent_conversation_id(client_route_id, client_conversation_id)
+        if persisted_backend_conversation_id and persisted_backend_conversation_id != executor_id:
+            raise ValueError("The paired execution conversation has changed")
+        backend_conversation_id = executor_id
+    elif is_paired_executor(backend_conversation_id):
+        raise ValueError("Paired execution requires an explicit execution request")
     existing_task = agent_task_manager.get(requested_task_id)
     if existing_task is not None:
         identity_matches = (
@@ -5208,14 +5221,14 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
     )
     # A live relay carries a literal instruction, not a phone planner envelope.
     # Quoted headers and phrases like "plan only" belong to Codex, not this bridge.
-    mobile_context = embedded_mobile_context("" if direct_voice else content)
+    mobile_context = embedded_mobile_context("" if literal_instruction else content)
     if private_report and (mobile_context.attachments or mobile_context.messages or mobile_context.reference_summary
                            or _agent_instance_id(payload)):
         raise ValueError("Private health report recognition cannot include historical context")
-    current_user_request = content if direct_voice else current_request(content)
+    current_user_request = content if literal_instruction else current_request(content)
     raw_execution_policy_prompt = payload.get("execution_policy_prompt")
     execution_policy_prompt = current_user_request
-    if not direct_voice and isinstance(raw_execution_policy_prompt, str):
+    if not literal_instruction and isinstance(raw_execution_policy_prompt, str):
         execution_policy_prompt = (
             current_request(raw_execution_policy_prompt[:24_000])
             or current_user_request
@@ -5245,7 +5258,6 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
     has_image_input = has_image_attachment or has_context_image_attachment
     image_artifact_required = not direct_voice and has_image_input and _current_request_needs_returned_image(content)
     has_attachments = bool(attachments) if isinstance(attachments, list) else False
-    connector_task_mode = normalize_connector_task_mode(payload.get("connector_task_mode"))
     structured_connector_response = is_structured_connector_task_mode(connector_task_mode)
     active_conversation_task = None
     read_only_screen_analysis = payload.get("request_kind") == "screen_analysis"
@@ -5294,7 +5306,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
     )
 
     execution_policy = execution_policy_for(
-        "" if direct_voice else execution_policy_prompt,
+        "" if literal_instruction else execution_policy_prompt,
         requested_result_contract=payload.get("result_contract", ""),
         request_kind=payload.get("request_kind", ""),
         attachments=(
@@ -5338,6 +5350,16 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
         policy=execution_policy.public(),
     )
     plan_only = execution_policy.execution_mode == AgentExecutionMode.PLAN_ONLY
+    if direct_agent and (
+        wire_payload.get("scheme") != "signal" or not full_desktop_executor
+        or not client_route_id or not is_paired_executor(backend_conversation_id)
+        or agent_id != "codex" or contact_agent != "codex" or not client_conversation_id
+        or msg_type != "text" or not content.strip() or has_attachments or member_request
+        or _agent_instance_id(payload) or private_report or voice_schedule or client_turn_id.startswith("rtvoice-")
+        or payload.get("request_kind") or read_only_screen_analysis or plan_only
+        or payload.get("execution_mode") != AgentExecutionMode.AUTO_COMPLETE.value
+    ):
+        admission_error = "Direct Agent execution requires a paired Codex executor and a text execution request."
     if direct_voice and (
         wire_payload.get("scheme") != "signal" or not full_desktop_executor
         or agent_id != "codex" or contact_agent != "codex" or not client_conversation_id
@@ -5369,7 +5391,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
         member_request = None
     from codex_experiment_boundary import ExperimentBoundaryError, reject as reject_experiment
     try:
-        codex_experiment = None if direct_voice else codex_experiments.admit(
+        codex_experiment = None if literal_instruction else codex_experiments.admit(
             route=client_route_id, conversation=client_conversation_id,
             backend_conversation=backend_conversation_id, task_id=requested_task_id,
             model=selected_agent_model, effort=execution_policy.reasoning_effort.value,
@@ -5417,7 +5439,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
         return
     from video_generation_policy import video_creation_requested
     programmatic_video_requested = (
-        not direct_voice and not voice_schedule and not pinned_model and not plan_only and not structured_connector_response and not read_only_screen_analysis
+        not literal_instruction and not voice_schedule and not pinned_model and not plan_only and not structured_connector_response and not read_only_screen_analysis
         and video_creation_requested(current_user_request)
     )
     fast_chat_delivery = (
@@ -6351,7 +6373,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
         not structured_connector_response
         and not pinned_model
         and clarification.mode == AgentClarificationMode.ASK_LOCALLY
-        and not direct_voice
+        and not literal_instruction
         and not voice_schedule
         and payload.get("_recovered_task") is not True
     ):
@@ -6401,7 +6423,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
         add_task_trace("desktop_task_created", created.task_id)
         return
 
-    if (agent_id == "codex" and not direct_voice and not voice_schedule and not pinned_model and full_desktop_executor and active_conversation_task is None
+    if (agent_id == "codex" and not literal_instruction and not voice_schedule and not pinned_model and full_desktop_executor and active_conversation_task is None
             and not programmatic_video_requested and not image_artifact_required
             and not structured_connector_response and payload.get("_recovered_task") is not True):
         from agent_worker_app_admission import dispatch_app_request
@@ -6495,7 +6517,8 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                 parallel_codex_task = True
                 # Phone planning reuses only its goal-scoped thread; other
                 # parallel work remains unscoped. Never steer the chat run.
-                codex_run_conversation_id = planner_session
+                codex_run_conversation_id = (f"{codex_conversation_id}:parallel:{task.task_id}"
+                                             if direct_agent else planner_session)
         add_task_trace("desktop_task_created", task.task_id)
         codex_execution_generation = task.execution_generation
         from agent_execution_mutations import AgentExecutionMutations
@@ -7219,7 +7242,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                     codex_runtime["server"] = server
                     codex_runtime["workspace"] = workspace
                     codex_runtime["image_paths"] = list(recovered_image_paths)
-                    if direct_voice and not has_full_executor(get_client(client_route_id)):
+                    if literal_instruction and not has_full_executor(get_client(client_route_id)):
                         raise RuntimeError("The paired device no longer has permission to run this task.")
                     recovered_run = server.recover_task(
                         task_id=task.task_id,
@@ -7272,7 +7295,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                         and str(candidate.get("agent_id") or "") == "codex"
                         and str(candidate.get("conversation_id") or "") == codex_conversation_id
                     ]
-                    if not member_request and not (direct_voice or private_report or result_question or voice_schedule) and codex_experiment is None and (not fast_chat_delivery or mobile_context.attachments)
+                    if not member_request and not (literal_instruction or private_report or result_question or voice_schedule) and codex_experiment is None and (not fast_chat_delivery or mobile_context.attachments)
                     else []
                 )
                 prior_sources: list[Path] = []
@@ -7378,7 +7401,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                 if private_report:
                     # The file is already staged above; the model receives only the schema prompt and one image.
                     task_prompt = fresh_task_prompt = content
-                if direct_voice:
+                if literal_instruction:
                     task_prompt = fresh_task_prompt = content_with_attachments(task.task_id, content) if has_attachments else content
                 elif (not fast_chat_delivery or read_only_screen_analysis) and not structured_connector_response and not (private_report or voice_schedule):
                     task_prompt += f"\n\n{execution_contract(execution_policy)}"
@@ -7425,6 +7448,8 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                     server.warm()
                     add_task_trace("codex_server_ready", f"pid={server.process.pid if server.process else 0}")
                     add_task_trace("codex_turn_steer_started", active_conversation_task.task_id)
+                    if direct_agent and not has_full_executor(get_client(client_route_id)):
+                        raise RuntimeError("The paired device no longer has permission to run this task.")
                     steered_run = server.steer_task(
                         active_conversation_task.task_id,
                         task_prompt,
@@ -7442,7 +7467,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                         current_step="Preparing task",
                     )
                 fast_result = None
-                if not direct_voice and not pinned_model and not plan_only and not read_only_screen_analysis and input_paths:
+                if not literal_instruction and not pinned_model and not plan_only and not read_only_screen_analysis and input_paths:
                     add_task_trace("desktop_file_tool_checked", f"inputs={len(input_paths)}")
                     try:
                         fast_result = try_execute_explicit_file_task(
@@ -7483,7 +7508,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                     from codex_phone_policy import is_result_question
                     if not is_result_question(codex_run_conversation_id) or not planner_options.get("planner_evidence"):
                         raise ValueError("Cannot verify the selected result or isolate this question")
-                if direct_voice:
+                if literal_instruction:
                     if (task.cancel_requested or task.pause_requested or task.status in TERMINAL_STATES
                             or task.task_disposition == "stop_requested"):
                         with codex_task_callbacks_lock:
@@ -7513,7 +7538,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                         sandbox=codex_sandbox,
                         execution_policy=execution_policy,
                     )
-                    if (direct_voice and task.execution_generation == codex_execution_generation
+                    if (literal_instruction and task.execution_generation == codex_execution_generation
                             and (task.cancel_requested or task.task_disposition == "stop_requested")):
                         try:
                             server.interrupt(task.task_id, expected_turn=(started_run.thread_id, started_run.turn_id))
@@ -7523,7 +7548,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                     if not pinned_model and not parallel_codex_task and codex_experiment is None:
                         sessions.put("codex", codex_conversation_id, started_run.thread_id)
                 except CodexConversationBusyError as busy:
-                    if direct_voice or voice_schedule or pinned_model or member_request or codex_experiment is not None or planner_session:
+                    if literal_instruction or voice_schedule or pinned_model or member_request or codex_experiment is not None or planner_session:
                         raise  # Never fork or steer a different goal when its scoped thread is busy.
                     busy_task = agent_task_manager.get(busy.active_task_id)
                     busy_decision = (

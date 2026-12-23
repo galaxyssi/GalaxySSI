@@ -59,6 +59,56 @@ class MqttPhonePlannerSessionTests(unittest.TestCase):
             self.assertNotIn("planner_evidence", options)
         self.assertFalse(self.server.steers)
 
+    @patch.object(mqtt_bridge, "get_client", return_value={"paired": True})
+    @patch.object(mqtt_bridge, "has_full_executor", return_value=True)
+    def test_agent_execution_delivers_literal_input_in_the_original_codex_chat(self, _grant, _client):
+        with patch.object(self.manager, "active_for_conversation", return_value=None):
+            for number, goal in enumerate(("查一下今天的邮件", "What did the previous result say?",
+                                           "Compare the drafts.\nKeep the last paragraph."), 1):
+                self.start_step(number, turn=f"agent-turn-{number}", content=goal,
+                    connector_task_mode="paired_codex_execute_v1", execution_mode="auto_complete")
+                self.assertEqual(number, len(self.server.start_calls))
+                args, options = self.server.start_calls[-1]
+                self.assertEqual(goal, args[1])
+                self.assertEqual(goal, options["fresh_thread_prompt"])
+                self.assertEqual("paired-codex-v1:client:client-1:conversation-1", options["conversation_id"])
+                self.assertNotIn("planner_evidence", options)
+        self.assertFalse(self.server.steers)
+
+    @patch.object(mqtt_bridge, "get_client", return_value={"paired": True})
+    @patch.object(mqtt_bridge, "has_full_executor", return_value=True)
+    def test_authorized_execution_reaches_codex_thread_start_with_desktop_apps(self, _grant, _client):
+        from codex_app_server import CODEX_TASK_POLICY, CODEX_THREAD_CONFIG, CodexAppServer
+        with patch.object(self.manager, "active_for_conversation", return_value=None):
+            self.start_step(1, turn="agent-turn", content="Inspect the selected draft",
+                            connector_task_mode="paired_codex_execute_v1", execution_mode="auto_complete")
+        args, options = self.server.start_calls[0]
+        with patch.object(CodexAppServer, "_load_conversation_threads", return_value={}):
+            server = CodexAppServer("unused", {}, lambda *_: None)
+        with patch.object(server, "_save_conversation_threads"), patch.object(
+            server, "_request", return_value={"thread": {"id": "isolated-test-thread"}}
+        ) as rpc:
+            server._start_thread(args[2], options["model"], options["conversation_id"],
+                                 sandbox=options["sandbox"], approval_policy=options["approval_policy"])
+        method, params = rpc.call_args.args
+        self.assertEqual("thread/start", method)
+        self.assertEqual(CODEX_TASK_POLICY.strip(), params["developerInstructions"])
+        self.assertEqual(CODEX_THREAD_CONFIG, params["config"])
+        self.assertIsNot(False, params["config"].get("features.apps"))
+        self.assertIsNot(False, params["config"].get("features.shell_tool"))
+        self.assertEqual(options["approval_policy"], params["approvalPolicy"])
+        self.assertNotEqual("read-only", params["sandbox"])
+
+    @patch.object(mqtt_bridge, "get_client", return_value={"paired": True})
+    def test_agent_execution_never_upgrades_planning_or_an_ungranted_device(self, _client):
+        for number, (full, mode) in enumerate(((True, "plan_only"), (False, "auto_complete")), 1):
+            with patch.object(mqtt_bridge, "has_full_executor", return_value=full):
+                self.start_step(number, turn=f"agent-turn-{number}", content="Inspect the selected folder",
+                    connector_task_mode="paired_codex_execute_v1", execution_mode=mode)
+                self.assertEqual("failed", self.manager.current.status)
+        self.assertFalse(self.server.start_calls)
+        self.assertFalse(self.server.steers)
+
     def test_voice_result_replay_preserves_body_beyond_the_rich_preview(self):
         text = "  first\n" + "段落\n" * 18000 + "end  \n"
         self.assertEqual((text, None), mqtt_bridge._voice_reply(text, [], "fixture"))
