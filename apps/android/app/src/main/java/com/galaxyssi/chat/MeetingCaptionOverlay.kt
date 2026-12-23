@@ -5,6 +5,7 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Point
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -15,6 +16,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -25,7 +27,8 @@ import kotlin.math.roundToInt
 internal class MeetingCaptionOverlay(
     host: Context,
     private val restore: () -> Unit,
-    private val onLost: () -> Unit
+    private val onLost: () -> Unit,
+    private val phone: Boolean = false
 ) {
     private val type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
     private val context = if (Build.VERSION.SDK_INT >= 30) host.createWindowContext(type, null)
@@ -36,7 +39,8 @@ internal class MeetingCaptionOverlay(
     private fun dp(value: Int) = (value * context.resources.displayMetrics.density).roundToInt()
     private val params = WindowManager.LayoutParams(
         0, 0, type, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_SECURE,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            (if (phone) 0 else WindowManager.LayoutParams.FLAG_SECURE),
         PixelFormat.TRANSLUCENT
     ).apply {
         gravity = Gravity.TOP or Gravity.LEFT
@@ -45,16 +49,16 @@ internal class MeetingCaptionOverlay(
             setFitInsetsIgnoringVisibility(true)
         }
     }
-    private var spaceX = 0
     private var spaceY = 0
     private var available = Point()
     private var attached = false
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
+    private val drag = CaptionDrag(slop, dp(36), phone)
+    private var collapsed = false
     private var originX = 0f
     private var originY = 0f
-    private var startX = 0
     private var startY = 0
-    private var moving = false
+    private var cancelled = false
 
     private val panel = object : LinearLayout(context) {
         override fun onConfigurationChanged(newConfig: Configuration) {
@@ -66,33 +70,42 @@ internal class MeetingCaptionOverlay(
             if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                 originX = event.rawX
                 originY = event.rawY
-                startX = params.x
                 startY = params.y
-                moving = false
+                drag.reset()
+                cancelled = false
             }
-            return event.actionMasked == MotionEvent.ACTION_MOVE && dragged(event)
+            if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) cancelled = true
+            return cancelled || event.actionMasked == MotionEvent.ACTION_MOVE &&
+                (abs(event.rawX - originX) > slop || abs(event.rawY - originY) > slop)
         }
 
-        private fun dragged(event: MotionEvent) = moving ||
-            abs(event.rawX - originX) > slop || abs(event.rawY - originY) > slop
-
         override fun onTouchEvent(event: MotionEvent): Boolean {
-            when (event.actionMasked) {
-                MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> if (dragged(event)) {
-                    moving = true
-                    position = position.moved(startX + (event.rawX - originX).roundToInt(),
-                        startY + (event.rawY - originY).roundToInt(), spaceX, spaceY)
+            if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) cancelled = true
+            val released = event.actionMasked == MotionEvent.ACTION_UP
+            if (cancelled || !released && event.actionMasked != MotionEvent.ACTION_MOVE) return true
+            val dy = event.rawY - originY
+            when (drag.action(event.rawX - originX, dy, collapsed, released)) {
+                CaptionDrag.Action.COLLAPSE -> dock(true)
+                CaptionDrag.Action.EXPAND -> dock(false)
+                CaptionDrag.Action.MOVE -> {
+                    position = position.moved(0, startY + dy.roundToInt(), 0, spaceY)
                     place()
-                    if (event.actionMasked == MotionEvent.ACTION_UP) {
-                        prefs.edit().putFloat("caption_x", position.x).putFloat("caption_y", position.y).apply()
-                    }
+                    if (released) prefs.edit().putFloat("caption_y", position.y).apply()
                 }
+                CaptionDrag.Action.NONE -> Unit
             }
             return true
         }
     }
 
-    private fun label(size: Int, color: Int) = TextView(context).apply {
+    private fun label(size: Int, color: Int) = object : TextView(context) {
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+            super.onLayout(changed, l, t, r, b)
+            val textHeight = layout?.height ?: return
+            val visible = height - compoundPaddingTop - compoundPaddingBottom
+            scrollTo(0, (textHeight - visible).coerceAtLeast(0))
+        }
+    }.apply {
         setTextColor(color)
         textSize = size.toFloat()
         setSingleLine(false)
@@ -103,96 +116,119 @@ internal class MeetingCaptionOverlay(
         gravity = Gravity.START or Gravity.BOTTOM
     }
 
-    private inner class Row(live: Boolean) {
-        val original = label(13, if (live) 0xffdbe7e6.toInt() else 0xffbdcac9.toInt())
-        val translation = label(16, if (live) Color.WHITE else 0xffe1e9e8.toInt()).apply {
-            if (live) setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+    private val original = label(13, 0xffdbe7e6.toInt())
+    private val translation = label(16, Color.WHITE).apply { setTypeface(Typeface.DEFAULT, Typeface.BOLD) }
+    private val restoringLabel = label(12, 0xff6fe3c4.toInt()).apply {
+        setText(R.string.meeting_phone_reconnecting)
+        visibility = View.GONE
+    }
+    private val expanded = LinearLayout(context)
+    private val handle = FrameLayout(context).apply {
+        visibility = View.GONE
+        contentDescription = context.getString(R.string.meeting_float_reveal)
+        background = GradientDrawable().apply {
+            setColor(0xe6101919.toInt())
+            val r = dp(6).toFloat()
+            cornerRadii = floatArrayOf(r, r, 0f, 0f, 0f, 0f, r, r)
         }
-        val view = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(9), 0, 0, 0)
-            addView(original, -1, -2)
-            addView(translation, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2) })
-        }
-
-        fun limitLines(limit: Int) {
-            if (original.maxLines != limit) original.maxLines = limit
-            if (translation.maxLines != limit) translation.maxLines = limit
-        }
-
-        fun bind(line: MeetingTranscript.Line?, status: String, placeholder: String): Boolean {
-            val text = line?.original.orEmpty()
-            val translated = line?.displayTranslation ?: when {
-                line == null -> status
-                line.translation != null || MeetingTranscript.chineseSource(text) == null -> ""
-                else -> placeholder
+        addView(View(context).apply {
+            background = GradientDrawable().apply {
+                setColor(0xff6fe3c4.toInt())
+                cornerRadius = dp(2).toFloat()
             }
-            val sourceChanged = original.text.toString() != text
-            val translationChanged = translation.text.toString() != translated
-            if (sourceChanged) original.text = text
-            if (translationChanged) translation.text = translated
-            original.visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
-            return sourceChanged || translationChanged
+        }, FrameLayout.LayoutParams(dp(3), dp(24), Gravity.CENTER))
+        setOnClickListener { dock(false) }
+        if (Build.VERSION.SDK_INT >= 29) {
+            // Only the narrow tab, not the subtitle window, competes with edge Back.
+            addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
+                view.systemGestureExclusionRects = listOf(Rect(0, 0, view.width, view.height))
+            }
         }
     }
 
-    private val previous = Row(false)
-    private val current = Row(true)
-    private val history = row(previous, 0x55ffffff)
-    private fun row(line: Row, color: Int) = LinearLayout(context).apply {
-        addView(View(context).apply { setBackgroundColor(color) }, dp(2), -1)
-        addView(line.view, LinearLayout.LayoutParams(0, -2, 1f))
+    private fun bind(label: TextView, text: String, baseSize: Int): Boolean {
+        if (label.tag != null && label.text.toString() == text) return false
+        val size = if (MeetingTranscript.chineseSource(text) == true) 18 else baseSize
+        if (label.tag != size) {
+            label.textSize = size.toFloat()
+            label.tag = size
+        }
+        label.text = text
+        label.visibility = if (text.isBlank()) View.GONE else View.VISIBLE
+        return true
     }
 
     init {
-        panel.apply {
+        val expand = ImageButton(context).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            setImageResource(R.drawable.ic_screen_assistant_expand)
+            setColorFilter(Color.WHITE)
+            if (phone) setPadding(dp(12), dp(7), dp(12), dp(7))
+            else setPadding(dp(13), dp(12), dp(13), dp(12))
+            contentDescription = context.getString(R.string.meeting_float_return)
+            setOnClickListener { restore() }
+        }
+        val captions = LinearLayout(context).apply {
+            setPadding(dp(11), if (phone) 0 else dp(9), if (phone) dp(12) else 0, dp(9))
             gravity = Gravity.CENTER_VERTICAL
+            addView(View(context).apply { setBackgroundColor(0xff6fe3c4.toInt()) }, dp(2), -1)
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(9), 0, 0, 0)
+                if (!phone) addView(restoringLabel, -1, -2)
+                addView(original, -1, -2)
+                addView(translation, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(3) })
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            if (!phone) addView(expand, dp(46), dp(48))
+        }
+        expanded.apply {
+            orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
                 setColor(0xdf101919.toInt())
                 cornerRadius = dp(12).toFloat()
             }
-            setPadding(dp(11), dp(9), 0, dp(9))
-            addView(LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                addView(history, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
-                addView(row(current, 0xff6fe3c4.toInt()), -1, -2)
-            }, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(ImageButton(context).apply {
-                setBackgroundColor(Color.TRANSPARENT)
-                setImageResource(R.drawable.ic_screen_assistant_expand)
-                setColorFilter(Color.WHITE)
-                setPadding(dp(13), dp(12), dp(13), dp(12))
-                contentDescription = context.getString(R.string.meeting_float_return)
-                setOnClickListener { restore() }
-            }, dp(46), dp(48))
+            if (phone) addView(FrameLayout(context).apply {
+                addView(restoringLabel, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_VERTICAL).apply {
+                    leftMargin = dp(12)
+                    rightMargin = dp(44)
+                })
+                addView(expand, FrameLayout.LayoutParams(dp(44), dp(34), Gravity.RIGHT or Gravity.TOP))
+            }, -1, -2)
+            addView(captions, -1, -2)
         }
+        panel.addView(expanded, -1, -2)
+        if (phone) panel.addView(handle, -1, dp(58))
     }
 
-    fun update(last: MeetingTranscript.Line?, live: MeetingTranscript.Line?, status: String, placeholder: String) {
-        val visibility = if (last == null) View.GONE else View.VISIBLE
-        val changed = history.visibility != visibility
-        history.visibility = visibility
-        val previousChanged = previous.bind(last, "", placeholder)
-        val currentChanged = current.bind(live, status, placeholder)
-        if (attached && (changed || previousChanged || currentChanged)) reflow()
+    private fun dock(hide: Boolean) {
+        if (!phone || collapsed == hide) return
+        collapsed = hide
+        expanded.visibility = if (hide) View.GONE else View.VISIBLE
+        handle.visibility = if (hide) View.VISIBLE else View.GONE
+        if (attached) reflow()
+    }
+
+    fun update(block: FloatingCaptions.Block, restoring: Boolean = false) {
+        val showStatus = restoring && block.original.isNotBlank()
+        val statusChanged = showStatus != (restoringLabel.visibility == View.VISIBLE)
+        if (statusChanged) restoringLabel.visibility = if (showStatus) View.VISIBLE else View.GONE
+        val sourceChanged = bind(original, block.original, 13)
+        val translationChanged = bind(translation, block.translated, 16)
+        if (attached && !collapsed && (sourceChanged || translationChanged || statusChanged)) reflow()
     }
 
     internal fun measurePanel(width: Int, height: Int): View {
-        val widthSpec = View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY)
+        val panelWidth = if (collapsed) minOf(width, dp(18)) else width
+        val widthSpec = View.MeasureSpec.makeMeasureSpec(panelWidth, View.MeasureSpec.EXACTLY)
         val wrap = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
-        var liveLimit = if (width > height) 2 else 4
-        var previousLimit = liveLimit
+        var limit = if (width > height) 2 else 4
         while (true) {
-            previous.limitLines(previousLimit)
-            current.limitLines(liveLimit)
+            if (original.maxLines != limit) original.maxLines = limit
+            if (translation.maxLines != limit) translation.maxLines = limit
             panel.measure(widthSpec, wrap)
-            if (panel.measuredHeight <= height) break
-            // On short displays with enlarged fonts, make room for the live pair first.
-            if (history.visibility == View.VISIBLE && previousLimit > 1) previousLimit--
-            else if (liveLimit > 1) liveLimit--
-            else break
+            if (panel.measuredHeight <= height || limit == 1) return panel
+            limit--
         }
-        return panel
     }
 
     private fun resize() {
@@ -206,17 +242,19 @@ internal class MeetingCaptionOverlay(
     }
 
     private fun reflow() {
-        val height = measurePanel(available.x, available.y).measuredHeight.coerceAtMost(available.y)
-        if (attached && params.width == available.x && params.height == height &&
+        val measured = measurePanel(available.x, available.y)
+        val height = measured.measuredHeight.coerceAtMost(available.y)
+        if (attached && params.width == measured.measuredWidth && params.height == height &&
+            params.x == available.x - measured.measuredWidth &&
             spaceY == available.y - height) return
-        params.width = available.x
+        params.width = measured.measuredWidth
         params.height = height
         spaceY = available.y - height
         place()
     }
 
     private fun place() {
-        params.x = position.left(spaceX)
+        params.x = available.x - params.width
         params.y = position.top(spaceY)
         if (!attached) return
         try {
