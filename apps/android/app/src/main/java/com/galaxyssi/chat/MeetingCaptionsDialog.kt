@@ -862,24 +862,29 @@ internal class MeetingCaptionsDialog(
         return true
     }
 
-    fun captionPreview(raw: String) {
-        if (overlay == null || state != State.LIVE || microphoneOff) return
-        val data = runCatching { JSONArray(raw) }.getOrNull() ?: return
-        floating.delta(data.optString(0), data.optString(1), if (chat) host.getString(R.string.meeting_you) else "")
+    fun captionPreview(raw: String): Boolean {
+        if (state != State.LIVE || microphoneOff || (overlay == null && !phone)) return false
+        val data = runCatching { JSONArray(raw) }.getOrNull() ?: return false
+        val fragment = data.optString(1)
+        if (overlay == null) return fragment.isNotBlank()
+        val before = floating.preview?.original
+        floating.delta(data.optString(0), fragment, if (chat) host.getString(R.string.meeting_you) else "")
         refreshOverlay()
         scheduleTranslation()
+        return fragment.isNotBlank() && before != floating.preview?.original
     }
 
-    fun caption(raw: String, reply: Boolean = false) {
-        if (state != State.LIVE || (reply && !chat) || (!reply && microphoneOff)) return
-        val data = runCatching { JSONArray(raw) }.getOrNull() ?: return
+    fun caption(raw: String, reply: Boolean = false): Boolean {
+        if (state != State.LIVE || (reply && !chat) || (!reply && microphoneOff)) return false
+        val data = runCatching { JSONArray(raw) }.getOrNull() ?: return false
         val offset = connectionStart - firstStart
         val start = offset + data.optLong(1, SystemClock.elapsedRealtime() - connectionStart)
         val count = transcript.lines.size
         val speaker = if (!chat) "" else host.getString(if (reply) R.string.app_name else R.string.meeting_you)
         val id = data.optString(3).takeUnless { it == "null" }.orEmpty()
+        val before = transcript.lines.lastOrNull()?.original
         if (!transcript.append(data.optString(0), start, offset + data.optLong(2, start - offset),
-                id, speaker, partial = data.optBoolean(5))) return
+                id, speaker, partial = data.optBoolean(5))) return false
         floating.received(data.optBoolean(4), id)
         refreshOverlay()
         journal?.changed(transcript.lines.lastIndex)
@@ -896,6 +901,7 @@ internal class MeetingCaptionsDialog(
         follow()
         if (overlay != null && data.optBoolean(4)) enqueue(transcript.lines.lastIndex)
         scheduleTranslation()
+        return count != transcript.lines.size || before != transcript.lines.lastOrNull()?.original
     }
 
     private fun scheduleTranslation() {

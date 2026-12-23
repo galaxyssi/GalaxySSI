@@ -14,6 +14,7 @@ const audio = document.querySelector("audio");
 const speakerphone = location.pathname === "/speakerphone";
 const meeting = speakerphone || location.pathname === "/meeting";
 let phoneDestination, phoneNext = 0;
+let missingPhoneCaption = null;
 const phoneSources = new Set();
 if (meeting) audio.muted = true;
 const streamed = new Set();
@@ -328,6 +329,8 @@ function fail(cause) {
 }
 function muteVoice(muted, silenceReplies = false, percent = 100) {
     if (paused !== muted) {
+        missingPhoneCaption = null;
+        if (speakerphone) phoneClock = null;
         nearStart = nearEnded = null;
         pendingSegment = undefined;
         projectUtterance = projectSpeechId = committedInputId = null;
@@ -384,6 +387,12 @@ function bindMic(stream) {
     inputNode = source;
     source.connect(canceller, 0, 0);
 }
+let phoneClock = null;
+function phoneClockMoving(position, now) {
+    // A background WebView can accept JS even while the audio graph stops advancing.
+    if (!phoneClock || position !== phoneClock.position) phoneClock = {position, since:now};
+    return now - phoneClock.since < 1500;
+}
 // Native speakerphone pickup goes only to the outgoing meeting track, never to speakers.
 async function phoneTrack() {
     // Use a silent clock rather than binding captions to the dialer's current output route.
@@ -401,6 +410,7 @@ function clearPhoneAudio() {
 function phoneFrame(base64) {
     if (!speakerphone || !phoneDestination || ended || paused) return false;
     if (context.state !== "running") {
+        phoneClock = null;
         clearPhoneAudio();
         if (context.state !== "closed") context.resume().catch(() => {});
         return false;
@@ -414,6 +424,7 @@ function phoneFrame(base64) {
         samples[i] = ((bits << 16) >> 16) / 32768;
     }
     const now = context.currentTime;
+    if (!phoneClockMoving(now, performance.now())) return false;
     if (phoneNext > now + 0.24) clearPhoneAudio();
     if (phoneNext <= now) phoneNext = now + 0.06;
     const source = context.createBufferSource();
@@ -522,11 +533,31 @@ function reportUsage(msg) {
         count(input?.text_tokens), count(output?.text_tokens), count(usage?.input_tokens),
         count(usage?.output_tokens), Number.isFinite(seconds) && seconds >= 0 ? count(Math.round(seconds * 1000)) : null]));
 }
+// Local PCM levels alone cannot distinguish speech from a noisy room. Only
+// count distinct inputs committed by the remote VAD without any ASR progress.
+function phoneCaptionStalled(msg, now) {
+    if (msg.type === "conversation.item.input_audio_transcription.completed" ||
+        (msg.type === "conversation.item.input_audio_transcription.delta" && msg.delta) ||
+        (msg.type === "input_transcript.added" && msg.item?.text)) {
+        missingPhoneCaption = null;
+    }
+    if (msg.type !== "input_audio_buffer.committed" || !msg.item_id) return false;
+    if (!missingPhoneCaption || now - missingPhoneCaption.last > 20000)
+        missingPhoneCaption = {since:now, last:now, ids:new Set()};
+    const pending = missingPhoneCaption;
+    if (pending.ids.has(msg.item_id)) return false;
+    if (pending.ids.size >= 64) pending.ids.delete(pending.ids.values().next().value);
+    pending.ids.add(msg.item_id);
+    pending.last = now;
+    return pending.ids.size >= 3 && now - pending.since >= 30000;
+}
 function receive(event) {
     if (ended) return;
     let msg;
     try { msg = JSON.parse(event.data); } catch { return; }
     const type = msg?.type || "";
+    if (meeting && speakerphone && !paused && type && phoneCaptionStalled(msg, performance.now()))
+        return fail("caption_stalled");
     if (!meeting && type === "response.created" && !localSpeech) resetInterruption();
     if (type === "response.done" || type === "conversation.item.input_audio_transcription.completed")
         reportUsage(msg);

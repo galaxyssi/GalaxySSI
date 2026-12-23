@@ -43,6 +43,40 @@ test("late result playback and follow-up never inject an assistant turn into the
     captions:["好的，我们继续聊。", "他说了什么？", "清单的最后一项是 657。"]});
 });
 
+test("speakerphone rejects a stalled audio clock but accepts moving audio again", () => {
+  const html = require("node:fs").readFileSync(path.resolve(__dirname,
+    "../../apps/android/app/src/main/res/raw/codex_realtime.html"), "utf8");
+  const scope = {};
+  require("node:vm").runInNewContext(html.slice(html.indexOf("let phoneClock ="),
+    html.indexOf("async function phoneTrack()")), scope);
+  assert.equal(scope.phoneClockMoving(0, 0), true);
+  assert.equal(scope.phoneClockMoving(0, 1000), true);
+  assert.equal(scope.phoneClockMoving(0, 1500), false);
+  assert.equal(scope.phoneClockMoving(0, 5000), false);
+  assert.equal(scope.phoneClockMoving(0.04, 5040), true);
+  assert.equal(scope.phoneClockMoving(0.08, 5080), true);
+});
+
+test("phone caption watchdog ignores silence, duplicate commits and ASR progress", () => {
+  const html = require("node:fs").readFileSync(path.resolve(__dirname,
+    "../../apps/android/app/src/main/res/raw/codex_realtime.html"), "utf8");
+  const scope = {missingPhoneCaption:null};
+  require("node:vm").runInNewContext(html.slice(html.indexOf("function phoneCaptionStalled("),
+    html.indexOf("function receive(")), scope);
+  const commit = (id, ms) => scope.phoneCaptionStalled({type:"input_audio_buffer.committed",item_id:id}, ms);
+  assert.equal(commit("a", 0), false);
+  assert.equal(commit("b", 90000), false);
+  assert.equal(commit("b", 100000), false);
+  assert.equal(commit("c", 110000), false);
+  scope.phoneCaptionStalled({type:"conversation.item.input_audio_transcription.delta",delta:"word"}, 112000);
+  assert.equal(commit("d", 120000), false);
+  assert.equal(commit("e", 137000), false);
+  assert.equal(commit("e", 150000), false);
+  assert.equal(commit("f", 151000), true);
+  scope.phoneCaptionStalled({type:"conversation.item.input_audio_transcription.completed"}, 152000);
+  assert.equal(commit("g", 153000), false);
+});
+
 test("real transport failures still end the call once without exposing raw event content", () => {
   const html = require("node:fs").readFileSync(path.resolve(__dirname,
     "../../apps/android/app/src/main/res/raw/codex_realtime.html"), "utf8");
@@ -286,7 +320,7 @@ test("partial ASR is display-only and completed captions carry a final marker", 
     "../../apps/android/app/src/main/res/raw/codex_realtime.html"), "utf8");
   const events = [];
   const scope = {send: (name, json) => events.push([name, JSON.parse(json)]),
-    paused:false, meeting:true, ended:false};
+    paused:false, meeting:true, speakerphone:false, ended:false};
   require("node:vm").runInNewContext(
     html.slice(html.indexOf("const metered ="), html.indexOf("function checkConnection(")), scope);
   const asr = (kind, data) => scope.receive({data: JSON.stringify({
@@ -755,7 +789,7 @@ test("voice metering separates ASR, ignores duplicate IDs and sends only reporte
     "../../apps/android/app/src/main/res/raw/codex_realtime.html"), "utf8");
   const samples = [];
   const scope = { send: (event, value) => { if (event === "meter") samples.push(JSON.parse(value)); },
-    ended: false, meeting: true };
+    ended: false, meeting: true, speakerphone: false };
   require("node:vm").runInNewContext(source.slice(source.indexOf("const metered ="),
     source.indexOf("function checkConnection(")), scope);
   for (let i = 0; i < 2; i++) {

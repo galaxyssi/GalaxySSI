@@ -34,6 +34,8 @@ internal class CodexRealtimeCall(
     private val phone = meeting.phone
     private var phoneStream: Job? = null
     private val recovery = PhoneMeetingRecovery()
+    private val phoneCaptions = PhoneMeetingCaptionWatchdog()
+    private var captionChanges = 0L
     private val reconnect = Runnable { startPeer() }
     private var link: CodexVoiceLink? = null
     private var peer: WebView? = null
@@ -200,22 +202,40 @@ internal class CodexRealtimeCall(
             var pendingSince: Long? = null
             var stalledSince: Long? = null
             var retryMs = 300L
+            var nextReport = SystemClock.elapsedRealtime() + 15_000
+            var changesAtReport = captionChanges
+            var accepted = 0
+            var voiced = 0
+            var captured = 0
             fun current() = !ended && connected && !muted && peer === view &&
                 phoneStream === streamJob && streamJob?.isActive == true
             while (current()) {
                 try {
-                    PhoneMeetingAudio.stream(activity) { pcm, signal ->
+                    phoneCaptions.resetInput()
+                    PhoneMeetingAudio.stream(activity) { pcm, signal, speech ->
                         if (!current()) return@stream
                         retryMs = 300L
                         val now = SystemClock.elapsedRealtime()
+                        if (now >= nextReport) {
+                            android.util.Log.i("GalaxySSIVoice", "Meeting input=$signal frames=$captured bridge=$accepted " +
+                                "speech=$voiced captions=${captionChanges - changesAtReport}")
+                            captured = 0
+                            accepted = 0
+                            voiced = 0
+                            changesAtReport = captionChanges
+                            nextReport = now + 15_000
+                        }
                         if (pcm == null) {
                             stalledSince = null
+                            phoneCaptions.resetInput()
                             meeting.phoneSignal(signal)
                             return@stream
                         }
                         // A busy or suspended WebView must not accumulate a queue of stale audio.
+                        captured++
                         val since = stalledSince ?: pendingSince
                         if (since != null && now - since >= 5000) {
+                            android.util.Log.i("GalaxySSIVoice", "Phone meeting restoring: audio bridge stalled")
                             finish(R.string.codex_voice_failed)
                             return@stream
                         }
@@ -226,6 +246,14 @@ internal class CodexRealtimeCall(
                             if (current()) {
                                 if (result == "true") {
                                     stalledSince = null
+                                    accepted++
+                                    if (speech) voiced++
+                                    if (phoneCaptions.shouldRecover(now, speech)) {
+                                        android.util.Log.i("GalaxySSIVoice", "Phone meeting restoring: speech without captions " +
+                                            "bridge=$accepted speech=$voiced")
+                                        finish(R.string.codex_voice_failed)
+                                        return@evaluateJavascript
+                                    }
                                     meeting.phoneSignal(signal)
                                 } else {
                                     if (stalledSince == null) stalledSince = now
@@ -290,13 +318,22 @@ internal class CodexRealtimeCall(
                                 "mail_answer" -> handoff?.mailAnswer(value)
                             }
                         }
-                    "input", "output" -> if (connected && !muted && (chat || name == "input"))
-                        meeting.caption(value, reply = name == "output")
-                    "caption_preview" -> if (connected && !muted) meeting.captionPreview(value)
+                    "input", "output" -> if (connected && !muted && (chat || name == "input")) {
+                        if (meeting.caption(value, reply = name == "output") && phone) {
+                            captionChanges++
+                            phoneCaptions.captionAdvanced()
+                        }
+                    }
+                    "caption_preview" -> if (connected && !muted) {
+                        if (meeting.captionPreview(value) && phone) {
+                            captionChanges++
+                            phoneCaptions.captionAdvanced()
+                        }
+                    }
                     "written" -> if (connected && !muted && chat) meeting.displayText(value)
                     "failed" -> {
                         val cause = when (value) {
-                            "event_error", "channel_closed", "peer_lost" -> value
+                            "event_error", "channel_closed", "peer_lost", "caption_stalled" -> value
                             else -> "media"
                         }
                         android.util.Log.i("GalaxySSIVoice", "Call ended: $cause")
