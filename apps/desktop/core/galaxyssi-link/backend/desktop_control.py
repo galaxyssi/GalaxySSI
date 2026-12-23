@@ -608,6 +608,20 @@ class DesktopControlManager:
             })
         return result
 
+    def video_display(self, client, authorization_id: str, session_id: str) -> dict[str, int]:
+        """Authorize only the selected monitor. Never widen a window selection to its screen."""
+        with self._input_lock:
+            if not self.settings().get("enabled") or self._input.is_locked():
+                raise DesktopControlError("desktop_unavailable", "Video unavailable")
+            self._revalidate_authorization(authorization_id, client, session_id, SCREENSHOT)
+            selection = self._surfaces.export().get(session_id, {})
+            if not selection.get("selected_window_id"):
+                chosen = selection.get("selected_display_id")
+                for display in self._surfaces.provider.displays():
+                    if (display["display_id"] == chosen if chosen else display.get("primary")):
+                        return {key: int(display["bounds"][key]) for key in ("left", "top", "width", "height")}
+            raise DesktopControlError("display_unavailable", "Video requires a selected monitor")
+
     def _capture_surface(
         self,
         desktop_session_id: str,
@@ -1076,7 +1090,20 @@ class DesktopControlManager:
                     delta = self._bounded_int(arguments.get("delta"), "delta", -2_400, 2_400)
                     if delta == 0:
                         raise DesktopControlError("invalid_input", "delta must not be zero")
-                    self._activate_selected_window(desktop_session_id)
+                    anchored = interactive_input and any(
+                        key in arguments for key in ("x", "y", "coordinate_width", "coordinate_height")
+                    )
+                    if anchored:
+                        width = self._bounded_int(arguments.get("coordinate_width"), "coordinate_width", 1, 100_000)
+                        height = self._bounded_int(arguments.get("coordinate_height"), "coordinate_height", 1, 100_000)
+                        x = self._bounded_int(arguments.get("x"), "x", 0, width - 1)
+                        y = self._bounded_int(arguments.get("y"), "y", 0, height - 1)
+                    catalog = self._activate_selected_window(desktop_session_id)
+                    if anchored:
+                        self._input.move_pointer(
+                            x, y, source_width=width, source_height=height,
+                            target_bounds=catalog["target"]["bounds"],
+                        )
                     self._input.scroll(delta)
                     output = {"delta": delta}
                     if not interactive_input:
@@ -1707,6 +1734,7 @@ class DesktopControlManager:
         return row
 
     def _public_authorization(self, row: Mapping[str, Any]) -> dict[str, Any]:
+        from desktop_video import video
         fingerprint = str(row.get("phone_identity_fingerprint") or "")
         desktop_session = {}
         if row.get("status") == "active":
@@ -1760,6 +1788,8 @@ class DesktopControlManager:
             "revoke_reason": str(row.get("revoke_reason") or ""),
             "desktop_session_id": str(desktop_session.get("handle_id") or ""),
             "screenshot_stream_max_fps": MAX_SCREENSHOT_STREAM_FPS,
+            "webrtc_display_v1": video.available(),
+            "webrtc_system_audio_v1": video.available(),
             "desktop_session_expires_at": int(
                 desktop_session.get("expires_at") or 0
             ),
@@ -2086,6 +2116,16 @@ class WindowsInputController:
         source_height: int | None = None,
         target_bounds: Mapping[str, Any] | None = None,
     ) -> None:
+        self.move_pointer(x, y, source_width=source_width, source_height=source_height, target_bounds=target_bounds)
+        user32 = ctypes.windll.user32
+        down, up = (0x0002, 0x0004) if button == "left" else (0x0008, 0x0010)
+        user32.mouse_event(down, 0, 0, 0, 0)
+        user32.mouse_event(up, 0, 0, 0, 0)
+
+    def move_pointer(
+        self, x: int, y: int, *, source_width: int | None, source_height: int | None,
+        target_bounds: Mapping[str, Any] | None,
+    ) -> None:
         self._require_windows()
         user32 = ctypes.windll.user32
         bounds = dict(target_bounds or {})
@@ -2106,9 +2146,6 @@ class WindowsInputController:
             raise DesktopControlError("invalid_input", "Click coordinates are outside the selected surface")
         if not user32.SetCursorPos(left + x, top + y):
             raise DesktopControlError("input_execution_failed", "Windows rejected the pointer position")
-        down, up = (0x0002, 0x0004) if button == "left" else (0x0008, 0x0010)
-        user32.mouse_event(down, 0, 0, 0, 0)
-        user32.mouse_event(up, 0, 0, 0, 0)
 
     @staticmethod
     def scale_point(

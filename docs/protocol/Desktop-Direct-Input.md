@@ -54,9 +54,40 @@ and a missing first frame are visible instead of an indefinite connecting label.
   buffers are cleared after use, and late results cannot revive a closed editor.
 - Auto keyboard opens after a left click reports an editable focused control.
   Custom surfaces without accessibility metadata use the overflow keyboard action.
-  Long press, pinch zoom, local panning, and two-finger remote scrolling use direct
-  gestures; the existing advanced controls remain available in the overflow menu.
+  A one-finger vertical swipe scrolls the remote surface. Pinch to zoom and pan
+  with two fingers when zoomed. At minimum zoom two fingers also scroll.
+- Interactive `desktop.scroll` accepts an optional anchor: `x`, `y`,
+  `coordinate_width`, and `coordinate_height`. When present, all four are
+  required and the point must be inside the supplied coordinate space. Desktop
+  maps it to the selected surface and moves the pointer without clicking before
+  applying `delta`. Delta-only input still works. Only adjacent unsent wheel
+  events at the same anchor may be combined, never across a click or keystroke.
 
 No broker topic, pairing key, identity, signature, or screenshot verification
 format changes. Legacy callers without these optional input fields retain their
 existing screenshot receipts.
+
+## Optional WebRTC display
+
+The Desktop authorization advertises `webrtc_display_v1` and optionally
+`webrtc_system_audio_v1`. The existing paired control channel carries
+`desktop_video_v1` signaling; no input is sent over WebRTC. Each Android request
+includes the stream UUID (`stream_id`, fresh per offer), `authorization_id`,
+`desktop_session_id`, and `sent_at` (Unix milliseconds). The receiver checks
+the returning Desktop and route as well as the stream and session identifiers.
+
+- `offer`: Android requests 4-30 FPS via `fps` and supplies `sdp` for one
+  receive-only video track. Only explicit `system_audio: true` allows a second
+  receive-only track for Windows system output, not microphone input. Changing
+  sound stops the previous stream and uses a new offer.
+- `answer`: Desktop returns send-only SDP and the selected display's physical
+  `width` and `height`. These dimensions remain the input coordinate space
+  regardless of adaptive encoding resolution. Only an authorized, unlocked
+  display with an unambiguous monitor match may be streamed.
+- `keep`: sent every five seconds after playback starts. An unrenewed active
+  lease expires after 16 seconds. Desktop revalidates pairing, authorization
+  and the selected surface during polling. A lock or suspend closes the peers.
+- `stop` (Android) and `ended` (Desktop) end the stream. A stop that arrives
+  before its offer suppresses that offer. Android can retry video without
+  audio; the existing screenshot path remains available for legacy peers or
+  failed negotiations.

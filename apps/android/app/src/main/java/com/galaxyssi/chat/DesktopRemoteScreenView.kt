@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.RectF
 import android.view.MotionEvent
+import android.view.View
 import android.view.GestureDetector
 import android.view.ScaleGestureDetector
 import android.view.ViewConfiguration
@@ -16,6 +17,8 @@ class DesktopRemoteScreenView(context: Context) : FrameLayout(context) {
     private val imageView = ImageView(context).apply {
         scaleType = ImageView.ScaleType.FIT_CENTER
     }
+    private var video: View? = null
+    private var videoSize: Pair<Int, Int>? = null
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     private var zoomScale = MIN_ZOOM
     private var contentTranslationX = 0f
@@ -30,8 +33,11 @@ class DesktopRemoteScreenView(context: Context) : FrameLayout(context) {
     var onImageTap: ((xRatio: Float, yRatio: Float) -> Unit)? = null
     var onImageDoubleTap: ((Float, Float) -> Unit)? = null
     var onImageLongPress: ((Float, Float) -> Unit)? = null
-    var onRemoteScroll: ((Int) -> Unit)? = null
+    var onRemoteScroll: ((Float, Float, Int) -> Unit)? = null
+    private val wheel = DesktopWheelGesture(touchSlop, maxOf(touchSlop, 32f * resources.displayMetrics.density))
+    private var anchor: Pair<Float, Float>? = null
     private var scrollDistance = 0f
+    private var multiX = 0f
     private var multiY = 0f
     private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(e: MotionEvent) = true
@@ -44,6 +50,7 @@ class DesktopRemoteScreenView(context: Context) : FrameLayout(context) {
             return true
         }
         override fun onLongPress(e: MotionEvent) {
+            anchor = null
             imagePoint(e.x, e.y)?.let { (x, y) ->
                 performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
                 onImageLongPress?.invoke(x, y)
@@ -57,7 +64,7 @@ class DesktopRemoteScreenView(context: Context) : FrameLayout(context) {
             override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
                 scaledDuringGesture = true
                 parent?.requestDisallowInterceptTouchEvent(true)
-                return imageView.drawable != null
+                return videoSize != null || imageView.drawable != null
             }
 
             override fun onScale(detector: ScaleGestureDetector): Boolean {
@@ -87,6 +94,31 @@ class DesktopRemoteScreenView(context: Context) : FrameLayout(context) {
             imageView,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
         )
+    }
+
+    // The WebView is only a video sink. Never forward taps or keystrokes to its DOM.
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean = video != null || super.onInterceptTouchEvent(ev)
+
+    internal fun attachVideo(view: View) {
+        check(video == null)
+        video = view
+        addView(view, 0, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    }
+
+    internal fun showVideo(size: Pair<Int, Int>) {
+        videoSize = size
+        imageView.setImageDrawable(null)
+        imageView.visibility = View.INVISIBLE
+        applyTransform()
+    }
+
+    internal fun detachVideo(view: View) {
+        if (video !== view) return
+        videoSize = null
+        video = null
+        removeView(view)
+        imageView.visibility = View.VISIBLE
+        applyTransform()
     }
 
     fun setScreenshot(bitmap: Bitmap) {
@@ -139,28 +171,41 @@ class DesktopRemoteScreenView(context: Context) : FrameLayout(context) {
                 lastY = event.y
                 moved = false
                 scaledDuringGesture = false
+                wheel.reset()
+                anchor = imagePoint(event.x, event.y)
                 scrollDistance = 0f
                 if (zoomScale > MIN_ZOOM) parent?.requestDisallowInterceptTouchEvent(true)
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
                 scaledDuringGesture = true
+                multiX = (event.getX(0) + event.getX(1)) / 2
                 multiY = (event.getY(0) + event.getY(1)) / 2
                 parent?.requestDisallowInterceptTouchEvent(true)
             }
 
             MotionEvent.ACTION_MOVE -> {
-                if (event.pointerCount == 2 && !scaleDetector.isInProgress && zoomScale == MIN_ZOOM) {
+                if (event.pointerCount == 2 && zoomScale > MIN_ZOOM) {
+                    val x = (event.getX(0) + event.getX(1)) / 2
+                    val y = (event.getY(0) + event.getY(1)) / 2
+                    contentTranslationX += x - multiX
+                    contentTranslationY += y - multiY
+                    multiX = x
+                    applyTransform()
+                } else if (event.pointerCount == 2 && !scaleDetector.isInProgress && zoomScale == MIN_ZOOM) {
                     val y = (event.getY(0) + event.getY(1)) / 2
                     scrollDistance += y - multiY
                     multiY = y
                     if (abs(scrollDistance) > touchSlop * 3) {
-                        onRemoteScroll?.invoke(if (scrollDistance > 0) 120 else -120)
+                        anchor?.let { onRemoteScroll?.invoke(it.first, it.second, if (scrollDistance > 0) 120 else -120) }
                         scrollDistance = 0f
                     }
                 }
                 if (event.pointerCount >= 2) multiY = (event.getY(0) + event.getY(1)) / 2
-                if (!scaleDetector.isInProgress && event.pointerCount == 1 && zoomScale > MIN_ZOOM) {
+                if (!scaledDuringGesture && event.pointerCount == 1 && onRemoteScroll != null) {
+                    val delta = wheel.move(event.x - downX, event.y - downY)
+                    if (delta != 0) anchor?.let { onRemoteScroll?.invoke(it.first, it.second, delta) }
+                } else if (!scaledDuringGesture && !scaleDetector.isInProgress && event.pointerCount == 1 && zoomScale > MIN_ZOOM) {
                     val dx = event.x - lastX
                     val dy = event.y - lastY
                     if (abs(event.x - downX) > touchSlop || abs(event.y - downY) > touchSlop) {
@@ -199,12 +244,13 @@ class DesktopRemoteScreenView(context: Context) : FrameLayout(context) {
 
     private fun applyTransform() {
         clampTranslation()
-        imageView.pivotX = width / 2f
-        imageView.pivotY = height / 2f
-        imageView.scaleX = zoomScale
-        imageView.scaleY = zoomScale
-        imageView.translationX = contentTranslationX
-        imageView.translationY = contentTranslationY
+        val target = if (videoSize != null) video ?: imageView else imageView
+        target.pivotX = width / 2f
+        target.pivotY = height / 2f
+        target.scaleX = zoomScale
+        target.scaleY = zoomScale
+        target.translationX = contentTranslationX
+        target.translationY = contentTranslationY
     }
 
     private fun clampTranslation() {
@@ -231,16 +277,12 @@ class DesktopRemoteScreenView(context: Context) : FrameLayout(context) {
     }
 
     private fun fittedImageBounds(): RectF? {
-        val drawable = imageView.drawable ?: return null
-        if (width <= 0 || height <= 0 || drawable.intrinsicWidth <= 0 || drawable.intrinsicHeight <= 0) {
-            return null
-        }
-        val fitScale = min(
-            width.toFloat() / drawable.intrinsicWidth,
-            height.toFloat() / drawable.intrinsicHeight
-        )
-        val fittedWidth = drawable.intrinsicWidth * fitScale
-        val fittedHeight = drawable.intrinsicHeight * fitScale
+        val w = videoSize?.first ?: imageView.drawable?.intrinsicWidth ?: return null
+        val h = videoSize?.second ?: imageView.drawable?.intrinsicHeight ?: return null
+        if (width <= 0 || height <= 0 || w <= 0 || h <= 0) return null
+        val fitScale = min(width.toFloat() / w, height.toFloat() / h)
+        val fittedWidth = w * fitScale
+        val fittedHeight = h * fitScale
         val left = (width - fittedWidth) / 2f
         val top = (height - fittedHeight) / 2f
         return RectF(left, top, left + fittedWidth, top + fittedHeight)

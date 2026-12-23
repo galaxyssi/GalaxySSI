@@ -25,6 +25,24 @@ data class DesktopInputResult(val actionId: String, val succeeded: Boolean,
 internal data class DesktopInputCommand(val tool: String, val input: JSONObject,
     val id: String = UUID.randomUUID().toString())
 
+internal class DesktopWheelGesture(private val slop: Float, private val step: Float) {
+    private var vertical: Boolean? = null
+    private var consumed = 0f
+
+    fun reset() { vertical = null; consumed = 0f }
+
+    fun move(dx: Float, dy: Float): Int {
+        if (vertical == null) {
+            if (maxOf(kotlin.math.abs(dx), kotlin.math.abs(dy)) <= slop) return 0
+            vertical = kotlin.math.abs(dy) > kotlin.math.abs(dx)
+        }
+        if (vertical != true) return 0
+        val steps = ((dy - consumed) / step).toInt().coerceIn(-20, 20)
+        consumed += steps * step
+        return steps * 120
+    }
+}
+
 /** Keep input in order; never replay an uncertain keystroke after a timeout or reconnect. */
 internal class DesktopInputQueue {
     private val pending = ArrayDeque<DesktopInputCommand>()
@@ -32,6 +50,16 @@ internal class DesktopInputQueue {
         private set
 
     fun add(command: DesktopInputCommand): Boolean {
+        // Merge only unsent wheel ticks at the same pointer location, never past a click.
+        val tail = pending.peekLast()
+        if (command.tool == DesktopRemoteControl.SCROLL && tail?.tool == command.tool &&
+            command.input.has("x") && listOf("x", "y", "coordinate_width", "coordinate_height").all {
+                tail.input.optInt(it) == command.input.optInt(it)
+            }) {
+            val delta = tail.input.optInt("delta") + command.input.optInt("delta")
+            if (delta == 0) pending.removeLast() else tail.input.put("delta", delta.coerceIn(-2400, 2400))
+            return true
+        }
         if (pending.size >= 128) return false
         pending.addLast(command)
         return true

@@ -51,6 +51,17 @@ class DesktopRemoteStreamRecoveryTest {
         }
     }
 
+    @Test fun missingInitialStatusRetriesReadOnlyQueryOnceRouteConnects() {
+        fun missing(at: Long, connected: Boolean) =
+            recovery.next(at, connected, false, "", 0, false, "", "", 0, missingAuthorization = true)
+        assertEquals(DesktopRemoteStreamRecovery.Action.NONE, missing(1000, false))
+        assertEquals(DesktopRemoteStreamRecovery.Action.RENEW, missing(2000, true))
+        assertEquals(DesktopRemoteStreamRecovery.Action.NONE, missing(3000, true))
+        assertEquals(DesktopRemoteStreamRecovery.Action.RENEW, missing(17000, true))
+        assertEquals(DesktopRemoteStreamRecovery.Action.NONE, next(now = 33000, authorized = false))
+        assertEquals(DesktopRemoteStreamRecovery.Action.START, next(now = 34000))
+    }
+
     @Test fun disconnectedOrUnauthorizedNeverStarts() {
         assertEquals(DesktopRemoteStreamRecovery.Action.NONE, next(connected = false))
         assertEquals(DesktopRemoteStreamRecovery.Action.NONE, next(authorized = false))

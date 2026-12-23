@@ -5,6 +5,37 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DesktopInputSessionTest {
+    @Test fun verticalSwipeKeepsDirectionAndIgnoresTapJitterAndHorizontalDrag() {
+        val wheel = DesktopWheelGesture(6f, 32f)
+        assertEquals(0, wheel.move(2f, -4f))
+        assertEquals(-120, wheel.move(2f, -35f))
+        assertEquals(-240, wheel.move(4f, -97f))
+        assertEquals(120, wheel.move(1f, -64f))
+        wheel.reset()
+        assertEquals(0, wheel.move(56f, 10f))
+        assertEquals(0, wheel.move(58f, 90f))
+        wheel.reset()
+        assertEquals(240, wheel.move(0f, 64f))
+    }
+
+    @Test fun wheelTicksNeverMergeWithActiveInputOrAnotherTarget() {
+        val queue = DesktopInputQueue()
+        fun wheel(x: Int, delta: Int) = DesktopInputCommand(DesktopRemoteControl.SCROLL,
+            org.json.JSONObject().put("x", x).put("y", 120).put("delta", delta))
+        val first = wheel(10, -120)
+        queue.add(first)
+        queue.next()
+        queue.add(wheel(10, -120))
+        queue.add(wheel(10, -240))
+        queue.add(wheel(20, 120))
+        assertEquals(-120, first.input.getInt("delta"))
+        queue.complete(DesktopInputResult(first.id, true, null, ""))
+        val next = queue.next()!!
+        assertEquals(-360, next.input.getInt("delta"))
+        queue.complete(DesktopInputResult(next.id, true, null, ""))
+        assertEquals(20, queue.next()!!.input.getInt("x"))
+    }
+
     @Test fun commandsWaitForTheirOwnReceipt() {
         val queue = DesktopInputQueue()
         val first = DesktopInputCommand("click", JSONObject(), "first")

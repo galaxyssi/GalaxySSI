@@ -44,11 +44,13 @@ class DesktopRemoteControlActivity : Activity(), GalaxySSIMqttClient.Listener {
     private lateinit var toolbar: LinearLayout
     private lateinit var canvas: FrameLayout
     private lateinit var screen: DesktopRemoteScreenView
+    private lateinit var video: DesktopVideoClient
     private lateinit var composer: DesktopRemoteComposer
     private lateinit var placeholder: TextView
     private lateinit var status: TextView
     private lateinit var overlayName: TextView
     private lateinit var overlayMore: ImageButton
+    private val soundButtons = mutableListOf<ImageButton>()
     private lateinit var handle: ImageButton
     private lateinit var floatingTools: LinearLayout
     private lateinit var spinner: ProgressBar
@@ -98,6 +100,23 @@ class DesktopRemoteControlActivity : Activity(), GalaxySSIMqttClient.Listener {
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         createContent()
+        video = DesktopVideoClient(screen, desktopId, worker) {
+            if (resumed) {
+                updateSoundButtons()
+                if (video.playing) {
+                    bitmap?.recycle()
+                    bitmap = null
+                    placeholder.visibility = View.GONE
+                    spinner.visibility = View.GONE
+                    handler.removeCallbacks(refreshTimeout)
+                } else {
+                    if (bitmap == null) spinner.visibility = View.VISIBLE
+                    streamRecovery.reset()
+                    waitingSince = System.currentTimeMillis()
+                }
+                readState()
+            }
+        }
         setContentView(root)
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
@@ -146,6 +165,7 @@ class DesktopRemoteControlActivity : Activity(), GalaxySSIMqttClient.Listener {
         generation++
         AppForegroundTracker.onActivityBackground(this)
         GalaxySSIMqttClient.removeListener(this)
+        if (::video.isInitialized) video.leave()
         DesktopRemoteControl.stopScreenshotStream(desktopId)
         streamStarted = false
         handler.removeCallbacks(inputTimeout)
@@ -241,6 +261,7 @@ class DesktopRemoteControlActivity : Activity(), GalaxySSIMqttClient.Listener {
                 setPadding(dp(12), 0, 0, 0)
                 addView(label(desktopName, 16f)); addView(status)
             }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(soundButton())
         }
         root.addView(deviceBar, LinearLayout.LayoutParams(-1, dp(58)))
         canvas = FrameLayout(this).apply { setBackgroundColor(Color.rgb(239, 241, 243)) }
@@ -249,7 +270,13 @@ class DesktopRemoteControlActivity : Activity(), GalaxySSIMqttClient.Listener {
             onImageTap = { x, y -> click(x, y, "left", 1) }
             onImageDoubleTap = { x, y -> click(x, y, "left", 2) }
             onImageLongPress = { x, y -> click(x, y, "right", 1) }
-            onRemoteScroll = { delta -> enqueue(DesktopRemoteControl.SCROLL, JSONObject().put("delta", delta)) }
+            onRemoteScroll = { x, y, delta ->
+                displaySize()?.let { (width, height) ->
+                    enqueue(DesktopRemoteControl.SCROLL, JSONObject().put("delta", delta)
+                        .put("x", (x * (width - 1)).roundToInt()).put("y", (y * (height - 1)).roundToInt())
+                        .put("coordinate_width", width).put("coordinate_height", height))
+                }
+            }
         }
         canvas.addView(screen, FrameLayout.LayoutParams(-1, -1))
         placeholder = label(getString(R.string.desktop_remote_connecting), 14f).apply { gravity = Gravity.CENTER }
@@ -267,6 +294,7 @@ class DesktopRemoteControlActivity : Activity(), GalaxySSIMqttClient.Listener {
             setBackgroundColor(0xEEFFFFFF.toInt()); elevation = dp(2).toFloat()
             addView(icon(R.drawable.ic_composer_rotate, R.string.desktop_control_surface_refresh_action) { refresh() })
             addView(icon(R.drawable.ic_screen_assistant_expand, R.string.desktop_remote_fit) { screen.resetTransform() })
+            addView(soundButton())
             addView(icon(R.drawable.ic_navigation_back, R.string.desktop_remote_exit_fullscreen) { fullscreen = false; applyFullscreen() })
             addView(icon(R.drawable.ic_chevron_down, R.string.desktop_remote_hide_tools) { collapseTools() })
         }
@@ -327,7 +355,7 @@ class DesktopRemoteControlActivity : Activity(), GalaxySSIMqttClient.Listener {
                     it.copy(screenshot = frame)
                 }
             } ?: runCatching { DesktopRemoteControl.snapshot(applicationContext, desktopId) }.getOrNull()
-            val image = state?.screenshot?.takeIf { it.capturedAt != previousCapture }?.let {
+            val image = state?.screenshot?.takeIf { !video.playing && it.capturedAt != previousCapture }?.let {
                 BitmapFactory.decodeByteArray(it.jpegBytes, 0, it.jpegBytes.size)
             }
             handler.post {
@@ -339,14 +367,30 @@ class DesktopRemoteControlActivity : Activity(), GalaxySSIMqttClient.Listener {
                 }
                 if (state == null) { failureToast(getString(R.string.desktop_control_request_failed)); return@post }
                 snapshot = state
+                val requested = streamFps
+                val target = minOf(requested, state.currentAuthorization?.screenshotStreamMaxFps
+                    ?: DesktopScreenshotStreamPolicy.LEGACY_FPS)
+                video.reconcile(state, target)
+                updateSoundButtons()
+                val rate = video.fps?.let { " · $it FPS" }.orEmpty()
+                val title = desktopName + rate
+                if (overlayName.text != title) overlayName.text = title
                 val statusText = getString(when {
                     !GalaxySSIMqttClient.isConnected() -> R.string.status_disconnected
-                    state.authorized && (image != null || bitmap != null) -> R.string.desktop_remote_connected
+                    state.authorized && (video.playing || image != null || bitmap != null) -> R.string.desktop_remote_connected
                     state.authorized -> R.string.desktop_remote_waiting
                     else -> R.string.desktop_control_authorization_required
-                })
+                }) + rate
                 if (status.text != statusText) status.text = statusText
-                if (image != null) {
+                if (video.playing || !state.authorized) {
+                    image?.recycle()
+                    if (!state.authorized) {
+                        screen.clearScreenshot()
+                        bitmap?.recycle()
+                        bitmap = null
+                        placeholder.visibility = View.VISIBLE
+                    }
+                } else if (image != null) {
                     val old = bitmap
                     bitmap = image; capturedAt = state.screenshot!!.capturedAt
                     screen.setScreenshot(image, preserveTransform = true)
@@ -363,23 +407,26 @@ class DesktopRemoteControlActivity : Activity(), GalaxySSIMqttClient.Listener {
                     spinner.visibility = View.GONE
                 }
                 inputQueue.active?.id?.let(DesktopRemoteControl::consumeInputResult)?.let(::inputResult)
-                val requested = streamFps
-                val target = minOf(requested, state.currentAuthorization?.screenshotStreamMaxFps
-                    ?: DesktopScreenshotStreamPolicy.LEGACY_FPS)
+                if (video.playing) {
+                    if (readAgain) readState()
+                    return@post
+                }
                 val action = streamRecovery.next(System.currentTimeMillis(), GalaxySSIMqttClient.isConnected(),
                     state.authorized, state.currentAuthorization?.desktopSessionId.orEmpty(),
                     state.currentAuthorization?.desktopSessionExpiresAt ?: 0L,
                     if (target > 0) state.streamActive && state.streamFps == target else streamStarted,
-                    state.lastActionErrorCode, state.lastActionDesktopSessionId, state.lastActionAt)
+                    state.lastActionErrorCode, state.lastActionDesktopSessionId, state.lastActionAt,
+                    missingAuthorization = state.fullDesktopExecutor && state.currentAuthorization == null &&
+                        System.currentTimeMillis() - waitingSince >= 5_000)
                 if (action != DesktopRemoteStreamRecovery.Action.NONE) {
                     worker.execute {
-                        if (!resumed || generation != epoch || requested != streamFps) return@execute
+                        if (!resumed || generation != epoch || requested != streamFps || video.playing) return@execute
                         when (action) {
                             DesktopRemoteStreamRecovery.Action.RENEW -> DesktopRemoteControl.requestAuthorizations(desktopId)
                             DesktopRemoteStreamRecovery.Action.START -> {
                                 val accepted = if (requested > 0) {
                                     DesktopRemoteControl.startScreenshotStream(desktopId, requested) {
-                                        resumed && generation == epoch && requested == streamFps
+                                        resumed && generation == epoch && requested == streamFps && !video.playing
                                     }
                                 } else DesktopRemoteControl.requestScreenshot(desktopId)
                                 handler.post { if (resumed && generation == epoch && requested == streamFps) streamStarted = accepted }
@@ -395,6 +442,8 @@ class DesktopRemoteControlActivity : Activity(), GalaxySSIMqttClient.Listener {
 
     private fun refresh() {
         if (!resumed) return
+        video.close()
+        streamRecovery.reset()
         spinner.visibility = View.VISIBLE
         waitingSince = System.currentTimeMillis()
         val epoch = generation
@@ -406,17 +455,21 @@ class DesktopRemoteControlActivity : Activity(), GalaxySSIMqttClient.Listener {
         }
     }
 
+    private fun displaySize() = video.displaySize ?: snapshot?.screenshot
+        ?.takeIf { bitmap != null && it.capturedAt == capturedAt }
+        ?.let { it.originalWidth to it.originalHeight }
+
     private fun click(x: Float, y: Float, button: String, clicks: Int) {
         if (!resumed || snapshot?.authorized != true) return
-        val image = snapshot?.screenshot ?: return
+        val (width, height) = displaySize() ?: return
         hideKeyboard()
         composer.hide()
         toolbar.visibility = if (fullscreen) View.GONE else View.VISIBLE
         focus = null; manualInput = false
         val command = DesktopInputCommand(DesktopRemoteControl.CLICK_XY, JSONObject()
-            .put("x", (x * (image.originalWidth - 1)).roundToInt())
-            .put("y", (y * (image.originalHeight - 1)).roundToInt())
-            .put("coordinate_width", image.originalWidth).put("coordinate_height", image.originalHeight)
+            .put("x", (x * (width - 1)).roundToInt())
+            .put("y", (y * (height - 1)).roundToInt())
+            .put("coordinate_width", width).put("coordinate_height", height)
             .put("button", button).put("clicks", clicks))
         autoInputAction = if (button == "left") command.id else ""
         if (!inputQueue.add(command)) failInput(getString(R.string.desktop_remote_input_busy)) else sendNext()
@@ -494,10 +547,10 @@ class DesktopRemoteControlActivity : Activity(), GalaxySSIMqttClient.Listener {
 
     private fun revealFocus() {
         val value = focus ?: return
-        val image = snapshot?.screenshot ?: return
-        if (image.originalWidth > 0 && image.originalHeight > 0) screen.revealImagePoint(
-            ((value.left + value.width / 2f) / image.originalWidth).coerceIn(0f, 1f),
-            ((value.top + minOf(value.height, 40) / 2f) / image.originalHeight).coerceIn(0f, 1f))
+        val (width, height) = displaySize() ?: return
+        if (width > 0 && height > 0) screen.revealImagePoint(
+            ((value.left + value.width / 2f) / width).coerceIn(0f, 1f),
+            ((value.top + minOf(value.height, 40) / 2f) / height).coerceIn(0f, 1f))
     }
 
     private fun failInput(message: String) {
@@ -505,6 +558,27 @@ class DesktopRemoteControlActivity : Activity(), GalaxySSIMqttClient.Listener {
         composer.failed(message)
         worker.execute { DesktopRemoteControl.clearInputResults(desktopId) }
         failureToast(message)
+    }
+
+    private fun soundButton() = icon(R.drawable.ic_voice_call_speaker_off, R.string.desktop_remote_sound_on) {
+        if (video.systemAudio || (video.playing && snapshot?.currentAuthorization?.supportsSystemAudio == true)) {
+            video.toggleSound()
+        } else {
+            failureToast(getString(R.string.desktop_remote_sound_requires_video))
+        }
+    }.also { soundButtons.add(it) }
+
+    private fun updateSoundButtons() {
+        val enabled = video.systemAudio
+        soundButtons.forEach { button ->
+            if (button.isSelected != enabled) {
+                button.isSelected = enabled
+                button.setImageResource(if (enabled) R.drawable.ic_voice_call_speaker else R.drawable.ic_voice_call_speaker_off)
+                button.setColorFilter(if (enabled) Color.rgb(0, 123, 95) else Color.rgb(37, 44, 51))
+                button.contentDescription = getString(if (enabled) R.string.desktop_remote_sound_off else R.string.desktop_remote_sound_on)
+                button.tooltipText = button.contentDescription
+            }
+        }
     }
 
     private fun more(anchor: View) {
@@ -541,6 +615,7 @@ class DesktopRemoteControlActivity : Activity(), GalaxySSIMqttClient.Listener {
             .setTitle(R.string.desktop_control_stream_dialog_title)
             .setSingleChoiceItems(labels.toTypedArray(), rates.indexOf(minOf(streamFps, limit))) { dialog, index ->
                 streamFps = rates[index]
+                video.close()
                 streamStarted = false
                 streamRecovery.reset()
                 DesktopRemoteControl.stopScreenshotStream(desktopId)

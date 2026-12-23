@@ -30,7 +30,9 @@ data class DesktopControlAuthorization(
     val allowedTools: List<String>,
     val desktopSessionId: String,
     val desktopSessionExpiresAt: Long,
-    val screenshotStreamMaxFps: Int = DesktopScreenshotStreamPolicy.LEGACY_FPS
+    val screenshotStreamMaxFps: Int = DesktopScreenshotStreamPolicy.LEGACY_FPS,
+    val supportsVideo: Boolean = false,
+    val supportsSystemAudio: Boolean = false
 )
 
 internal fun parseDesktopControlAuthorization(json: JSONObject?): DesktopControlAuthorization? {
@@ -68,7 +70,9 @@ internal fun parseDesktopControlAuthorization(json: JSONObject?): DesktopControl
         },
         desktopSessionId = source.optString("desktop_session_id"),
         desktopSessionExpiresAt = source.optLong("desktop_session_expires_at"),
-        screenshotStreamMaxFps = DesktopScreenshotStreamPolicy.peerLimit(source.optInt("screenshot_stream_max_fps"))
+        screenshotStreamMaxFps = DesktopScreenshotStreamPolicy.peerLimit(source.optInt("screenshot_stream_max_fps")),
+        supportsVideo = source.optBoolean("webrtc_display_v1"),
+        supportsSystemAudio = source.optBoolean("webrtc_system_audio_v1")
     )
 }
 
@@ -916,12 +920,15 @@ object DesktopRemoteControl {
                 state.errorCode = ""
                 if (candidate != null && shouldApplyDesktopScreenshot(state.screenshot, candidate)) {
                     state.screenshot = candidate
+                    stream.frameReceived(pending, System.currentTimeMillis())
                 }
             } else {
+                val code = if (verified) payload.optJSONObject("error")?.optString("code").orEmpty()
+                    else "desktop_action_receipt_unverified"
+                if (stream.awaitingOtherFrame(code, System.currentTimeMillis())) return
                 stopScreenshotStream(desktopId)
                 state.status = if (verified) "failed" else "unverified"
-                state.errorCode = if (verified) payload.optJSONObject("error")?.optString("code").orEmpty()
-                    else "desktop_action_receipt_unverified"
+                state.errorCode = code
                 state.summary = if (verified) payload.optString("summary") else state.errorCode
                 state.at = if (verified) payload.optLong("completed_at") else System.currentTimeMillis()
             }
@@ -1045,7 +1052,7 @@ object DesktopRemoteControl {
         return sent
     }
 
-    private fun prepareSurfaceChange(desktopId: String) {
+    internal fun prepareSurfaceChange(desktopId: String) {
         stopScreenshotStream(desktopId)
         runtime.computeIfAbsent(desktopId) { RuntimeState() }.apply {
             screenshot = null
@@ -1299,11 +1306,15 @@ object DesktopRemoteControl {
                 if (screenshotStreams[desktopId] !== stream || !stream.active ||
                     !stream.offer(pending, System.currentTimeMillis())) return false
             }
-            val sent = GalaxySSIMqttClient.publishDesktopControlPayload(
-                desktopId, payload, durable = false, clientRouteId = link.routes.clientRouteId, transient = true
-            )
-            if (!sent) synchronized(screenshotStreamLock) { stream.remove(pending) }
-            return sent
+            var sent = false
+            try {
+                sent = GalaxySSIMqttClient.publishDesktopControlPayload(
+                    desktopId, payload, durable = false, clientRouteId = link.routes.clientRouteId, transient = true
+                )
+                return sent
+            } finally {
+                if (!sent) synchronized(screenshotStreamLock) { stream.remove(pending) }
+            }
         }
         pendingActions[actionId] = pending
         if (!pending.streamFrame) {
@@ -1335,20 +1346,21 @@ object DesktopRemoteControl {
             val ready = synchronized(screenshotStreamLock) {
                 screenshotStreams[desktopId] === state && state.active && state.hasCapacity(System.currentTimeMillis())
             }
-            if (ready && GalaxySSIMqttClient.isConnected()) {
-                requestAction(
-                    desktopId,
-                    SCREENSHOT,
-                    JSONObject()
-                        .put("stream_frame", true)
-                        .put("stream_fps", state.fps),
-                    durable = false,
-                    stream = state
+            val failed = ready && try {
+                !GalaxySSIMqttClient.isConnected() || !requestAction(
+                    desktopId, SCREENSHOT,
+                    JSONObject().put("stream_frame", true).put("stream_fps", state.fps),
+                    durable = false, stream = state
                 )
+            } catch (error: Exception) {
+                android.util.Log.w("GalaxySSILink", "Display observation deferred: ${error.javaClass.simpleName}")
+                true
             }
             synchronized(screenshotStreamLock) {
                 if (screenshotStreams[desktopId] === state && state.active) {
-                    scheduleScreenshotStreamLocked(desktopId, state, state.nextDelayNanos(start, System.nanoTime()))
+                    val delay = state.nextDelayNanos(start, System.nanoTime())
+                    scheduleScreenshotStreamLocked(desktopId, state,
+                        if (failed) maxOf(delay, TimeUnit.MILLISECONDS.toNanos(500)) else delay)
                 }
             }
         }, delayNanos, TimeUnit.NANOSECONDS)

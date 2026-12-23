@@ -3096,6 +3096,7 @@ app.whenReady().then(async () => {
   if (!hasSingleInstanceLock) return;
   let screenLocked = false;
   let sleeping = false;
+  let displayVideo;
   function resumeRenderer() {
     if (!screenLocked && !sleeping && mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send("sensitive-state:resume");
@@ -3103,11 +3104,13 @@ app.whenReady().then(async () => {
   }
   powerMonitor.on("lock-screen", () => {
     screenLocked = true;
+    displayVideo?.clear();
     clearRendererSensitiveState();
     clearPeerRuntimeFiles();
   });
   powerMonitor.on("suspend", () => {
     sleeping = true;
+    displayVideo?.clear();
     clearRendererSensitiveState();
     clearPeerRuntimeFiles();
   });
@@ -3123,6 +3126,23 @@ app.whenReady().then(async () => {
   clearPeerRuntimeFiles();
   createWindow();
   startBackend();
+  if (!UI_SMOKE && process.platform === "win32") {
+    const endpoint = BACKEND_ORIGIN + "/api/desktop-control/video";
+    displayVideo = require("./desktop_video").installDesktopVideo({
+      allowed: () => !appIsQuitting && !sleeping && !screenLocked &&
+        powerMonitor.getSystemIdleState(1) !== "locked" && Boolean(mainWindow && !mainWindow.isDestroyed()),
+      async request(payload, active) {
+        const response = await desktopFetch(endpoint + (active ? "?active=true" : ""), {
+          method: payload ? "POST" : "GET", signal: AbortSignal.timeout(payload || active ? 4000 : 15000),
+          headers: { "Content-Type": "application/json" }, body: payload ? JSON.stringify(payload) : undefined
+        });
+        if (!response.ok) throw new Error("Display negotiation unavailable");
+        return response.json();
+      }
+    });
+    mainWindow.once("closed", () => displayVideo.close());
+    app.once("before-quit", () => displayVideo.close());
+  }
 });
 
 app.on("second-instance", () => {

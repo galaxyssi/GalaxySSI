@@ -175,6 +175,40 @@ class MqttDesktopControlRoutingTests(unittest.TestCase):
         self.assertEqual(4, self.published[-1]["receipt_version"])
         self.assertTrue(self.published[-1]["signature"])
 
+    def test_display_negotiation_uses_only_the_bound_control_route(self):
+        import desktop_video
+        from test_desktop_control import FakeSurfaceProvider
+
+        broker = desktop_video.VideoBroker()
+        broker.poll(wait=0)
+        with (patch.object(desktop_video, "video", broker),
+              patch.object(self.manager._surfaces, "provider", FakeSurfaceProvider()),
+              patch.object(mqtt_bridge, "get_client", return_value=self.client),
+              patch.object(mqtt_bridge, "_publish_to_registered_client") as publish):
+            auth = self.authorize()
+            self.assertTrue(auth["webrtc_display_v1"])
+            sdp = "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=recvonly\r\n"
+            offer = dict(type="desktop_video_v1", op="offer", stream_id=str(uuid.uuid4()),
+                         authorization_id=auth["authorization_id"], desktop_session_id=auth["desktop_session_id"],
+                         fps=30, sent_at=int(time.time() * 1000), sdp=sdp)
+            restricted = dict(self.client, access=grant_for_executor(False))
+            for client, target, channel in ((restricted, "desktop-test", "control"),
+                                            (self.client, "other", "control"),
+                                            (self.client, "desktop-test", "up")):
+                mqtt_bridge._route_desktop_control_payload(object(), client, self.envelope(target), offer, channel)
+                self.assertEqual([], broker.poll(wait=0))
+            self.assertTrue(mqtt_bridge._route_desktop_control_payload(
+                object(), self.client, self.envelope(), offer, "control"))
+            self.assertEqual(sdp, broker.poll(wait=0)[0]["sdp"])
+            publish.return_value.rc = 0
+            publish.return_value.deferred = False
+            self.assertTrue(broker.reply(dict(id=offer["stream_id"], op="answer", sdp=sdp.replace("recvonly", "sendonly"))))
+            publish.assert_called_once()
+            self.assertEqual(self.client, publish.call_args.args[1])
+            self.assertEqual(offer["stream_id"], publish.call_args.args[2]["stream_id"])
+            self.assertFalse(publish.call_args.kwargs["durable"])
+            self.assertEqual([], self.input.calls)
+
     def test_window_title_and_preview_are_not_queued_for_later_delivery(self) -> None:
         from unittest.mock import Mock
         from desktop_window_review import Window, WINDOW_REVIEW
