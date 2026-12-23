@@ -163,10 +163,18 @@ def ingest_chunk(
         missing = _missing_indices(manifest)
         if missing:
             requested = [int(value) for value in manifest.get("requested_indices") or []]
-            if any(index in missing for index in requested):
+            outstanding = set(requested).intersection(missing)
+            # Peer sends used to idle at every window boundary. Request only
+            # never-requested blocks while the last half is still in flight.
+            peer = (manifest["conversation_id"] == f"peer:{client_route_id}"
+                    and manifest["task_id"].startswith("peer:"))
+            limit = ATTACHMENT_REQUEST_WINDOW_CHUNKS
+            if outstanding and (not peer or len(outstanding) > limit // 2):
                 return None
-            next_window = missing[:ATTACHMENT_REQUEST_WINDOW_CHUNKS]
-            manifest["requested_indices"] = next_window
+            next_window = [i for i in missing if i not in outstanding][:limit - len(outstanding)]
+            if not next_window:
+                return None
+            manifest["requested_indices"] = sorted(outstanding) + next_window
             _write_manifest(transfer_dir, manifest)
             return _receipt_for(manifest, next_window)
         _assemble_verified_attachment(manifest)
@@ -475,10 +483,9 @@ def _missing_indices(manifest: dict) -> list[int]:
     if bool(manifest.get("complete")) and _completed_path(manifest).is_file():
         return []
     transfer_dir = _transfer_directory(manifest)
-    return [
-        index for index in range(int(manifest["chunk_count"]))
-        if not (transfer_dir / f"{index:04d}.chunk").is_file()
-    ]
+    # One directory scan instead of one Windows file query per declared chunk.
+    present = {entry.name for entry in os.scandir(transfer_dir) if entry.is_file(follow_symlinks=False)}
+    return [index for index in range(int(manifest["chunk_count"])) if f"{index:04d}.chunk" not in present]
 
 
 def _assemble_verified_attachment(manifest: dict) -> None:

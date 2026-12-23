@@ -409,7 +409,7 @@ internal class MessageAdapter(
             messages[position].attachments.forEachIndexed { index, attachment ->
                 if (PeerAttachmentTransferProgress.isActive(attachment.transferProgress, attachment.transferState)) {
                     when (val view = holder.attachments.getChildAt(index)) {
-                        is PeerImageAttachmentView -> view.updateProgress(attachment.transferProgress)
+                        is PeerImageAttachmentView -> view.updateProgress(attachment)
                         is PeerFileAttachmentView -> view.updateProgress(attachment)
                     }
                 }
@@ -455,8 +455,8 @@ internal class MessageAdapter(
             onLongPress = { onMessageActions?.invoke(position) }
         )
         layoutParams = LinearLayout.LayoutParams(
-            holder.itemView.dp(238).coerceAtMost(holder.messageMaxWidth()).coerceAtLeast(holder.itemView.dp(200)),
-            holder.itemView.dp(68)
+            holder.itemView.dp(264).coerceAtMost(holder.messageMaxWidth()),
+            LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = holder.itemView.dp(4) }
     }
 

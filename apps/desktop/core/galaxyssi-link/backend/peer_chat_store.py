@@ -222,10 +222,15 @@ class PeerChatStore:
                 raise ValueError("Peer receipt projection scope mismatch")
             # A stored message/card is not proof that its files reached the peer.
             # Artifact delivery keeps its stronger, all-files-receipted projection.
-            if self._decrypt_attachments(row["attachments_json"]):
+            attachments = self._decrypt_attachments(row["attachments_json"])
+            if attachments and not all(item.get("link_file") and item.get("artifact_id") for item in attachments):
                 return self._public(row)
-            changed = connection.execute("""UPDATE peer_messages SET delivery_status='delivered'
-                WHERE message_id=? AND delivery_status IN ('sending','queued','sent','failed')""", (message_id,))
+            status = "sent" if attachments else "delivered"
+            if attachments and row["delivery_status"] == "file_failed_pending":
+                status = "file_failed"
+            changed = connection.execute("""UPDATE peer_messages SET delivery_status=?
+                WHERE message_id=? AND delivery_status IN ('sending','queued','sent','failed','file_failed_pending')""",
+                (status, message_id))
             row = connection.execute("SELECT * FROM peer_messages WHERE message_id=?", (message_id,)).fetchone()
             connection.commit()
         result = self._public(row)
@@ -233,7 +238,7 @@ class PeerChatStore:
             self._notify(result)
         return result
 
-    def mark_outbound_failed(self, client_route_id: str, message_id: str) -> dict | None:
+    def mark_outbound_failed(self, client_route_id: str, message_id: str, *, file_block=False) -> dict | None:
         """Project exhausted delivery, without overwriting a late stored/read receipt."""
         with self._lock, closing(self._connect()) as connection:
             row = connection.execute("SELECT * FROM peer_messages WHERE message_id=?", (message_id,)).fetchone()
@@ -241,8 +246,11 @@ class PeerChatStore:
                 return None
             if row["client_route_id"] != self._seal_route(client_route_id) or row["direction"] != "outbound":
                 raise ValueError("Peer failure projection scope mismatch")
-            changed = connection.execute("""UPDATE peer_messages SET delivery_status='failed'
-                WHERE message_id=? AND delivery_status IN ('sending','queued','sent')""", (message_id,))
+            status = "failed"
+            if file_block:
+                status = "file_failed" if row["delivery_status"] == "sent" else "file_failed_pending"
+            changed = connection.execute("""UPDATE peer_messages SET delivery_status=?
+                WHERE message_id=? AND delivery_status IN ('sending','queued','sent')""", (status, message_id))
             row = connection.execute("SELECT * FROM peer_messages WHERE message_id=?", (message_id,)).fetchone()
             connection.commit()
         result = self._public(row)
@@ -451,6 +459,9 @@ class PeerChatStore:
             "created_at_ms": int(row["created_at_ms"]),
         }
 
+    def notify_progress(self, progress: dict) -> None:
+        self._notify({"file_progress": progress})
+
     def _notify(self, message: dict) -> None:
         with self._lock:
             listeners = list(self._listeners.values())
@@ -476,6 +487,8 @@ class PeerChatStore:
                     max(0, int(item.get("duration_ms") or 0)),
                 ),
                 "artifact_uri": str(item.get("artifact_uri") or "")[:1_024],
+                **{key: str(item[key])[:128] for key in ("transfer_id", "artifact_id") if item.get(key)},
+                **({"link_file": True} if item.get("link_file") is True else {}),
                 "local_path": str(item.get("local_path") or "")[:4_096],
             })
         return normalized

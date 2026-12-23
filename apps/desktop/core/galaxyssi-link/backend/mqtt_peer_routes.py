@@ -362,6 +362,20 @@ class PeerRoutes:
             return Publication(peer.binding.scope, digest, digest, Traffic.MESSAGE, peer.binding.receive_topics,
                                authorized_paths=tuple(self._authorized_paths(peer).items()))
 
+    def direct_file(self, topic, encoded, *, authenticated_identity, on_path):
+        """A normal sealed Signal packet, only on this authenticated direct generation."""
+        with self._lock:
+            peer = self._outbound.get(topic)
+        if not peer:
+            return None
+        with peer.lock:
+            generation = self._authorized_paths(peer).get("tail")
+            if not generation or peer.binding.identity != authenticated_identity:
+                return None
+            digest = hashlib.sha256(encoded).hexdigest()
+            return Publication(peer.binding.scope, digest, digest, Traffic.CHUNK, peer.binding.receive_topics,
+                               authorized_paths=(("tail", generation),), on_path=on_path, direct_only=True)
+
     def transient_publication(self, topic, encoded, traffic, *, authenticated_identity):
         """Small caller-retried queries/receipts may use existing control capacity."""
         if traffic not in {Traffic.CONTROL, Traffic.RECEIPT}:

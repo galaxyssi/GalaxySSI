@@ -23,6 +23,17 @@ internal class PeerImageAttachmentView(context: Context) : FrameLayout(context) 
         }
     }
     private val progressRing = PeerImageTransferProgressView(context)
+    private val rate = android.widget.TextView(context).apply {
+        textSize = 11f
+        setTextColor(Color.WHITE)
+        setBackgroundColor(Color.parseColor("#99000000"))
+        gravity = Gravity.CENTER
+        maxLines = 2
+    }
+    private val meter = PeerProgressDisplay(this, true) { percent, label ->
+        progressRing.progress = percent.coerceAtMost(99)
+        rate.text = label
+    }
     private var requestKey = ""
 
     init {
@@ -36,6 +47,7 @@ internal class PeerImageAttachmentView(context: Context) : FrameLayout(context) 
         addView(image, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(transferShade, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(progressRing, LayoutParams(dp(58), dp(58), Gravity.CENTER))
+        addView(rate, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
     }
 
     fun bind(
@@ -56,6 +68,8 @@ internal class PeerImageAttachmentView(context: Context) : FrameLayout(context) 
         transferShade.visibility = if (active) View.VISIBLE else View.GONE
         progressRing.visibility = if (active) View.VISIBLE else View.GONE
         progressRing.progress = attachment.transferProgress.coerceIn(0, 99)
+        rate.visibility = if (active) View.VISIBLE else View.GONE
+        if (active) meter.show(attachment)
         setOnClickListener { if (!active) onOpen() }
         setOnLongClickListener {
             onLongPress()
@@ -82,7 +96,7 @@ internal class PeerImageAttachmentView(context: Context) : FrameLayout(context) 
         }
     }
 
-    fun updateProgress(percent: Int) { progressRing.progress = percent.coerceIn(0, 99) }
+    fun updateProgress(file: PeerChatAttachment) = meter.show(file)
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 }

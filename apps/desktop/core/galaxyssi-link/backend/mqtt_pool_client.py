@@ -58,6 +58,7 @@ class Publication:
     on_path: object = None
     chunk: ChunkAttempt | None = None
     prefer_mqtt: bool = False
+    direct_only: bool = False
 
 
 class MqttPoolClient:
@@ -304,7 +305,7 @@ class MqttPoolClient:
                 self.policy.discard_attempt(attempt_id)
                 raise
             with self._lock:
-                fallback = ((topic, encoded) if broker == "tail" and _existing is None
+                fallback = ((topic, encoded) if broker == "tail" and not publication.direct_only and _existing is None
                             and publication.traffic != Traffic.RECEIPT else None)
                 self._publications[attempt_id] = (info, publication, fallback, broker, generation)
             if publication.chunk is not None:

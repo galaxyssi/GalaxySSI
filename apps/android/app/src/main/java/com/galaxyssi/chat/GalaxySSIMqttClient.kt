@@ -828,13 +828,15 @@ object GalaxySSIMqttClient {
             return queued
         }
         prepared.forEach { transfer ->
+            AgentUploadMeter.start(transfer)
             notifyMessageListeners(
                 PeerAttachmentTransferProgress.event(
                     transfer,
                     contactId,
                     "outbound",
                     0,
-                    PeerAttachmentTransferProgress.outboundState(transfer.mimeType)
+                    if (AppStore.isDesktopDeviceContact(context, contactId)) PeerAttachmentTransferProgress.STATE_UPLOADING
+                    else PeerAttachmentTransferProgress.outboundState(transfer.mimeType)
                 )
             )
         }
@@ -869,6 +871,7 @@ object GalaxySSIMqttClient {
         }
         if (dispatchQueued) {
             if (client?.isConnected != true) connect(context)
+            dispatchPendingMessages()
             scheduleOutboxRetries()
         }
         return queued
@@ -1870,9 +1873,10 @@ object GalaxySSIMqttClient {
         if (handleResume(link.routes, wire, ingress)) return
         if (handleTransportReceipt(link.routes, wire, ingress, link.desktopId)) return
         if (AndroidMqttChunks.receive(context, link.routes, wire, ingress, peerRoutes, link.desktopId, GalaxySSICrypto.localGalaxySSIId(),
-                onWire = { decoded, transfer -> handleIncomingDecoded(topic, link, decoded, chunkTransferId = transfer) },
+                onWire = { decoded, transfer -> handleIncomingDecoded(topic, link, decoded, chunkTransferId = transfer,
+                    broker = ingress.brokerId) },
                 repeatReceipt = { publishInboundReceipt(link, it) })) return
-        handleIncomingDecoded(topic, link, wire, AndroidMqttDelivery.frame(link.routes, wire, ingress))
+        handleIncomingDecoded(topic, link, wire, AndroidMqttDelivery.frame(link.routes, wire, ingress), broker = ingress.brokerId)
     }
 
     private fun handlePhoneRelationshipWire(
@@ -2042,7 +2046,8 @@ object GalaxySSIMqttClient {
         link: GalaxySSILinkProtocol.ServerLink,
         wire: JSONObject,
         deliveryFrame: MqttDeliveryEnvelope.Frame? = null,
-        chunkTransferId: String? = null
+        chunkTransferId: String? = null,
+        broker: String = ""
     ) {
         val context = appContext ?: return
         if (wire.optString("type") == "pairing_rejected") {
@@ -2122,7 +2127,7 @@ object GalaxySSIMqttClient {
             GalaxySSILinkInbox.Stage.COMPLETED -> return
             GalaxySSILinkInbox.Stage.PENDING -> { schedulePendingIncomingReplay(); return }
             GalaxySSILinkInbox.Stage.STORED -> timedInbound("dispatch") {
-                dispatchIncomingPayload(context, stored.payload, link.desktopId)
+                dispatchIncomingPayload(context, stored.payload, link.desktopId, broker)
             }
         }
     }
@@ -2247,17 +2252,18 @@ object GalaxySSIMqttClient {
     private fun dispatchIncomingPayload(
         context: Context,
         payload: JSONObject,
-        sourceDesktopId: String = payload.optString("desktop_id")
+        sourceDesktopId: String = payload.optString("desktop_id"),
+        broker: String = ""
     ) {
         if (!GalaxySSILinkDeliveryStore.beginIncomingDispatch(context, payload)) {
             deferPendingIncomingReplay(2_000)
             return
         }
-        try { dispatchDesktopPayload(context, payload, sourceDesktopId) }
+        try { dispatchDesktopPayload(context, payload, sourceDesktopId, broker) }
         catch (error: Exception) { retryStoredIncoming(payload, error) }
     }
 
-    private fun dispatchDesktopPayload(context: Context, payload: JSONObject, sourceDesktopId: String) {
+    private fun dispatchDesktopPayload(context: Context, payload: JSONObject, sourceDesktopId: String, broker: String) {
         if (payload.optBoolean("blob_publication") &&
             payload.optString("type") in setOf("artifact_available", "artifact_download_failed")) {
             if (listeners.isNotEmpty()) {
@@ -2400,6 +2406,7 @@ object GalaxySSIMqttClient {
                         sourceDesktopId, payload.optString("client_route_id"), stored
                     )
                 }
+                PeerFileMeter.receive(sourceDesktopId, payload, result, broker)?.let(::notifyMessageListeners)
                 // Reviewed returns use the durable outbox, not the connector's source-message recovery.
                 if (!result.completed && reviewedDocument == null) {
                     AgentDesktopArtifactRecovery.remember(context, payload, sourceDesktopId)
@@ -2771,7 +2778,7 @@ object GalaxySSIMqttClient {
         notifyMessageListeners(
             PeerAttachmentTransferProgress.event(
                 transfer,
-                sourceDesktopId,
+                transfer.scope.contactId,
                 "outbound",
                 progress,
                 if (payload.optString("status") == "stored") {
@@ -2805,14 +2812,13 @@ object GalaxySSIMqttClient {
         val route = desktopLink?.routes ?: AppStore.phoneRoutesForIdentity(context, sourceDesktopId) ?: return
         if (desktopLink != null && !desktopLink.paired) return
         if (route.clientRouteId != transfer.scope.clientRouteId) return
-        synchronized(outboxDispatchLock) { requested.forEach { index ->
-            publishJsonResult(
-                transfer.chunkPayload(index),
-                route.up,
-                transfer.scope.contactId,
-                queueOnly = true
-            ).requireAttachmentQueued()
-        } }
+        requested.chunked(2).forEach { batch ->
+            synchronized(outboxDispatchLock) { batch.forEach { index ->
+                publishJsonResult(transfer.chunkPayload(index), route.up, transfer.scope.contactId,
+                    queueOnly = true, deferQueuedDispatch = true).requireAttachmentQueued()
+            } }
+            dispatchPendingMessages()
+        }
     }
 
     private fun dispatchIncomingAttachmentResult(

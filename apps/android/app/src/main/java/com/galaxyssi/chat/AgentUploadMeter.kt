@@ -78,6 +78,12 @@ internal object AgentUploadMeter {
 
     @Synchronized fun snapshot(key: AgentFileKey): Snapshot? {
         val u = uploads.values.lastOrNull { it.key == key } ?: return null
+        return sample(u)
+    }
+
+    @Synchronized fun byTransfer(id: String): Snapshot? = uploads[id]?.let(::sample)
+
+    private fun sample(u: Upload): Snapshot {
         val done = u.finished != null
         // Weight acknowledged ciphertext ranges by their source chunk, never count retries twice.
         val received = if (done) u.size else u.parts.values.groupBy { it.index }.values.sumOf { versions ->

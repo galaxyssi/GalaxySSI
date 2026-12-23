@@ -94,6 +94,32 @@ class DeliveryBridgeTest(TestCase):
                 "phone-pair", stored_receipt(frame.message.message_id, frame.message.content_hash),
                 receipt_binding(*self.phone_binding.identity)))
 
+    def test_direct_file_one_sealed_bulk_frame_and_no_oversized_fallback(self):
+        from mqtt_broker_pool import PublishReceipt
+        from mqtt_multipath_policy import PhysicalKey
+        client = self.desktop
+        binding = self.desktop_binding
+        generation = 11
+        client.tail.generation = client.policy.direct_generation = lambda peer: generation
+        packet = json.dumps({"scheme": "signal", "body": "q" * 481000})
+        client.tail.publish = Mock(return_value=1)
+        with patch.object(bridge, "get_client", return_value=dict(client_route_id=binding.scope,
+                identity_fingerprint=binding.receiver, local_identity_fingerprint=binding.sender,
+                link_secret=binding.secret)):
+            info = bridge._publish_mqtt_wire_payload(client, binding.send_topic, packet, binding.secret,
+                timing_scope=("pair", "file-one"), transport_traffic="chunk")
+        client.tail.publish.assert_called_once()
+        args, kwargs = client.tail.publish.call_args
+        self.assertTrue(kwargs["chunk"])
+        self.assertEqual(open_wire_packet(args[2], binding.secret), packet.encode())
+        self.assertEqual(info.broker_id, "tail")
+        generation = None
+        client._published(PublishReceipt(1, PhysicalKey("tail", 11, 1), args[3], False))
+        self.assertFalse(info.is_published())
+        self.assertEqual(client._pool.sent, [])
+        self.assertIsNone(client.peer_routes.direct_file(binding.send_topic, args[2],
+                          authenticated_identity=binding.identity, on_path=None))
+
     def test_tail_lost_receipt_retries_same_command_on_mqtt_once_and_switches_back(self):
         from mqtt_broker_pool import PublishReceipt
         from mqtt_multipath_policy import PhysicalKey

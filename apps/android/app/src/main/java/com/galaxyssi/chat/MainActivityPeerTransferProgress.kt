@@ -8,7 +8,7 @@ internal fun MainActivity.handlePeerAttachmentTransferProgress(event: JSONObject
     val transferId = event.optString("transfer_id").takeIf(String::isNotBlank) ?: return true
     val outbound = event.optString("direction") == "outbound"
     val sourceMessageId = event.optString("source_message_id").toLongOrNull()
-    val ordinal = event.optInt("attachment_ordinal", 0).coerceAtLeast(0)
+    val ordinal = event.optInt("attachment_ordinal", -1)
     val progress = event.optInt("progress", 0).coerceIn(0, 100)
     val state = event.optString("state")
     val remoteSourceMessageId = event.optString("source_message_id")
@@ -40,9 +40,12 @@ internal fun MainActivity.handlePeerAttachmentTransferProgress(event: JSONObject
     val updated = message.attachments.toMutableList()
     val attachmentIndex = updated.indexOfFirst { it.transferId == transferId }
         .takeIf { it >= 0 }
-        ?: ordinal.takeIf { it in updated.indices }
+        ?: ordinal.takeIf { outbound && it in updated.indices }
     if (attachmentIndex != null) {
-        updated[attachmentIndex] = progressAttachment(event, updated[attachmentIndex], progress, state)
+        val previous = updated[attachmentIndex]
+        if (previous.transferId == transferId && (previous.transferState == PeerAttachmentTransferProgress.STATE_COMPLETE ||
+                state != PeerAttachmentTransferProgress.STATE_COMPLETE && progress < previous.transferProgress)) return true
+        updated[attachmentIndex] = progressAttachment(event, previous, progress, state)
     } else {
         updated += progressAttachment(event, null, progress, state)
     }
@@ -149,7 +152,7 @@ private fun progressAttachment(
         },
         sizeBytes = existing?.sizeBytes?.takeIf { outbound && it > 0L } ?: displaySize,
         uri = event.optString("uri").ifBlank { existing?.uri.orEmpty() },
-        artifactUri = existing?.artifactUri.orEmpty(),
+        artifactUri = existing?.artifactUri.orEmpty().ifBlank { event.optString("artifact_uri") },
         transferId = event.optString("transfer_id"),
         sha256 = event.optString("sha256"),
         durationMillis = event.optLong("duration_ms", existing?.durationMillis ?: 0L),

@@ -29,7 +29,11 @@ internal class PeerFileAttachmentView(context: Context) : FrameLayout(context) {
     private val detailView = TextView(context).apply {
         setTextColor(context.getColor(R.color.text_secondary))
         textSize = 12f
-        maxLines = 1
+        maxLines = 2
+    }
+    private val meter = PeerProgressDisplay(this, false) { percent, label ->
+        progressRing.progress = percent
+        detailView.text = label
     }
 
     init {
@@ -72,11 +76,7 @@ internal class PeerFileAttachmentView(context: Context) : FrameLayout(context) {
         nameView.text = attachment.name
         val size = AgentInputAttachment.humanSize(attachment.sizeBytes)
         detailView.text = when {
-            active -> context.getString(
-                R.string.peer_attachment_downloading_progress,
-                size,
-                attachment.transferProgress.coerceIn(0, 99)
-            )
+            active -> ""
             !mine && available -> context.getString(R.string.peer_attachment_not_downloaded, size)
             !mine && failed -> context.getString(R.string.peer_attachment_download_retry, size)
             else -> size
@@ -87,6 +87,8 @@ internal class PeerFileAttachmentView(context: Context) : FrameLayout(context) {
         fileIcon.visibility = if (active) View.INVISIBLE else View.VISIBLE
         progressRing.visibility = if (active) View.VISIBLE else View.INVISIBLE
         progressRing.progress = attachment.transferProgress.coerceIn(0, 100)
+        if (active || attachment.transferState == PeerAttachmentTransferProgress.STATE_COMPLETE &&
+            PeerFileMeter.sample(attachment) != null) meter.show(attachment)
         background = context.getDrawable(
             if (mine) R.drawable.bubble_self_background else R.drawable.bubble_other_background
         )
@@ -99,9 +101,7 @@ internal class PeerFileAttachmentView(context: Context) : FrameLayout(context) {
     }
 
     fun updateProgress(attachment: PeerChatAttachment) {
-        progressRing.progress = attachment.transferProgress.coerceIn(0, 99)
-        detailView.text = context.getString(R.string.peer_attachment_downloading_progress,
-            AgentInputAttachment.humanSize(attachment.sizeBytes), attachment.transferProgress.coerceIn(0, 99))
+        meter.show(attachment)
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
