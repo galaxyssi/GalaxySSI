@@ -7,9 +7,9 @@ import java.net.Socket
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.security.SecureRandom
-import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Mac
@@ -128,13 +128,14 @@ internal class TailscaleLink(
 
     fun generation(scope: String): Long? = sessions[scope]?.takeIf { it.ready() }?.generation
     fun activeTopics() = sessions.values.filter { it.ready() }.flatMap { it.binding.receiveTopics }.toSet()
-    fun publish(generation: Long, topic: String, bytes: ByteArray, attempt: String): Long? =
-        sessions.values.firstOrNull { it.generation == generation }?.send(topic, bytes, attempt)
+    fun publish(generation: Long, topic: String, bytes: ByteArray, attempt: String, chunk: Boolean = false): Long? =
+        sessions.values.firstOrNull { it.generation == generation }?.send(topic, bytes, attempt, chunk)
 
     private inner class Session(val socket: Socket, val binding: MqttPeerRoutes.Binding,
                                 val address: String, val generation: Long, val key: ByteArray) {
         private val pending = mutableMapOf<Long, Pair<MqttBrokerPool.PublishReceipt, Long>>()
-        private val queue = ArrayBlockingQueue<ByteArray>(2 * MqttBrokerCatalog.INFLIGHT_PACKETS + 2)
+        private val queue = MqttSendQueue<ByteArray>()
+        private val queued = Semaphore(0)
         private var counter = 0L
         @Volatile private var seen = now()
         fun current() = !closed && !socket.isClosed && peers[binding.scope] == binding &&
@@ -142,13 +143,20 @@ internal class TailscaleLink(
 
         @Synchronized fun ready() = current() && now() - seen < 10000 && pending.values.all { now() - it.second < 10000 }
 
-        @Synchronized fun send(topic: String, data: ByteArray, attempt: String): Long? {
+        @Synchronized private fun offer(body: ByteArray, chunk: Boolean): Boolean {
+            if (queue.size >= 2 * MqttBrokerCatalog.INFLIGHT_PACKETS + 2) return false
+            queue.add(body, chunk)
+            queued.release()
+            return true
+        }
+
+        @Synchronized fun send(topic: String, data: ByteArray, attempt: String, chunk: Boolean): Long? {
             if (!ready() || topic !in binding.sendTopics || pending.size >= MqttBrokerCatalog.INFLIGHT_PACKETS) return null
             val id = ++counter
             val name = topic.toByteArray()
             val body = ByteBuffer.allocate(11 + name.size + data.size).put('D'.code.toByte()).putLong(id)
                 .putShort(name.size.toShort()).put(name).put(data).array()
-            if (!queue.offer(body)) return null
+            if (!offer(body, chunk)) return null
             val physical = MqttMultipathPolicy.PhysicalKey("tail", generation, id.toInt())
             pending[id] = MqttBrokerPool.PublishReceipt(id, physical, attempt, true) to now()
             return id
@@ -164,7 +172,8 @@ internal class TailscaleLink(
             try {
                 var seq = 0L
                 while (current()) {
-                    val body = queue.poll(3, TimeUnit.SECONDS) ?: byteArrayOf('P'.code.toByte())
+                    val body = if (queued.tryAcquire(3, TimeUnit.SECONDS)) synchronized(this) { queue.removeFirst() }
+                        else byteArrayOf('P'.code.toByte())
                     if (!ready()) break
                     output.writeInt(body.size)
                     output.write(body)
@@ -199,7 +208,7 @@ internal class TailscaleLink(
                         require(topic in binding.receiveTopics &&
                             mqttPublishPacketBytes(topic, frame.remaining()) <= MqttBrokerCatalog.PACKET_BYTES)
                         packet(MqttBrokerPool.Ingress("tail", generation, seen), topic, body.copyOfRange(frame.position(), size))
-                        check(queue.offer(byteArrayOf('A'.code.toByte()) + sequence(id)))
+                        check(offer(byteArrayOf('A'.code.toByte()) + sequence(id), chunk = false))
                     }
                     else -> error("Unexpected link frame")
                 }

@@ -842,14 +842,19 @@ def pending_outbound(
     limit: int | None = None,
     now: float | None = None,
     client_route_id: str = "",
+    artifact_priority: int | None = None,
+    artifact_limit: int = 0,
+    active_messages: set[tuple[str, str]] | None = None,
 ) -> list[dict]:
     retry_limit = OUTBOUND_MAX_ATTEMPTS if max_attempts is None else max(1, int(max_attempts))
     observed_at = time.time() if now is None else float(now)
     normalized_route_id = str(client_route_id or "").strip()
     batch_limit = None if limit is None else max(0, int(limit))
-    if batch_limit == 0:
+    if batch_limit == 0 and not artifact_limit:
         return []
     selected = []
+    artifacts = []
+    blocked = set()
     with _lock:
         db = _connect()
         try:
@@ -859,7 +864,7 @@ def pending_outbound(
             )
             if normalized_route_id:
                 candidates = db.execute(
-                    """SELECT client_route_id,message_id,attempts,updated_at,status
+                    """SELECT client_route_id,message_id,attempts,updated_at,status,priority
                        FROM outbound_messages
                        WHERE client_route_id=? AND status IN ('queued','sending','published')
                        ORDER BY priority DESC, CASE attempts WHEN 0 THEN 0 ELSE 1 END, created_at""",
@@ -867,7 +872,7 @@ def pending_outbound(
                 )
             else:
                 candidates = db.execute(
-                    """SELECT client_route_id,message_id,attempts,updated_at,status
+                    """SELECT client_route_id,message_id,attempts,updated_at,status,priority
                        FROM outbound_messages
                        WHERE status IN ('queued','sending','published')
                        ORDER BY priority DESC, CASE attempts WHEN 0 THEN 0 ELSE 1 END, created_at"""
@@ -876,16 +881,25 @@ def pending_outbound(
             # Decrypting the whole backlog under the caller's publish lock stalls
             # unrelated routes, even when only a handful of packets can be sent.
             try:
-                for route, message, attempts, updated_at, status in candidates:
+                for route, message, attempts, updated_at, status, priority in candidates:
+                    # A file backlog or its retry timer must not consume the
+                    # candidate budget for a command on the same connection.
+                    is_artifact = priority == artifact_priority
+                    lane = artifacts if is_artifact else selected
+                    capacity = artifact_limit if is_artifact else batch_limit
+                    if is_artifact in blocked or (capacity is not None and len(lane) >= capacity):
+                        continue
+                    if active_messages and (normalized_route_id or _unroute(route), message) in active_messages:
+                        continue
                     due = int(attempts) < retry_limit and _outbound_retry_due(
                         str(status), int(attempts), float(updated_at), observed_at,
                     )
                     if due:
-                        selected.append((route, message))
-                        if batch_limit is not None and len(selected) >= batch_limit:
-                            break
+                        lane.append((route, message))
                     elif normalized_route_id and status == "queued":
-                        # Preserve the existing same-session retry barrier.
+                        blocked.add(is_artifact)
+                    if ((False in blocked or (batch_limit is not None and len(selected) >= batch_limit))
+                            and (True in blocked or len(artifacts) >= artifact_limit)):
                         break
             finally:
                 candidates.close()
@@ -893,7 +907,7 @@ def pending_outbound(
                 """SELECT client_route_id,message_id,topic,wire_payload,attempts,created_at,
                           updated_at,status,priority,transport_traffic FROM outbound_messages
                    WHERE client_route_id=? AND message_id=?""", key,
-            ).fetchone() for key in selected]
+            ).fetchone() for key in selected + artifacts]
             db.commit()
         finally:
             db.close()

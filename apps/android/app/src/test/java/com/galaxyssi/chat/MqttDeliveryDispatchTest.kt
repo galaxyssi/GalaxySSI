@@ -162,6 +162,18 @@ class MqttDeliveryDispatchTest {
         assertEquals(1, rig.transport.delivery.diagnostics().messages)
     }
 
+    @Test fun chunkBackpressureDoesNotConsumeMessageOrControlCapacity() = ready().use { rig ->
+        rig.earlyAck = false
+        repeat(9) { send(rig, descriptor("part-$it", "chunk")) }
+        assertThrows(MqttPoolTransport.BackpressureException::class.java) {
+            send(rig, descriptor("waiting", "chunk"))
+        }
+        send(rig, descriptor("text"))
+        send(rig, descriptor("stop", "control"))
+        assertEquals(12, packets(rig).size)
+        assertEquals(11, rig.transport.delivery.diagnostics().messages)
+    }
+
     @Test fun capacityIsSharedAndReservesTwoControlSlots() = ready().use { rig ->
         rig.earlyAck = false
         repeat(10) { send(rig, descriptor("message-$it")) }

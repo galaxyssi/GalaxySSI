@@ -9573,6 +9573,7 @@ def flush_outbound_messages(
         # retry timers whose MQTT tokens are still owned by Paho.
         terminal_emergency_available = max(0, MAX_DURABLE_OUTBOUND_INFLIGHT + 1 - global_inflight)
         artifact_available = None
+        file_candidates: list[dict] = []
         route_candidates: list[list[dict]] = []
         for paired_client in _ordered_outbound_clients(preferred_client_route_id):
             client_route_id = str(paired_client.get("client_route_id") or "")
@@ -9589,6 +9590,9 @@ def flush_outbound_messages(
             candidates = pending_outbound(
                 limit=MAX_DURABLE_OUTBOUND_BATCH,
                 client_route_id=client_route_id,
+                artifact_priority=OUTBOUND_PRIORITY_ARTIFACT,
+                artifact_limit=MAX_ARTIFACT_OUTBOUND_INFLIGHT_PER_CLIENT,
+                active_messages=broker_owned_messages,
             )
             accepted: list[dict] = []
             terminal_reserve_used = False
@@ -9616,7 +9620,7 @@ def flush_outbound_messages(
                                 active_messages=broker_owned_messages, awaiting_broker_only=True,
                                 active_priorities=broker_priorities))
                     if artifact_available > 0 and route_artifact_available > 0:
-                        accepted.append(candidate)
+                        file_candidates.append(candidate)
                         artifact_available -= 1
                         route_artifact_available -= 1
                     continue
@@ -9654,6 +9658,8 @@ def flush_outbound_messages(
                 if len(selected) >= MAX_DURABLE_OUTBOUND_BATCH:
                     break
             route_candidates = next_round
+        # Round-robin all interactive routes before filling spare slots with files.
+        selected.extend(file_candidates[:MAX_DURABLE_OUTBOUND_BATCH - len(selected)])
         try:
             eligible = []
             for pending in selected:

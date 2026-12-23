@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 from mqtt_multipath_policy import Traffic
 from mqtt_peer_routes import PeerBinding, PeerRoutes
 from mqtt_pool_client import MqttPoolClient
-from tailscale_link import MAGIC, TailServer, local_address, read, tag
+from tailscale_link import MAGIC, TailServer, _Session, local_address, read, tag
 from tests.mqtt_pool_fixture import ManualPool
 
 
@@ -47,6 +47,16 @@ class TailscaleLinkTest(unittest.TestCase):
         self.peer.sendall(tag(session, b"ready", self.seed))
         self.assertTrue(ready.wait(3))
         self.assertTrue(self.routes.ready("phone"))
+
+    def test_unsent_file_packets_yield_without_reordering_either_lane(self):
+        session = _Session(self.server, self.peer, self.binding, 1, b"fixture")
+        session.send("down", b"part-a", "first", chunk=True)
+        session.send("down", b"command", "second")
+        session.send("down", b"part-b", "third", chunk=True)
+        session.send("down", b"chat", "fourth")
+        frames = [session.outbox.get_nowait()[2] for _ in range(4)]
+        self.assertEqual([b"command", b"chat", b"part-a", b"part-b"], [f[15:] for f in frames])
+        self.assertEqual([2, 4, 1, 3], [int.from_bytes(f[1:9], "big") for f in frames])
 
     def test_no_business_readiness_for_wrong_pair(self):
         self.peer.sendall(self.nonce + tag(b"j" * 43, b"phone", self.seed))

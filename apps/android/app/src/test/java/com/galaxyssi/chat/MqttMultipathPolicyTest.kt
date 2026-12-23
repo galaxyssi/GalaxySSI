@@ -360,10 +360,12 @@ class MqttMultipathPolicyTest {
         assertEquals(300L, result[1].delayMs)
     }
 
-    @Test fun capacityIsGlobalAndReservesControlSlots() {
+    @Test fun capacityIsGlobalAndChunksLeaveMessageAndControlSlots() {
         val policy = ready()
-        repeat(10) { assertTrue(policy.reserve("$it", attempt(peer = "$it", path = brokers.sorted()[it % 3],
+        repeat(9) { assertTrue(policy.reserve("$it", attempt(peer = "$it", path = brokers.sorted()[it % 3],
             traffic = MqttMultipathPolicy.Traffic.CHUNK))) }
+        assertFalse(policy.reserve("chunk", attempt(traffic = MqttMultipathPolicy.Traffic.CHUNK)))
+        assertTrue(policy.reserve("text", attempt()))
         assertFalse(policy.reserve("ordinary", attempt()))
         assertTrue(policy.reserve("stop", attempt(traffic = MqttMultipathPolicy.Traffic.CONTROL)))
         assertTrue(policy.reserve("final", attempt(traffic = MqttMultipathPolicy.Traffic.FINAL)))
@@ -379,7 +381,8 @@ class MqttMultipathPolicyTest {
                 policy.reserve("$index", attempt(peer = "$index", path = brokers.sorted()[index % 3],
                     traffic = MqttMultipathPolicy.Traffic.CHUNK))
             } })
-            assertEquals(10, results.count { it.get() })
+            assertEquals(9, results.count { it.get() })
+            assertTrue(policy.reserve("text", attempt()))
         } finally { executor.shutdownNow() }
     }
 

@@ -57,7 +57,7 @@ class ChunkExchangeTest(unittest.TestCase):
         direct = []
         desktop.policy.direct_generation = lambda peer: generation
 
-        def capture(gen, topic, data, attempt):
+        def capture(gen, topic, data, attempt, *, chunk):
             direct.append(("tail", gen, topic, data, attempt))
             desktop._published(PublishReceipt(1, PhysicalKey("tail", gen, 1), attempt, True))
             return 1

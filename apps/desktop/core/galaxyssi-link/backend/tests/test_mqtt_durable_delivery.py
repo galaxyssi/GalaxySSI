@@ -229,7 +229,7 @@ class MqttDurableDeliveryTest(unittest.TestCase):
 
     def test_pending_broker_ack_does_not_republish_or_block_another_route(self) -> None:
         clients = [paired_client("slow"), paired_client("healthy")]
-        def pending(*, client_route_id, limit):
+        def pending(*, client_route_id, limit, **kwargs):
             return [{"client_route_id": client_route_id, "message_id": "same-id",
                      "topic": "old", "wire_payload": "same-ciphertext"}]
         with (
@@ -387,7 +387,7 @@ class MqttDurableDeliveryTest(unittest.TestCase):
         }
         published_topics: list[str] = []
 
-        def pending(*, client_route_id: str, limit: int):
+        def pending(*, client_route_id: str, limit: int, **kwargs):
             return [dict(item) for item in candidates[client_route_id][:limit]]
 
         def publish(_mqttc, topic: str, _wire_payload: str, _link_secret: str, *, timing_scope=None, transport_traffic="message"):

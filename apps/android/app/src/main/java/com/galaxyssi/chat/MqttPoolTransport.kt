@@ -118,8 +118,9 @@ internal class MqttPoolTransport(
             listener.onPacket(ingress, topic, payload)
         override fun onPublish(receipt: MqttBrokerPool.PublishReceipt) = onPhysicalPublished(receipt)
     })
-    private fun send(broker: String, generation: Long, topic: String, payload: ByteArray, attempt: String): Long? =
-        if (broker == "tail") tail?.publish(generation, topic, payload, attempt)
+    private fun send(broker: String, generation: Long, topic: String, payload: ByteArray, attempt: String,
+                     traffic: MqttMultipathPolicy.Traffic): Long? =
+        if (broker == "tail") tail?.publish(generation, topic, payload, attempt, traffic == MqttMultipathPolicy.Traffic.CHUNK)
         else pool.publish(broker, generation, topic, payload, attempt)
 
     val delivery = MqttDeliveryDispatch(policy, ::send, { token, accepted ->
@@ -316,7 +317,7 @@ internal class MqttPoolTransport(
             synchronized(lock) { publications[attempt] = Pending(token, broker, generation, notify && !descriptor.bootstrap, fallback) }
             descriptor.chunk?.let { policy.trackChunk(descriptor.peer, it, broker, generation, size.toInt(), at) }
             attemptedPhysicalPublish = true
-            if (send(broker, generation, topic, payload, attempt) != null) return token
+            if (send(broker, generation, topic, payload, attempt, descriptor.traffic) != null) return token
             descriptor.chunk?.let { policy.discardChunk(descriptor.peer, it) }
             synchronized(lock) { publications.remove(attempt) }
             policy.discardAttempt(attempt)

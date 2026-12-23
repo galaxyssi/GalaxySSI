@@ -59,6 +59,29 @@ class DesktopScreenshotBudgetTest(unittest.TestCase):
             result = encode_desktop_screenshot(source)
             self.assertEqual((1280, 720), (result.width, result.height))
 
+    def test_fast_stream_reduces_synthetic_surface_preserving_input_coordinates(self):
+        for size in ((1920, 1080), (3840, 2160), (1080, 1920)):
+            with self.subTest(size=size), patch("desktop_control.os.name", "nt"), \
+                    patch("PIL.ImageGrab.grab", return_value=Image.new("RGB", size, "white")) as grab:
+                result = capture_desktop_screenshot(
+                    {"left": -100, "top": 20, "width": size[0], "height": size[1]}, fast_stream=True
+                )
+                grab.assert_called_once_with(bbox=(-100, 20, size[0] - 100, size[1] + 20), all_screens=True)
+                self.assertEqual(size, (result["original_width"], result["original_height"]))
+                with Image.open(BytesIO(base64.b64decode(result["image_base64"]))) as decoded:
+                    self.assertEqual("JPEG", decoded.format)
+                    self.assertEqual((960, 540) if size[0] > size[1] else (540, 960), decoded.size)
+                self.assertLessEqual(result["bytes"], MAX_SCREENSHOT_BYTES)
+
+    def test_fast_stream_dense_frame_has_one_bounded_fallback(self):
+        with Image.frombytes("RGB", (960, 540), Random(0).randbytes(960 * 540 * 3)) as source, \
+                patch.object(Image.Image, "save", autospec=True, side_effect=Image.Image.save) as save:
+            result = encode_desktop_screenshot(source, fast_stream=True)
+            self.assertEqual(2, save.call_count)
+            self.assertEqual((512, 288), (result.width, result.height))
+            self.assertLessEqual(len(result.data), MAX_SCREENSHOT_BYTES)
+            self.assertEqual((960, 540), source.size)
+
     def test_portrait_frame_keeps_aspect_ratio(self):
         with Image.new("RGB", (1080, 1920), "white") as source:
             result = encode_desktop_screenshot(source)

@@ -68,7 +68,8 @@ ACTION_TTL_MILLIS = 30_000
 DESKTOP_SESSION_TTL_SECONDS = 30 * 60
 MAX_CLOCK_SKEW_MILLIS = 30_000
 MIN_SCREENSHOT_STREAM_FPS = 1
-MAX_SCREENSHOT_STREAM_FPS = 3
+LEGACY_SCREENSHOT_STREAM_FPS = 3
+MAX_SCREENSHOT_STREAM_FPS = 30
 MAX_AUDIT_EVENTS = 1_000
 MAX_RECENT_ACTIONS = 256
 MAX_RECENT_TRANSIENT_ACTIONS = 16
@@ -262,6 +263,7 @@ class DesktopControlManager:
         self._window_review = WindowReview(now)
         self._offers: dict[str, dict[str, Any]] = {}
         self._recent_transient_actions: dict[str, dict[str, Any]] = {}
+        self._waiting_stream_frames: dict[str, tuple[int, str]] = {}
         self._state = self._load()
         self._custom_screenshot_provider = screenshot_provider is not None
         self._custom_perception_service = perception_service is not None
@@ -609,6 +611,8 @@ class DesktopControlManager:
     def _capture_surface(
         self,
         desktop_session_id: str,
+        *,
+        fast_stream: bool = False,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         catalog = self._surface_catalog(desktop_session_id)
         target = dict(catalog.get("target") or {})
@@ -623,6 +627,7 @@ class DesktopControlManager:
         else:
             screenshot = capture_desktop_screenshot(
                 bounds=target.get("bounds"),
+                fast_stream=fast_stream,
             )
         screenshot = dict(screenshot)
         screenshot["surface"] = {
@@ -738,6 +743,7 @@ class DesktopControlManager:
         ) = self._validate_request(payload, paired_client)
         stream_fps = self._screenshot_stream_fps(tool_id, arguments)
         stream_frame = stream_fps is not None
+        fast_stream = (stream_fps or 0) > LEGACY_SCREENSHOT_STREAM_FPS
         interactive_input = arguments.get("interactive_input") is True
         if interactive_input and tool_id not in {CLICK_XY, TYPE_TEXT, HOTKEY, SCROLL}:
             raise DesktopControlError("invalid_input", "Interactive input is not supported by this tool")
@@ -771,6 +777,12 @@ class DesktopControlManager:
                 }
                 while len(self._recent_transient_actions) > MAX_RECENT_TRANSIENT_ACTIONS:
                     self._recent_transient_actions.pop(next(iter(self._recent_transient_actions)))
+                if fast_stream:
+                    # Only the freshest request waiting for the input lock needs pixels.
+                    waiting = self._waiting_stream_frames.get(desktop_session_id)
+                    sent_at = int(payload["sent_at"])
+                    if waiting is None or sent_at >= waiting[0]:
+                        self._waiting_stream_frames[desktop_session_id] = (sent_at, action_id)
         else:
             with self._lock:
                 previous = self._state["recent_actions"].get(action_id)
@@ -941,15 +953,21 @@ class DesktopControlManager:
                         desktop_session_id,
                     )
                 elif tool_id == SCREENSHOT:
-                    screenshot, _catalog = self._capture_surface(
-                        desktop_session_id,
-                    )
-                    output = {"screenshot": screenshot}
                     if stream_frame:
                         output.update({
                             "stream_frame": True,
                             "stream_fps": stream_fps,
                         })
+                    if fast_stream:
+                        with self._lock:
+                            waiting = self._waiting_stream_frames.get(desktop_session_id)
+                        if not waiting or waiting[1] != action_id or int(self.now() * 1000) > int(payload["expires_at"]):
+                            output["stream_skipped"] = True
+                    if not output.get("stream_skipped"):
+                        screenshot, _catalog = self._capture_surface(
+                            desktop_session_id, fast_stream=fast_stream,
+                        )
+                        output["screenshot"] = screenshot
                 elif tool_id == PERCEIVE:
                     try:
                         output = self._capture_surface_perception(
@@ -1272,6 +1290,13 @@ class DesktopControlManager:
                     )
                     self._save_locked()
             return receipt
+
+        finally:
+            if fast_stream:
+                with self._lock:
+                    waiting = self._waiting_stream_frames.get(desktop_session_id)
+                    if waiting and waiting[1] == action_id:
+                        self._waiting_stream_frames.pop(desktop_session_id)
 
     def _validate_request(
         self,
@@ -1734,6 +1759,7 @@ class DesktopControlManager:
             "revoked_at": int(row.get("revoked_at") or 0),
             "revoke_reason": str(row.get("revoke_reason") or ""),
             "desktop_session_id": str(desktop_session.get("handle_id") or ""),
+            "screenshot_stream_max_fps": MAX_SCREENSHOT_STREAM_FPS,
             "desktop_session_expires_at": int(
                 desktop_session.get("expires_at") or 0
             ),
@@ -1858,6 +1884,8 @@ class DesktopControlManager:
                 "invalid_input",
                 "stream_frame is only valid for desktop screenshots",
             )
+        if type(arguments.get("stream_fps")) is not int:
+            raise DesktopControlError("invalid_input", "stream_fps must be an integer")
         return self._bounded_int(
             arguments.get("stream_fps"),
             "stream_fps",
@@ -2155,6 +2183,8 @@ class WindowsInputController:
 
 def capture_desktop_screenshot(
     bounds: Mapping[str, Any] | None = None,
+    *,
+    fast_stream: bool = False,
 ) -> dict[str, Any]:
     if os.name != "nt":
         raise DesktopControlError("screen_capture_failed", "Desktop screen capture requires Windows")
@@ -2174,16 +2204,16 @@ def capture_desktop_screenshot(
         source = ImageGrab.grab(
             bbox=bbox,
             all_screens=bbox is not None,
-        ).convert("RGB")
+        )
     except Exception as exc:
         raise DesktopControlError("screen_capture_failed", str(exc) or "Windows screen capture failed") from exc
     original_width, original_height = source.size
     try:
-        transport = encode_desktop_screenshot(source)
+        transport = encode_desktop_screenshot(source, fast_stream=fast_stream)
     finally:
         source.close()
     if transport is None:
-        raise DesktopControlError("screenshot_too_large", "Single-pass Desktop screenshot exceeds the 100 KB limit")
+        raise DesktopControlError("screenshot_too_large", "Desktop screenshot exceeds the 100 KB limit")
     return {
         "image_mime": transport.mime_type,
         "image_base64": base64.b64encode(transport.data).decode("ascii"),

@@ -85,7 +85,8 @@ class MqttPoolClient:
 
     def _send(self, broker, generation, topic, encoded, *, attempt_id):
         if broker == "tail":
-            return self.tail.publish(generation, topic, encoded, attempt_id)
+            return self.tail.publish(generation, topic, encoded, attempt_id,
+                                     chunk=self.policy.is_chunk_attempt(attempt_id))
         return self._pool.publish(broker, generation, topic, encoded, attempt_id=attempt_id)
 
     def _direct_changed(self):

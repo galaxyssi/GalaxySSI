@@ -91,7 +91,11 @@ internal class GalaxySSILinkOutboxDatabase(
 
     @Synchronized
     fun canEnqueue(routeScope: String, control: Boolean, payloadType: String = ""): Boolean {
-        val limit = if (control) 64 else 56
+        val limit = when {
+            control -> 64
+            MqttTrafficPolicy.isChunk(payloadType) -> 52 // Leave a batch for ordinary messages, too.
+            else -> 56
+        }
         return readableDatabase.rawQuery(
             "SELECT COUNT(*) FROM $TABLE_OUTBOX WHERE status <> 'held_unclassified' AND (route_scope = ? OR route_scope = '')" +
                 if (payloadType == "artifact_blob_capability" && routeScope.isNotBlank())
@@ -286,10 +290,19 @@ internal class GalaxySSILinkOutboxDatabase(
                 add(attachmentMaxAttempts.toString())
             }
         }.toTypedArray()
-        val candidateLimit = if (limit == Int.MAX_VALUE) null else (limit * ROUTE_FAIRNESS_LOOKAHEAD)
-            .coerceAtLeast(limit)
-            .toString()
-        return queryItems(selection, arguments, "next_attempt_at ASC, created_at ASC, rowid ASC", candidateLimit)
+        val order = "next_attempt_at ASC, created_at ASC, rowid ASC"
+        if (limit == Int.MAX_VALUE) return queryItems(selection, arguments, order)
+        // Keep the oldest window for route fairness, but also see messages behind a full
+        // window of chunks. Union row IDs before decrypting and retain the original order.
+        val due = "SELECT rowid FROM $TABLE_OUTBOX WHERE $selection"
+        val lookahead = limit.toLong() * ROUTE_FAIRNESS_LOOKAHEAD
+        return queryItems(
+            "rowid IN ($due ORDER BY $order LIMIT $lookahead) OR " +
+                "rowid IN ($due AND payload_type NOT IN ('${MqttTrafficPolicy.ATTACHMENT_CHUNK}'," +
+                "'${MqttTrafficPolicy.ARTIFACT_CHUNK}') ORDER BY $order LIMIT $limit)",
+            arguments + arguments,
+            order
+        )
     }
 
     @Synchronized

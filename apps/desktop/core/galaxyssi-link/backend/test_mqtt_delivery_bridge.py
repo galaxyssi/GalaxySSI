@@ -102,7 +102,7 @@ class DeliveryBridgeTest(TestCase):
         for client in (self.desktop, self.phone):
             client.policy.direct_generation = lambda peer: generation
 
-            def capture(gen, topic, data, attempt, owner=client):
+            def capture(gen, topic, data, attempt, owner=client, *, chunk):
                 direct.append(("tail", gen, topic, data, attempt))
                 owner._published(PublishReceipt(1, PhysicalKey("tail", gen, 1), attempt, True))
                 return 1

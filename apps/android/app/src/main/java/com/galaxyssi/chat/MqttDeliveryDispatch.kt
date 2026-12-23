@@ -8,7 +8,7 @@ import java.util.UUID
 /** Bounded physical copies. The existing durable outbox, not this scheduler, owns restart/retry. */
 internal class MqttDeliveryDispatch(
     private val policy: MqttMultipathPolicy,
-    private val publish: (String, Long, String, ByteArray, String) -> Long?,
+    private val publish: (String, Long, String, ByteArray, String, MqttMultipathPolicy.Traffic) -> Long?,
     private val completed: (IMqttDeliveryToken, Boolean) -> Unit,
     private val now: () -> Long
 ) : AutoCloseable {
@@ -20,6 +20,7 @@ internal class MqttDeliveryDispatch(
         val started: Long, val scheduled: MutableList<Scheduled>) {
         val key = delivery.peer to delivery.message
         val attempts = mutableSetOf<String>()
+        var attemptedPublish = false
         var accepted = false
         var publishing = false
         var finished = false
@@ -34,32 +35,36 @@ internal class MqttDeliveryDispatch(
     private fun priority(job: Job) = job.delivery.message.traffic in setOf("control", "receipt", "final")
     private fun disconnected(): Nothing = throw MqttException(MqttException.REASON_CODE_CLIENT_NOT_CONNECTED.toInt())
 
-    private fun plans(delivery: Delivery, at: Long): List<MqttMultipathPolicy.Dispatch> {
+    private fun plans(delivery: Delivery, at: Long, includeCongested: Boolean = false): List<MqttMultipathPolicy.Dispatch> {
         // Evaluate relationship callbacks outside the policy lock.
         val authorized = policy.plan(delivery.peer, delivery.message.messageId, MqttMultipathPolicy.Traffic.CONTROL,
-            1, delivery.receiveTopics, at).filter { delivery.authorized(it.brokerId, it.generation) }
+            1, delivery.receiveTopics, at, includeCongested = includeCongested)
+            .filter { delivery.authorized(it.brokerId, it.generation) }
             .associate { it.brokerId to it.generation }
         return policy.plan(delivery.peer, delivery.message.messageId, traffic(delivery.message),
             delivery.sizeBound, delivery.receiveTopics, at, authorizedPaths = authorized,
-            interactiveFinal = delivery.interactiveFinal)
+            includeCongested = includeCongested, interactiveFinal = delivery.interactiveFinal)
     }
 
     fun submit(topic: String, delivery: Delivery, token: IMqttDeliveryToken): IMqttDeliveryToken {
         val at = now()
-        val plans = plans(delivery, at)
+        val initialPlans = plans(delivery, at)
+        val congested = initialPlans.isEmpty() && plans(delivery, at, includeCongested = true).isNotEmpty()
         val job: Job
         synchronized(lock) {
             val key = delivery.peer to delivery.message
             jobs[key]?.let { if (expired(it, at)) retire(it) }
             jobs[key]?.let { return it.token }
-            if (closed || plans.isEmpty()) disconnected()
-            val reserved = delivery.message.traffic !in setOf("control", "receipt", "final")
-            if (jobs.size >= MqttBrokerCatalog.MAX_ATTEMPTS - (if (reserved) MqttBrokerCatalog.CONTROL_RESERVE else 0) ||
+            if (closed) disconnected()
+            if (congested) throw MqttPoolTransport.BackpressureException()
+            if (initialPlans.isEmpty()) disconnected()
+            val reserved = traffic(delivery.message).reservedSlots
+            if (jobs.size >= MqttBrokerCatalog.MAX_ATTEMPTS - reserved ||
                 jobs.values.sumOf { it.delivery.sizeBound.toLong() } + delivery.sizeBound > MqttBrokerCatalog.INFLIGHT_BYTES -
-                (if (reserved) MqttBrokerCatalog.CONTROL_RESERVE * MqttBrokerCatalog.SMALL_PACKET_BYTES else 0)) {
-                throw MqttException(MqttException.REASON_CODE_MAX_INFLIGHT.toInt())
+                reserved * MqttBrokerCatalog.SMALL_PACKET_BYTES) {
+                throw MqttPoolTransport.BackpressureException()
             }
-            job = Job(topic, delivery, token, at, plans.map { Scheduled(at + it.delayMs, it) }.toMutableList())
+            job = Job(topic, delivery, token, at, initialPlans.map { Scheduled(at + it.delayMs, it) }.toMutableList())
             jobs[key] = job
         }
         try { pump(job, at) } catch (error: Exception) {
@@ -68,8 +73,10 @@ internal class MqttDeliveryDispatch(
         }
         synchronized(lock) {
             if (job.attempts.isEmpty() && !job.accepted) {
+                val backpressured = !job.attemptedPublish && job.scheduled.isNotEmpty()
                 job.scheduled.clear()
                 jobs.remove(job.key)
+                if (backpressured) throw MqttPoolTransport.BackpressureException()
                 disconnected()
             }
         }
@@ -112,13 +119,16 @@ internal class MqttDeliveryDispatch(
                         job.scheduled.add(0, Scheduled(at + 250, plan))
                         false
                     } else {
+                        job.attemptedPublish = true
                         job.attempts.add(attemptId)
                         sent[attemptId] = Sent(job, frame)
                         true
                     }
                 }
                 if (!admitted) break
-                val result = runCatching { publish(plan.brokerId, plan.generation, job.topic, encoded, attemptId) }.getOrNull()
+                val result = runCatching {
+                    publish(plan.brokerId, plan.generation, job.topic, encoded, attemptId, traffic(message))
+                }.getOrNull()
                 if (result == null) synchronized(lock) {
                     sent.remove(attemptId)
                     job.attempts.remove(attemptId)

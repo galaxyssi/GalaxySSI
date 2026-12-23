@@ -355,6 +355,11 @@ class MultipathPolicy:
             self._attempts[attempt_id] = replace(attempt, broker_acked=False, slot_held=True, peer_accepted=False)
             return ""
 
+    def is_chunk_attempt(self, attempt_id: str) -> bool:
+        with self._lock:
+            attempt = self._attempts.get(attempt_id)
+            return attempt is not None and attempt.traffic == Traffic.CHUNK
+
     def broker_ack(self, attempt_id: str, broker: str, generation: int) -> bool:
         with self._lock:
             attempt = self._attempts.get(attempt_id)

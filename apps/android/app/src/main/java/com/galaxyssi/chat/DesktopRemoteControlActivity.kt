@@ -29,6 +29,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONObject
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
 /** A remote display session with its own orientation and input lifecycle. */
@@ -66,8 +67,10 @@ class DesktopRemoteControlActivity : Activity(), GalaxySSIMqttClient.Listener {
     private var capturedAt = 0L
     private var reading = false
     private var readAgain = false
+    private var frameAgain = false
+    private val framePosted = AtomicBoolean()
     private var streamStarted = false
-    private var streamFps = 1
+    @Volatile private var streamFps = DESKTOP_SCREENSHOT_STREAM_MAX_FPS
     private var waitingSince = 0L
     private val connectionWatchdog = object : Runnable {
         override fun run() {
@@ -90,7 +93,8 @@ class DesktopRemoteControlActivity : Activity(), GalaxySSIMqttClient.Listener {
         desktopName = intent.getStringExtra(EXTRA_DESKTOP_NAME).orEmpty()
         if (desktopId.isBlank()) { finish(); return }
         fullscreen = savedInstanceState?.getBoolean("fullscreen") == true
-        streamFps = savedInstanceState?.getInt("stream_fps", 1) ?: 1
+        streamFps = savedInstanceState?.getInt("stream_fps", DESKTOP_SCREENSHOT_STREAM_MAX_FPS)
+            ?.takeIf { it in DesktopScreenshotStreamPolicy.rates } ?: DESKTOP_SCREENSHOT_STREAM_MAX_FPS
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         createContent()
@@ -192,7 +196,12 @@ class DesktopRemoteControlActivity : Activity(), GalaxySSIMqttClient.Listener {
     }
 
     override fun onDesktopControlChanged(desktopId: String, streamFrame: Boolean) {
-        if (desktopId == this.desktopId) handler.post { if (resumed) readState() }
+        if (desktopId != this.desktopId || !resumed) return
+        if (streamFrame && !framePosted.compareAndSet(false, true)) return
+        handler.post {
+            if (streamFrame) framePosted.set(false)
+            if (resumed) readState(streamFrame)
+        }
     }
 
     override fun onConnectionChanged(isConnected: Boolean) {
@@ -298,14 +307,26 @@ class DesktopRemoteControlActivity : Activity(), GalaxySSIMqttClient.Listener {
         handle.visibility = if (fullscreen && !imeVisible) View.VISIBLE else View.GONE
     }
 
-    private fun readState() {
+    private fun readState(frameOnly: Boolean = false) {
         if (!resumed) return
-        if (reading) { readAgain = true; return }
+        if (reading) {
+            if (frameOnly) frameAgain = true else readAgain = true
+            return
+        }
         reading = true
+        frameAgain = false
+        readAgain = false
         val previousCapture = capturedAt
         val epoch = generation
+        val last = snapshot?.takeIf { frameOnly && it.authorized && it.streamActive }
         worker.execute {
-            val state = runCatching { DesktopRemoteControl.snapshot(applicationContext, desktopId) }.getOrNull()
+            // The receipt has already been verified. Don't reparse audit history on every JPEG.
+            val state = last?.let {
+                val session = it.currentAuthorization?.desktopSessionId.orEmpty()
+                DesktopRemoteControl.latestStreamScreenshot(desktopId, session)?.let { frame ->
+                    it.copy(screenshot = frame)
+                }
+            } ?: runCatching { DesktopRemoteControl.snapshot(applicationContext, desktopId) }.getOrNull()
             val image = state?.screenshot?.takeIf { it.capturedAt != previousCapture }?.let {
                 BitmapFactory.decodeByteArray(it.jpegBytes, 0, it.jpegBytes.size)
             }
@@ -318,12 +339,13 @@ class DesktopRemoteControlActivity : Activity(), GalaxySSIMqttClient.Listener {
                 }
                 if (state == null) { failureToast(getString(R.string.desktop_control_request_failed)); return@post }
                 snapshot = state
-                status.text = getString(when {
+                val statusText = getString(when {
                     !GalaxySSIMqttClient.isConnected() -> R.string.status_disconnected
                     state.authorized && (image != null || bitmap != null) -> R.string.desktop_remote_connected
                     state.authorized -> R.string.desktop_remote_waiting
                     else -> R.string.desktop_control_authorization_required
                 })
+                if (status.text != statusText) status.text = statusText
                 if (image != null) {
                     val old = bitmap
                     bitmap = image; capturedAt = state.screenshot!!.capturedAt
@@ -341,26 +363,32 @@ class DesktopRemoteControlActivity : Activity(), GalaxySSIMqttClient.Listener {
                     spinner.visibility = View.GONE
                 }
                 inputQueue.active?.id?.let(DesktopRemoteControl::consumeInputResult)?.let(::inputResult)
+                val requested = streamFps
+                val target = minOf(requested, state.currentAuthorization?.screenshotStreamMaxFps
+                    ?: DesktopScreenshotStreamPolicy.LEGACY_FPS)
                 val action = streamRecovery.next(System.currentTimeMillis(), GalaxySSIMqttClient.isConnected(),
                     state.authorized, state.currentAuthorization?.desktopSessionId.orEmpty(),
                     state.currentAuthorization?.desktopSessionExpiresAt ?: 0L,
-                    if (streamFps > 0) state.streamActive else streamStarted,
+                    if (target > 0) state.streamActive && state.streamFps == target else streamStarted,
                     state.lastActionErrorCode, state.lastActionDesktopSessionId, state.lastActionAt)
                 if (action != DesktopRemoteStreamRecovery.Action.NONE) {
                     worker.execute {
-                        if (!resumed || generation != epoch) return@execute
+                        if (!resumed || generation != epoch || requested != streamFps) return@execute
                         when (action) {
                             DesktopRemoteStreamRecovery.Action.RENEW -> DesktopRemoteControl.requestAuthorizations(desktopId)
                             DesktopRemoteStreamRecovery.Action.START -> {
-                                val accepted = if (streamFps > 0) DesktopRemoteControl.startScreenshotStream(desktopId, streamFps)
-                                    else DesktopRemoteControl.requestScreenshot(desktopId)
-                                handler.post { if (resumed && generation == epoch) streamStarted = accepted }
+                                val accepted = if (requested > 0) {
+                                    DesktopRemoteControl.startScreenshotStream(desktopId, requested) {
+                                        resumed && generation == epoch && requested == streamFps
+                                    }
+                                } else DesktopRemoteControl.requestScreenshot(desktopId)
+                                handler.post { if (resumed && generation == epoch && requested == streamFps) streamStarted = accepted }
                             }
                             else -> Unit
                         }
                     }
                 }
-                if (readAgain) { readAgain = false; readState() }
+                if (readAgain || frameAgain) readState(frameOnly = !readAgain)
             }
         }
     }
@@ -483,20 +511,14 @@ class DesktopRemoteControlActivity : Activity(), GalaxySSIMqttClient.Listener {
         PopupMenu(this, anchor).apply {
             menu.add(0, 1, 0, R.string.desktop_remote_keyboard)
             menu.add(0, 2, 1, R.string.desktop_remote_fit)
-            menu.add(0, 3, 2, R.string.desktop_control_stream_title)
+            menu.add(0, 3, 2, R.string.desktop_control_stream_dialog_title)
             menu.add(0, 4, 3, R.string.desktop_remote_advanced)
             menu.add(0, 5, 4, R.string.desktop_disconnect_keep_history)
             setOnMenuItemClickListener {
                 when (it.itemId) {
                     1 -> showKeyboard(true)
                     2 -> screen.resetTransform()
-                    3 -> AlertDialog.Builder(this@DesktopRemoteControlActivity)
-                        .setTitle(R.string.desktop_control_stream_dialog_title)
-                        .setSingleChoiceItems(arrayOf(getString(R.string.common_off), "1 FPS", "2 FPS", "3 FPS"), streamFps) { dialog, rate ->
-                            streamFps = rate; streamStarted = false; streamRecovery.reset()
-                            DesktopRemoteControl.stopScreenshotStream(desktopId)
-                            dialog.dismiss(); readState()
-                        }.setNegativeButton(R.string.common_cancel, null).show()
+                    3 -> chooseRefreshRate()
                     4 -> { setResult(RESULT_OK, Intent().putExtra(EXTRA_DESKTOP_ID, desktopId)); finish() }
                     5 -> confirmDesktopDisconnect(desktopId) {
                         setResult(RESULT_OK, Intent().putExtra(EXTRA_DISCONNECTED, true))
@@ -507,6 +529,24 @@ class DesktopRemoteControlActivity : Activity(), GalaxySSIMqttClient.Listener {
             }
             show()
         }
+    }
+
+    private fun chooseRefreshRate() {
+        val limit = snapshot?.currentAuthorization?.screenshotStreamMaxFps ?: DesktopScreenshotStreamPolicy.LEGACY_FPS
+        val rates = DesktopScreenshotStreamPolicy.rates.filter { it <= limit }
+        val labels = rates.map { rate ->
+            if (rate == 0) getString(R.string.common_off) else getString(R.string.desktop_control_stream_rate, rate)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.desktop_control_stream_dialog_title)
+            .setSingleChoiceItems(labels.toTypedArray(), rates.indexOf(minOf(streamFps, limit))) { dialog, index ->
+                streamFps = rates[index]
+                streamStarted = false
+                streamRecovery.reset()
+                DesktopRemoteControl.stopScreenshotStream(desktopId)
+                dialog.dismiss()
+                readState()
+            }.setNegativeButton(R.string.common_cancel, null).show()
     }
 
     private fun row() = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
