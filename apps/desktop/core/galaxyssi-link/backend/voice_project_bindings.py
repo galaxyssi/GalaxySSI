@@ -328,8 +328,15 @@ class VoiceProjects:
         locator = {name: pending[name] for name in ("pin", "client", "proposal", "goal_sha256")}
         return dict(locator, turn=turn), answer, work, status
 
+    def claim_remote(self, route, pairing, request_id):
+        # A delivery may arrive again over the fallback transport, even after a restart.
+        token = hashlib.sha256(json.dumps([route, pairing, request_id]).encode()).digest()
+        with self.changed, closing(self._db()) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS remote_submissions (token BLOB PRIMARY KEY)")
+            return db.execute("INSERT OR IGNORE INTO remote_submissions VALUES (?)", (token,)).rowcount == 1
+
     def execute(self, *, route, pairing, conversation, ticket, proposal, goal, active, started, waiting=None,
-                locator=None, work=None, checkpoint=None, remote_stream=None):
+                locator=None, work=None, checkpoint=None, remote_stream=None, native_dispatch=None):
         peer = VoiceOwner(route, pairing, hashlib.sha256(conversation.encode()).hexdigest())
         if remote_stream is None:
             require(isinstance(goal, str) and goal.strip() == goal and 0 < len(goal) <= 480 and goal.isprintable(),
@@ -361,14 +368,15 @@ class VoiceProjects:
             self.states.setdefault(key, "queued")
             self.changed.notify_all()
 
-        last_wait = None
+        last_wait, last_notice = None, 0
 
         def queued(reason):
-            nonlocal last_wait
-            if waiting and last_wait != reason:
+            nonlocal last_wait, last_notice
+            if waiting and (last_wait != reason or
+                            (remote_stream is not None and time.monotonic() - last_notice >= 15)):
                 last_wait = reason
+                last_notice = time.monotonic()
                 waiting(reason)
-                self.changed.notify_all()
 
         def authorize():
             require(active(), "project_stopped")
@@ -398,6 +406,11 @@ class VoiceProjects:
                     authorize()
                     queued("ahead")
                     self.changed.wait(0.5)
+            if native_dispatch is not None:
+                require(remote_stream is not None, "project_invalid")
+                authorize()
+                # Never fall back to a second writer after handing the command to the desktop.
+                return native_dispatch(authorize, on_start, queued)
             delay = 2
             while True:
                 authorize()

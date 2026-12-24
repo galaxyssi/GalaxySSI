@@ -4,13 +4,16 @@ import json
 import sqlite3
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 import uuid
 
 from codex_voice_project import ProjectServer, ProjectStop
 from remote_codex import RemoteCodex, ReplyStream
+from remote_codex_composer import NativeComposer
 from remote_codex_content import thread_state
+from remote_codex_index import state_delta
 from remote_codex_native import display_title, native_turns
 from voice_project_catalog import Conversation
 from voice_project_roots import Checkout, directory
@@ -54,8 +57,8 @@ class RemoteTests(unittest.TestCase):
         if method == "thread/read" and args["threadId"] == self.archive["id"]:
             return {"thread": self.archive}
         if method == "thread/turns/list":
-            self.assertEqual(args["itemsView"], "full")
-            return {"data": self.thread["turns"][::-1], "nextCursor": "earlier"}
+            self.assertIn(args["itemsView"], ("full", "notLoaded"))
+            return {"data": self.thread["turns"][::-1][:args["limit"]], "nextCursor": "earlier"}
         return self.request(method, args, timeout)
 
     def emit(self, op, **fields):
@@ -76,6 +79,122 @@ class RemoteTests(unittest.TestCase):
         self.assertNotIn("preview", str(rows))
         self.assertNotIn("old private content", str(rows))
         self.assertNotIn("thread/resume", self.fake.log)
+
+    def wait_index(self):
+        index = self.client.index
+        with index.condition:
+            self.assertTrue(index.condition.wait_for(lambda: not index.building, timeout=12))
+        self.assertTrue(index.ready())
+
+    def test_preview_does_not_wait_for_index_or_share_capabilities(self):
+        entered = threading.Event()
+        release = threading.Event()
+        scans = []
+
+        def fetch(method, args, timeout):
+            if method == "thread/list" and args.get("sortKey") == "recency_at":
+                return dict(data=[self.thread])
+            if method == "thread/list" and not args.get("archived") and not args.get("cursor"):
+                scans.append(1)
+                entered.set()
+                release.wait(10)
+            return self.rpc(method, args, timeout)
+
+        self.fake._request = fetch
+        self.client.index.reader.open = lambda: nullcontext(self.fake)
+        try:
+            self.catalog = self.call("list", catalog="", sidebar_version=3, view="active")
+            event = self.events[-1][1]
+            self.assertTrue(event["indexing"])
+            self.assertEqual([self.thread["id"]], [e["thread"] for e in event["entries"]])
+            self.assertTrue(entered.wait(2))
+            self.call("history")
+            self.assertEqual(self.events[-1][0], "history")
+            self.call("list", catalog="", sidebar_version=3, view="active", owner="another")
+            first = self.client.catalogs[("phone", "grant", self.sid)][3]
+            second = self.client.catalogs[("phone", "another", self.sid)][3]
+            self.assertIsNot(first.images, second.images)
+            self.assertIsNot(first.labels, second.labels)
+            self.assertEqual(len(scans), 1)
+            with self.assertRaises(ProjectStop):
+                self.call("list", sidebar_version=3, owner="another", view="active")
+            with self.assertRaises(ProjectStop):
+                self.call("list", sidebar_version=3, catalog="", active=lambda: False)
+        finally:
+            release.set()
+            self.wait_index()
+        self.call("states", threads=[], known={})
+        self.assertTrue(self.events[-1][1]["index_ready"])
+        self.call("list", sidebar_version=3, view="active")
+        self.assertFalse(self.events[-1][1]["indexing"])
+        self.assertEqual(self.events[-1][1]["total"], 2)
+        self.call("list", sidebar_version=3, view="archived")
+        self.assertEqual(self.events[-1][1]["total"], 1)
+        self.assertEqual(len(scans), 1)
+
+    def test_incremental_index_stops_at_watermark_and_keeps_pages_stable(self):
+        rows = [dict(self.thread, name=f"Chat {i}", id=str(uuid.uuid4()), updatedAt=20000-i)
+                for i in range(10258)]
+        sizes = []
+
+        def fetch(method, args, timeout):
+            if method != "thread/list":
+                return self.rpc(method, args, timeout)
+            if args["archived"]:
+                return dict(data=[])
+            start = int(args.get("cursor", 0))
+            end = start + args["limit"]
+            sizes.append(args["limit"])
+            return dict(data=rows[start:end], nextCursor=str(end) if end < len(rows) else None)
+
+        self.fake._request = fetch
+        index = self.client.index
+        index.reader.open = lambda: nullcontext(self.fake)
+        index.refresh(lambda: True)
+        self.wait_index()
+        self.catalog = self.call("list", catalog="", sidebar_version=3, view="active")
+        first = self.events[-1][1]
+        self.assertEqual(first["total"], len(rows))
+        self.assertEqual(first["prefetch"], 30)
+        self.assertGreaterEqual(len(first["entries"]), 30)
+        self.assertNotIn("DO NOT RETURN", str(first))
+        sizes.clear()
+        rows[0] = dict(rows[0], name="Changed", updatedAt=20001)
+        rows.insert(0, dict(self.thread, id=str(uuid.uuid4()), name="New", updatedAt=20001))
+        index.next_refresh = 0
+        index.refresh(lambda: True)
+        self.wait_index()
+        self.assertEqual(sizes, [32])
+        offset = len(first["entries"])
+        self.call("list", sidebar_version=3, view="active", offset=offset)
+        self.assertEqual(self.events[-1][1]["entries"][0]["title"], f"Chat {offset}")
+        self.call("list", sidebar_version=3, view="active")
+        self.assertEqual(self.events[-1][1]["total"], len(rows))
+        self.assertEqual({e["title"] for e in self.events[-1][1]["entries"][:2]}, {"New", "Changed"})
+        self.call("list", sidebar_version=3, view="active", query="Chat 10257")
+        self.assertEqual(self.events[-1][1]["total"], 1)
+        self.assertEqual(sizes, [32])
+
+    def test_only_echoed_revisions_suppress_updates_and_missing_packets_recover(self):
+        sidebar = self.client.catalogs[("phone", "grant", self.sid)][3]
+        request = dict(known={}, details=True, recent=True)
+        head = [dict(thread="one", title="First"), dict(thread="two", title="Second")]
+        state = dict(thread="one", title="First", state="running")
+        first = state_delta(sidebar, request, [state.copy()], head)
+        self.assertEqual(len(first["recent"]), 2)
+        request.update(recent_rev=first["recent_rev"], known={"one": first["states"][0]["state_rev"]})
+        same = state_delta(sidebar, request, [state.copy()], head)
+        self.assertFalse(same["states"] or same["recent"])
+        head[0]["title"] = "Rename"
+        state.update(state="input", title="Rename")
+        change = state_delta(sidebar, request, [state.copy()], head)
+        self.assertEqual(change["recent"], [head[0]])
+        self.assertEqual(change["states"][0]["state"], "input")
+        retry = state_delta(sidebar, request, [state.copy()], head)
+        self.assertIn(head[0], retry["recent"])
+        self.assertEqual(change["states"], retry["states"])
+        quick = state_delta(sidebar, dict(known={"one": "input"}), [dict(thread="one", state="input")], [])
+        self.assertEqual(quick, dict(states=[]))
 
     def test_unnamed_recent_uses_native_short_title_and_recency_not_ids(self):
         self.thread.update(name=None, preview="## Review:\n- tests " + "a" * 130 + "private tail",
@@ -118,8 +237,7 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual(thread_state(self.thread, dict(turn, completedAt=5)), "interrupted")
         self.assertEqual(thread_state(self.thread, turn, dict(turn, status="completed", completedAt=5)), "completed")
 
-    @patch("remote_codex_native._has_writer", return_value=True)
-    def test_async_questions_are_scoped_to_current_turn_until_all_answered(self, _writer):
+    def question_fixture(self):
         home = Path(self.fake.env["CODEX_HOME"])
         home.mkdir()
         tid = self.thread["id"]
@@ -148,6 +266,55 @@ class RemoteTests(unittest.TestCase):
             self.assertEqual(self.events[-1][1]["state"], expected)
             self.assertTrue(self.events[-1][1]["busy"])
 
+        return add, answer, check
+
+    @patch("remote_codex_native._has_writer", return_value=True)
+    def test_plain_reply_then_new_codex_work_updates_list_and_history(self, _writer):
+        add, _, check = self.question_fixture()
+        question = {"delivery": "async", "questions": [{"title": "Which document?"}]}
+        add("call_A", "agentMessage", question)
+        add("earlier", "webSearch", {})
+        check("input")
+        add("reply", "userMessage", {"content": [{"type": "text", "text": "https://example.org/document"}]})
+        add("unrelated", "commandExecution", {}, thread=self.other["id"])
+        add("other-turn", "agentMessage", {"text": "Reading"}, turn="other")
+        check("input")
+        add("search", "webSearch", {})
+        check("running")
+        self.assertNotIn("example.org", str(self.events))
+        self.thread["status"] = dict(type="active", activeFlags=["waitingOnUserInput"])
+        check("input")
+        self.thread["status"]["activeFlags"] = ["waitingOnApproval"]
+        check("approval")
+        self.thread["status"]["activeFlags"] = []
+        check("running")
+        add("call_B", "agentMessage", question)
+        check("input")
+        add("note", "userMessage", {"content": [{"type": "image"}, {"type": "text", "text": "Second copy"}]})
+        add("response", "agentMessage", {"text": "Checking it now"})
+        check("running")
+        self.assertNotIn("thread/resume", self.fake.log)
+
+    @patch("remote_codex_native._has_writer", return_value=True)
+    def test_ambiguous_or_invalid_replies_do_not_dismiss_pending_questions(self, _writer):
+        add, answer, check = self.question_fixture()
+        add("call_A", "agentMessage", {"delivery": "async", "questions": [{"title": "A"}, {"title": "B"}]})
+        add("reply", "userMessage", {"content": [{"type": "text", "text": "A"}]})
+        add("tool", "mcpToolCall", {})
+        check("input")
+        answer(0)
+        for text in (" \n\t ", "<send_user_message_question_reply>bad</send_user_message_question_reply>"):
+            add("invalid", "userMessage", {"content": [{"type": "text", "text": text}]})
+            add("tool", "commandExecution", {})
+            check("input")
+        answer(1)
+        check("running")
+
+    @patch("remote_codex_native._has_writer", return_value=True)
+    def test_async_questions_are_scoped_to_current_turn_until_all_answered(self, _writer):
+        add, answer, check = self.question_fixture()
+        tid = self.thread["id"]
+        current = self.thread["turns"][0]
         question = {"delivery": "async", "questions": [{"title": "one"}, {"title": "two"}]}
         add("old", "agentMessage", question, turn="old")
         add("other", "agentMessage", question, thread=self.other["id"])
@@ -390,6 +557,8 @@ class RemoteTests(unittest.TestCase):
             if method == "thread/name/set":
                 new.thread["name"] = args["name"]
                 return {}
+            if method == "thread/turns/list":
+                return dict(data=new.thread["turns"][::-1][:args["limit"]])
             return rpc(method, args, timeout)
         new._request = create
         with patch("remote_codex.project_server", return_value=nullcontext(new)) as spawn:
@@ -493,6 +662,265 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual(result["cursor"], "earlier")
         self.assertNotIn("thread/resume", self.fake.log)
 
+    def test_phone_history_counts_visible_rows_not_turns_and_polls_only_the_tip(self):
+        self.thread["turns"] = [
+            dict(id=str(i), status="completed", items=[
+                dict(type="userMessage", content=[dict(type="text", text=str(2*i))]),
+                dict(type="reasoning", text="not public"),
+                dict(type="agentMessage", text=str(2*i+1))]) for i in range(49)]
+        reads = []
+
+        def fetch(method, args, timeout):
+            if method == "thread/read":
+                self.assertFalse(args["includeTurns"])
+            if method != "thread/turns/list":
+                return self.rpc(method, args, timeout)
+            start = int(args.get("cursor", 0))
+            limit = args["limit"]
+            reads.append((start, limit))
+            data = self.thread["turns"][::-1]
+            return dict(data=data[start:start+limit],
+                        nextCursor=str(start+limit) if start+limit < len(data) else None)
+
+        self.fake._request = fetch
+        offset = 98
+        options = {}
+        for size in (30, 30, 30, 8):
+            reads.clear()
+            self.call("history", page_size=30, rich=True, **options)
+            page = self.events[-1][1]
+            self.assertLessEqual(sum(n for _, n in reads), 30)
+            self.assertEqual([int(row["text"]) for row in page["items"]], list(range(offset-size, offset)))
+            if not options:
+                reads.clear()
+                self.call("history", page_size=30, rich=True, head_rev=page["head_rev"])
+                self.assertEqual(reads, [(0, 1)])
+                self.assertEqual(self.events[-1], ("history", dict(unchanged=True)))
+            options = dict(cursor=page["cursor"], before=page["before"])
+            offset -= size
+        self.assertEqual(options, dict(cursor="", before=""))
+
+    def test_single_large_turn_has_a_stable_boundary_every_thirty_entries(self):
+        self.thread["turns"][0]["items"] = [
+            dict(type="agentMessage", id=str(i), text=str(i)) for i in range(75)]
+        self.fake._request = lambda method, args, timeout: (
+            dict(data=self.thread["turns"]) if method == "thread/turns/list" else self.rpc(method, args, timeout))
+        before = ""
+        for start, stop in [(45, 75), (15, 45), (0, 15)]:
+            self.call("history", page_size=30, before=before)
+            page = self.events[-1][1]
+            self.assertEqual([int(r["text"]) for r in page["items"]], list(range(start, stop)))
+            before = page["before"]
+        self.assertFalse(before)
+
+    def native_setup(self, window):
+        self.client.composer = NativeComposer(window)
+        home = Path(self.fake.env["CODEX_HOME"])
+        home.mkdir(exist_ok=True)
+        self.route_db = sqlite3.connect(home / ".codex-global-state.sqlite")
+        self.addCleanup(self.route_db.close)
+        self.route_db.execute("CREATE TABLE settings(scope, key, value)")
+        self.route_db.execute("INSERT INTO settings VALUES('electron-owner-atoms:local', 'desktop-last-route-v1', ?)",
+                              (json.dumps({"route": "/local/" + self.thread["id"]}),))
+        self.route_db.commit()
+
+    def test_native_idle_writer_dispatches_phone_text_once_and_recovers_across_restart(self):
+        prompt = "exact mobile\ninstruction"
+        delivered = []
+
+        def window(op, thread, title, *, validate, goal, checkpoint):
+            self.assertEqual((op, thread, title), ("send", self.thread["id"], "Project"))
+            validate()
+            validate()
+            checkpoint()
+            delivered.append(goal)
+            self.thread["turns"].append(dict(id="native", status="completed", items=[
+                dict(type="userMessage", content=[dict(type="text", text=goal)]),
+                dict(type="agentMessage", text="verified")]))
+            return "invoked"
+
+        self.native_setup(window)
+        rid = self.call("send", text=prompt, receipt=True)
+        self.assertEqual(self.events[-3:], [("received", {}), ("running", dict(turn_id="native")),
+                                              ("done", dict(text="verified", turn_id="native"))])
+        self.client.sent.clear()
+        with self.assertRaisesRegex(ProjectStop, "project_unconfirmed"):
+            self.call("send", text=prompt, request_id=rid)
+        self.assertEqual(delivered, [prompt])
+        self.assertFalse(set(self.fake.log) & {"thread/start", "thread/resume", "turn/start"})
+
+    def test_replayed_envelope_does_not_replace_live_progress_with_an_error(self):
+        request = dict(op="send", session_id=self.sid, request_id=uuid.uuid4().hex,
+                       catalog=self.catalog, thread=self.thread["id"], text="once")
+        messages, entered, release, done = [], threading.Event(), threading.Event(), threading.Event()
+
+        def handle(route, pairing, data, emit, active):
+            self.client.claim(route, pairing, data["request_id"])
+            emit("queued")
+            entered.set()
+            if release.wait(5):
+                emit("done")
+            done.set()
+
+        def deliver():
+            self.client.receive("phone", "grant", request, messages.append, lambda: True)
+        with patch.object(self.client, "handle", side_effect=handle) as call:
+            deliver()
+            self.assertTrue(entered.wait(5))
+            deliver()
+            release.set()
+            self.assertTrue(done.wait(5))
+            deliver()
+            self.assertEqual(call.call_count, 1)
+        self.assertEqual([m["op"] for m in messages], ["queued", "done"])
+
+    def test_native_busy_waits_then_checks_target_before_any_write(self):
+        calls = []
+
+        def window(op, thread, title, **kw):
+            calls.append(op)
+            if len(calls) == 1:
+                return "busy"
+            kw["validate"]()
+            self.route_db.execute("UPDATE settings SET value=?", (json.dumps({"route": "/local/" + self.other["id"]}),))
+            self.route_db.commit()
+            kw["validate"]()
+            self.fail("must not invoke another thread with the same title")
+
+        self.native_setup(window)
+        with patch("remote_codex_composer.time.sleep"), self.assertRaisesRegex(ProjectStop, "native_target"):
+            self.call("send", text="phone only", receipt=True)
+        self.assertEqual(calls, ["send", "send"])
+        self.assertEqual(self.events[-1], ("queued", {}))
+        self.assertNotIn("thread/resume", self.fake.log)
+
+    def test_native_lost_click_ack_or_unrelated_user_message_never_replays(self):
+        for lost in (True, False):
+            calls = []
+
+            def window(op, thread, title, **kw):
+                kw["checkpoint"]()
+                calls.append(op)
+                if lost:
+                    raise TimeoutError()
+                self.thread["turns"].append(dict(id="other", status="completed", items=[
+                    dict(type="userMessage", content=[dict(type="text", text="unrelated")])]))
+                return "invoked"
+
+            if lost:
+                self.native_setup(window)
+            else:
+                self.client.composer = NativeComposer(window)
+            with self.assertRaisesRegex(ProjectStop, "native_verify"):
+                self.call("send", text="from phone")
+            self.assertEqual(calls, ["send"])
+            self.assertNotIn("running", [op for op, _ in self.events])
+
+    def test_hint_changes_without_history_change_and_desktop_input_invalidates_head(self):
+        self.native_setup(lambda *a, **k: self.fail("no window activation during history"))
+        def pages(method, args, timeout):
+            if method != "thread/turns/list":
+                return self.rpc(method, args, timeout)
+            offset = int(args.get("cursor", 0))
+            end = offset + args["limit"]
+            turns = self.thread["turns"][::-1]
+            return dict(data=turns[offset:end], nextCursor=str(end) if end < len(turns) else "")
+        self.fake._request = pages
+
+        def poll(**more):
+            self.call("history", page_size=30, prompt_hint=True, **more)
+            return self.events[-1][1]
+
+        with patch.object(self.client.composer, "hint", side_effect=["first", "second", ""]):
+            head = poll()
+            self.assertEqual(head["prompt_hint"], "first")
+            self.assertEqual(poll(head_rev=head["head_rev"]), dict(unchanged=True, prompt_hint="second"))
+            self.thread["turns"].append(dict(id="local", status="inProgress", items=[
+                dict(type="userMessage", content=[dict(type="text", text="desktop typed")])]))
+            update = poll(head_rev=head["head_rev"])
+            self.assertEqual(update["items"][-1]["text"], "desktop typed")
+            self.assertEqual(update["items"][-1]["role"], "user")
+            self.assertEqual(update["prompt_hint"], "")
+            self.assertTrue(update["busy"])
+
+    def test_send_uses_only_tip_even_with_stale_running_turns_in_old_history(self):
+        self.thread["turns"][:0] = [dict(id=str(i), status="inProgress") for i in range(3400)]
+        reads = []
+
+        def fetch(method, args, timeout):
+            if method == "thread/read":
+                self.assertFalse(args["includeTurns"])
+                return dict(thread=dict(self.thread, turns=[]))
+            if method == "thread/turns/list":
+                self.assertNotIn("cursor", args)
+                reads.append((args["limit"], args["itemsView"]))
+            return self.rpc(method, args, timeout)
+        self.fake._request = fetch
+        self.call("send", text="read the tip", receipt=True)
+        self.assertEqual(reads, [(1, "notLoaded"), (1, "notLoaded"), (2, "full")])
+        self.assertEqual([op for op, _ in self.events], ["list", "received", "running", "done"])
+        self.assertEqual(self.fake.log.count("turn/start"), 1)
+
+    def test_preflight_timeout_is_not_a_lost_submission(self):
+        def fetch(method, args, timeout):
+            if method == "thread/turns/list":
+                raise TimeoutError()
+            return self.rpc(method, args, timeout)
+        self.fake._request = fetch
+        with self.assertRaisesRegex(ProjectStop, "project_preflight"):
+            self.call("send", text="do not run", receipt=True)
+        self.assertEqual(self.events[-1][0], "received")
+        self.assertNotIn("turn/start", self.fake.log)
+
+    def test_native_writer_queues_an_apparently_interrupted_tip_until_it_finishes(self):
+        self.thread["turns"][0].update(status="interrupted", completedAt=None)
+        self.thread["status"] = {"type": "notLoaded"}
+        native = {self.thread["id"]: dict(id="original", status="inProgress")}
+
+        def release(op, **fields):
+            self.emit(op, **fields)
+            if op == "queued":
+                self.assertNotIn("thread/resume", self.fake.log)
+                self.thread["turns"][0].update(status="completed", completedAt=10)
+                self.thread["status"] = {"type": "idle"}
+
+        with patch("remote_codex_native.native_turns", return_value=native):
+            self.client.handle("phone", "grant", dict(op="send", session_id=self.sid, request_id=uuid.uuid4().hex,
+                thread=self.thread["id"], catalog=self.catalog, text="follow up", receipt=True), release, lambda: True)
+        self.assertEqual([op for op, _ in self.events], ["list", "received", "queued", "running", "done"])
+        self.assertEqual(self.fake.log.count("turn/start"), 1)
+
+    def test_remote_start_timeout_matches_client_id_without_another_submission(self):
+        calls = []
+
+        def fetch(method, args, timeout):
+            if method == "thread/read":
+                self.assertFalse(args["includeTurns"])
+            if method == "thread/turns/list":
+                calls.append(args["limit"])
+            result = self.rpc(method, args, timeout)
+            if method == "turn/start":
+                raise TimeoutError()
+            return result
+
+        self.fake._request = fetch
+        self.call("send", text="no replay")
+        self.assertEqual(self.events[-1][0], "done")
+        self.assertEqual(calls, [1, 1, 2, 2])
+        self.assertEqual(self.fake.log.count("turn/start"), 1)
+
+    def test_mismatched_predecessor_does_not_authorize_a_retry_or_return_another_reply(self):
+        def fetch(method, args, timeout):
+            result = self.rpc(method, args, timeout)
+            if method == "turn/start":
+                self.thread["turns"].insert(-1, dict(id="other", status="completed", items=[]))
+            return result
+        self.fake._request = fetch
+        with self.assertRaisesRegex(ProjectStop, "project_unconfirmed"):
+            self.call("send", text="do once")
+        self.assertEqual(self.fake.log.count("turn/start"), 1)
+        self.assertNotIn("done", [op for op, _ in self.events])
+
     def test_send_resumes_exact_thread_preserves_multiline_and_never_retries_write(self):
         prompt = "Review only the current project.\nRun tests."
         rid = self.call("send", text=prompt)
@@ -534,7 +962,7 @@ class RemoteTests(unittest.TestCase):
         prompt = "  \u63d0\u4ea4\u65b0\u7684PR\n"
         with patch("voice_project_roots.ProjectRoots.selected", side_effect=AssertionError):
             self.call("send", text=prompt)
-        self.assertEqual(resumes, [{"threadId": self.thread["id"]}])
+        self.assertEqual(resumes, [{"threadId": self.thread["id"], "excludeTurns": True}])
         self.assertEqual(self.fake.last_turn["threadId"], self.thread["id"])
         self.assertEqual(self.fake.last_turn["input"], [{"type": "text", "text": prompt}])
         self.assertNotIn("cwd", self.fake.last_turn)

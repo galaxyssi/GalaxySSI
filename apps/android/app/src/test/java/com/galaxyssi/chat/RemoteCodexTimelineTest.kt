@@ -6,6 +6,59 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RemoteCodexTimelineTest {
+    @Test fun queueHeartbeatsKeepRequestAliveAndUncertainClicksNeverRestoreDraft() {
+        fun event(op: String) = JSONObject().put("request_id", "one").put("op", op)
+        val turn = RemoteCodexTurn("one", "do it")
+        assertTrue(turn.accept(event("queued")))
+        val progress = turn.progress
+        assertTrue(turn.accept(event("queued")))
+        assertTrue(turn.progress > progress)
+        assertFalse(turn.accept(event("queued").put("request_id", "another")))
+        assertTrue(turn.accept(event("error").put("code", "native_verify")))
+        assertFalse(turn.restoreDraft)
+        val blocked = RemoteCodexTurn("one", "hold")
+        assertTrue(blocked.accept(event("error").put("code", "native_draft")))
+        assertTrue(blocked.restoreDraft)
+        val active = RemoteCodexTurn("one", "sent")
+        assertTrue(active.accept(event("running").put("turn_id", "a")))
+        assertTrue(active.accept(event("error").put("code", "project_unavailable")))
+        assertFalse(active.restoreDraft)
+    }
+
+    @Test fun fastRefreshOnlyPollsVisibleActiveThreadsBetweenFullPasses() {
+        val rows = listOf("completed", "input", "approval", "running", "queued", "input", "failed")
+        assertEquals(listOf("input", "approval", "running", "queued"),
+            RemoteCodexPolling.threads(rows, false) { it })
+        assertEquals(rows.distinct(), RemoteCodexPolling.threads(rows, true) { it })
+        assertTrue(RemoteCodexPolling.threads(rows, false) { "completed" }.isEmpty())
+        assertEquals(24, RemoteCodexPolling.threads((1..30).map { it.toString() }, false) { "input" }.size)
+        assertEquals(4000L, RemoteCodexPolling.SIDEBAR_MS)
+    }
+
+    @Test fun historyRefreshSlowsDownAfterCompletion() {
+        for (state in listOf("input", "approval", "running", "sent", "queued")) {
+            assertEquals(1000L, RemoteCodexPolling.historyDelay(false, state))
+        }
+        assertEquals(1000L, RemoteCodexPolling.historyDelay(true, ""))
+        assertEquals(2000L, RemoteCodexPolling.historyDelay(false, "completed"))
+    }
+
+    @Test fun suggestionIsSeparateFromHistoryAndNeverChangesPhoneInput() {
+        val view = RemoteCodexTimeline()
+        assertTrue(view.query(false).getBoolean("prompt_hint"))
+        assertFalse(view.query(true).has("prompt_hint"))
+        view.merge(page("a" to "desktop input").put("prompt_hint", "one"), false)
+        val phone = RemoteCodexTurn("one", "phone input")
+        view.merge(JSONObject().put("unchanged", true).put("prompt_hint", "two"), false)
+        assertEquals("two", view.promptHint)
+        assertEquals("desktop input", view.items.single().text)
+        view.merge(page("b" to "older"), true)
+        assertEquals("two", view.promptHint)
+        view.merge(JSONObject().put("unchanged", true).put("prompt_hint", ""), false)
+        assertEquals("", view.promptHint)
+        assertEquals("phone input", phone.prompt)
+    }
+
     @Test fun dotActivationIsNeverPartOfPollingOrLoadingOlderMessages() {
         val view = RemoteCodexTimeline()
         assertTrue(view.dotQuery(false, true).getBoolean("activate"))
@@ -78,6 +131,42 @@ class RemoteCodexTimelineTest {
         view.merge(JSONObject().put("unchanged", true), false)
         assertEquals(4, view.items.size)
         assertEquals("rev", view.query(false).getString("revision"))
+    }
+
+    @Test fun historyPagesKeepThirtyMessagesAndOnlyRequestOlderRowsOnDemand() {
+        val view = RemoteCodexTimeline()
+        fun batch(start: Int) = page(*(start until start + 30).map { "$it" to "Entry $it" }.toTypedArray(),
+            cursor = if (start == 0) "" else "before-$start")
+        assertEquals(30, view.query(false).getInt("page_size"))
+        assertFalse(view.dotQuery(false).has("page_size"))
+        view.merge(batch(60).put("head_rev", "latest"), false)
+        assertEquals(30, view.items.size)
+        for (start in listOf(30, 0)) {
+            val older = view.query(true)
+            assertEquals(30, older.getInt("page_size"))
+            assertEquals("before-${start + 30}", older.getString("cursor"))
+            assertFalse(older.has("head_rev"))
+            view.merge(batch(start), true)
+            val poll = view.query(false)
+            assertFalse(poll.has("cursor"))
+            assertEquals("latest", poll.getString("head_rev"))
+            view.merge(JSONObject().put("unchanged", true), false)
+        }
+        assertFalse(view.hasOlder)
+        assertEquals((0 until 90).map { "$it" }, view.items.map { it.key })
+    }
+
+    @Test fun receiptIsNotExecutionAndCannotUndoRunning() {
+        val request = RemoteCodexTurn("id", "check")
+        fun update(op: String) = request.accept(JSONObject().put("request_id", "id").put("op", op))
+        assertTrue(update("received"))
+        assertTrue(request.pending)
+        assertEquals("received", remoteCodexState("", request.phase))
+        assertTrue(RemoteCodexPolling.active(request.phase))
+        assertTrue(update("queued"))
+        assertFalse(update("received"))
+        assertTrue(update("running"))
+        assertFalse(update("received"))
     }
 
     @Test fun disconnectDoesNotSpliceDifferentHistoryTogether() {

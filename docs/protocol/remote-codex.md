@@ -1,6 +1,6 @@
 # Paired Codex conversation browser
 
-Android and Desktop 0.20.104 use the existing authenticated application envelope on the
+Android and Desktop 0.20.108 use the existing authenticated application envelope on the
 paired Link. Requests (`codex_remote`) and responses (`codex_remote_event`) are
 transient. The computer, route, executor grant and pairing identity must still match
 at publish time. There is no new listening port, credential, or mobile-side model call.
@@ -17,22 +17,52 @@ at publish time. There is no new listening port, credential, or mobile-side mode
   local read receipts and native display names. Only for unnamed conversations,
   derive an 80-character display title from the start of the preview. No separate
   preview, prompt, raw path or generated title is used for routing or execution.
+  With sidebar_version 3, Desktop prepares a process-local index only for
+  authorized use. It publishes pins, project headers and the recent head
+  before the independent history scan completes. Concurrent requests join
+  the same build. Prefix queries at offset zero take the latest snapshot;
+  later pages retain their session catalog. prefetch bounds automatic reads.
+  While indexing is true, states can signal index_ready to refresh offset
+  zero, including when a search or archive was initially empty. Subsequent
+  background passes read updated heads (including timestamp ties) between
+  periodic full reconciliations. Image indexes are never shared.
+  Android keeps a bounded encrypted list of display metadata per computer,
+  route and fingerprint. It is displayed only after a fresh pairing check
+  and is not a live catalog, a status source, or authority to send.
 * states: for up to 24 visible threads, return observed runtime status, most recent
   turn status and available local unread flags. This does not mark threads as read.
   details requests include refreshed titles and activity times. recent requests
   also return the most recent 12 eligible local rows, even if no rows are visible.
   These rows join the current catalog by thread ID, never by title. This projection
   does not include ChatGPT cloud history or threads unavailable to this App Server.
+  Version 3 clients echo known states or state_rev metadata tokens and
+  recent_rev. Only changed entries are needed. A missing or unknown revision
+  requests the latest values again without replaying a user turn.
   List and history reads distinguish an unconfirmed interruption from an explicit
   stop. On Windows a read-only native turn projection and a live writer lock can
   establish that an unloaded thread is running. Unsupported schemas, missing
   evidence and timeouts are not evidence of an explicit stop.
   Native waiting-on-approval and waiting-on-input flags take precedence over
   running. An active native writer may also have structured async questions.
-  Match their question IDs and indices to replies in that turn only. Forward
-  the state, not reply envelopes, as part of sidebar metadata. Neither polling
-  nor displaying an indicator submits answers or grants approval.
+  Match their question IDs and indices to replies in that turn only. A normal
+  text reply can retire a single inferred question only after a subsequent
+  Codex message or new tool activity in that same turn. Never use this to
+  override explicit input or approval flags. Forward the state, not reply
+  envelopes, as part of sidebar metadata. Neither polling nor displaying an
+  indicator submits answers or grants approval.
+  Foreground clients poll visible active states every second between four-second
+  sidebar refreshes. Open threads poll after one second while busy and two
+  seconds when idle. Never replay a send to recover a missed read.
 * history: thread is an exact id from the current catalog, never a title search.
+  When page_size is 30, count public display entries, not user/assistant pairs.
+  Cap the source read at 30 turns and the response at 30 entries; retain the
+  cursor and within-turn anchor when a page ends early. Fetch earlier entries
+  only on an explicit pull at the top or the accessible load-earlier action.
+  A head_rev poll checks just the latest turn when its content and state match.
+  Windows hint requests may return prompt_hint separately, even on an unchanged
+  revision. Only the open, matching native thread with an empty composer is
+  eligible. Hints are not messages. A phone draft wins; only an explicit accept
+  copies the suggestion to the phone input. Never send drafts during polling.
   cursor and before address earlier turns and earlier parts of a large turn.
   revision permits a lightweight unchanged reply. Only user text, public agent
   messages and activity counts are projected. Reading never resumes a thread.
@@ -46,6 +76,15 @@ at publish time. There is no new listening port, credential, or mobile-side mode
   No remote filesystem path supplied by a phone is used.
   Serialize with the voice queue for that thread, recheck its identity and resume
   it under the installed Codex policy. Never start, fork or steer another thread.
+  With receipt=true, received confirms admission by Desktop, not execution.
+  Read metadata and the tip, not the full conversation. On Windows the running
+  native Codex app owns submission. Verify its local route and editor, wait on
+  active work, and never overwrite a draft. A writer lock alone is not busy.
+  Only an explicit send may navigate to the existing UUID. Confirm the new
+  turn's immediate predecessor and exact prompt. Native replies arrive through
+  the normal history poll. On other hosts resume with excludeTurns.
+  Persist only a digest of the submission identity for replay protection.
+  Never repeat a click or turn/start on a lost acknowledgement.
   queued and running are separate from completion. stream events are replaceable
   text snapshots with a monotonically increasing version and turn_id. done
   follows verified readback; page the saved turn for the entire answer.

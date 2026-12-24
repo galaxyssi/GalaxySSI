@@ -2513,6 +2513,12 @@ def _codex_warm_loop() -> None:
     global codex_warm_thread
     try:
         while not codex_warm_stop_event.is_set():
+            try:
+                if any(_remote_codex_owner(peer) for peer in list_clients()):
+                    from remote_codex import remote
+                    remote.index.refresh(lambda: not codex_warm_stop_event.is_set())
+            except Exception as exc:
+                log.warning("Codex sidebar warmup deferred (%s)", type(exc).__name__)
             warm_codex_app_server()
             if codex_warm_stop_event.wait(CODEX_WARM_INTERVAL_SECONDS):
                 break

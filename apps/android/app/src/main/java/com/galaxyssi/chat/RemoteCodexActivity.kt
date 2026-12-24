@@ -5,12 +5,16 @@ import android.app.AlertDialog
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.InputType
 import android.text.TextUtils
 import android.text.format.DateUtils
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.inputmethod.InputMethodManager
+import android.widget.AbsListView
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -40,6 +44,7 @@ class RemoteCodexActivity : Activity() {
     private lateinit var searchBar: View
     private lateinit var archive: ImageView
     private lateinit var editor: EditText
+    private lateinit var acceptHint: ImageView
     private lateinit var composer: View
     private lateinit var picker: View
     private lateinit var logo: View
@@ -55,6 +60,9 @@ class RemoteCodexActivity : Activity() {
     private var archived = false
     private var sidebarReady = false
     private var nativeSidebar = false
+    private var indexedSidebar = false
+    private var indexing = false
+    private var recentRevision = ""
     private var dotAvailable = false
     private var dotRequest = ""
     private var dotUnread: Int? = null
@@ -84,13 +92,17 @@ class RemoteCodexActivity : Activity() {
     private var reading = ""
     private var loading = ""
     private var older = false
+    private var pendingOlder = false
     private var foreground = false
     private val poll = Runnable { if (foreground && selected.isNotEmpty() && reading.isEmpty()) history() }
     private var statesRequest = ""
+    private var nextSidebarRefresh = 0L
     private val statesPoll = object : Runnable {
         override fun run() {
-            if (!foreground || selected.isNotEmpty()) return
-            if (nativeSidebar && !archived && search.text.isBlank() && dotRequest.isEmpty() &&
+            if (!foreground || selected.isNotEmpty() || (archived && !indexing)) return
+            val now = SystemClock.elapsedRealtime()
+            val full = now >= nextSidebarRefresh
+            if (full && !archived && nativeSidebar && search.text.isBlank() && dotRequest.isEmpty() &&
                 list.firstVisiblePosition <= 1) {
                 dotRequest = link!!.send(JSONObject().put("op", "dot_status").put("catalog", catalog))
                 val id = dotRequest
@@ -101,24 +113,33 @@ class RemoteCodexActivity : Activity() {
                     }
                 }, 9500L)
             }
-            if (sidebarReady && !archived && statesRequest.isEmpty()) {
-                val ids = (0 until list.childCount).mapNotNull { list.getChildAt(it)?.tag as? String }
-                    .filter { it in chats }.distinct().take(24)
-                val recent = nativeSidebar && search.text.isBlank() && loading.isEmpty()
-                if (ids.isNotEmpty() || recent) {
-                    statesRequest = link!!.send(JSONObject().put("op", "states")
-                        .put("catalog", catalog).put("threads", JSONArray(ids)).put("details", true)
-                        .put("recent", recent))
+            if (sidebarReady && statesRequest.isEmpty()) {
+                if (full) nextSidebarRefresh = now + RemoteCodexPolling.SIDEBAR_MS
+                val visible = (0 until list.childCount).mapNotNull { list.getChildAt(it)?.tag as? String }
+                    .filter { it in chats }
+                val ids = if (archived) emptyList() else RemoteCodexPolling.threads(visible, full, ::activityState)
+                val recent = full && !archived && nativeSidebar && search.text.isBlank() && loading.isEmpty()
+                if (ids.isNotEmpty() || recent || (full && indexing)) {
+                    val query = JSONObject().put("op", "states")
+                        .put("catalog", catalog).put("threads", JSONArray(ids)).put("details", full)
+                        .put("recent", recent)
+                    if (indexedSidebar) {
+                        val known = JSONObject()
+                        for (id in ids) known.put(id, chats[id]?.optString(if (full) "state_rev" else "state"))
+                        query.put("known", known).put("recent_rev", recentRevision)
+                    }
+                    statesRequest = link!!.send(query)
                     val id = statesRequest
                     main.postDelayed({ if (statesRequest == id) statesRequest = "" }, 15000L)
                 }
             }
-            main.postDelayed(this, 4000L)
+            main.postDelayed(this, RemoteCodexPolling.ACTIVE_MS)
         }
     }
 
     private fun watchList() {
         main.removeCallbacks(statesPoll)
+        nextSidebarRefresh = 0L
         if (foreground && selected.isEmpty()) main.postDelayed(statesPoll, 500L)
     }
 
@@ -196,6 +217,39 @@ class RemoteCodexActivity : Activity() {
             divider = null
             isVerticalScrollBarEnabled = true
             setSelector(android.R.color.transparent)
+            var startY = 0f
+            var towardHistory = false
+            var consumed = false
+            val slop = ViewConfiguration.get(context).scaledTouchSlop
+            fun loadAtTop() {
+                if (!towardHistory || consumed || canScrollVertically(-1) ||
+                    selected.isBlank() || selected == DOT || !timeline.hasOlder) return
+                consumed = true
+                if (reading.isEmpty()) history(true) else if (!older) pendingOlder = true
+            }
+            setOnTouchListener { _, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        startY = event.y
+                        consumed = false
+                        towardHistory = false
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        towardHistory = event.y - startY > slop
+                        loadAtTop()
+                    }
+                    MotionEvent.ACTION_CANCEL -> towardHistory = false
+                }
+                false
+            }
+            setOnScrollListener(object : AbsListView.OnScrollListener {
+                override fun onScrollStateChanged(view: AbsListView, state: Int) {
+                    if (state == AbsListView.OnScrollListener.SCROLL_STATE_IDLE) towardHistory = false
+                }
+                override fun onScroll(view: AbsListView, first: Int, visible: Int, total: Int) {
+                    if (first == 0 && visible > 0) loadAtTop()
+                }
+            })
         }
         root.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
         editor = EditText(this@RemoteCodexActivity).apply {
@@ -211,10 +265,18 @@ class RemoteCodexActivity : Activity() {
             setColorFilter(getColor(R.color.surface_bg))
         }
         editor.doAfterTextChanged { updateSend() }
+        acceptHint = action(R.drawable.ic_arrow_right, R.string.remote_codex_accept_hint) {
+            if (selected != NEW && editor.text.isEmpty() && timeline.promptHint.isNotBlank() &&
+                turns[selected]?.pending != true) {
+                editor.setText(timeline.promptHint)
+                editor.setSelection(editor.length())
+            }
+        }.apply { visibility = View.GONE }
         composer = row().apply {
             background = box(R.color.surface_bg, 26, true)
             setPadding(dp(4), dp(4), dp(4), dp(4))
             addView(editor, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(acceptHint)
             addView(send)
             visibility = View.GONE
         }
@@ -272,6 +334,9 @@ class RemoteCodexActivity : Activity() {
         main.removeCallbacks(searchList)
         sidebarReady = false
         nativeSidebar = false
+        indexedSidebar = false
+        indexing = false
+        recentRevision = ""
         dotAvailable = false
         dotUnread = null
         if (target != peer) {
@@ -287,9 +352,12 @@ class RemoteCodexActivity : Activity() {
             last = ""
             search.setText("")
         }
+        val reuse = target != null && target == peer && !archived && search.text.isBlank() && chats.isNotEmpty()
         peer = target
-        chats.clear()
-        projects.clear()
+        if (!reuse) {
+            chats.clear()
+            projects.clear()
+        }
         statesRequest = ""
         more = false
         incomplete = false
@@ -302,8 +370,46 @@ class RemoteCodexActivity : Activity() {
         showProjects()
         if (target == null) return message(R.string.remote_codex_missing)
         if (link == null) link = RemoteCodexLink(target, ::receive)
-        message(R.string.remote_codex_loading)
+        message(if (reuse) R.string.remote_codex_cached else R.string.remote_codex_loading)
         requestList()
+        if (!reuse && !archived && search.text.isBlank()) {
+            val current = link
+            loader.execute {
+                val saved = RemoteCodexCache.read(applicationContext, target) ?: return@execute
+                main.post {
+                    if (isDestroyed || current !== link || catalog.isNotEmpty() || loading.isEmpty() ||
+                        archived || search.text.isNotBlank() || selected.isNotEmpty()) return@post
+                    applyPage(saved, true)
+                    showProjects()
+                    if (chats.isNotEmpty()) message(R.string.remote_codex_cached)
+                }
+            }
+        }
+    }
+
+    private fun applyPage(event: JSONObject, first: Boolean): Int {
+        if (first) {
+            chats.clear()
+            projects.clear()
+            val folders = event.optJSONArray("projects")
+            for (index in 0 until (folders?.length() ?: 0)) {
+                val folder = folders!!.getJSONObject(index)
+                projects[folder.getString("ref")] = folder.getString("name")
+            }
+        }
+        val data = event.optJSONArray("entries") ?: return 0
+        for (i in 0 until data.length()) {
+            val chat = data.getJSONObject(i)
+            chats[chat.getString("thread")] = chat
+        }
+        return data.length()
+    }
+
+    private fun rememberList() {
+        val target = peer ?: return
+        if (requestedArchive || requestedQuery.isNotEmpty() || catalog.isEmpty() || isDestroyed) return
+        val value = RemoteCodexCache.snapshot(projects, chats.values)
+        loader.execute { RemoteCodexCache.save(applicationContext, target, value) }
     }
 
     private fun requestList() {
@@ -311,7 +417,7 @@ class RemoteCodexActivity : Activity() {
             requestedQuery = search.text.toString().trim()
             requestedArchive = archived
         }
-        loading = request("list", JSONObject().put("offset", offset)
+        loading = request("list", JSONObject().put("offset", offset).put("sidebar_version", 3)
             .put("view", if (requestedArchive) "archived" else "active").put("query", requestedQuery), "")
     }
 
@@ -333,7 +439,7 @@ class RemoteCodexActivity : Activity() {
                 }
                 if (reading == id) {
                     reading = ""
-                    if (selected == DOT) scheduleDotRefresh()
+                    scheduleHistoryRefresh(retry = true)
                 }
                 if (thread == selected) message(if (incomplete && thread.isEmpty())
                     R.string.remote_codex_partial else R.string.remote_codex_timeout)
@@ -351,9 +457,19 @@ class RemoteCodexActivity : Activity() {
         if (foreground && selected.isEmpty() && !archived && search.text.isBlank()) showProjects()
     }
 
-    private fun scheduleDotRefresh() {
+    private fun scheduleHistoryRefresh(retry: Boolean = false) {
         main.removeCallbacks(poll)
-        if (foreground && selected == DOT) main.postDelayed(poll, 5000L)
+        if (!foreground || selected.isEmpty() || selected == NEW) return
+        if (pendingOlder) {
+            pendingOlder = false
+            if (!retry && timeline.hasOlder && !list.canScrollVertically(-1)) return history(true)
+        }
+        val delay = when {
+            selected == DOT -> 5000L
+            retry -> RemoteCodexPolling.IDLE_MS
+            else -> RemoteCodexPolling.historyDelay(timeline.busy, activityState(selected))
+        }
+        main.postDelayed(poll, delay)
     }
 
     private fun showProjects() {
@@ -393,7 +509,9 @@ class RemoteCodexActivity : Activity() {
                 val name = label(chat)
                 rows.add {
                     ui.chat(name, time, activityState(thread), thread == last,
-                        chat.optBoolean("unread"), nested) { open(thread) }.apply { tag = thread }
+                        chat.optBoolean("unread"), nested) {
+                        if (catalog.isNotEmpty()) open(thread) else message(R.string.remote_codex_wait)
+                    }.apply { tag = thread }
                 }
             }
         }
@@ -448,6 +566,7 @@ class RemoteCodexActivity : Activity() {
         }
         if (catalog.isNotEmpty() && loading.isEmpty()) message(when {
             incomplete -> R.string.remote_codex_partial
+            indexing -> R.string.remote_codex_indexing
             rows.size == navigationCount -> R.string.remote_codex_empty
             else -> 0
         })
@@ -466,6 +585,7 @@ class RemoteCodexActivity : Activity() {
         }
         selected = thread
         if (thread != DOT) last = thread
+        pendingOlder = false
         timeline = RemoteCodexTimeline()
         searchBar.visibility = View.GONE
         logo.visibility = View.GONE
@@ -495,6 +615,13 @@ class RemoteCodexActivity : Activity() {
     }
 
     private fun updateSend() {
+        acceptHint.visibility = if (selected != NEW && selected != DOT && editor.text.isEmpty() &&
+            timeline.promptHint.isNotBlank() && turns[selected]?.pending != true) View.VISIBLE else View.GONE
+        if (selected != NEW && selected != DOT) {
+            val hint = timeline.promptHint.takeIf { it.isNotBlank() && turns[selected]?.pending != true }
+                ?: getString(R.string.remote_codex_hint)
+            if (editor.hint?.toString() != hint) editor.hint = hint
+        }
         send.isEnabled = selected != DOT && editor.text.isNotBlank() && turns[selected]?.pending != true &&
             (if (selected == NEW) sidebarReady else
                 timeline.revision.isNotEmpty() && chats[selected]?.optBoolean("archived") == false)
@@ -506,7 +633,7 @@ class RemoteCodexActivity : Activity() {
         if (editor.length() > 16000) return message(R.string.remote_codex_limit)
         val prompt = editor.text.toString()
         val id = if (selected == NEW) request("create", JSONObject().put("text", prompt), "")
-            else request("send", JSONObject().put("text", prompt))
+            else request("send", JSONObject().put("text", prompt).put("receipt", true))
         val turn = RemoteCodexTurn(id, prompt)
         turns[selected] = turn
         monitor(turn)
@@ -519,11 +646,11 @@ class RemoteCodexActivity : Activity() {
 
     private fun monitor(turn: RemoteCodexTurn) {
         val state = turn.phase
-        val text = turn.reply
+        val progress = turn.progress
         main.postDelayed({
             val thread = turns.entries.find { it.value === turn }?.key
             if (thread != null && turn.pending) {
-                if (turn.phase == state && turn.reply == text)
+                if (turn.progress == progress)
                     receive(JSONObject().put("thread", thread).put("request_id", turn.request).put("op", "unknown"))
                 else monitor(turn)
             }
@@ -540,6 +667,12 @@ class RemoteCodexActivity : Activity() {
         "project_branch_required" -> R.string.remote_codex_resume_upgrade
         "project_archived" -> R.string.remote_codex_archived
         "project_unconfirmed" -> R.string.remote_codex_uncertain
+        "project_preflight" -> R.string.remote_codex_preflight
+        "native_closed" -> R.string.remote_codex_native_closed
+        "native_target" -> R.string.remote_codex_native_target
+        "native_draft" -> R.string.remote_codex_native_draft
+        "native_input" -> R.string.remote_codex_native_input
+        "native_verify" -> R.string.remote_codex_native_verify
         "project_incomplete", "project_policy" -> R.string.remote_codex_review
         else -> R.string.remote_codex_failed
     }
@@ -552,16 +685,30 @@ class RemoteCodexActivity : Activity() {
         if (images.receive(event)) return
         if (id == statesRequest) {
             statesRequest = ""
+            if (op == "states" && indexing && event.optBoolean("index_ready") &&
+                selected.isEmpty() && loading.isEmpty()) {
+                offset = 0
+                retries = 0
+                requestList()
+                return
+            }
             if (op == "states" && selected.isEmpty() && !archived) {
                 val states = event.getJSONArray("states")
                 var changed = false
                 for (index in 0 until states.length()) {
                     val row = states.getJSONObject(index)
                     val chat = chats[row.getString("thread")] ?: continue
+                    if (row.has("state_rev")) chat.put("state_rev", row.getString("state_rev"))
+                    else chat.remove("state_rev")
                     if (RemoteCodexSidebar.update(chat, row)) changed = true
                 }
-                if (search.text.isBlank() && loading.isEmpty() &&
-                    RemoteCodexSidebar.mergeRecent(chats, event.optJSONArray("recent"))) changed = true
+                if (search.text.isBlank() && loading.isEmpty()) {
+                    if (event.has("recent_rev")) recentRevision = event.getString("recent_rev")
+                    if (RemoteCodexSidebar.mergeRecent(chats, event.optJSONArray("recent"))) {
+                        changed = true
+                        rememberList()
+                    }
+                }
                 if (changed) showProjects()
             }
             return
@@ -598,7 +745,7 @@ class RemoteCodexActivity : Activity() {
             if (thread != selected) return
             if (op == "error" || op == "unknown") {
                 message(if (op == "unknown") R.string.remote_codex_uncertain else error(event.optString("code")))
-                if (op == "error" && editor.text.isEmpty()) editor.setText(turn.prompt)
+                if (turn.restoreDraft && editor.text.isEmpty()) editor.setText(turn.prompt)
             }
             updateSend()
             render()
@@ -613,7 +760,8 @@ class RemoteCodexActivity : Activity() {
             if (id != reading && id != loading) return
             if (id == reading) {
                 reading = ""
-                if (selected == DOT) scheduleDotRefresh()
+                if (selected == DOT || event.optString("code") in setOf("offline", "project_busy", "project_unavailable"))
+                    scheduleHistoryRefresh(retry = true)
             }
             if (id == loading) {
                 if (event.optString("code") in setOf("offline", "project_busy") && retryList(id)) return
@@ -634,33 +782,25 @@ class RemoteCodexActivity : Activity() {
                     statesRequest = ""
                     sidebarReady = event.optInt("sidebar_version") >= 1
                     nativeSidebar = event.optInt("sidebar_version") >= 2
+                    indexedSidebar = event.optInt("sidebar_version") >= 3
+                    indexing = event.optBoolean("indexing")
+                    recentRevision = ""
                     dotAvailable = event.optBoolean("dot_history")
-                    chats.clear()
-                    projects.clear()
-                    val folders = event.optJSONArray("projects")
-                    for (index in 0 until (folders?.length() ?: 0)) {
-                        val folder = folders!!.getJSONObject(index)
-                        projects[folder.getString("ref")] = folder.getString("name")
-                    }
                 }
-                val data = event.getJSONArray("entries")
-                for (i in 0 until data.length()) {
-                    val chat = data.getJSONObject(i)
-                    chats[chat.getString("thread")] = chat
-                }
-                offset += data.length()
+                val count = applyPage(event, offset == 0)
+                offset += count
                 val total = event.getInt("total")
-                more = offset < total && data.length() > 0
+                more = offset < total && count > 0
                 if (sidebarReady && selected.isEmpty() &&
                     (requestedQuery != search.text.toString().trim() || requestedArchive != archived)) {
                     main.removeCallbacks(searchList)
                     searchList.run()
                     return
                 }
-                if (more && sidebarReady && offset < event.optInt("priority") + 30) {
+                if (more && sidebarReady && offset < event.optInt("prefetch", event.optInt("priority") + 30)) {
                     if (selected.isEmpty()) status.text = getString(R.string.remote_codex_loading_count, offset, total)
                     requestList()
-                }
+                } else rememberList()
                 if (selected.isEmpty()) showProjects()
                 watchList()
             }
@@ -670,7 +810,7 @@ class RemoteCodexActivity : Activity() {
                 val changed = timeline.mergeDot(event, older)
                 message(if (timeline.items.isEmpty()) R.string.remote_codex_dot_empty else 0)
                 if (changed) render(first, older)
-                scheduleDotRefresh()
+                scheduleHistoryRefresh()
             }
             selected != DOT && thread == selected && id == reading && op == "history" -> {
                 reading = ""
@@ -689,7 +829,7 @@ class RemoteCodexActivity : Activity() {
                 })
                 updateSend()
                 if (!event.optBoolean("unchanged")) render(first, older)
-                if (foreground) main.postDelayed(poll, if (timeline.busy) 2500L else 8000L)
+                scheduleHistoryRefresh()
             }
         }
     }
@@ -727,6 +867,7 @@ class RemoteCodexActivity : Activity() {
                 val state = when (activityState(selected)) {
                     "queued" -> getString(R.string.remote_codex_queued)
                     "sent" -> getString(R.string.remote_codex_sent)
+                    "received" -> getString(R.string.remote_codex_received)
                     else -> ""
                 }
                 if (state.isNotEmpty() || turn.reply.isNotBlank())
@@ -777,6 +918,7 @@ class RemoteCodexActivity : Activity() {
 
     override fun onPause() {
         foreground = false
+        pendingOlder = false
         if (selected == DOT) reading = ""
         main.removeCallbacks(statesPoll)
         main.removeCallbacks(poll)
