@@ -154,6 +154,14 @@
       "reason": "Multilingual Agent protocol parsing"
     },
     {
+      "path": "apps/desktop/core/galaxyssi-link/backend/remote_codex_sidebar.py",
+      "reason": "Matches localized native Codex pinned section names returned by the App Server"
+    },
+    {
+      "path": "apps/desktop/core/galaxyssi-link/backend/remote_codex_dot.py",
+      "reason": "Recognizes native Codex Dot unread accessibility labels in Chinese and English; not user-facing copy"
+    },
+    {
       "path": "apps/desktop/core/galaxyssi-link/backend/model_directed_search.py",
       "reason": "Multilingual search intent and source routing"
     },

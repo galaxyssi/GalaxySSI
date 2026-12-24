@@ -1,0 +1,119 @@
+"""Read-only native sidebar, turn and structured input metadata."""
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+
+from voice_project_bindings import _label
+
+
+def display_title(row):
+    if name := _label(row.get("name")):
+        return name
+    # Codex uses the first 80 display characters in unnamed conversation rows.
+    # Never keep the source message in the catalog or use the label for routing.
+    preview = row.get("preview")
+    if not isinstance(preview, str):
+        return ""
+    short = re.sub(r"(?m)^[ \t]*(?:[-*+] |#{1,6} |>\s?)", "", preview[:2000])
+    short = _label(" ".join(short.split()))
+    return short if len(short) <= 80 else short[:79] + "\u2026"
+
+
+def row_fields(row, receipt):
+    fields = dict(title=display_title(row),
+                  updated_at=row.get("recencyAt") or row.get("updatedAt") or row.get("createdAt"))
+    if isinstance(receipt, dict):
+        fields["unread"] = bool(receipt.get("firstUnread"))
+    return fields
+
+
+def _has_writer(home, thread):
+    # The Windows writer locks byte zero. The file can survive the writer, so
+    # existence alone does not prove anything. Never take a competing lock.
+    if os.name != "nt" or not re.fullmatch(r"[0-9a-f-]{36}", thread):
+        return False
+    try:
+        with (home / "thread-writer-locks" / (thread + ".lock")).open("rb", buffering=0) as handle:
+            try:
+                handle.read(1)
+            except PermissionError:
+                return True
+    except OSError:
+        pass
+    return False
+
+
+def _waiting_for_input(con, thread, turn):
+    # Async questions can coexist with a running turn and no activeFlags.
+    # Fetch only question counts and reply envelopes for this exact turn.
+    start, end = "<send_user_message_question_reply>", "</send_user_message_question_reply>"
+    pending = set()
+    try:
+        rows = con.execute("""
+            SELECT item_id,
+                CASE WHEN item_type='agentMessage' AND json_extract(item_json,'$.delivery')='async'
+                     THEN json_array_length(item_json,'$.questions') END,
+                CASE WHEN item_type='userMessage' AND
+                          instr(json_extract(item_json,'$.content[0].text'),?)=1
+                     THEN json_extract(item_json,'$.content[0].text') END
+            FROM thread_items WHERE thread_id=? AND turn_id=?
+              AND item_type IN ('userMessage','agentMessage') ORDER BY rollout_ordinal
+        """, (start, thread, turn))
+        for item, count, reply in rows:
+            if count:
+                pending.update((item, i) for i in range(count))
+            if not pending or not isinstance(reply, str) or not reply.rstrip().endswith(end):
+                continue
+            try:
+                answers = json.loads(reply.rstrip()[len(start):-len(end)])
+            except (ValueError, KeyError, TypeError, RecursionError):
+                continue
+            if not isinstance(answers, list):
+                continue
+            for answer in answers:
+                if not isinstance(answer, dict) or not isinstance(answer.get("answer"), str):
+                    continue
+                try:
+                    kind, call, index = json.loads(answer["questionItemId"])
+                except (ValueError, KeyError, TypeError, RecursionError):
+                    continue
+                if kind == "request_user_input_async" and isinstance(call, str) and type(index) is int:
+                    pending.discard((call, index))
+    except sqlite3.Error:
+        # Older installations may have the turn projection but no item index.
+        return False
+    return bool(pending)
+
+
+def native_turns(server, ids):
+    env = getattr(server, "env", {})
+    profile = env.get("USERPROFILE") or env.get("HOME")
+    path = env.get("CODEX_HOME") or (Path(profile) / ".codex" if profile else None)
+    if not path:
+        return {}
+    home = Path(path)
+    db = home / "thread_history_1.sqlite"
+    result = {}
+    try:
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=0.1)) as con:
+            con.execute("PRAGMA query_only=ON")
+            for thread in ids:
+                row = con.execute(
+                    "SELECT turn_id,status,started_at,completed_at FROM thread_turns "
+                    "WHERE thread_id=? ORDER BY rollout_ordinal DESC LIMIT 1", (thread,)
+                ).fetchone()
+                if not row:
+                    continue
+                turn, status, started, finished = row
+                if status == "inProgress" and (finished is not None or not _has_writer(home, thread)):
+                    continue
+                result[thread] = dict(id=turn, status=status, startedAt=started, completedAt=finished)
+                if status == "inProgress" and _waiting_for_input(con, thread, turn):
+                    result[thread]["waitingOnUserInput"] = True
+    except (sqlite3.Error, ValueError, OSError):
+        # Other app versions may have no projection, or a different schema.
+        return {}
+    return result

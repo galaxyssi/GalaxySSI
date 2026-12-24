@@ -19,6 +19,7 @@ internal object AndroidAgentResultRecovery {
 
     fun dispatchAuthenticatedRead(context: Context, payload: JSONObject, desktop: String): Boolean {
         when (payload.optString("type")) {
+            "codex_remote_event" -> RemoteCodexLink.receive(context, desktop, payload)
             "codex_voice_event" -> CodexVoiceLink.receive(context, desktop, payload)
             "agent_task_result_receipt_confirmed" -> AndroidAgentResultReceipts.receive(context, payload, desktop)
             "agent_task_result_page" -> receive(context, payload, desktop)

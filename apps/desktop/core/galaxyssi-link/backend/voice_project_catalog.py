@@ -20,12 +20,13 @@ class Conversation:
     archived: bool
     root: Optional[str] = None
     checkout: Optional[Checkout] = None
+    project_id: Optional[str] = None
 
     @classmethod
     def from_row(cls, row, archived):
         Project.check_identity(row)
         return cls(row["id"], row["createdAt"], directory(row.get("cwd")), _label(row.get("name")),
-                   row.get("updatedAt") or row["createdAt"], archived)
+                   row.get("updatedAt") or row["createdAt"], archived, project_id=row.get("projectId"))
 
     def located(self, roots):
         root, checkout = roots.find(self.directory, self.title)
@@ -59,13 +60,16 @@ class Conversation:
         return row
 
 
-def inventory(server, allowed):
+def inventory(server, allowed, *, all_providers=False, observe=None):
     # Do not stat every directory or retain previews, prompts or absolute paths in tool output.
     rows = {}
     for archived in (False, True):
         seen = set()
         args = {"archived": archived, "limit": 100, "sortKey": "updated_at", "useStateDbOnly": True,
                 "sourceKinds": ["cli", "vscode", "appServer"]}
+        if all_providers:
+            # Omitting the filter would hide threads indexed under a previous provider.
+            args["modelProviders"] = []
         while True:
             require(allowed(), "project_access_revoked")
             response = server._request("thread/list", dict(args), 20)
@@ -75,7 +79,10 @@ def inventory(server, allowed):
                     chat = Conversation.from_row(row, archived)
                 except ProjectStop:
                     continue
-                rows.setdefault(chat.thread, chat)
+                if chat.thread not in rows:
+                    rows[chat.thread] = chat
+                    if observe is not None:
+                        observe(row, (response.get("readStates") or {}).get(chat.thread))
             cursor = response.get("nextCursor")
             if not cursor:
                 break
