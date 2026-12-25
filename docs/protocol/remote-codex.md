@@ -1,6 +1,6 @@
 # Paired Codex conversation browser
 
-Android and Desktop 0.20.108 use the existing authenticated application envelope on the
+Android and Desktop 0.20.110 use the existing authenticated application envelope on the
 paired Link. Requests (`codex_remote`) and responses (`codex_remote_event`) are
 transient. The computer, route, executor grant and pairing identity must still match
 at publish time. There is no new listening port, credential, or mobile-side model call.
@@ -53,6 +53,9 @@ at publish time. There is no new listening port, credential, or mobile-side mode
   Foreground clients poll visible active states every second between four-second
   sidebar refreshes. Open threads poll after one second while busy and two
   seconds when idle. Never replay a send to recover a missed read.
+  With loaded history, retry the first offline read before showing an outage.
+  A successful read (including unchanged) clears the connection warning, not
+  the individual failed or uncertain send. Keep that notice beside the turn.
 * history: thread is an exact id from the current catalog, never a title search.
   When page_size is 30, count public display entries, not user/assistant pairs.
   Cap the source read at 30 turns and the response at 30 entries; retain the
@@ -60,9 +63,19 @@ at publish time. There is no new listening port, credential, or mobile-side mode
   only on an explicit pull at the top or the accessible load-earlier action.
   A head_rev poll checks just the latest turn when its content and state match.
   Windows hint requests may return prompt_hint separately, even on an unchanged
-  revision. Only the open, matching native thread with an empty composer is
-  eligible. Hints are not messages. A phone draft wins; only an explicit accept
-  copies the suggestion to the phone input. Never send drafts during polling.
+  revision. Probe only the matching idle native thread with an empty main
+  composer. Ignore default placeholders. A previously verified suggestion may
+  survive focus changes for at most ten minutes, scoped to the pairing, thread
+  and head revision. Invalidate on new work. A phone draft wins; only explicit
+  acceptance copies a hint to the input. Never send drafts during polling.
+  Prefer accessible suggestion text. Only with both composers empty may a
+  painted hint in the matching foreground Codex editor be read by signed-in
+  Codex vision. Send only the unobstructed editor crop to a separate ephemeral
+  read-only turn without project context or tools. No Windows OCR or API key
+  fallback. Cache the digest and result, not the pixels. Recheck the pairing,
+  route and frame before returning text. Acceptance is separate from Send.
+  Project native async question titles and reply answers before chunking and
+  pagination. Do not display internal reply envelopes or question identifiers.
   cursor and before address earlier turns and earlier parts of a large turn.
   revision permits a lightweight unchanged reply. Only user text, public agent
   messages and activity counts are projected. Reading never resumes a thread.
@@ -76,6 +89,10 @@ at publish time. There is no new listening port, credential, or mobile-side mode
   No remote filesystem path supplied by a phone is used.
   Serialize with the voice queue for that thread, recheck its identity and resume
   it under the installed Codex policy. Never start, fork or steer another thread.
+  When Chromium displays the exact prompt but its primary button stays disabled,
+  recheck the target and replace only its selected final character with itself
+  to notify the editor. Re-read the entire value before the sole invoke. Never
+  send Enter, use the clipboard, or automatically replay an uncertain click.
   With receipt=true, received confirms admission by Desktop, not execution.
   Read metadata and the tip, not the full conversation. On Windows the running
   native Codex app owns submission. Verify its local route and editor, wait on

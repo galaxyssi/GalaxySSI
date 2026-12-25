@@ -1,5 +1,6 @@
 package com.galaxyssi.chat
 
+import org.json.JSONArray
 import org.json.JSONObject
 
 internal const val DOT = "@dot"
@@ -23,6 +24,20 @@ internal object RemoteCodexPolling {
 
 internal data class CodexEntry(val key: String, val role: String, val text: String)
 
+// Compatibility with older Desktop versions which send the native envelope verbatim.
+private fun publicCodexReply(text: String): String {
+    val start = "<send_user_message_question_reply>"
+    val end = "</send_user_message_question_reply>"
+    val value = text.trim()
+    if (!value.startsWith(start)) return text
+    if (!value.endsWith(end)) return ""
+    return runCatching {
+        val replies = JSONArray(value.removePrefix(start).removeSuffix(end))
+        (0 until replies.length()).mapNotNull { replies.optJSONObject(it)?.opt("answer") as? String }
+            .filter { it.isNotBlank() }.joinToString("\n\n")
+    }.getOrDefault("")
+}
+
 /** An outstanding mobile request must not hide a prompt on the owning computer. */
 internal fun remoteCodexState(observed: String, phase: String?): String = when {
     observed == "input" || observed == "approval" -> observed
@@ -35,6 +50,11 @@ internal fun remoteCodexState(observed: String, phase: String?): String = when {
 
 internal class RemoteCodexTimeline {
     private var headRevision = ""
+    private var missedReads = 0
+    fun readFailed(): Boolean = ++missedReads >= 2 || revision.isEmpty()
+    val retryDelay get() = if (missedReads == 1) 1500L else RemoteCodexPolling.IDLE_MS
+    fun availableHint(empty: Boolean, pending: Boolean): String =
+        if (empty && !pending && promptHint.isNotBlank()) promptHint else ""
     var promptHint = ""
         private set
     var items: List<CodexEntry> = emptyList()
@@ -54,9 +74,9 @@ internal class RemoteCodexTimeline {
         else put("revision", revision)
     }
 
-    fun query(older: Boolean) = position(older).put("page_size", 30).apply {
+    fun query(older: Boolean, wantHint: Boolean = true) = position(older).put("page_size", 30).apply {
         if (!older) {
-            put("prompt_hint", true)
+            if (wantHint) put("prompt_hint", true)
             if (headRevision.isNotEmpty()) put("head_rev", headRevision)
         }
     }
@@ -75,12 +95,18 @@ internal class RemoteCodexTimeline {
     }
 
     fun merge(event: JSONObject, older: Boolean) {
-        if (!older) promptHint = event.optString("prompt_hint").takeIf { it.length <= 16000 }.orEmpty()
+        missedReads = 0
+        if (!older && (event.has("prompt_hint") || !event.optBoolean("unchanged"))) {
+            promptHint = (event.opt("prompt_hint") as? String)?.takeIf { it.length <= 16000 }.orEmpty()
+        }
         if (event.optBoolean("unchanged")) return
         val data = event.getJSONArray("items")
-        val page = List(data.length()) { i ->
+        val page = (0 until data.length()).mapNotNull { i ->
             val item = data.getJSONObject(i)
-            CodexEntry(item.getString("key"), item.getString("role"), item.getString("text"))
+            val role = item.getString("role")
+            val raw = item.getString("text")
+            val text = if (role == "user") publicCodexReply(raw) else raw
+            if (text.isEmpty() && raw.isNotEmpty()) null else CodexEntry(item.getString("key"), role, text)
         }
         if (!older) {
             revision = event.getString("revision")
@@ -113,6 +139,8 @@ internal class RemoteCodexTurn(val request: String, val prompt: String) {
         private set
     var restoreDraft = false
         private set
+    var failureCode: String? = null
+        private set
     fun owns(item: CodexEntry) = turnId.isNotEmpty() && item.key.startsWith("$turnId:")
     val pending get() = phase !in setOf("done", "error", "unknown")
     fun accept(event: JSONObject): Boolean {
@@ -131,13 +159,17 @@ internal class RemoteCodexTurn(val request: String, val prompt: String) {
             "running" -> if (version > 0) return false
             "received" -> if (phase != "sent") return false
             "queued" -> if (phase !in setOf("sent", "received", "queued")) return false
-            "error" -> restoreDraft = turnId.isEmpty() && event.optString("code") !in setOf(
-                "project_unconfirmed", "project_incomplete", "project_interrupted", "native_verify"
-            )
+            "error" -> {
+                failureCode = event.optString("code")
+                restoreDraft = turnId.isEmpty() && failureCode !in setOf(
+                    "project_unconfirmed", "project_incomplete", "project_interrupted", "native_verify"
+                )
+            }
             "unknown" -> Unit
             else -> return false
         }
         if (id.isNotEmpty()) turnId = id
+        if (op != "error") failureCode = if (op == "unknown") "project_unconfirmed" else null
         progress++
         phase = op
         return true

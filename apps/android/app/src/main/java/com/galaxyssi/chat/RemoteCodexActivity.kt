@@ -44,7 +44,7 @@ class RemoteCodexActivity : Activity() {
     private lateinit var searchBar: View
     private lateinit var archive: ImageView
     private lateinit var editor: EditText
-    private lateinit var acceptHint: ImageView
+    private lateinit var acceptHint: TextView
     private lateinit var composer: View
     private lateinit var picker: View
     private lateinit var logo: View
@@ -265,13 +265,24 @@ class RemoteCodexActivity : Activity() {
             setColorFilter(getColor(R.color.surface_bg))
         }
         editor.doAfterTextChanged { updateSend() }
-        acceptHint = action(R.drawable.ic_arrow_right, R.string.remote_codex_accept_hint) {
-            if (selected != NEW && editor.text.isEmpty() && timeline.promptHint.isNotBlank() &&
-                turns[selected]?.pending != true) {
-                editor.setText(timeline.promptHint)
-                editor.setSelection(editor.length())
+        acceptHint = text(getString(R.string.remote_codex_use), 14, bold = true).apply {
+            visibility = View.GONE
+            gravity = android.view.Gravity.CENTER
+            minHeight = dp(48)
+            minWidth = dp(48)
+            setPadding(dp(6), 0, dp(6), 0)
+            contentDescription = getString(R.string.remote_codex_accept_hint)
+            tooltipText = contentDescription
+            isFocusable = true
+            setOnClickListener {
+                val hint = timeline.availableHint(editor.text.isEmpty(), turns[selected]?.pending == true)
+                if (selected != NEW && selected != DOT && hint.isNotEmpty()) {
+                    editor.setText(hint)
+                    editor.setSelection(editor.length())
+                    editor.requestFocus()
+                }
             }
-        }.apply { visibility = View.GONE }
+        }
         composer = row().apply {
             background = box(R.color.surface_bg, 26, true)
             setPadding(dp(4), dp(4), dp(4), dp(4))
@@ -466,7 +477,7 @@ class RemoteCodexActivity : Activity() {
         }
         val delay = when {
             selected == DOT -> 5000L
-            retry -> RemoteCodexPolling.IDLE_MS
+            retry -> timeline.retryDelay
             else -> RemoteCodexPolling.historyDelay(timeline.busy, activityState(selected))
         }
         main.postDelayed(poll, delay)
@@ -611,15 +622,17 @@ class RemoteCodexActivity : Activity() {
         older = previous
         if (selected == DOT && !dotAvailable) return message(R.string.remote_codex_dot_upgrade)
         reading = if (selected == DOT) request("dot_history", timeline.dotQuery(previous, activateDot))
-            else request("history", timeline.query(previous).put("rich", true))
+            else request("history", timeline.query(previous,
+                wantHint = foreground && editor.text.isEmpty() && turns[selected]?.pending != true
+            ).put("rich", true))
     }
 
     private fun updateSend() {
-        acceptHint.visibility = if (selected != NEW && selected != DOT && editor.text.isEmpty() &&
-            timeline.promptHint.isNotBlank() && turns[selected]?.pending != true) View.VISIBLE else View.GONE
+        val suggestion = if (selected == NEW || selected == DOT) ""
+            else timeline.availableHint(editor.text.isEmpty(), turns[selected]?.pending == true)
+        acceptHint.visibility = if (suggestion.isNotEmpty()) View.VISIBLE else View.GONE
         if (selected != NEW && selected != DOT) {
-            val hint = timeline.promptHint.takeIf { it.isNotBlank() && turns[selected]?.pending != true }
-                ?: getString(R.string.remote_codex_hint)
+            val hint = suggestion.ifEmpty { getString(R.string.remote_codex_hint) }
             if (editor.hint?.toString() != hint) editor.hint = hint
         }
         send.isEnabled = selected != DOT && editor.text.isNotBlank() && turns[selected]?.pending != true &&
@@ -672,6 +685,8 @@ class RemoteCodexActivity : Activity() {
         "native_target" -> R.string.remote_codex_native_target
         "native_draft" -> R.string.remote_codex_native_draft
         "native_input" -> R.string.remote_codex_native_input
+        "native_write" -> R.string.remote_codex_native_write
+        "native_button" -> R.string.remote_codex_native_button
         "native_verify" -> R.string.remote_codex_native_verify
         "project_incomplete", "project_policy" -> R.string.remote_codex_review
         else -> R.string.remote_codex_failed
@@ -744,7 +759,6 @@ class RemoteCodexActivity : Activity() {
             if (selected.isEmpty()) showProjects()
             if (thread != selected) return
             if (op == "error" || op == "unknown") {
-                message(if (op == "unknown") R.string.remote_codex_uncertain else error(event.optString("code")))
                 if (turn.restoreDraft && editor.text.isEmpty()) editor.setText(turn.prompt)
             }
             updateSend()
@@ -758,8 +772,11 @@ class RemoteCodexActivity : Activity() {
         }
         if (op == "error") {
             if (id != reading && id != loading) return
+            var showError = true
             if (id == reading) {
                 reading = ""
+                if (selected != DOT && event.optString("code") == "offline")
+                    showError = timeline.readFailed()
                 if (selected == DOT || event.optString("code") in setOf("offline", "project_busy", "project_unavailable"))
                     scheduleHistoryRefresh(retry = true)
             }
@@ -768,7 +785,7 @@ class RemoteCodexActivity : Activity() {
                 loading = ""
                 incomplete = chats.isNotEmpty()
             }
-            if (thread == selected) message(if (thread.isEmpty() && incomplete)
+            if (showError && thread == selected) message(if (thread.isEmpty() && incomplete)
                 R.string.remote_codex_partial else error(event.optString("code")))
             updateSend()
             return
@@ -817,10 +834,12 @@ class RemoteCodexActivity : Activity() {
                 val first = timeline.revision.isEmpty()
                 timeline.merge(event, older)
                 chats[thread]?.put("state", timeline.state)
-                if (turn != null && turn.phase in setOf("done", "unknown") && !timeline.busy &&
-                    timeline.items.any { turn.owns(it) && it.role == "assistant" }) turns.remove(thread)
+                val resolved = turn != null && turn.phase in setOf("done", "unknown") && !timeline.busy &&
+                    timeline.items.any { turn.owns(it) && it.role == "assistant" }
+                if (resolved) turns.remove(thread)
                 updateIndicator()
-                if (turn?.phase !in setOf("unknown", "error")) message(when {
+                // A successful read restores connectivity, not a failed submission.
+                message(when {
                     chats[selected]?.optBoolean("archived") == true -> R.string.remote_codex_archived
                     timeline.state in setOf("failed", "interrupted", "unknown") -> ui.state(timeline.state)
                     timeline.busy -> 0
@@ -828,7 +847,7 @@ class RemoteCodexActivity : Activity() {
                     else -> 0
                 })
                 updateSend()
-                if (!event.optBoolean("unchanged")) render(first, older)
+                if (resolved || !event.optBoolean("unchanged")) render(first, older)
                 scheduleHistoryRefresh()
             }
         }
@@ -862,9 +881,13 @@ class RemoteCodexActivity : Activity() {
         }
         turns[selected]?.let { turn ->
             val saved = timeline.items.any { turn.owns(it) }
-            if (!saved && turn.phase != "error") rows.add { ui.entry("user", turn.prompt) }
+            if (!saved && !turn.restoreDraft) rows.add { ui.entry("user", turn.prompt) }
+            turn.failureCode?.let { code ->
+                val notice = if (code == "offline") R.string.remote_codex_unsent else error(code)
+                rows.add { ui.entry("assistant", "", getString(notice)) }
+            }
             if (turn.pending || turn.phase == "done") {
-                val state = when (activityState(selected)) {
+                val state = when (turn.phase) {
                     "queued" -> getString(R.string.remote_codex_queued)
                     "sent" -> getString(R.string.remote_codex_sent)
                     "received" -> getString(R.string.remote_codex_received)

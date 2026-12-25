@@ -1,5 +1,6 @@
 """Only synthetic conversations. No installed Codex, network or phone required."""
 from contextlib import nullcontext
+import base64
 import json
 import sqlite3
 from pathlib import Path
@@ -11,7 +12,8 @@ import uuid
 
 from codex_voice_project import ProjectServer, ProjectStop
 from remote_codex import RemoteCodex, ReplyStream
-from remote_codex_composer import NativeComposer
+from remote_codex_composer import NativeComposer, _read_hint
+from remote_codex_hint_vision import PaintedSuggestions
 from remote_codex_content import thread_state
 from remote_codex_index import state_delta
 from remote_codex_native import display_title, native_turns
@@ -815,6 +817,197 @@ class RemoteTests(unittest.TestCase):
                 self.call("send", text="from phone")
             self.assertEqual(calls, ["send"])
             self.assertNotIn("running", [op for op, _ in self.events])
+
+    def test_async_replies_are_projected_before_chunking_and_keep_answer_order(self):
+        start = "<send_user_message_question_reply>"
+        end = "</send_user_message_question_reply>"
+        envelope = start + "\n" + json.dumps([
+            dict(questionItemId="private-1", question="x" * 5500, answer="choice one"),
+            dict(questionItemId="private-2", answer="choice two")
+        ]) + "\n" + end
+        sample = "Show this example: " + start
+        self.thread["turns"][0]["items"] = [
+            dict(type="agentMessage", text="internal", delivery="async",
+                 questions=[dict(title="First?"), dict(title="Second?")]),
+            dict(type="userMessage", content=[dict(type="text", text=envelope)]),
+            dict(type="userMessage", content=[dict(type="text", text=start + "damaged" + end)]),
+            dict(type="userMessage", content=[dict(type="text", text=sample)]),
+            dict(type="userMessage", content=[dict(type="text", text='{"answer": "raw"}')])]
+        self.call("history", rich=True)
+        rows = self.events[-1][1]["items"]
+        self.assertEqual([(r["role"], r["text"]) for r in rows], [
+            ("assistant", "First?\n\nSecond?"), ("user", "choice one\n\nchoice two"),
+            ("user", sample), ("user", '{"answer": "raw"}')])
+        self.assertIn("private-1", self.thread["turns"][0]["items"][1]["content"][0]["text"])
+
+    def test_hint_bound_to_grant_thread_and_revision_never_reuses_a_draft(self):
+        value = "Work with Codex"
+
+        def window(op, thread, title, **_):
+            self.assertEqual(op, "hint")
+            return "hint:" + base64.b64encode(value.encode()).decode()
+
+        self.native_setup(window)
+        composer = self.client.composer
+        owner = "phone", "grant"
+        thread = self.thread["id"]
+        key = (owner, thread)
+        def hint(grant=owner, rev="one", busy=False):
+            return composer.hint(thread, self.thread, self.fake.env, grant,
+                                 dict(revision=rev, busy=busy), lambda: True)
+        def probe():
+            # Drive the synchronous worker as an idle foreground poll would.
+            composer.visible[owner] = (thread, "one")
+            composer._probe(key, self.thread["name"], "one", self.fake.env, lambda: True)
+
+        probe()
+        self.assertEqual(hint(), "")
+        value = "\u548c Codex \u4e00\u8d77\u5de5\u4f5c"
+        probe()
+        self.assertEqual(hint(), "")
+        value = "Check the test again"
+        probe()
+        self.assertEqual(hint(), value)
+        with patch("remote_codex_composer._route", return_value="/local/" + self.other["id"]):
+            self.assertEqual(hint(), value)
+            self.assertEqual(hint(("phone", "different")), "")
+            self.assertEqual(hint(rev="two"), "")
+        probe()
+        self.assertEqual(hint(busy=True), "")
+        with patch("remote_codex_composer._route", side_effect=["/local/" + thread, "/local/" + self.other["id"]]):
+            probe()
+        self.assertNotIn(key, composer.cached)
+        probe()
+        with patch.object(composer, "window", return_value="native_draft"):
+            probe()
+        self.assertEqual(hint(), "")
+
+    def test_painted_hint_never_probes_a_draft_background_or_a_readable_suggestion(self):
+        def forbidden(_):
+            self.fail("unexpected vision fallback")
+        label = base64.b64encode(b"Run tests").decode()
+        self.assertEqual(_read_hint("native_draft", forbidden, None), "native_draft")
+        self.assertEqual(_read_hint("label:42:" + label, forbidden, None), "hint:" + label)
+        with patch("remote_codex_composer._foreground", return_value=False):
+            self.assertEqual(_read_hint("label:42:", forbidden, lambda: True), "empty")
+
+    def test_painted_hint_checks_route_before_and_after_read(self):
+        calls = []
+        value = base64.b64encode("\u67e5 \u770b \u7ed3 \u679c".encode()).decode()
+        def exchange(command):
+            calls.append(command)
+            return "ready" if command == "capture" else "frame:" + value
+        with patch("remote_codex_composer._foreground", return_value=True):
+            for valid, expected in [([False], []), ([True, False], ["capture"]),
+                                    ([True, True, False], ["capture", "read"])]:
+                calls.clear()
+                self.assertEqual(_read_hint("label:42:", exchange, iter(valid).__next__), "empty")
+                self.assertEqual(calls, expected)
+            result = _read_hint("label:42:", exchange, lambda: True)
+            self.assertEqual(result, "frame:42:" + value)
+
+    def test_painted_frames_are_scoped_and_read_once_without_auto_submission(self):
+        frames = []
+        labels = []
+        def window(op, *a, **kw):
+            self.assertEqual(op, "hint")
+            return labels.pop(0) if labels else "frame:42:iVBORw0KGgoA"
+
+        def vision(frame, valid):
+            frames.append(frame)
+            return "\u8bf7\u68c0\u67e5 S26U \u624b\u673a"
+
+        self.native_setup(window)
+        c = self.client.composer
+        c.painted = PaintedSuggestions(vision)
+        key = (("phone", "grant"), self.thread["id"])
+        def probe(rev="one"):
+            c.visible[key[0]] = (key[1], rev)
+            c._probe(key, "Project", rev, self.fake.env, lambda: True)
+
+        with patch("remote_codex_composer._foreground", return_value=True):
+            probe()
+            probe()
+            self.assertEqual(len(frames), 1)
+            self.assertEqual(c.cached[key][2], "\u8bf7\u68c0\u67e5 S26U \u624b\u673a")
+            labels.append("hint:" + base64.b64encode(b"original").decode())
+            probe()
+            self.assertEqual(c.cached[key][2], "original")
+            self.assertEqual(len(frames), 1)
+            labels.extend(["frame:42:iVBORw0KGgoB", "native_draft"])
+            probe("two")
+            self.assertEqual(len(frames), 2)
+            self.assertNotIn(key, c.cached)
+            self.assertNotIn("iVBOR", repr(c.painted.cache))
+
+    def test_phone_typing_invalidates_inflight_recognition(self):
+        self.native_setup(lambda *a, **kw: "frame:42:iVBORw0KGgoA")
+        c = self.client.composer
+        owner = "phone", "grant"
+        key = owner, self.thread["id"]
+        c.visible[owner] = (key[1], "one")
+        def read(frame, valid):
+            c.pause_hint(owner)
+            self.assertFalse(valid())
+            return "stale"
+        c.painted = PaintedSuggestions(read)
+        with patch("remote_codex_composer._foreground", return_value=True):
+            c._probe(key, "Project", "one", self.fake.env, lambda: True)
+        self.assertNotIn(key, c.cached)
+        self.assertFalse(c.painted.cache)
+
+    def test_hint_vision_requires_chatgpt_and_an_ephemeral_openai_thread(self):
+        from remote_codex_hint_vision import _VisionReader
+        for auth, ephemeral, provider in (("apiKey", True, "openai"), ("chatgpt", False, "openai"),
+                                           ("chatgpt", True, "other")):
+            reader = _VisionReader("unused", {})
+            def request(method, params, timeout):
+                if method == "account/read":
+                    return dict(account=dict(type=auth))
+                self.assertEqual(method, "thread/start")
+                self.assertEqual(auth, "chatgpt")
+                self.assertTrue(params["ephemeral"])
+                self.assertEqual(params["sandbox"], "read-only")
+                return dict(thread=dict(ephemeral=ephemeral, modelProvider=provider))
+            with patch.object(reader, "warm"), patch.object(reader, "_request", request):
+                self.assertEqual(reader.transcribe("not sent", "test", lambda: True), "")
+
+    def test_native_fill_failures_do_not_click_again_or_start_a_second_writer(self):
+        def window(op, thread, title, **kw):
+            calls.append(op)
+            kw["validate"]()
+            return code
+        self.native_setup(window)
+        for code in ("native_button", "native_write"):
+            calls = []
+            with self.assertRaisesRegex(ProjectStop, code):
+                self.call("send", text="S26U", receipt=True)
+            self.assertEqual(calls, ["send"])
+            self.assertFalse(set(self.fake.log) & {"turn/start", "thread/resume", "thread/start"})
+
+    def test_hint_verifies_both_native_location_formats_and_ignores_dot(self):
+        calls = []
+        def window(op, thread, title, **_):
+            calls.append((op, thread))
+            return "hint:" + base64.b64encode(b"Continue tests").decode()
+        self.native_setup(window)
+        composer = self.client.composer
+        thread = self.thread["id"]
+        key = (("phone", "grant"), thread)
+        composer.visible[key[0]] = (thread, "one")
+        for location in ("/dot/" + thread, "/local/" + self.other["id"], None,
+                         {"route": "/local/" + thread + "/other"}):
+            self.route_db.execute("UPDATE settings SET value=?", (json.dumps(location),))
+            self.route_db.commit()
+            composer._probe(key, "Project", "one", self.fake.env, lambda: True)
+            self.assertNotIn(key, composer.cached)
+        self.assertEqual(calls, [])
+        for location in ("/local/" + thread, {"route": "/local/" + thread}):
+            self.route_db.execute("UPDATE settings SET value=?", (json.dumps(location),))
+            self.route_db.commit()
+            composer._probe(key, "Project", "one", self.fake.env, lambda: True)
+            self.assertEqual(composer.cached[key][2], "Continue tests")
+        self.assertEqual(calls, [("hint", thread)] * 2)
 
     def test_hint_changes_without_history_change_and_desktop_input_invalidates_head(self):
         self.native_setup(lambda *a, **k: self.fail("no window activation during history"))

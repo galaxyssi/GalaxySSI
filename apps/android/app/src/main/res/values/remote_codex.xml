@@ -5,8 +5,12 @@
     <string name="remote_codex_back">Back</string>
     <string name="remote_codex_desktop">Select computer</string>
     <string name="remote_codex_older">Load earlier messages</string>
-    <string name="remote_codex_hint">Continue this conversation…</string>
+    <string name="remote_codex_hint">Work with Codex</string>
+    <string name="remote_codex_unsent">This message was not sent. Check your draft before resending.</string>
     <string name="remote_codex_accept_hint">Use Codex suggestion</string>
+    <string name="remote_codex_use">Use</string>
+    <string name="remote_codex_native_write">The computer did not accept the full prompt. Nothing was sent. Check the desktop draft.</string>
+    <string name="remote_codex_native_button">The prompt was filled but Send could not be clicked. Check the desktop draft.</string>
     <string name="remote_codex_send">Send</string>
     <string name="remote_codex_loading">Loading from computer…</string>
     <string name="remote_codex_cached">Saved list · Updating…</string>
