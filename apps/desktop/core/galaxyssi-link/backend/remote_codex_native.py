@@ -9,6 +9,33 @@ import sqlite3
 from voice_project_bindings import _label
 
 
+REPLY_OPEN = "<send_user_message_question_reply>"
+REPLY_CLOSE = "</send_user_message_question_reply>"
+
+
+def question_replies(text):
+    """None means ordinary text. Never display a damaged native reply envelope."""
+    raw = text.strip()
+    if not raw.startswith(REPLY_OPEN):
+        return None
+    if not raw.endswith(REPLY_CLOSE):
+        return []
+    try:
+        rows = json.loads(raw[len(REPLY_OPEN):-len(REPLY_CLOSE)])
+    except (ValueError, RecursionError):
+        return []
+    if not isinstance(rows, list):
+        return []
+    return [r for r in rows if isinstance(r, dict) and isinstance(r.get("answer"), str)]
+
+
+def public_user_text(text):
+    replies = question_replies(text)
+    if replies is None:
+        return text
+    return "\n\n".join(r["answer"] for r in replies if r["answer"].strip())
+
+
 def display_title(row):
     if name := _label(row.get("name")):
         return name
@@ -49,7 +76,6 @@ def _has_writer(home, thread):
 def _waiting_for_input(con, thread, turn):
     # Async questions can coexist with a running turn and no activeFlags.
     # Keep ordinary user text inside SQLite; only structured replies need parsing.
-    start, end = "<send_user_message_question_reply>", "</send_user_message_question_reply>"
     pending = set()
     tentative = None
     try:
@@ -69,7 +95,7 @@ def _waiting_for_input(con, thread, turn):
               AND item_type IN ('userMessage','agentMessage','commandExecution','fileChange',
                                 'webSearch','mcpToolCall','dynamicToolCall','imageGeneration')
             ORDER BY rollout_ordinal
-        """, (start, thread, turn))
+        """, (REPLY_OPEN, thread, turn))
         for item, kind, count, reply, ordinary in rows:
             # Free text has no question ID. Only retire a single inferred prompt
             # once Codex produces a subsequent message or starts new work.
@@ -80,17 +106,9 @@ def _waiting_for_input(con, thread, turn):
                 pending.update((item, i) for i in range(count))
             if ordinary and reply is None and len(pending) == 1:
                 tentative = next(iter(pending))
-            if not pending or not isinstance(reply, str) or not reply.rstrip().endswith(end):
+            if not pending or not isinstance(reply, str):
                 continue
-            try:
-                answers = json.loads(reply.rstrip()[len(start):-len(end)])
-            except (ValueError, KeyError, TypeError, RecursionError):
-                continue
-            if not isinstance(answers, list):
-                continue
-            for answer in answers:
-                if not isinstance(answer, dict) or not isinstance(answer.get("answer"), str):
-                    continue
+            for answer in question_replies(reply) or ():
                 try:
                     kind, call, index = json.loads(answer["questionItemId"])
                 except (ValueError, KeyError, TypeError, RecursionError):

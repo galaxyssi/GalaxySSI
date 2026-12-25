@@ -6,6 +6,63 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RemoteCodexTimelineTest {
+    @Test fun draftOrPendingSendSkipsVisionAndFailedEditorKeepsPhoneText() {
+        val timeline = RemoteCodexTimeline()
+        assertFalse(timeline.query(false, wantHint = false).has("prompt_hint"))
+        assertTrue(timeline.query(false, wantHint = true).getBoolean("prompt_hint"))
+        assertFalse(timeline.query(true).has("prompt_hint"))
+        for (code in listOf("native_write", "native_button")) {
+            val turn = RemoteCodexTurn("req", "phone text")
+            assertTrue(turn.accept(JSONObject().put("request_id", "req").put("op", "received")))
+            assertTrue(turn.accept(JSONObject().put("request_id", "req").put("op", "error").put("code", code)))
+            assertEquals(code, turn.failureCode)
+            assertTrue(turn.restoreDraft)
+            assertFalse(turn.pending)
+        }
+    }
+
+    @Test fun oldDesktopQuestionRepliesShowAnswersNotProtocolOrIdentifiers() {
+        val view = RemoteCodexTimeline()
+        val replies = JSONArray().put(JSONObject().put("answer", "first").put("questionItemId", "hidden"))
+            .put(JSONObject().put("answer", "second"))
+        val tag = "send_user_message_question_reply"
+        val raw = "<$tag>\n$replies\n</$tag>"
+        val batch = page("1" to raw, "2" to "example: $raw", "3" to raw,
+            "4" to "<$tag>invalid</$tag>", "5" to replies.toString())
+        listOf(0, 1, 3, 4).forEach { batch.getJSONArray("items").getJSONObject(it).put("role", "user") }
+        view.merge(batch, false)
+        assertEquals(listOf("first\n\nsecond", "example: $raw", raw, replies.toString()), view.items.map { it.text })
+    }
+
+    @Test fun recoveredPollClearsReadErrorsIndependentlyOfUnsentDraft() {
+        val view = RemoteCodexTimeline()
+        val turn = RemoteCodexTurn("send", "unsent")
+        view.merge(page("first" to "ok"), false)
+        assertFalse(view.readFailed())
+        assertEquals(1500L, view.retryDelay)
+        assertTrue(view.readFailed())
+        assertTrue(turn.accept(JSONObject().put("request_id", "send").put("op", "error").put("code", "offline")))
+        view.merge(JSONObject().put("unchanged", true), false)
+        assertFalse(view.readFailed())
+        assertTrue(turn.restoreDraft)
+        assertEquals("offline", turn.failureCode)
+        assertFalse(turn.pending)
+    }
+
+    @Test fun lateSuggestionDoesNotReplacePhoneDraftOrAnOutstandingSend() {
+        val view = RemoteCodexTimeline()
+        view.merge(page("first" to "answer"), false)
+        assertEquals("", view.availableHint(true, false))
+        view.merge(JSONObject().put("unchanged", true).put("prompt_hint", "next step"), false)
+        assertEquals("", view.availableHint(false, false))
+        assertEquals("", view.availableHint(true, true))
+        assertEquals("next step", view.availableHint(true, false))
+        view.merge(JSONObject().put("unchanged", true), false)
+        assertEquals("next step", view.promptHint)
+        view.merge(page("new" to "new response"), false)
+        assertEquals("", view.promptHint)
+    }
+
     @Test fun queueHeartbeatsKeepRequestAliveAndUncertainClicksNeverRestoreDraft() {
         fun event(op: String) = JSONObject().put("request_id", "one").put("op", op)
         val turn = RemoteCodexTurn("one", "do it")

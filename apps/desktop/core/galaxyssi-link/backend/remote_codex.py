@@ -15,7 +15,7 @@ import uuid
 from codex_voice_project import Project, ProjectStop, continue_project, project_server, require
 from remote_codex_sidebar import Sidebar
 from remote_codex_index import CatalogIndex, front_page, state_delta
-from remote_codex_native import native_turns
+from remote_codex_native import native_turns, public_user_text
 from remote_codex_composer import NativeComposer
 from remote_codex_dot import DotBadge, dot_history
 from remote_codex_content import preview, thread_state, visible_states, work_summary
@@ -47,7 +47,7 @@ def _items(turns, thread="", images=None, cursor=""):
                                                cursor=cursor, inline=bool(part.get("url")))
                             yield dict(key=f"{key}:image:{number}", role="userImage", text=token)
                             number += 1
-                text = "\n".join(c["text"] for c in item.get("content", [])
+                text = "\n".join(public_user_text(c["text"]) for c in item.get("content", [])
                                  if c.get("type") == "text" and isinstance(c.get("text"), str))
                 role = "user"
             elif images is not None and kind == "imageGeneration" and (
@@ -58,6 +58,11 @@ def _items(turns, thread="", images=None, cursor=""):
                 continue
             elif kind == "agentMessage":
                 text, role = item.get("text"), "assistant"
+                if item.get("delivery") == "async" and isinstance(item.get("questions"), list):
+                    titles = [q["title"] for q in item["questions"] if isinstance(q, dict)
+                              and isinstance(q.get("title"), str) and q["title"].strip()]
+                    if titles:
+                        text = "\n\n".join(titles)
             elif kind in ("commandExecution", "fileChange"):
                 text, role = str(item.get("status", "")), kind
             else:
@@ -68,7 +73,7 @@ def _items(turns, thread="", images=None, cursor=""):
                 yield dict(key=f"{key}:{start}", role=role, text=text[start:start + 3500])
 
 
-def history(server, chat, request, *, images=None, row=None):
+def history(server, chat, request, *, images=None, row=None, head_info=None):
     paged = request.get("page_size") == 30
     cursor = request.get("cursor") or ""
     before = request.get("before") or ""
@@ -104,6 +109,8 @@ def history(server, chat, request, *, images=None, row=None):
             if paged and head:
                 token = (page["state"], page["busy"], (latest or {}).get("id"), rows)
                 page["head_rev"] = hashlib.sha256(json.dumps(token, sort_keys=True).encode()).hexdigest()
+                if head_info is not None:
+                    head_info.update(revision=page["head_rev"], busy=page["busy"])
                 if request.get("head_rev") == page["head_rev"]:
                     return dict(unchanged=True)
         if before:
@@ -374,7 +381,8 @@ class RemoteCodex:
             require(active(), "project_access_revoked")
             row = chat.read(server)
             if op == "history":
-                result = history(server, chat, request, row=row,
+                head_info = {}
+                result = history(server, chat, request, row=row, head_info=head_info,
                                  images=sidebar.images if request.get("rich") is True else None)
             if op == "image":
                 image = saved.read(server)
@@ -383,13 +391,19 @@ class RemoteCodex:
             emit("image", image=request["image"], data=preview(image))
             return
         if op == "history":
-            if (self.composer and request.get("prompt_hint") is True and not chat.archived
-                    and not request.get("cursor") and not request.get("before")):
-                result["prompt_hint"] = self.composer.hint(chat.thread, row, server.env)
+            require(active(), "project_access_revoked")
+            if (self.composer and request.get("prompt_hint") is True and head_info
+                    and not chat.archived and not row.get("archived")):
+                result["prompt_hint"] = self.composer.hint(
+                    chat.thread, row, server.env, (route, pairing), head_info, active)
+            elif self.composer and head_info:
+                self.composer.pause_hint((route, pairing))
             require(active(), "project_access_revoked")
             emit("history", **result)
             return
         require(not chat.archived and not row.get("archived"), "project_archived")
+        if self.composer:
+            self.composer.pause_hint((route, pairing))
         goal = request.get("text")
         require(isinstance(goal, str) and goal.strip() and len(goal) <= 16000, "project_invalid")
         # Resume by native thread identity. A sidebar mapping must never override Codex's cwd.

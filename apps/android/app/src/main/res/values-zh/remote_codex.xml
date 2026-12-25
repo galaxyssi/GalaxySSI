@@ -4,8 +4,12 @@
     <string name="remote_codex_back">返回</string>
     <string name="remote_codex_desktop">选择电脑</string>
     <string name="remote_codex_older">查看更早的消息</string>
-    <string name="remote_codex_hint">继续此会话…</string>
+    <string name="remote_codex_hint">和 Codex 一起工作</string>
+    <string name="remote_codex_unsent">这条指令未发出，请核对草稿后再发送。</string>
     <string name="remote_codex_accept_hint">采用 Codex 建议</string>
+    <string name="remote_codex_use">采纳</string>
+    <string name="remote_codex_native_write">电脑输入框未能接收完整指令，未发送。请核对电脑端草稿。</string>
+    <string name="remote_codex_native_button">指令已填入电脑输入框，但未能点击发送。请在电脑端检查草稿。</string>
     <string name="remote_codex_send">发送</string>
     <string name="remote_codex_loading">正在从电脑读取…</string>
     <string name="remote_codex_cached">已缓存 · 正在更新</string>
@@ -24,7 +28,7 @@
     <string name="remote_codex_native_input">无法确认原生输入框或发送按钮，未点击发送。请检查电脑端草稿。</string>
     <string name="remote_codex_native_verify">未能核实电脑端的新消息。请先查看原会话，避免重复发送。</string>
     <string name="remote_codex_sent">已发送，等待电脑确认</string>
-    <string name="remote_codex_received">电脑已收到，正在接续原会话</string>
+    <string name="remote_codex_received">电脑已收到，正在提交给原会话</string>
     <string name="remote_codex_preflight">电脑未能接续原会话，指令尚未提交给 Codex。</string>
     <string name="remote_codex_running">正在处理</string>
     <string name="remote_codex_uncertain">结果尚未核实，请先刷新历史，避免重复发送。</string>

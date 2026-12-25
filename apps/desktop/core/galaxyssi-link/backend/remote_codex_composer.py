@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import base64
+from collections import OrderedDict
 from contextlib import closing
+import ctypes
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import sqlite3
@@ -15,6 +18,7 @@ import uuid
 
 from codex_voice_project import ProjectStop, require, saved_reply
 from remote_codex_content import thread_state
+from remote_codex_hint_vision import CAPTURE, PaintedSuggestions
 from remote_codex_native import display_title, native_turns
 
 
@@ -26,8 +30,9 @@ def _route(env):
             rows = db.execute("SELECT value FROM settings WHERE scope LIKE 'electron-owner-atoms:%' "
                               "AND key='desktop-last-route-v1'").fetchmany(2)
         if len(rows) == 1:
-            route = json.loads(rows[0][0]).get("route")
-            if isinstance(route, str):
+            location = json.loads(rows[0][0])
+            route = location.get("route") if isinstance(location, dict) else location
+            if isinstance(route, str) and route.startswith("/"):
                 return route
     except (sqlite3.Error, ValueError, TypeError, OSError, AttributeError):
         pass
@@ -60,6 +65,11 @@ $t = [Windows.Automation.ControlType]
 $d = [Windows.Automation.TreeScope]::Descendants
 $w = [Windows.Automation.TreeWalker]::ControlViewWalker
 function ct($type) { [Windows.Automation.PropertyCondition]::new($u::ControlTypeProperty,$type) }
+function hintPanel($e) {
+    $panel = $w.GetParent($e)
+    if ($panel.Current.ClassName -match '(^|\s)ComposerLayoutBody') { $panel = $w.GetParent($panel) }
+    if ($panel.Current.ClassName -match '(^|\s)contents(\s|$)') { return $panel }
+}
 function currentEditor {
     $root = $u::FromHandle($app.MainWindowHandle)
     $docs = @($root.FindAll($d,(ct $t::Document)) | Where-Object {
@@ -69,39 +79,75 @@ function currentEditor {
     $edits = @($docs[0].FindAll($d,(ct $t::Edit)) | Where-Object {
         $_.Current.ClassName -match '^ProseMirror(\s|$)' -and $_.Current.IsEnabled
     })
+    if ($req.op -in ('hint','send')) {
+        # The async question dialog also uses ProseMirror. Ignore its free-text field.
+        $edits = @($edits | Where-Object {
+            (hintPanel $_) -and @(primary $_).Count -eq 1
+        })
+    }
     if ($edits.Count -ne 1) { finish 'native_input' }
     return $edits[0]
 }
 function valueOf($e) { $e.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern) }
-function buttons($e) { $w.GetParent($e).FindAll($d,(ct $t::Button)) }
+function buttons($e) {
+    $panel = hintPanel $e
+    $panel.FindAll($d,(ct $t::Button))
+}
 function primary($e) {
     buttons $e | Where-Object { $_.Current.ClassName -match '\bsize-token-button-composer\b' }
 }
 function normalized($s) { ([string]$s).Replace([string][char]13,'').TrimEnd([char]10) }
-function emptyEditor($e) {
-    $pattern = valueOf $e
-    if ($pattern.Current.IsReadOnly) { finish 'native_input' }
-    if ((normalized $pattern.Current.Value).Length) { finish 'native_draft' }
+function noAttachments($e) {
     foreach ($btn in (buttons $e)) {
         if ($btn.Current.Name -match '^(Remove (attachment|image|file)|\u79fb\u9664(\u9644\u4ef6|\u56fe\u7247|\u6587\u4ef6))') {
             finish 'native_draft'
         }
     }
 }
+function emptyEditor($e) {
+    $pattern = valueOf $e
+    if ($pattern.Current.IsReadOnly) { finish 'native_input' }
+    if ((normalized $pattern.Current.Value).Length) { finish 'native_draft' }
+    noAttachments $e
+}
 $edit = currentEditor
+"""
+
+_HINT = r"""
 if ($req.op -eq 'hint') {
     emptyEditor $edit
-    $hint = $edit.Current.HelpText
-    foreach ($x in $w.GetParent($edit).FindAll($d,(ct $t::Text))) {
-        if ($x.Current.ClassName -match '(ghost-text|prompt-suggestion|inline-suggestion|placeholder)') {
+    $hint = ''
+    $bounds = $edit.Current.BoundingRectangle
+    $inline = @()
+    foreach ($x in (hintPanel $edit).FindAll($d,[Windows.Automation.Condition]::TrueCondition)) {
+        $info = $x.Current
+        if ($info.IsOffscreen -or !$bounds.IntersectsWith($info.BoundingRectangle)) { continue }
+        if ($info.ClassName -match '(ghost[-_]?text|prompt[-_]?suggestion|inline[-_]?suggestion|placeholder|prediction|cumberbatch)') {
             $hint = $x.Current.Name
-            break
+            if (!$hint) {
+                $hint = ($x.FindAll($d,(ct $t::Text)) | ForEach-Object { $_.Current.Name }) -join ''
+            }
+            if ($hint) { break }
+        }
+        # Chromium may expose inline ghost text as an unlabelled StaticText.
+        if ($info.ControlType -eq $t::Text -and $info.Name -and $bounds.Contains($info.BoundingRectangle) -and
+            $info.BoundingRectangle.Width -gt 0 -and $info.Name -notmatch '^(Tab|Enter)$') {
+            $inline += $info.Name
         }
     }
+    if (!$hint -and $inline.Count -eq 1) { $hint = $inline[0] }
+    if (!$hint) { $hint = $edit.Current.HelpText }
     if (!$hint) { $hint = $edit.Current.Name }
-    if (!$hint -or $hint.Length -gt 16000) { finish 'empty' }
-    finish ('hint:'+[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($hint)))
+    if (![Windows.Automation.Automation]::Compare($edit,(currentEditor))) { finish 'native_target' }
+    emptyEditor $edit
+    if ($hint.Length -gt 16000) { finish 'empty' }
+    $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$hint))
+    [Console]::WriteLine("label:"+$app.MainWindowHandle.ToInt64()+":"+$b64)
+    if ([Console]::ReadLine() -ne 'capture') { exit }
 }
+"""
+
+_SUBMIT = r"""
 if ($req.op -ne 'send') { finish 'native_input' }
 function idle($e) {
     foreach ($b in (primary $e)) {
@@ -117,52 +163,134 @@ $current = currentEditor
 if (![Windows.Automation.Automation]::Compare($edit,$current)) { finish 'native_target' }
 idle $current
 $pattern = valueOf $current
-$pattern.SetValue([string]$data.goal)
+try { $pattern.SetValue([string]$data.goal) } catch { finish 'native_write' }
 function sendButton {
     $e = currentEditor
     if (![Windows.Automation.Automation]::Compare($edit,$e)) { finish 'native_target' }
-    if ((normalized (valueOf $e).Current.Value) -cne (normalized $data.goal)) { finish 'native_input' }
+    if ((normalized (valueOf $e).Current.Value) -cne (normalized $data.goal)) { finish 'native_write' }
+    noAttachments $e
     $buttons = @(primary $e | Where-Object {
         $_.Current.IsEnabled -and $_.Current.Name -match '^(Send( message| prompt)?|Submit|\u53d1\u9001(\u6d88\u606f|\u63d0\u793a\u8bcd)?|\u63d0\u4ea4)(\s*\(.*\))?$'
     })
     if ($buttons.Count -eq 1) { return $buttons[0] }
 }
-for ($i=0; $i -lt 12; $i++) {
-    Start-Sleep -Milliseconds 90
-    if (sendButton) { break }
+function waitButton {
+    for ($i=0; $i -lt 12; $i++) {
+        Start-Sleep -Milliseconds 90
+        if (sendButton) { return $true }
+    }
+    return $false
 }
-if ($i -ge 12) { finish 'native_input' }
+function notifyEditor {
+    # SetValue can update Chromium's text without notifying the editor. Replace
+    # only the selected final character with itself, never a key or a submit.
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class EditorInput {
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr SendMessageTimeoutW(
+        IntPtr h, uint msg, IntPtr ch, IntPtr lp, uint flags, uint timeout, out IntPtr result);
+    public static bool ReplaceCharacter(IntPtr win,char c) {
+        if(char.IsControl(c) || char.IsSurrogate(c) || win==IntPtr.Zero || GetForegroundWindow()!=win) return false;
+        IntPtr r;
+        if(SendMessageTimeoutW(win,0x102,(IntPtr)c,(IntPtr)1,2,250,out r)==IntPtr.Zero) return false;
+        return true;
+    }
+}
+'@
+if (![Windows.Automation.Automation]::Compare($current,(currentEditor))) {finish 'native_target'}
+if ((normalized $pattern.Current.Value) -cne (normalized $data.goal)) {finish 'native_write'}
+$current.SetFocus()
+Start-Sleep -Milliseconds 80
+if (![Windows.Automation.Automation]::Compare($current,$u::FocusedElement)) {finish 'native_button'}
+$range = $current.GetCurrentPattern([Windows.Automation.TextPattern]::Pattern).DocumentRange
+$start = [Windows.Automation.Text.TextPatternRangeEndpoint]::Start
+$end = [Windows.Automation.Text.TextPatternRangeEndpoint]::End
+$range.MoveEndpointByRange($start,$range,$end)
+$null = $range.MoveEndpointByUnit($start,[Windows.Automation.Text.TextUnit]::Character,-1)
+$ch = $range.GetText(-1)
+if ($ch.Length -ne 1 -or $ch -cne $data.goal.Substring($data.goal.Length-1)) {finish 'native_button'}
+$range.Select()
+Start-Sleep -Milliseconds 65
+if (![Windows.Automation.Automation]::Compare($current,$u::FocusedElement)) {finish 'native_button'}
+if ((normalized $pattern.Current.Value) -cne (normalized $data.goal)) {finish 'native_write'}
+$selection = @($current.GetCurrentPattern([Windows.Automation.TextPattern]::Pattern).GetSelection())
+if ($selection.Count -ne 1 -or $selection[0].GetText(-1) -cne $ch) {finish 'native_button'}
+if (![EditorInput]::ReplaceCharacter($app.MainWindowHandle,[char]$ch)) {finish 'native_button'}
+Start-Sleep -Milliseconds 200
+}
+if (!(waitButton)) {
+    $buttons = @(primary $current)
+    if ($buttons.Count -ne 1 -or $buttons[0].Current.IsEnabled) { finish 'native_button' }
+    [Console]::WriteLine('staged')
+    if ([Console]::ReadLine() -ne 'notify') { exit }
+    if (!(sendButton)) {
+        try { notifyEditor } catch { finish 'native_button' }
+        if (!(waitButton)) { finish 'native_button' }
+    }
+}
 [Console]::WriteLine('filled')
 if ([Console]::ReadLine() -ne 'go') { exit }
 $button = sendButton
-if (!$button) { finish 'native_input' }
+if (!$button) { finish 'native_button' }
 $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
 finish 'invoked'
 """
 
 
+def _foreground(hwnd):
+    foreground = ctypes.windll.user32.GetForegroundWindow
+    foreground.restype = ctypes.c_void_p
+    return bool(hwnd) and foreground() == hwnd
+
+
+def _read_hint(state, exchange, validate):
+    if not state.startswith("label:"):
+        return state
+    _, handle, label = state.split(":", 2)
+    if _is_suggestion(base64.b64decode(label, validate=True).decode().strip()):
+        return "hint:" + label
+    if not validate or not _foreground(int(handle)) or not validate():
+        return "empty"
+    # Recheck pairing and route just before the empty-editor capture.
+    if exchange("capture") != "ready" or not _foreground(int(handle)) or not validate():
+        return "empty"
+    result = exchange("read")
+    if not result.startswith("frame:") or not _foreground(int(handle)) or not validate():
+        return "empty"
+    return "frame:" + handle + ":" + result[6:]
+
+
 def _window(op, thread, title, *, validate=None, goal=None, checkpoint=None):
     require(not os.getenv("GALAXYSSI_TEST_MODE") and not os.getenv("GALAXYSSI_TEST_ROOT"), "native_closed")
     cmd = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    encoded = base64.b64encode(_SCRIPT.encode("utf-16-le")).decode("ascii")
+    # Read probes never load the editor write/submit code.
+    script = _SCRIPT + (_HINT + CAPTURE if op == "hint" else _SUBMIT)
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
     with subprocess.Popen([str(cmd), "-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand", encoded],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                           creationflags=subprocess.CREATE_NO_WINDOW) as child:
-        timer = threading.Timer(25, child.kill)
+        timer = threading.Timer(60 if op == "send" else 25, child.kill)
         timer.daemon = True
         timer.start()
 
         def exchange(line):
             child.stdin.write(line.encode("ascii") + b"\n")
             child.stdin.flush()
-            return child.stdout.readline(90000).decode("ascii").strip()
+            return child.stdout.readline(701000 if op == "hint" else 90000).decode("ascii").strip()
 
         try:
             state = exchange(json.dumps(dict(op=op, thread=thread, title=title)))
+            if op == "hint":
+                return _read_hint(state, exchange, validate)
             if op != "send" or state != "ready":
                 return state
             validate()
             state = exchange(json.dumps(dict(goal=goal)))
+            if state == "staged":
+                validate()
+                state = exchange("notify")
             if state != "filled":
                 return state
             validate()
@@ -174,6 +302,12 @@ def _window(op, thread, title, *, validate=None, goal=None, checkpoint=None):
                 child.kill()
 
 
+def _is_suggestion(text):
+    return 0 < len(text.strip()) <= 16000 and "".join(text.casefold().split()).rstrip(".\u2026") not in (
+        "codex", "prompt", "message", "askanything", "codexeditor", "messagecodex",
+        "workwithcodex", "\u548ccodex\u4e00\u8d77\u5de5\u4f5c")
+
+
 class NativeComposer:
     """Serialize window use only. Execution and readback stay per-thread."""
 
@@ -181,43 +315,80 @@ class NativeComposer:
         self.window = window
         self.lock = threading.Lock()
         self.hint_lock = threading.Lock()
-        self.cached = None
+        self.cached = OrderedDict()
+        self.painted = PaintedSuggestions()
+        self.visible = OrderedDict()
         self.probing = False
 
-    def hint(self, thread, row, env):
-        # Hint-only changes need to travel even with an unchanged history revision.
+    def pause_hint(self, owner):
+        with self.hint_lock:
+            if owner in self.visible:
+                self.visible[owner] = None
+
+    def hint(self, thread, row, env, owner, head, active):
+        # Keep a suggestion across focus changes, never across grants or new turns.
         title = display_title(row)
-        if not title or _route(env) != "/local/" + thread:
-            return ""
-        key = (thread, title, row.get("updatedAt"))
+        key = owner, thread
+        revision = head["revision"]
+        visible = not head["busy"] and title and _route(env) == "/local/" + thread
         with self.hint_lock:
             now = time.monotonic()
-            if self.cached and self.cached[0] == key and now < self.cached[1]:
-                return self.cached[2]
-            if not self.probing:
+            self.visible[owner] = (thread, revision) if visible else None
+            self.visible.move_to_end(owner)
+            if len(self.visible) > 24:
+                self.visible.popitem(last=False)
+            old = self.cached.get(key)
+            if old and (old[0] != revision or now >= old[1] + 600 or head["busy"]):
+                self.cached.pop(key)
+                old = None
+            if visible and not self.probing and (not old or now >= old[1] + (5 if old[2] else 1)):
                 self.probing = True
-                threading.Thread(target=self._probe, args=(key, env), daemon=True).start()
-            if self.cached and self.cached[0] == key and now < self.cached[1] + 4:
-                return self.cached[2]
-        return ""
+                threading.Thread(target=self._probe, args=(key, title, revision, env, active), daemon=True).start()
+            return old[2] if old else ""
 
-    def _probe(self, key, env):
-        text = ""
+    def _probe(self, key, title, revision, env, active):
+        text = None
         try:
-            thread, title, _ = key
-            state = self.window("hint", thread, title)
-            if state.startswith("hint:") and _route(env) == "/local/" + thread:
-                candidate = base64.b64decode(state[5:], validate=True).decode()
-                if len(candidate) <= 16000 and candidate.strip() and candidate.lower() not in (
-                        "codex", "prompt", "message", "ask anything", "codex editor", "message codex",
-                        "work with codex", "\u548c codex \u4e00\u8d77\u5de5\u4f5c"):
-                    text = candidate
+            _, thread = key
+            route = "/local/" + thread
+            def valid():
+                with self.hint_lock:
+                    current = self.visible.get(key[0])
+                return current == (thread, revision) and active() and _route(env) == route
+            if not valid():
+                return
+            state = self.window("hint", thread, title, validate=valid)
+            if not valid():
+                return
+            if state in ("empty", "native_draft"):
+                text = ""
+            elif state.startswith("hint:"):
+                candidate = base64.b64decode(state[5:], validate=True).decode().strip()
+                text = candidate if _is_suggestion(candidate) else ""
+            elif state.startswith("frame:"):
+                _, handle, frame = state.split(":", 2)
+                def live():
+                    return _foreground(int(handle)) and valid()
+                candidate = self.painted.resolve((key, revision), frame, live)
+                if not live():
+                    return
+                # The user may have typed, or the suggestion changed while vision ran.
+                if candidate and self.window("hint", thread, title, validate=valid) != state:
+                    with self.hint_lock:
+                        self.cached.pop(key, None)
+                    return
+                if valid():
+                    text = candidate if _is_suggestion(candidate) else ""
         except (OSError, ValueError, KeyError, ProjectStop):
             pass
         finally:
             with self.hint_lock:
                 self.probing = False
-                self.cached = (key, time.monotonic() + 5, text)
+                if text is not None and self.visible.get(key[0]) == (thread, revision):
+                    self.cached[key] = (revision, time.monotonic(), text)
+                    self.cached.move_to_end(key)
+                    while len(self.cached) > 16:
+                        self.cached.popitem(last=False)
 
     @staticmethod
     def _read(reader, project, prior=None):
@@ -265,7 +436,8 @@ class NativeComposer:
                              checkpoint=lambda: stream.checkpoint({}))
         if result == "busy" and not stream.submitting:
             return None
-        if result in ("native_closed", "native_input", "native_draft", "native_target"):
+        if result in ("native_closed", "native_input", "native_draft", "native_target", "native_write", "native_button"):
+            logging.getLogger(__name__).info("Codex native submission stopped before invoke: %s", result)
             raise ProjectStop(result)
         require(result == "invoked", "native_verify" if stream.submitting else "native_input")
         return {tip["id"]}
@@ -283,7 +455,7 @@ class NativeComposer:
                 time.sleep(1.5)
             return self._observe(reader, project, goal, stream, authorize, started, prior)
         except ProjectStop as exc:
-            if stream.submitting and not stream.turn and str(exc) != "native_input":
+            if stream.submitting and not stream.turn and str(exc) not in ("native_input", "native_button", "native_write"):
                 raise ProjectStop("native_verify") from None
             raise
         except Exception:
