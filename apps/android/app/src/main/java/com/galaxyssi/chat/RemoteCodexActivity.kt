@@ -1,7 +1,6 @@
 package com.galaxyssi.chat
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -19,6 +18,7 @@ import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.widget.doAfterTextChanged
 import org.json.JSONObject
@@ -42,11 +42,13 @@ class RemoteCodexActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var search: EditText
     private lateinit var searchBar: View
+    private lateinit var searchButton: ImageView
     private lateinit var archive: ImageView
     private lateinit var editor: EditText
     private lateinit var acceptHint: TextView
     private lateinit var composer: View
     private lateinit var picker: View
+    private lateinit var computers: ScrollView
     private lateinit var logo: View
     private lateinit var send: ImageView
     private lateinit var list: ListView
@@ -157,24 +159,35 @@ class RemoteCodexActivity : Activity() {
         header.addView(logo)
         title = text(getString(R.string.remote_codex_title), 17, bold = true)
         subtitle = text("", 12, muted = true)
+        picker = icon(R.drawable.ic_chevron_down, 20)
+        val titleRow = row().apply {
+            addView(title, LinearLayout.LayoutParams(-2, -2, 1f))
+            addView(picker)
+        }
         header.addView(row(true).apply {
             setPadding(dp(8), dp(9), 0, dp(9))
             listOf(title, subtitle).forEach {
                 it.maxLines = 1
                 it.ellipsize = TextUtils.TruncateAt.END
-                addView(it)
             }
+            addView(titleRow, -2, -2)
+            addView(subtitle)
             setOnClickListener { if (selected.isEmpty()) chooseComputer() }
         }, LinearLayout.LayoutParams(0, -2, 1f))
         threadIndicator = row().apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
         header.addView(threadIndicator)
-        picker = action(R.drawable.ic_chevron_down, R.string.remote_codex_desktop, ::chooseComputer)
-        header.addView(picker)
+        searchButton = action(R.drawable.ic_hub_search, R.string.remote_codex_search, ::toggleSearch)
+        header.addView(searchButton)
         header.addView(action(R.drawable.ic_composer_rotate, R.string.remote_codex_refresh) {
             if (selected.isNotEmpty()) history(activateDot = selected == DOT) else discover()
         })
         root.addView(header, -1, -2)
         root.addView(View(this@RemoteCodexActivity).apply { setBackgroundColor(getColor(R.color.separator)) }, -1, dp(1))
+        computers = ScrollView(this@RemoteCodexActivity).apply {
+            visibility = View.GONE
+            setBackgroundColor(getColor(R.color.page_bg))
+        }
+        root.addView(computers, -1, -2)
         search = EditText(this@RemoteCodexActivity).apply {
             hint = getString(R.string.remote_codex_search)
             textSize = 14f
@@ -200,6 +213,7 @@ class RemoteCodexActivity : Activity() {
             list.setSelection(0)
         }
         searchBar = row().apply {
+            visibility = View.GONE
             addView(search, LinearLayout.LayoutParams(0, -2, 1f))
             addView(archive)
         }
@@ -223,7 +237,7 @@ class RemoteCodexActivity : Activity() {
             val slop = ViewConfiguration.get(context).scaledTouchSlop
             fun loadAtTop() {
                 if (!towardHistory || consumed || canScrollVertically(-1) ||
-                    selected.isBlank() || selected == DOT || !timeline.hasOlder) return
+                    selected.isBlank() || selected == NEW || !timeline.hasOlder) return
                 consumed = true
                 if (reading.isEmpty()) history(true) else if (!older) pendingOlder = true
             }
@@ -276,7 +290,7 @@ class RemoteCodexActivity : Activity() {
             isFocusable = true
             setOnClickListener {
                 val hint = timeline.availableHint(editor.text.isEmpty(), turns[selected]?.pending == true)
-                if (selected != NEW && selected != DOT && hint.isNotEmpty()) {
+                if (selected != NEW && hint.isNotEmpty()) {
                     editor.setText(hint)
                     editor.setSelection(editor.length())
                     editor.requestFocus()
@@ -320,8 +334,38 @@ class RemoteCodexActivity : Activity() {
         showProjects()
     }
 
+    private fun setSearchVisible(visible: Boolean) {
+        searchBar.visibility = if (visible) View.VISIBLE else View.GONE
+        searchButton.setImageResource(if (visible) R.drawable.ic_agent_progress_close else R.drawable.ic_hub_search)
+        searchButton.contentDescription = getString(if (visible) R.string.remote_codex_close_search
+            else R.string.remote_codex_search)
+        searchButton.tooltipText = searchButton.contentDescription
+    }
+
+    private fun toggleSearch() {
+        closeComputers()
+        if (searchBar.visibility == View.VISIBLE) {
+            hideKeyboard()
+            search.clearFocus()
+            setSearchVisible(false)
+            if (archived || search.text.isNotEmpty()) {
+                archived = false
+                updateArchive()
+                search.setText("")
+            }
+        } else {
+            setSearchVisible(true)
+            search.requestFocus()
+            search.post {
+                if (search.isShown && search.hasFocus())
+                    getSystemService(InputMethodManager::class.java).showSoftInput(search, InputMethodManager.SHOW_IMPLICIT)
+            }
+        }
+    }
+
     private fun discover() {
         if (selected.isNotEmpty()) return
+        closeComputers()
         message(R.string.remote_codex_loading)
         val app = applicationContext
         loader.execute {
@@ -334,14 +378,34 @@ class RemoteCodexActivity : Activity() {
         }
     }
 
+    private fun closeComputers() {
+        computers.visibility = View.GONE
+        picker.rotation = 0f
+    }
+
     private fun chooseComputer() {
         if (selected.isNotEmpty()) return
+        if (computers.visibility == View.VISIBLE) return closeComputers()
         if (targets.isEmpty()) return discover()
-        AlertDialog.Builder(this).setTitle(R.string.remote_codex_desktop)
-            .setItems(targets.map { it.label }.toTypedArray()) { _, index -> connect(targets[index]) }.show()
+        hideKeyboard()
+        search.clearFocus()
+        val options = ui.row(true)
+        for (target in targets) {
+            options.addView(ui.computer(target.label, target == peer) {
+                closeComputers()
+                if (target != peer) connect(target)
+            }, -1, ui.dp(48))
+        }
+        computers.removeAllViews()
+        computers.addView(options)
+        computers.layoutParams.height = ui.dp(48) * minOf(targets.size, 4)
+        computers.visibility = View.VISIBLE
+        computers.scrollTo(0, 0)
+        picker.rotation = 180f
     }
 
     private fun connect(target: CodexVoiceLink.Companion.PairedTarget?) {
+        closeComputers()
         main.removeCallbacks(searchList)
         sidebarReady = false
         nativeSidebar = false
@@ -441,7 +505,7 @@ class RemoteCodexActivity : Activity() {
 
     private fun request(op: String, data: JSONObject, thread: String = selected): String {
         val id = link!!.send(data.put("op", op).put("thread", thread).put("catalog", catalog))
-        if (op != "send" && op != "create") main.postDelayed({
+        if (op !in setOf("send", "dot_send", "create")) main.postDelayed({
             if (loading == id || reading == id) {
                 if (loading == id) {
                     if (retryList(id)) return@postDelayed
@@ -476,7 +540,6 @@ class RemoteCodexActivity : Activity() {
             if (!retry && timeline.hasOlder && !list.canScrollVertically(-1)) return history(true)
         }
         val delay = when {
-            selected == DOT -> 5000L
             retry -> timeline.retryDelay
             else -> RemoteCodexPolling.historyDelay(timeline.busy, activityState(selected))
         }
@@ -598,7 +661,9 @@ class RemoteCodexActivity : Activity() {
         if (thread != DOT) last = thread
         pendingOlder = false
         timeline = RemoteCodexTimeline()
-        searchBar.visibility = View.GONE
+        closeComputers()
+        searchButton.visibility = View.GONE
+        setSearchVisible(false)
         logo.visibility = View.GONE
         picker.visibility = View.GONE
         title.text = label(chat)
@@ -606,7 +671,7 @@ class RemoteCodexActivity : Activity() {
             chat.opt("branch") as? String, peer?.label)
             .joinToString(" · ")
         editor.setHint(if (thread == NEW) R.string.remote_codex_new_hint else R.string.remote_codex_hint)
-        composer.visibility = if (thread == DOT || chat.optBoolean("archived")) View.GONE else View.VISIBLE
+        composer.visibility = if (thread == DOT || !chat.optBoolean("archived")) View.VISIBLE else View.GONE
         editor.setText(drafts[thread].orEmpty())
         editor.setSelection(editor.length())
         hideKeyboard()
@@ -621,23 +686,26 @@ class RemoteCodexActivity : Activity() {
         main.removeCallbacks(poll)
         older = previous
         if (selected == DOT && !dotAvailable) return message(R.string.remote_codex_dot_upgrade)
-        reading = if (selected == DOT) request("dot_history", timeline.dotQuery(previous, activateDot))
-            else request("history", timeline.query(previous,
-                wantHint = foreground && editor.text.isEmpty() && turns[selected]?.pending != true
-            ).put("rich", true))
+        if (selected == DOT && turns[DOT]?.pending == true) return
+        if (selected == DOT && previous) message(R.string.remote_codex_loading_older)
+        val wantHint = foreground && editor.text.isEmpty() && turns[selected]?.pending != true
+        reading = if (selected == DOT) request("dot_history", timeline.dotQuery(previous, activateDot, wantHint))
+            else request("history", timeline.query(previous, wantHint).put("rich", true))
     }
 
     private fun updateSend() {
-        val suggestion = if (selected == NEW || selected == DOT) ""
+        val suggestion = if (selected == NEW) ""
             else timeline.availableHint(editor.text.isEmpty(), turns[selected]?.pending == true)
         acceptHint.visibility = if (suggestion.isNotEmpty()) View.VISIBLE else View.GONE
-        if (selected != NEW && selected != DOT) {
+        if (selected != NEW) {
             val hint = suggestion.ifEmpty { getString(R.string.remote_codex_hint) }
             if (editor.hint?.toString() != hint) editor.hint = hint
         }
-        send.isEnabled = selected != DOT && editor.text.isNotBlank() && turns[selected]?.pending != true &&
-            (if (selected == NEW) sidebarReady else
-                timeline.revision.isNotEmpty() && chats[selected]?.optBoolean("archived") == false)
+        send.isEnabled = editor.text.isNotBlank() && turns[selected]?.pending != true && when (selected) {
+            NEW -> sidebarReady
+            DOT -> timeline.canSendDot
+            else -> timeline.revision.isNotEmpty() && chats[selected]?.optBoolean("archived") == false
+        }
         send.alpha = if (send.isEnabled) 1f else .42f
     }
 
@@ -645,8 +713,17 @@ class RemoteCodexActivity : Activity() {
         if (!send.isEnabled) return
         if (editor.length() > 16000) return message(R.string.remote_codex_limit)
         val prompt = editor.text.toString()
-        val id = if (selected == NEW) request("create", JSONObject().put("text", prompt), "")
-            else request("send", JSONObject().put("text", prompt).put("receipt", true))
+        val id = when (selected) {
+            NEW -> request("create", JSONObject().put("text", prompt), "")
+            DOT -> {
+                val data = timeline.dotMessage(prompt) ?: return
+                // Only a post-submit snapshot may replace the optimistic message.
+                reading = ""
+                main.removeCallbacks(poll)
+                request("dot_send", data)
+            }
+            else -> request("send", JSONObject().put("text", prompt).put("receipt", true))
+        }
         val turn = RemoteCodexTurn(id, prompt)
         turns[selected] = turn
         monitor(turn)
@@ -754,6 +831,24 @@ class RemoteCodexActivity : Activity() {
             }
         }
         val turn = turns[thread]
+        if (thread == DOT && op == "dot_sent" && turn?.request == id) {
+            turns.remove(DOT)
+            if (selected == DOT) {
+                reading = ""
+                if (timeline.dotTarget.isNotEmpty() && timeline.dotTarget == event.optString("dot_target")) {
+                    // The send receipt has legacy snapshot keys. Keep stable Dot rows
+                    // and the optimistic bubble until the fresh window arrives.
+                    if (!timeline.dotWindow) {
+                        timeline.mergeDot(event, false)
+                        render(true)
+                    }
+                    message()
+                    updateSend()
+                }
+                history()
+            }
+            return
+        }
         if (turn != null && turn.accept(event)) {
             if (op == "done") chats[thread]?.put("state", "completed")
             if (selected.isEmpty()) showProjects()
@@ -764,7 +859,7 @@ class RemoteCodexActivity : Activity() {
             updateSend()
             render()
             if (op == "running" && foreground) history()
-            if (op == "done" || op == "unknown") {
+            if (op == "done" || op == "unknown" || thread == DOT && op == "error") {
                 reading = ""
                 history()
             }
@@ -775,8 +870,9 @@ class RemoteCodexActivity : Activity() {
             var showError = true
             if (id == reading) {
                 reading = ""
-                if (selected != DOT && event.optString("code") == "offline")
+                if (event.optString("code") == "offline")
                     showError = timeline.readFailed()
+                if (selected == DOT) timeline.dotReadFailed()
                 if (selected == DOT || event.optString("code") in setOf("offline", "project_busy", "project_unavailable"))
                     scheduleHistoryRefresh(retry = true)
             }
@@ -822,10 +918,20 @@ class RemoteCodexActivity : Activity() {
                 watchList()
             }
             selected == DOT && thread == DOT && id == reading && op == "dot_history" -> {
+                val page = timeline.dotPage(event) ?: return
                 reading = ""
                 val first = timeline.revision.isEmpty()
-                val changed = timeline.mergeDot(event, older)
+                val changed = timeline.mergeDot(page, older)
+                if (timeline.dotTarget.isNotEmpty()) {
+                    if (first && editor.text.isEmpty()) {
+                        drafts.remove(DOT + timeline.dotTarget)?.let {
+                            editor.setText(it)
+                            editor.setSelection(it.length)
+                        }
+                    }
+                }
                 message(if (timeline.items.isEmpty()) R.string.remote_codex_dot_empty else 0)
+                updateSend()
                 if (changed) render(first, older)
                 scheduleHistoryRefresh()
             }
@@ -907,15 +1013,22 @@ class RemoteCodexActivity : Activity() {
     }
 
     private fun back() {
+        if (computers.visibility == View.VISIBLE) return closeComputers()
+        if (searchBar.visibility == View.VISIBLE) return toggleSearch()
         if (selected.isEmpty()) return finish()
-        if (selected == DOT) timeline = RemoteCodexTimeline() else drafts[selected] = editor.text.toString()
+        if (selected == DOT) {
+            drafts[DOT + timeline.dotTarget] = editor.text.toString()
+            if (timeline.dotTarget.isNotEmpty()) drafts.remove(DOT)
+            timeline = RemoteCodexTimeline()
+        } else drafts[selected] = editor.text.toString()
         images.clear()
         selected = ""
         updateIndicator()
         reading = ""
         main.removeCallbacks(poll)
         hideKeyboard()
-        searchBar.visibility = View.VISIBLE
+        searchButton.visibility = View.VISIBLE
+        setSearchVisible(archived || search.text.isNotEmpty())
         picker.visibility = View.VISIBLE
         logo.visibility = View.VISIBLE
         composer.visibility = View.GONE

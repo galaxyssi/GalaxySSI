@@ -1,4 +1,4 @@
-"""Separate, read-only Windows Dot badge and on-demand conversation snapshots."""
+"""Windows Dot badge, conversation snapshots and verified native messages."""
 import base64
 import hashlib
 import json
@@ -10,6 +10,7 @@ import threading
 import time
 
 from codex_voice_project import ProjectStop, require
+from remote_codex_composer import _route
 
 
 _WINDOWS = r"""
@@ -59,7 +60,7 @@ Start-Process -FilePath $app.Path -ArgumentList 'codex://dots'
 'opened'
 """
 
-_MESSAGES = _WINDOWS + r"""
+_VIEW = _WINDOWS + r"""
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $all = [Windows.Automation.Condition]::TrueCondition
 $walk = [Windows.Automation.TreeWalker]::ControlViewWalker
@@ -114,13 +115,10 @@ $panels = @($root.FindAll($desc, (control $type::Group)) | Where-Object {
 })
 if ($panels.Count -ne 1) { return }
 $panel = $panels[0]
-$out = [Collections.ArrayList]::new()
-$lines = [Collections.ArrayList]::new()
-$bodies = $panel.FindAll($desc, (byClass 'message-body'))
-foreach ($body in $bodies) {
+function readBody($body) {
     $row = $walk.GetParent($body)
     $class = $row.Current.ClassName
-    if ($class -notmatch '^message-row(\s|$)' -or !$panel.Equals($walk.GetParent($row))) { continue }
+    if ($class -notmatch '^message-row(\s|$)' -or !$panel.Equals($walk.GetParent($row))) { return }
     $role = if ($class -match '(^|\s)self(\s|$)') { 'user' } else { 'assistant' }
     foreach ($part in $body.FindAll($child, $all)) {
         $info = $part.Current
@@ -142,10 +140,99 @@ foreach ($body in $bodies) {
     }
     addText
 }
+$out = [Collections.ArrayList]::new()
+$lines = [Collections.ArrayList]::new()
+"""
+
+_MESSAGES = _VIEW + r"""
+$bodies = $panel.FindAll($desc, (byClass 'message-body'))
+foreach ($body in $bodies) { readBody $body }
 if (!$out.Count -and ($bodies.Count -or ($panel.FindAll($child, (control $type::Group)) |
     Where-Object { $_.Current.ClassName -match '^message-row(\s|$)' } | Select-Object -First 1))) { return }
 if (!(activeDot $root) -or !$walk.GetParent($panel)) { 'closed'; return }
 ConvertTo-Json -InputObject @($out) -Depth 7 -Compress
+"""
+
+# Dot keeps row containers in the tree but unmounts distant message bodies.
+# Ordinary polls never scroll. Only a pull with a validated anchor may move
+# this specific ScrollPattern; no wheel events or foreground key presses.
+_PAGE = r"""
+$sha = [Security.Cryptography.SHA256]::Create()
+function rowKey($r) {
+    $bytes = [Text.Encoding]::ASCII.GetBytes(($r.GetRuntimeId() -join '.'))
+    return ([BitConverter]::ToString($sha.ComputeHash($bytes))).Replace('-','').ToLowerInvariant().Substring(0,32)
+}
+function rows {
+    $panel.FindAll($child, (control $type::Group)) | Where-Object { $_.Current.ClassName -match '^message-row(\s|$)' }
+}
+function locate($list,$key) {
+    for ($j=0;$j -lt $list.Count;$j++) {
+        if ((rowKey $list[$j]) -eq $key) {return $j}
+    }
+    throw 'stale row'
+}
+function moveTo($r) {
+    $s = $sp.Current
+    $box = $panel.Current.BoundingRectangle
+    $range = $box.Height * (100 / $s.VerticalViewSize - 1)
+    if ($range -le 0) {return}
+    $delta = $r.Current.BoundingRectangle.Top - $box.Top - $box.Height * 0.35
+    $pct = [Math]::Max(0.0,[Math]::Min(100.0,$s.VerticalScrollPercent + 100.0*$delta/$range))
+    $sp.SetScrollPercent(-1,$pct)
+}
+$list = @(rows)
+$result = [Collections.ArrayList]::new()
+$condition = byClass 'message-body'
+$moved = $false
+$more = $false
+try {
+    $end = $list.Count
+    if ($anchor) {
+        $end = locate $list $anchor
+        $sp = $panel.GetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern)
+        $saved = $sp.Current.VerticalScrollPercent
+        if ($end -lt 30 -and $sp.Current.VerticallyScrollable) {
+            $moved = $true
+            $sp.SetScrollPercent(-1,0)
+            Start-Sleep -Milliseconds 400
+            $list = @(rows)
+            $end = locate $list $anchor
+        }
+    }
+    for ($i=$end-1;$i -ge 0 -and $result.Count -lt 30;$i--) {
+        $r = $list[$i]
+        $body = $r.FindFirst($child,$condition)
+        if (!$body -and !$anchor) {
+            if ($result.Count) {break}
+            continue
+        }
+        if (!$body -and $sp.Current.VerticallyScrollable) {
+            if (!(activeDot $root) -or !$walk.GetParent($panel)) { throw 'lost panel' }
+            $moved = $true
+            moveTo $r
+            for ($j=0;!$body -and $j -lt 10;$j++) {
+                Start-Sleep -Milliseconds 70
+                $body = $r.FindFirst($child,$condition)
+            }
+            if (!$body) {throw 'row not available'}
+        }
+        if (!$body) {continue}
+        $out.Clear()
+        readBody $body
+        if ($out.Count) {
+            [void]$result.Insert(0,@{id=(rowKey $r); parts=@($out)})
+            $more = $i -gt 0
+        }
+    }
+    if ($list.Count -and !$result.Count -and !$anchor) { throw 'no mounted rows' }
+} finally {
+    if ($moved -and $walk.GetParent($panel) -and (activeDot $root)) {
+        $sp.SetScrollPercent(-1,$saved)
+    }
+    $sha.Dispose()
+}
+if (!(activeDot $root) -or !$walk.GetParent($panel)) { 'closed'; return }
+ConvertTo-Json -InputObject @{rows=@($result); more=$more} -Depth 10 -Compress
 """
 
 
@@ -158,7 +245,7 @@ def _run(script):
         process = subprocess.run([str(shell), "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
                                  creationflags=subprocess.CREATE_NO_WINDOW,
-                                 timeout=10 if script == _MESSAGES else 5, check=True)
+                                 timeout=32 if script.endswith(_PAGE) else 10 if script == _MESSAGES else 5, check=True)
         return process.stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return None
@@ -169,21 +256,28 @@ def _read_badge():
     return int(data) if data and data.isdigit() and len(data) <= 7 else None
 
 
-def _read_messages(activate=False, active=lambda: True):
-    data = _run(_MESSAGES)
+def _read_view(script, activate, active):
+    data = _run(script)
     if data == b"closed" and activate:
         require(active(), "project_access_revoked")
         if _run(_OPEN_DOT) == b"opened":
             time.sleep(0.7)
             require(active(), "project_access_revoked")
-            data = _run(_MESSAGES)
+            data = _run(script)
     if data == b"closed":
         raise ProjectStop("dot_closed")
     require(data and len(data) < 8 * 1024 * 1024, "dot_unavailable")
     try:
-        rows = json.loads(data)
+        return json.loads(data)
     except (ValueError, RecursionError):
         raise ProjectStop("dot_unavailable") from None
+
+
+def _read_messages(activate=False, active=lambda: True):
+    return _parts(_read_view(_MESSAGES, activate, active))
+
+
+def _parts(rows):
     require(isinstance(rows, list), "dot_unavailable")
     messages = []
     for row in rows:
@@ -201,12 +295,114 @@ def _read_messages(activate=False, active=lambda: True):
     return messages
 
 
-def dot_history(request, active=lambda: True):
+def dot_location():
+    route = _route(os.environ)
+    return route if route and re.fullmatch(r"/dots/[^/?#\s]+", route) else None
+
+
+def _target(location, owner):
+    # The phone never supplies a native URI or receives a Dot account identifier.
+    return hashlib.sha256(json.dumps([owner, location]).encode()).hexdigest()
+
+
+def _reopen(target, owner, active):
+    """Only explicit phone actions can reopen the fixed native Dot URI."""
+    require(isinstance(target, str) and re.fullmatch("[0-9a-f]{64}", target), "project_invalid")
+    require(active(), "project_access_revoked")
+    require(_run(_OPEN_DOT) == b"opened", "dot_closed")
+    for _ in range(20):
+        time.sleep(0.25)
+        require(active(), "project_access_revoked")
+        location = dot_location()
+        if location:
+            require(_target(location, owner) == target, "dot_closed")
+            return location
+    raise ProjectStop("dot_closed")
+
+
+def _window_page(anchor, revision, activate, active):
+    require(not anchor or re.fullmatch("[a-f0-9]{32}", anchor), "project_invalid")
+    raw = _read_view(_VIEW + "\n$anchor='" + anchor + "'\n" + _PAGE, activate, active)
+    require(isinstance(raw, dict) and isinstance(raw.get("rows"), list) and len(raw["rows"]) <= 30,
+            "dot_unavailable")
+    items, seen = [], set()
+    for row in raw["rows"]:
+        key = row.get("id") if isinstance(row, dict) else None
+        require(isinstance(key, str) and re.fullmatch("[a-f0-9]{32}", key)
+                and key not in seen and key != anchor, "dot_unavailable")
+        seen.add(key)
+        index = 0
+        for role, value in _parts(row.get("parts")):
+            for kind, text in _blocks(role, value):
+                items.append(dict(key=f"{key}:{index}", role=kind, text=text))
+                index += 1
+    before = "row:" + raw["rows"][0]["id"] if items and raw.get("more") else ""
+    digest = hashlib.sha256(json.dumps([items, before], ensure_ascii=False).encode()).hexdigest()
+    if not anchor and revision == digest:
+        return dict(unchanged=True, dot_window=True)
+    return dict(items=items, before=before, revision=revision if anchor else digest, dot_window=True)
+
+
+def dot_packets(result):
+    """Transport chunks are not UI pages. Preserve whole blocks and row order."""
+    if not result.get("dot_window") or not result.get("items"):
+        return [result]
+    blocks, size = [[]], 0
+    for item in result["items"]:
+        length = len(json.dumps(item, ensure_ascii=False).encode()) + 2
+        require(length <= 18000, "dot_unavailable")
+        if size + length > 18000:
+            blocks.append([])
+            size = 0
+        blocks[-1].append(item)
+        size += length
+    require(len(blocks) <= 512, "dot_unavailable")
+    if len(blocks) == 1:
+        return [result]
+    return [dict(result, items=chunk, part=i, parts=len(blocks)) for i, chunk in enumerate(blocks)]
+
+
+def dot_history(request, active=lambda: True, *, composer=None, owner=None):
     before = request.get("before", "")
     revision = request.get("revision", "")
-    require(isinstance(before, str) and (not before or re.fullmatch(r"[a-f0-9]{64}:[0-9]{1,8}", before))
-            and isinstance(revision, str) and len(revision) <= 64, "project_invalid")
-    messages = _read_messages(request.get("activate") is True and not before, active)
+    require(isinstance(before, str) and isinstance(revision, str) and len(revision) <= 64, "project_invalid")
+    window = composer is not None and request.get("page_size") == 30 and (not before or before.startswith("row:"))
+    pull = request.get("pull") is True
+    if pull or before.startswith("row:"):
+        require(window and pull and re.fullmatch(r"row:[a-f0-9]{32}", before)
+                and re.fullmatch(r"[a-f0-9]{64}", revision) and request.get("dot_target"), "project_invalid")
+    else:
+        require(not before or re.fullmatch(r"[a-f0-9]{64}:[0-9]{1,8}", before), "project_invalid")
+    start = dot_location() if composer else None
+    target = request.get("dot_target")
+    activate = request.get("activate") is True and not before
+    if pull and not start:
+        start = _reopen(target, owner, active)
+    if target and (start or not activate):
+        require(start and target == _target(start, owner), "dot_closed")
+    if window:
+        result = _window_page(before[4:], revision, activate, active)
+    else:
+        messages = _read_messages(activate, active)
+        result = _snapshot(messages, before, revision)
+    if composer:
+        location = dot_location()
+        require(not start or location == start, "dot_closed")
+        if target:
+            require(location and _target(location, owner) == target, "dot_closed")
+        if location:
+            result["dot_target"] = _target(location, owner)
+        if not before:
+            if location and request.get("prompt_hint") is True:
+                result["prompt_hint"] = composer.hint(location, {"name": "Dot"}, os.environ, owner,
+                    dict(revision=result.get("revision", revision), busy=False), active)
+            else:
+                composer.pause_hint(owner)
+                result["prompt_hint"] = ""
+    return result
+
+
+def _snapshot(messages, before="", revision=""):
     digest = hashlib.sha256(json.dumps(messages, ensure_ascii=False).encode()).hexdigest()
     if revision == digest and not before:
         return dict(unchanged=True)
@@ -228,6 +424,55 @@ def dot_history(request, active=lambda: True):
         start -= 1
     require(not end or start < end, "dot_unavailable")
     return dict(revision=digest, items=items[start:end], before=items[start]["key"] if start else "")
+
+
+def send_dot(composer, owner, target, goal, active, *, reopen=False):
+    """Confirm the new outgoing row, not a finished assistant answer."""
+    def validate():
+        require(active(), "project_access_revoked")
+        location = dot_location()
+        require(location and _target(location, owner) == target, "dot_closed")
+
+    invoked = False
+    def checkpoint():
+        nonlocal invoked
+        validate()
+        invoked = True
+
+    def users(messages):
+        return [text.replace("\r\n", "\n").strip() for role, text in messages if role == "user"]
+
+    with composer.lock:
+        composer.pause_hint(owner)
+        if reopen and not dot_location():
+            _reopen(target, owner, active)
+        validate()
+        previous = users(_read_messages(False, active))
+        validate()
+        try:
+            result = composer.window("send", "@dot", "Dot", validate=validate, goal=goal, checkpoint=checkpoint)
+            if not invoked:
+                if result in ("native_input", "native_write", "native_button", "native_target",
+                              "native_draft", "native_closed", "dot_closed"):
+                    raise ProjectStop(result)
+                raise ProjectStop("project_busy" if result == "busy" else "native_input")
+            require(result == "invoked", "native_verify")
+            expected = previous + [goal.replace("\r\n", "\n").strip()]
+            for attempt in range(5):
+                if attempt:
+                    time.sleep(0.4)
+                validate()
+                messages = _read_messages(False, active)
+                validate()
+                if users(messages) == expected:
+                    return dict(_snapshot(messages), dot_target=target)
+            raise ProjectStop("native_verify")
+        except ProjectStop:
+            if invoked:
+                raise ProjectStop("native_verify") from None
+            raise
+        except Exception:
+            raise ProjectStop("native_verify" if invoked else "native_input") from None
 
 
 def _blocks(role, value):
