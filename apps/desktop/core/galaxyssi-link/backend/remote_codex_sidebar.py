@@ -1,4 +1,5 @@
 """Read-only projection of Codex desktop's navigation. Never send paths or state files."""
+from copy import copy
 import hashlib
 import json
 from pathlib import Path
@@ -53,6 +54,9 @@ class Sidebar:
         self.refs = {}
         self.roots = {}
         self.pins = {}
+        self.pinned_chats = []
+        self.indexing = False
+        self.recent_versions = {}
         self.labels = {}
         env = server.env
         home = env.get("USERPROFILE") or env.get("HOME")
@@ -77,7 +81,14 @@ class Sidebar:
                 rows = _pages(server, active, "thread/list", sectionId=pinned["id"],
                               sortKey="section_position", sortDirection="asc", modelProviders=[],
                               useStateDbOnly=True, archived=False, sourceKinds=["cli", "vscode", "appServer"])
-                self.pins = {row["id"]: index for index, row in enumerate(rows)}
+                for row in rows:
+                    try:
+                        chat = Conversation.from_row(row, False)
+                    except ProjectStop:
+                        continue
+                    self.pins[chat.thread] = len(self.pins)
+                    self.pinned_chats.append(chat)
+                    self.observe(row, None)
         except ProjectStop:
             raise
         except RuntimeError as error:
@@ -87,6 +98,15 @@ class Sidebar:
 
     def observe(self, row, receipt):
         self.labels[row["id"]] = row_fields(row, receipt)
+
+    def for_session(self):
+        # Index metadata is shared, but a preview capability must belong to exactly one catalog.
+        fork = copy(self)
+        fork.images = ImageIndex()
+        fork.labels = self.labels.copy()
+        fork.memberships = self.memberships.copy()
+        fork.recent_versions = {}
+        return fork
 
     def recent(self, server, active, roots, rows):
         # Query the native head instead of rescanning thousands of conversations

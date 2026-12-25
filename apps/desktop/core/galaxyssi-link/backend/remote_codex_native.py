@@ -48,23 +48,38 @@ def _has_writer(home, thread):
 
 def _waiting_for_input(con, thread, turn):
     # Async questions can coexist with a running turn and no activeFlags.
-    # Fetch only question counts and reply envelopes for this exact turn.
+    # Keep ordinary user text inside SQLite; only structured replies need parsing.
     start, end = "<send_user_message_question_reply>", "</send_user_message_question_reply>"
     pending = set()
+    tentative = None
     try:
         rows = con.execute("""
-            SELECT item_id,
+            SELECT item_id, item_type,
                 CASE WHEN item_type='agentMessage' AND json_extract(item_json,'$.delivery')='async'
                      THEN json_array_length(item_json,'$.questions') END,
                 CASE WHEN item_type='userMessage' AND
                           instr(json_extract(item_json,'$.content[0].text'),?)=1
-                     THEN json_extract(item_json,'$.content[0].text') END
+                     THEN json_extract(item_json,'$.content[0].text') END,
+                CASE WHEN item_type='userMessage' THEN EXISTS (
+                    SELECT 1 FROM json_each(item_json,'$.content')
+                    WHERE json_extract(value,'$.type')='text'
+                      AND substr(ltrim(json_extract(value,'$.text'),char(9,10,13,32)),1,1) NOT IN ('','<')
+                ) END
             FROM thread_items WHERE thread_id=? AND turn_id=?
-              AND item_type IN ('userMessage','agentMessage') ORDER BY rollout_ordinal
+              AND item_type IN ('userMessage','agentMessage','commandExecution','fileChange',
+                                'webSearch','mcpToolCall','dynamicToolCall','imageGeneration')
+            ORDER BY rollout_ordinal
         """, (start, thread, turn))
-        for item, count, reply in rows:
+        for item, kind, count, reply, ordinary in rows:
+            # Free text has no question ID. Only retire a single inferred prompt
+            # once Codex produces a subsequent message or starts new work.
+            if kind != "userMessage" and tentative is not None:
+                pending.discard(tentative)
+                tentative = None
             if count:
                 pending.update((item, i) for i in range(count))
+            if ordinary and reply is None and len(pending) == 1:
+                tentative = next(iter(pending))
             if not pending or not isinstance(reply, str) or not reply.rstrip().endswith(end):
                 continue
             try:

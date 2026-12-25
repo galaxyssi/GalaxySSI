@@ -109,6 +109,27 @@ class Project:
     def read(self, request):
         return self.check(request("thread/read", {"threadId": self.thread, "includeTurns": True}, 20))
 
+    def read_tip(self, request, prior=None):
+        """Browser sends need only the tail, not the voice recovery ledger's full prefix."""
+        row = self.check(request("thread/read", dict(threadId=self.thread, includeTurns=False), 20))
+        limit = 1 if prior is None else 2
+        page = request("thread/turns/list", dict(threadId=self.thread, sortDirection="desc",
+                       limit=limit, itemsView="notLoaded" if prior is None else "full"), 20)
+        turns = page.get("data")
+        require(isinstance(turns, list) and len(turns) <= limit, "project_unavailable")
+        if prior is not None:
+            # The new turn must immediately follow the pre-submit tip. A stale page,
+            # another writer or an ambiguous timeout never authorizes another write.
+            if prior:
+                require(turns, "project_unconfirmed")
+                if turns[0].get("id") in prior:
+                    turns = turns[:1]
+                else:
+                    require(len(turns) == 2 and turns[1].get("id") in prior, "project_unconfirmed")
+            else:
+                require(len(turns) <= 1 and not page.get("nextCursor"), "project_unconfirmed")
+        return dict(row, turns=turns[::-1])
+
 
 class ProjectServer(CodexAppServer):
     """Private child with no phone planner, dynamic tools or upgrade of permissions."""
@@ -152,6 +173,8 @@ class ProjectServer(CodexAppServer):
             params = {"threadId": project.thread}
             if self.remote_stream is None:
                 params["developerInstructions"] = clarify
+            else:
+                params["excludeTurns"] = True
             if project.previous_cwd:
                 params["cwd"] = project.cwd
             self._resume_checked(project, params)
@@ -330,7 +353,7 @@ def verified_reply(row, prior, turn_id, message_id, goal, *, work=None):
     return saved_reply(row, turn_id, message_id, hashlib.sha256(goal.encode()).hexdigest(), work=work)
 
 
-def _submit_once(request, project, prior, message_id, goal, authorize, *, local_access=False):
+def _submit_once(request, project, prior, message_id, goal, authorize, read_back, *, local_access=False):
     params = {"threadId": project.thread, "clientUserMessageId": message_id,
               "input": [{"type": "text", "text": goal}]}
     if project.previous_cwd:
@@ -347,7 +370,7 @@ def _submit_once(request, project, prior, message_id, goal, authorize, *, local_
     except TimeoutError:
         # A timeout is ambiguous. Text alone cannot distinguish a concurrent user on the computer.
         authorize()
-        additions = [t for t in project.read(request)["turns"] if t.get("id") not in prior]
+        additions = [t for t in read_back()["turns"] if t.get("id") not in prior]
         if not additions:
             raise ProjectObservationLost()
         require(len(additions) == 1 and _user(additions[0], message_id, require_id=True)[0] == goal,
@@ -357,9 +380,9 @@ def _submit_once(request, project, prior, message_id, goal, authorize, *, local_
     return turn_id
 
 
-def _stop_own_turn(server, project, prior, turn_id, message_id, goal):
+def _stop_own_turn(server, project, prior, turn_id, message_id, goal, read_back):
     def read():
-        row = project.read(server._request)
+        row = read_back()
         changes = [t for t in row["turns"] if t.get("id") not in prior]
         require(len(changes) == 1 and changes[0].get("id") == turn_id and
                 _user(changes[0], message_id, require_id=True)[0] == goal, "project_unconfirmed")
@@ -376,19 +399,34 @@ def _stop_own_turn(server, project, prior, turn_id, message_id, goal):
 def continue_project(server, project, goal, authorize, started, *, verified=None, work=None, checkpoint=None,
                      just_created=False):
     request = server._request
+    browser = getattr(server, "remote_stream", None) is not None
+    inspect = project.read_tip if browser else project.read
     if not just_created:
-        idle_turns(project.read(request))
+        snapshot = inspect(request)
+        idle_turns(snapshot)
+        latest = snapshot["turns"][-1]
+        if browser and latest.get("status") == "interrupted" and latest.get("completedAt") is None:
+            # An unloaded observer can report an interruption for a native tab
+            # that still owns its writer lock. Only trust the matching tip.
+            from remote_codex_native import native_turns
+            native = native_turns(server, [project.thread]).get(project.thread)
+            if native and native["id"] == latest["id"] and native["status"] == "inProgress":
+                raise ProjectStop("project_busy")
         project.verify_checkout()
         authorize()
         server.resume(project)
     try:
-        row = project.read(request)
+        row = inspect(request)
         if just_created:
             require(row.get("turns") == [] and row.get("originator") == "galaxyssi-remote-chat"
                     and (row.get("status") or {}).get("type") == "idle", "project_changed")
             prior = set()
         else:
             prior = idle_turns(row, loaded=True)
+
+        def read_back():
+            return project.read_tip(request, prior) if browser else project.read(request)
+
         require(row.get("canAcceptDirectInput") is not False, "project_unavailable")
         project.verify_checkout()
         message_id = str(uuid.uuid4())
@@ -398,7 +436,7 @@ def continue_project(server, project, goal, authorize, started, *, verified=None
             checkpoint(message_id, anchor, None)
             authorize()
         try:
-            turn_id = _submit_once(request, project, prior, message_id, goal, authorize,
+            turn_id = _submit_once(request, project, prior, message_id, goal, authorize, read_back,
                                    local_access=getattr(server, "local_access", False) is True)
             if checkpoint is not None:
                 checkpoint(message_id, anchor, turn_id)
@@ -409,7 +447,7 @@ def continue_project(server, project, goal, authorize, started, *, verified=None
                 try:
                     authorize()
                 except ProjectStop:
-                    _stop_own_turn(server, project, prior, turn_id, message_id, goal)
+                    _stop_own_turn(server, project, prior, turn_id, message_id, goal, read_back)
                 if server.finished.wait(0.4):
                     server.finished.clear()
                 elif not server.is_ready():
@@ -419,7 +457,7 @@ def continue_project(server, project, goal, authorize, started, *, verified=None
                     continue
                 require(not server.denied.is_set(), "project_incomplete")
                 try:
-                    current = project.read(request)
+                    current = read_back()
                 except TimeoutError:
                     timeouts += 1
                     if timeouts >= 3:

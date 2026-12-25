@@ -5,6 +5,7 @@ from collections import OrderedDict
 from contextlib import contextmanager
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import threading
@@ -13,7 +14,9 @@ import uuid
 
 from codex_voice_project import Project, ProjectStop, continue_project, project_server, require
 from remote_codex_sidebar import Sidebar
+from remote_codex_index import CatalogIndex, front_page, state_delta
 from remote_codex_native import native_turns
+from remote_codex_composer import NativeComposer
 from remote_codex_dot import DotBadge, dot_history
 from remote_codex_content import preview, thread_state, visible_states, work_summary
 from voice_project_bindings import VoiceOwner, projects, _label
@@ -66,37 +69,64 @@ def _items(turns, thread="", images=None, cursor=""):
 
 
 def history(server, chat, request, *, images=None, row=None):
-    args = dict(threadId=chat.thread, limit=8, sortDirection="desc", itemsView="full")
+    paged = request.get("page_size") == 30
     cursor = request.get("cursor") or ""
     before = request.get("before") or ""
     require(isinstance(cursor, str) and len(cursor) <= 4096 and isinstance(before, str), "project_invalid")
-    if cursor:
-        args["cursor"] = cursor
-    data = server._request("thread/turns/list", args, 25)
-    turns = data.get("data")
-    require(isinstance(turns, list), "project_unavailable")
-    rows = list(_items(turns, chat.thread, images, cursor))
-    if before:
-        end = next((i for i, r in enumerate(rows) if r["key"] == before), None)
-        require(end is not None, "project_stale")
-        rows = rows[:end]
-    # Split even a single long turn without clipping the older text.
-    size = 0
-    start = len(rows)
-    while start:
-        size += len(json.dumps(rows[start - 1], ensure_ascii=False).encode())
-        if size > 18000 and start < len(rows):
+    head = not cursor and not before
+    page = dict(items=[], cursor="", before="")
+    # App Server pages by turn, but the phone counts visible rows. Keep each
+    # source cursor with its own images and stop as soon as the page is full.
+    remaining = 30 if paged else 8
+    budget = 150 * 1024 if paged else 18000
+    seen = set()
+    while remaining:
+        require(cursor not in seen, "project_stale")
+        seen.add(cursor)
+        first = len(seen) == 1
+        limit = 1 if first and paged and head else min(8, remaining)
+        args = dict(threadId=chat.thread, limit=limit, sortDirection="desc", itemsView="full")
+        if cursor:
+            args["cursor"] = cursor
+        data = server._request("thread/turns/list", args, 25)
+        turns = data.get("data")
+        require(isinstance(turns, list) and len(turns) <= limit, "project_unavailable")
+        remaining -= limit
+        rows = list(_items(turns, chat.thread, images, cursor))
+        if first:
+            latest = turns[0] if turns and not cursor else None
+            native = (native_turns(server, [chat.thread]).get(chat.thread)
+                      if latest and latest.get("status") in ("interrupted", "inProgress")
+                      and latest.get("completedAt") is None else None)
+            page["state"] = thread_state(row or {}, latest, native)
+            page["busy"] = (bool(latest and latest.get("status") == "inProgress") or
+                            page["state"] in ("running", "input", "approval"))
+            if paged and head:
+                token = (page["state"], page["busy"], (latest or {}).get("id"), rows)
+                page["head_rev"] = hashlib.sha256(json.dumps(token, sort_keys=True).encode()).hexdigest()
+                if request.get("head_rev") == page["head_rev"]:
+                    return dict(unchanged=True)
+        if before:
+            end = next((i for i, r in enumerate(rows) if r["key"] == before), None)
+            require(end is not None, "project_stale")
+            rows = rows[:end]
+            before = ""
+        start = len(rows)
+        while start and len(page["items"]) + len(rows) - start < 30:
+            budget -= len(json.dumps(rows[start - 1], ensure_ascii=False).encode())
+            if budget < 0 and (page["items"] or start < len(rows)):
+                break
+            start -= 1
+        if start == len(rows) and start:
+            page["cursor"] = cursor
             break
-        start -= 1
-    page = dict(items=rows[start:], cursor=cursor if start else data.get("nextCursor") or "",
-                before=rows[start]["key"] if start else "",
-                busy=bool(turns and turns[0].get("status") == "inProgress"))
-    latest = turns[0] if turns and not cursor else None
-    native = (native_turns(server, [chat.thread]).get(chat.thread)
-              if latest and latest.get("status") in ("interrupted", "inProgress")
-              and latest.get("completedAt") is None else None)
-    page["state"] = thread_state(row or {}, latest, native)
-    page["busy"] = page["busy"] or page["state"] in ("running", "input", "approval")
+        page["items"][:0] = rows[start:]
+        if start:
+            page.update(cursor=cursor, before=rows[start]["key"])
+            break
+        cursor = page["cursor"] = data.get("nextCursor") or ""
+        if not cursor or not paged or len(page["items"]) == 30 or not turns:
+            break
     revision = hashlib.sha256(json.dumps(page, sort_keys=True).encode()).hexdigest()
     return dict(unchanged=True) if request.get("revision") == revision else dict(page, revision=revision)
 
@@ -112,9 +142,11 @@ class ReplyStream:
         self.text = ""
         self.version = 0
         self.closed = False
+        self.submitting = False
 
     def checkpoint(self, record):
         with self.lock:
+            self.submitting = True
             self.turn = record.get("turn")
 
     def delta(self, params):
@@ -183,12 +215,15 @@ class Reader:
 
 
 class RemoteCodex:
-    def __init__(self):
+    def __init__(self, composer=None):
+        self.composer = composer
         self.reader = Reader()
+        self.index = CatalogIndex(Reader(), lambda: ProjectRoots(projects().path.with_name("voice_project_roots.json")))
         self.dot_badge = DotBadge()
         self.catalogs = OrderedDict()
         self.lock = threading.Lock()
         self.sent = {}
+        self.delivering = set()
         self.read_slots = threading.BoundedSemaphore(4)
         self.write_slots = threading.BoundedSemaphore(6)
 
@@ -206,8 +241,16 @@ class RemoteCodex:
                              thread=thread, op=op, client_route_id=route, **fields))
 
         write = request.get("op") in ("send", "create")
+        identity = (route, pairing, rid)
         slots = self.write_slots if write else self.read_slots
-        if not slots.acquire(blocking=False):
+        with self.lock:
+            if write and (identity in self.delivering or
+                          time.monotonic() - self.sent.get(identity, float("-inf")) < 300):
+                return
+            admitted = slots.acquire(blocking=False)
+            if write and admitted:
+                self.delivering.add(identity)
+        if not admitted:
             emit("error", code="project_busy")
             return
 
@@ -219,6 +262,9 @@ class RemoteCodex:
             except Exception:
                 emit("error", code="project_unconfirmed" if write else "project_unavailable")
             finally:
+                if write:
+                    with self.lock:
+                        self.delivering.discard(identity)
                 slots.release()
 
         threading.Thread(target=work, daemon=True, name="remote-codex").start()
@@ -227,15 +273,23 @@ class RemoteCodex:
         op, sid, rid = request["op"], request["session_id"], request["request_id"]
         owner = (route, pairing, sid)
         require(active(), "project_access_revoked")
-        if op == "list" and not request.get("catalog"):
-            with self.reader.open() as server:
-                roots = ProjectRoots(projects().path.with_name("voice_project_roots.json"))
-                sidebar = Sidebar(server, active)
-                rows = [c.located(roots) for c in inventory(server, active, all_providers=True,
-                                                          observe=sidebar.observe)]
-                rows.sort(key=sidebar.order)
+        indexed = request.get("sidebar_version") == 3
+        initial = not request.get("catalog")
+        if op == "list" and (initial or (indexed and request.get("offset", 0) == 0)):
+            if indexed:
+                rows, roots, sidebar = self.index.get(active)
+            else:
+                with self.reader.open() as server:
+                    roots = ProjectRoots(projects().path.with_name("voice_project_roots.json"))
+                    sidebar = Sidebar(server, active)
+                    rows = [c.located(roots) for c in inventory(server, active, all_providers=True,
+                                                              observe=sidebar.observe)]
+                    rows.sort(key=sidebar.order)
+            require(active(), "project_access_revoked")
             with self.lock:
-                self.catalogs[owner] = (rid, rows, roots, sidebar)
+                if not initial:
+                    require(self.catalogs.get(owner, (None,))[0] == request["catalog"], "project_stale")
+                self.catalogs[owner] = (rid if initial else request["catalog"], rows, roots, sidebar)
                 self.catalogs.move_to_end(owner)
                 if len(self.catalogs) > 24:
                     self.catalogs.popitem(last=False)
@@ -244,6 +298,12 @@ class RemoteCodex:
         require(catalog and catalog == (request.get("catalog") or rid), "project_stale")
         if op == "list":
             rows = list(sidebar.filter(rows, request.get("view", "all"), request.get("query", "")))
+            extra = {}
+            if indexed:
+                extra["indexing"] = sidebar.indexing
+                extra["prefetch"] = 0
+                if request.get("view") == "active" and not request.get("query"):
+                    rows, extra["prefetch"] = front_page(rows, sidebar)
             start = request.get("offset", 0)
             require(type(start) is int and 0 <= start <= len(rows), "project_invalid")
             folders = sidebar.projects if start == 0 else []
@@ -255,8 +315,9 @@ class RemoteCodex:
                 if entries and size > 18000:
                     break
                 entries.append(record)
+            require(active(), "project_access_revoked")
             emit("list", catalog=catalog, offset=start, total=len(rows), entries=entries,
-                 projects=folders, sidebar_version=2, dot_history=True,
+                 projects=folders, sidebar_version=3 if indexed else 2, dot_history=True, **extra,
                  priority=sum(not c.archived and (c.thread in sidebar.pins or bool(sidebar.membership(c)))
                               for c in rows))
             return
@@ -286,13 +347,23 @@ class RemoteCodex:
         if op == "states":
             ids = request.get("threads")
             recent = request.get("recent") is True
-            require(isinstance(ids, list) and (recent or ids) and len(ids) <= 24 and all(isinstance(i, str) for i in ids)
+            require(isinstance(ids, list) and (recent or ids or sidebar.indexing) and len(ids) <= 24 and all(isinstance(i, str) for i in ids)
                     and set(ids).issubset({c.thread for c in rows if not c.archived}), "project_invalid")
+            if sidebar.indexing:
+                self.index.refresh(active)
+                if self.index.ready():
+                    emit("states", states=[], index_ready=True)
+                    return
+                if not ids and not recent:
+                    emit("states", states=[])
+                    return
             with self.reader.open() as server:
                 states = visible_states(server, ids, active, details=request.get("details") is True) if ids else []
                 head = sidebar.recent(server, active, roots, rows) if recent else []
+                data = (state_delta(sidebar, request, states, head) if "known" in request
+                        else dict(states=states, recent=head))
             require(active(), "project_access_revoked")
-            emit("states", states=states, recent=head)
+            emit("states", **data)
             return
         chat = next((c for c in rows if c.thread == request.get("thread")), None)
         require(chat, "project_not_found")
@@ -312,6 +383,10 @@ class RemoteCodex:
             emit("image", image=request["image"], data=preview(image))
             return
         if op == "history":
+            if (self.composer and request.get("prompt_hint") is True and not chat.archived
+                    and not request.get("cursor") and not request.get("before")):
+                result["prompt_hint"] = self.composer.hint(chat.thread, row, server.env)
+            require(active(), "project_access_revoked")
             emit("history", **result)
             return
         require(not chat.archived and not row.get("archived"), "project_archived")
@@ -324,13 +399,27 @@ class RemoteCodex:
         self.claim(route, pairing, rid)
         peer = VoiceOwner(route, pairing, hashlib.sha256(sid.encode()).hexdigest())
         registry = projects()
+        require(registry.claim_remote(route, pairing, rid), "project_unconfirmed")
         ticket = registry.continuation_ticket(peer, rid, goal, project)
         require(ticket, "project_busy")
+        if request.get("receipt") is True:
+            emit("received")
         stream = ReplyStream(chat, emit)
+
+        def dispatch(authorize, started, queued):
+            return self.composer.send(self.reader, project, goal, stream, authorize, started, queued)
+
         try:
             answer = registry.execute(route=route, pairing=pairing, conversation=sid,
                 ticket=ticket, proposal=rid, goal=goal, active=active, started=lambda: emit("running", turn_id=stream.turn),
-                waiting=lambda _: emit("queued"), checkpoint=stream.checkpoint, remote_stream=stream)
+                waiting=lambda _: emit("queued"), checkpoint=stream.checkpoint, remote_stream=stream,
+                native_dispatch=dispatch if self.composer else None)
+        except ProjectStop:
+            raise
+        except Exception:
+            if not stream.submitting:
+                raise ProjectStop("project_preflight") from None
+            raise
         finally:
             stream.close()
         emit("done", text=answer[-3500:], turn_id=stream.turn)
@@ -380,4 +469,4 @@ class RemoteCodex:
                 stream.close()
 
 
-remote = RemoteCodex()
+remote = RemoteCodex(NativeComposer() if os.name == "nt" else None)

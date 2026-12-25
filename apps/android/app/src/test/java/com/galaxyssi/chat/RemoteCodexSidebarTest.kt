@@ -6,6 +6,32 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RemoteCodexSidebarTest {
+    @Test fun cacheKeySeparatesComputersRoutesAndRepairedDevices() {
+        val original = RemoteCodexCache.key("computer", "route", "fingerprint")
+        assertEquals(original, RemoteCodexCache.key("computer", "route", "fingerprint"))
+        assertNotEquals(original, RemoteCodexCache.key("other", "route", "fingerprint"))
+        assertNotEquals(original, RemoteCodexCache.key("computer", "other", "fingerprint"))
+        assertNotEquals(original, RemoteCodexCache.key("computer", "route", "new"))
+    }
+
+    @Test fun cacheRestoresDisplayMetadataOnly() {
+        val row = chat("test", 8, "a").put("state", "input").put("text", "private")
+            .put("unread", true).put("catalog", "authorization").put("image", "image-token")
+        val snapshot = JSONObject(RemoteCodexCache.snapshot(projects, listOf(row)))
+        val saved = snapshot.getJSONArray("entries").getJSONObject(0)
+        assertEquals("test", saved.getString("thread"))
+        assertEquals("a", saved.getString("project_ref"))
+        for (field in listOf("state", "unread", "text", "image", "catalog")) assertFalse(saved.has(field))
+    }
+
+    @Test fun cacheBoundsRecentHistoryAndExcludesArchivedThreads() {
+        val rows = (1..120).map { chat(it.toString(), it.toLong()) }
+        rows.last().put("archived", true)
+        val entries = JSONObject(RemoteCodexCache.snapshot(emptyMap(), rows)).getJSONArray("entries")
+        assertEquals(30, entries.length())
+        assertEquals("119", entries.getJSONObject(0).getString("thread"))
+    }
+
     private val projects = linkedMapOf("b" to "Beta", "a" to "Alpha")
     private fun chat(name: String, date: Long, ref: String = "", pin: Int = -1) = JSONObject()
         .put("thread", name).put("title", name).put("project_ref", ref).put("pin", pin)

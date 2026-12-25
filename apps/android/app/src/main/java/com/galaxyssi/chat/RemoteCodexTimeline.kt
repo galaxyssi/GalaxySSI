@@ -4,18 +4,39 @@ import org.json.JSONObject
 
 internal const val DOT = "@dot"
 
+internal object RemoteCodexPolling {
+    const val ACTIVE_MS = 1000L
+    const val SIDEBAR_MS = 4000L
+    const val IDLE_MS = 8000L
+
+    fun active(state: String) = when (state) {
+        "sent", "received", "queued", "running", "input", "approval" -> true
+        else -> false
+    }
+
+    fun historyDelay(busy: Boolean, state: String) =
+        if (busy || active(state)) ACTIVE_MS else 2000L
+
+    fun threads(visible: List<String>, full: Boolean, state: (String) -> String) =
+        visible.distinct().filter { full || active(state(it)) }.take(24)
+}
+
 internal data class CodexEntry(val key: String, val role: String, val text: String)
 
 /** An outstanding mobile request must not hide a prompt on the owning computer. */
 internal fun remoteCodexState(observed: String, phase: String?): String = when {
     observed == "input" || observed == "approval" -> observed
     phase == "sent" -> "sent"
+    phase == "received" -> "received"
     phase == "queued" -> "queued"
     phase == "running" || phase == "stream" -> "running"
     else -> observed
 }
 
 internal class RemoteCodexTimeline {
+    private var headRevision = ""
+    var promptHint = ""
+        private set
     var items: List<CodexEntry> = emptyList()
         private set
     var revision = ""
@@ -28,13 +49,20 @@ internal class RemoteCodexTimeline {
     var state = ""
         private set
 
-    fun query(older: Boolean): JSONObject = JSONObject().apply {
+    private fun position(older: Boolean): JSONObject = JSONObject().apply {
         if (older) put("cursor", cursor).put("before", before)
         else put("revision", revision)
     }
 
+    fun query(older: Boolean) = position(older).put("page_size", 30).apply {
+        if (!older) {
+            put("prompt_hint", true)
+            if (headRevision.isNotEmpty()) put("head_rev", headRevision)
+        }
+    }
+
     fun dotQuery(older: Boolean, activate: Boolean = false) =
-        query(older).put("activate", activate && !older)
+        position(older).put("activate", activate && !older)
 
     /** A Dot snapshot is not an append-only project thread. Never join two different snapshots. */
     fun mergeDot(event: JSONObject, older: Boolean): Boolean {
@@ -47,6 +75,7 @@ internal class RemoteCodexTimeline {
     }
 
     fun merge(event: JSONObject, older: Boolean) {
+        if (!older) promptHint = event.optString("prompt_hint").takeIf { it.length <= 16000 }.orEmpty()
         if (event.optBoolean("unchanged")) return
         val data = event.getJSONArray("items")
         val page = List(data.length()) { i ->
@@ -55,6 +84,7 @@ internal class RemoteCodexTimeline {
         }
         if (!older) {
             revision = event.getString("revision")
+            headRevision = event.optString("head_rev")
             busy = event.optBoolean("busy")
             state = event.optString("state")
         }
@@ -79,6 +109,10 @@ internal class RemoteCodexTurn(val request: String, val prompt: String) {
         private set
     private var version = 0
     private var turnId = ""
+    var progress = 0L
+        private set
+    var restoreDraft = false
+        private set
     fun owns(item: CodexEntry) = turnId.isNotEmpty() && item.key.startsWith("$turnId:")
     val pending get() = phase !in setOf("done", "error", "unknown")
     fun accept(event: JSONObject): Boolean {
@@ -95,11 +129,16 @@ internal class RemoteCodexTurn(val request: String, val prompt: String) {
             }
             "done" -> reply = event.optString("text")
             "running" -> if (version > 0) return false
-            "queued" -> if (phase !in setOf("sent", "queued")) return false
-            "error", "unknown" -> Unit
+            "received" -> if (phase != "sent") return false
+            "queued" -> if (phase !in setOf("sent", "received", "queued")) return false
+            "error" -> restoreDraft = turnId.isEmpty() && event.optString("code") !in setOf(
+                "project_unconfirmed", "project_incomplete", "project_interrupted", "native_verify"
+            )
+            "unknown" -> Unit
             else -> return false
         }
         if (id.isNotEmpty()) turnId = id
+        progress++
         phase = op
         return true
     }
