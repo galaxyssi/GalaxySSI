@@ -81,15 +81,71 @@ internal class RemoteCodexTimeline {
         }
     }
 
-    fun dotQuery(older: Boolean, activate: Boolean = false) =
-        position(older).put("activate", activate && !older)
+    var dotTarget = ""
+        private set
+    val canSendDot get() = dotTarget.isNotEmpty() && revision.isNotEmpty()
+    var dotWindow = false
+        private set
+    private var dotParts: Array<JSONArray?>? = null
+    private var partRevision = ""
+
+    fun dotReadFailed() {
+        promptHint = ""
+        dotParts = null
+    }
+
+    fun dotQuery(older: Boolean, activate: Boolean = false, wantHint: Boolean = false) =
+        position(older).put("activate", activate && !older).put("page_size", 30).apply {
+            dotParts = null
+            if (older && before.startsWith("row:")) put("revision", revision).put("pull", true)
+            if (wantHint && !older) put("prompt_hint", true)
+            if (dotTarget.isNotEmpty()) put("dot_target", dotTarget)
+        }
+
+    // A page may span several small Link packets. The Activity already checks
+    // the request ID. Prepend only once, after all parts have arrived.
+    fun dotPage(event: JSONObject): JSONObject? {
+        if (!event.has("parts")) return event
+        val count = event.optInt("parts")
+        val index = event.optInt("part", -1)
+        val rev = event.optString("revision")
+        if (count !in 2..512 || index !in 0 until count || rev.isBlank() ||
+            (dotTarget.isNotEmpty() && event.optString("dot_target") != dotTarget)) return null
+        val pages = dotParts ?: arrayOfNulls<JSONArray>(count).also {
+            dotParts = it
+            partRevision = rev
+        }
+        if (pages.size != count || partRevision != rev) return null
+        pages[index] = event.optJSONArray("items") ?: return null
+        if (pages.any { it == null }) return null
+        val joined = JSONArray()
+        pages.filterNotNull().forEach { block ->
+            for (i in 0 until block.length()) joined.put(block.getJSONObject(i))
+        }
+        dotParts = null
+        return event.put("items", joined)
+    }
+
+    fun dotMessage(prompt: String): JSONObject? {
+        if (!canSendDot || prompt.isBlank() || prompt.length > 16000) return null
+        return JSONObject().put("text", prompt).put("dot_target", dotTarget).put("reopen", true)
+    }
 
     /** A Dot snapshot is not an append-only project thread. Never join two different snapshots. */
     fun mergeDot(event: JSONObject, older: Boolean): Boolean {
-        if (event.optBoolean("unchanged")) return false
+        val target = event.optString("dot_target")
+        if (dotTarget.isNotEmpty() && target != dotTarget) return false
+        if (!older && target.isNotBlank()) dotTarget = target
+        if (event.optBoolean("unchanged")) {
+            merge(event, older)
+            return false
+        }
         val next = event.getString("revision")
         if (older && revision != next) return false
-        if (!older) items = emptyList()
+        if (!older) {
+            dotWindow = event.optBoolean("dot_window")
+            if (!dotWindow) items = emptyList()
+        }
         merge(event, older)
         return true
     }
