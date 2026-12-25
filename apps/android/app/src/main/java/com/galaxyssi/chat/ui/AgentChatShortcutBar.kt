@@ -44,6 +44,8 @@ class AgentChatShortcutBar @JvmOverloads constructor(
             R.string.agent_attachment_take_photo, R.drawable.ic_agent_camera)
         addAction(R.id.agentActionAddFile, R.string.chat_shortcut_file,
             R.string.agent_attachment_add_file, R.drawable.ic_chat_shortcut_file)
+        addAction(R.id.agentActionCodex, R.string.remote_codex_title,
+            R.string.remote_codex_title, R.drawable.logo_codex_product)
         addAction(R.id.agentActionHealth, R.string.chat_shortcut_health,
             R.string.chat_shortcut_health, R.drawable.ic_health_heart, iconColor = R.color.composer_send_icon)
         addAction(R.id.agentActionScan, R.string.chat_shortcut_scan,
@@ -125,7 +127,8 @@ class AgentChatShortcutBar @JvmOverloads constructor(
             setPaddingRelative(dp(4), dp(10), dp(if (dotId == null) 4 else 8), dp(10))
             addView(ImageView(context).apply {
                 setImageResource(icon)
-                imageTintList = ColorStateList.valueOf(context.getColor(iconColor))
+                if (icon != R.drawable.logo_codex_product)
+                    imageTintList = ColorStateList.valueOf(context.getColor(iconColor))
             }, LinearLayout.LayoutParams(dp(16), dp(16)))
             addView(TextView(context).apply {
                 if (id == R.id.agentInsightBar) this.id = R.id.agentInsightText

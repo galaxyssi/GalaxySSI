@@ -329,16 +329,21 @@ class VoiceProjects:
         return dict(locator, turn=turn), answer, work, status
 
     def execute(self, *, route, pairing, conversation, ticket, proposal, goal, active, started, waiting=None,
-                locator=None, work=None, checkpoint=None):
+                locator=None, work=None, checkpoint=None, remote_stream=None):
         peer = VoiceOwner(route, pairing, hashlib.sha256(conversation.encode()).hexdigest())
-        require(isinstance(goal, str) and goal.strip() == goal and 0 < len(goal) <= 480 and goal.isprintable(),
-                "project_stale")
+        if remote_stream is None:
+            require(isinstance(goal, str) and goal.strip() == goal and 0 < len(goal) <= 480 and goal.isprintable(),
+                    "project_stale")
+        else:
+            require(isinstance(goal, str) and goal.strip() and len(goal) <= 16000, "project_invalid")
         with self.changed, closing(self._db()) as db:
             grant = self.tickets.get(ticket)
             require(grant and grant[0] > time.monotonic()
                     and grant[2:5] == (peer, proposal, hashlib.sha256(goal.encode()).digest()), "project_stale")
             key = grant[1]
             project = grant[5]
+            if remote_stream is not None:
+                require(project and project.thread == remote_stream.thread, "project_stale")
             if project is not None:
                 local_access = True
                 db.execute("""INSERT OR IGNORE INTO voice_receipt_targets
@@ -398,6 +403,8 @@ class VoiceProjects:
                 authorize()
                 try:
                     with (self.server(local_access=True) if local_access else self.server()) as server:
+                        if remote_stream is not None:
+                            server.remote_stream = remote_stream
                         return continue_project(server, project, goal, authorize, on_start, verified=verified,
                                                 work=work, checkpoint=stage if checkpoint is not None else None)
                 except ProjectStop as error:

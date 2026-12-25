@@ -25,10 +25,10 @@ class AgentChatShortcutBarDeviceTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val primaryIds = listOf(R.id.agentInsightBar, R.id.agentActionNewSession, R.id.agentActionSessions,
         R.id.agentActionCamera, R.id.agentActionAddFile)
-    private val hiddenIds = listOf(R.id.agentActionHealth, R.id.agentActionScan)
+    private val hiddenIds = listOf(R.id.agentActionCodex, R.id.agentActionHealth, R.id.agentActionScan)
     private val ids = primaryIds + hiddenIds
 
-    @Test fun sevenInlineActionsStayAccessibleAcrossWidthsLocalesAndFontSizes() = onMain {
+    @Test fun eightInlineActionsStayAccessibleAcrossWidthsLocalesAndFontSizes() = onMain {
         for (language in listOf("zh-CN", "en", "ar")) for (font in listOf(1f, 1.5f, 2f)) {
             for (width in listOf(320, 360, 412, 800)) {
                 val context = context(language, font)

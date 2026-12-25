@@ -3599,6 +3599,7 @@ def _publish_phone_payload(
     tool_recipient: dict | None = None,
     window_recipient: str = "",
     quota_recipient: str = "",
+    codex_recipient: str = "",
 ) -> bool:
     def observed(accepted, reason="unknown"):
         if observe is not None:
@@ -3625,7 +3626,7 @@ def _publish_phone_payload(
         return observed(False, "recipient_not_authorized")
     channel = "control" if reply_payload.get("type") in {
         "delivery_ack", "agent_task_event", "pairing_revoked", "connector_status", "capability_manifest", "peer_attention",
-        "codex_voice_event",
+        "codex_voice_event", "codex_remote_event",
         "agent_task_approval_result",
         ARTIFACT_RECEIPT_TYPE,
         INPUT_ATTACHMENT_RECEIPT_TYPE,
@@ -3643,6 +3644,10 @@ def _publish_phone_payload(
     from mqtt_query_delivery import needs_durable_outbox
     reliable = needs_durable_outbox(reply_payload.get("type")) if durable is None else bool(durable)
     with phone_publish_lock:
+        if reply_payload.get("type") == "codex_remote_event":
+            paired_client = _wire_client(wire_payload)
+            if reliable or not codex_recipient or _remote_codex_owner(paired_client) != codex_recipient:
+                return observed(False, "codex_pair_changed")
         if reply_payload.get("type") == "codex_voice_event" and reply_payload.get("op") == "limits":
             from pairing_access import AGENT_CHAT
             paired_client = _wire_client(wire_payload)
@@ -8285,6 +8290,13 @@ def flush_pending_inbound_messages(mqttc) -> int:
     return admitted
 
 
+def _remote_codex_owner(peer):
+    if not peer or peer.get("revoked") or peer.get("revoked_at") or not has_full_executor(peer):
+        return ""
+    binding = _receipt_binding_for_client(peer)
+    return binding + ":" + grant_binding(peer) if binding else ""
+
+
 def _dispatch_application_payload(mqttc, paired_client, wire_payload, application_envelope, payload, trace,
                                   *, received_ns=None, ingress_broker=""):
     client_route_id = str(paired_client["client_route_id"])
@@ -8304,6 +8316,17 @@ def _dispatch_application_payload(mqttc, paired_client, wire_payload, applicatio
             payload.get("type"),
             client_route_id[-8:],
         )
+        return
+
+    if payload.get("type") == "codex_remote":
+        from remote_codex import remote
+        owner = _remote_codex_owner(paired_client)
+        stamp = application_envelope.get("sent_at")
+        if (owner and payload.get("client_route_id") == client_route_id and payload.get("desktop_id") == desktop_id()
+                and type(stamp) is int and abs(time.time() * 1000 - stamp) <= 120_000):
+            remote.receive(client_route_id, owner, payload,
+                lambda event: _publish_phone_payload(mqttc, wire_payload, event, durable=False, codex_recipient=owner),
+                lambda: _remote_codex_owner(_wire_client(wire_payload)) == owner)
         return
 
     if payload.get("type") == "codex_voice":

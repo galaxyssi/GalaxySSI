@@ -1,0 +1,72 @@
+package com.galaxyssi.chat
+
+import org.json.JSONObject
+import org.json.JSONArray
+import org.junit.Assert.*
+import org.junit.Test
+
+class RemoteCodexSidebarTest {
+    private val projects = linkedMapOf("b" to "Beta", "a" to "Alpha")
+    private fun chat(name: String, date: Long, ref: String = "", pin: Int = -1) = JSONObject()
+        .put("thread", name).put("title", name).put("project_ref", ref).put("pin", pin)
+        .put("updated_at", date).put("folder", projects[ref] ?: "new-chat")
+    private val chats = listOf(chat("one", 10, "a"), chat("two", 2, "b", 0), chat("three", 7),
+        chat("four", 21, "a", 1), chat("five", 8, "a"), chat("six", 13, "unknown"),
+        chat("archived", 6, "a", 4).put("archived", true))
+    private fun List<JSONObject>.ids() = map { it.getString("thread") }
+
+    @Test fun pinOrderWinsOverTimestampsWithoutDuplicates() {
+        val view = RemoteCodexSidebar(chats, projects, "", false)
+        assertEquals(listOf("two", "four"), view.pinned.ids())
+        assertEquals(listOf("b", "a"), view.folders.keys.toList())
+        assertTrue(view.folders.getValue("b").isEmpty())
+        assertEquals(listOf("one", "five"), view.folders.getValue("a").ids())
+        assertEquals(listOf("six", "three"), view.recent.ids())
+    }
+
+    @Test fun searchAcrossCollapsedGroupsAndKeepArchiveSeparate() {
+        val view = RemoteCodexSidebar(chats, projects, "ALPHA", false)
+        assertEquals(listOf("four"), view.pinned.ids())
+        assertEquals(listOf("a"), view.folders.keys.toList())
+        assertEquals(listOf("one", "five"), view.folders.getValue("a").ids())
+        val archive = RemoteCodexSidebar(chats, projects, "", true)
+        assertEquals(listOf("archived"), archive.recent.ids())
+        assertTrue(archive.folders.isEmpty() && archive.pinned.isEmpty())
+    }
+
+    @Test fun oldDesktopDoesNotTurnWorkingDirectoriesIntoProjects() {
+        val view = RemoteCodexSidebar(chats, emptyMap(), "", false)
+        assertTrue(view.folders.isEmpty())
+        assertEquals(6, view.pinned.size + view.recent.size)
+    }
+
+    @Test fun sameTitlesRemainDistinctAndRenameResortsByActivity() {
+        val first = chat("first", 7).put("title", "Same").put("unread", true)
+        val second = chat("second", 9).put("title", "Same")
+        fun recent() = RemoteCodexSidebar(listOf(first, second), projects, "", false).recent.ids()
+        assertEquals(listOf("second", "first"), recent())
+        val row = JSONObject().put("thread", "first").put("title", "Renamed")
+            .put("updated_at", 10).put("state", "running")
+        assertFalse(RemoteCodexSidebar.update(second, row))
+        assertTrue(RemoteCodexSidebar.update(first, row))
+        assertFalse(RemoteCodexSidebar.update(first, row))
+        assertEquals("Renamed", first.getString("title"))
+        assertEquals("Same", second.getString("title"))
+        assertTrue(first.getBoolean("unread"))
+        assertEquals(listOf("first", "second"), recent())
+        assertTrue(RemoteCodexSidebar.update(first, row.put("unread", false).put("state", "completed")))
+        assertFalse(first.getBoolean("unread"))
+    }
+
+    @Test fun liveRecentPageAddsOncePreservesReadStateAndIgnoresArchives() {
+        val current = chat("a", 1).put("state", "running").put("unread", true)
+        val existing = linkedMapOf("a" to current)
+        val incoming = JSONArray().put(chat("a", 3)).put(chat("b", 5))
+            .put(chat("archived", 9).put("archived", true))
+        assertTrue(RemoteCodexSidebar.mergeRecent(existing, incoming))
+        assertFalse(RemoteCodexSidebar.mergeRecent(existing, incoming))
+        assertEquals(listOf("b", "a"), RemoteCodexSidebar(existing.values, projects, "", false).recent.ids())
+        assertTrue(current.getBoolean("unread"))
+        assertEquals("running", current.getString("state"))
+    }
+}

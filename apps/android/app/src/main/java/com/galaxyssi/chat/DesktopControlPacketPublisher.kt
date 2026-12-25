@@ -27,6 +27,9 @@ internal object DesktopControlPacketPublisher {
         val review = payload.optString("type") == "desktop_executor_request" &&
             payload.optString("tool_id") == AgentWindowReview.WIRE_TOOL
         val lookup = payload.optString("type") == DesktopToolReply.LOOKUP
+        if (payload.optString("type") == "codex_remote" &&
+            (!transient || durable || !link.fullDesktopExecutor || clientRouteId != link.routes.clientRouteId ||
+                clientRouteId.isBlank() || payload.optString("client_route_id") != clientRouteId)) return false
         if ((review || lookup || payload.optString("type") == "desktop_tool_call_request") &&
             (clientRouteId.isBlank() || !link.fullDesktopExecutor)) return false
         if ((review || lookup) && (durable || !transient)) return false

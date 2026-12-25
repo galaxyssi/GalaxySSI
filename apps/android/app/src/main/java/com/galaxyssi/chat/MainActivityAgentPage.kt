@@ -510,6 +510,9 @@ private fun MainActivity.configureAgentPageControls() {
             openAgentAttachmentPicker(imagesOnly = false)
         }
     }
+    findViewById<View>(R.id.agentActionCodex).setOnClickListener {
+        startActivity(Intent(this, RemoteCodexActivity::class.java))
+    }
     findViewById<View>(R.id.agentActionHealth).setOnClickListener {
         startActivity(Intent(this, HealthCenterActivity::class.java))
     }

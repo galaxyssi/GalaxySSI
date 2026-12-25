@@ -14,6 +14,7 @@
     <item name="agentActionSessions" type="id" />
     <item name="agentActionCamera" type="id" />
     <item name="agentActionAddFile" type="id" />
+    <item name="agentActionCodex" type="id" />
     <item name="agentActionHealth" type="id" />
     <item name="agentActionScan" type="id" />
     <item name="agentInsightUnreadDot" type="id" />

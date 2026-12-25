@@ -128,6 +128,7 @@
         <activity android:name=".WatchSetupActivity" android:exported="false" android:configChanges="orientation|screenSize|uiMode" android:theme="@style/Theme.GalaxySSI.Main" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".DoorAccessActivity" android:exported="false" android:theme="@style/Theme.GalaxySSI.Main" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".ProactiveAttentionActivity" android:exported="false" android:theme="@style/Theme.GalaxySSI.Main" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".RemoteCodexActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".HealthCenterActivity" android:exported="false" android:theme="@style/Theme.GalaxySSI.Health" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".HealthAgentLabActivity" android:exported="false" android:theme="@style/Theme.GalaxySSI.Health" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".HealthCaptureActivity" android:exported="false" android:theme="@style/Theme.GalaxySSI.Health" android:windowSoftInputMode="adjustResize" />
