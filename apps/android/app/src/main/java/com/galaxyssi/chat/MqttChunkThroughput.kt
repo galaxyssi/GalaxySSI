@@ -5,7 +5,8 @@ internal class MqttChunkThroughput {
     data class Chunk(val transfer: String, val request: String, val index: Int, val sampleEligible: Boolean)
     private data class Key(val peer: String, val transfer: String, val request: String, val index: Int)
     private data class Flight(val broker: String, val generation: Long, val bytes: Int, val started: Long, var eligible: Boolean)
-    private data class Rate(val updated: Long, val bytesPerSecond: Double, val samples: Int, val window: Long)
+    private data class Rate(val updated: Long, val bytesPerSecond: Double, val samples: Int, val window: Long,
+                            val confirmedAt: Long = updated)
     private val flights = mutableMapOf<Key, Flight>()
     private val rates = mutableMapOf<Pair<String, String>, Rate>()
 
@@ -14,7 +15,8 @@ internal class MqttChunkThroughput {
             .map { it.key.peer to it.value.broker }.toSet().forEach { key ->
                 val old = rates[key]
                 rates[key] = Rate(now, old?.bytesPerSecond ?: MqttBrokerCatalog.UNMEASURED_CHUNK_BYTES_PER_SECOND.toDouble(),
-                    old?.samples ?: 0, ((old?.window ?: INITIAL_WINDOW) / 2).coerceAtLeast(MIN_WINDOW))
+                    old?.samples ?: 0, ((old?.window ?: INITIAL_WINDOW) / 2).coerceAtLeast(MIN_WINDOW),
+                    old?.confirmedAt ?: now)
             }
         flights.entries.removeAll { now - it.value.started !in 0..MqttBrokerCatalog.ATTEMPT_OBSERVATION_MS }
         rates.entries.removeAll { now - it.value.updated !in 0..MqttBrokerCatalog.METRIC_TTL_MS }
@@ -61,8 +63,12 @@ internal class MqttChunkThroughput {
     fun retire(broker: String, generation: Long) {
         flights.values.removeAll { it.broker == broker && it.generation == generation }
     }
+    fun latestRate(broker: String, now: Long): Long? = rates.entries.asSequence()
+        .filter { it.key.second == broker && measured(it.key.first, broker, now) != null }
+        .maxByOrNull { it.value.confirmedAt }?.value?.bytesPerSecond?.toLong()
+
     fun measured(peer: String, broker: String, now: Long): Double? = rates[peer to broker]?.takeIf {
-        it.samples >= MqttBrokerCatalog.CHUNK_MIN_SAMPLES && now - it.updated in 0..30_000L
+        it.samples >= MqttBrokerCatalog.CHUNK_MIN_SAMPLES && now - it.confirmedAt in 0..30_000L
     }?.bytesPerSecond
     fun rate(peer: String, broker: String): Double = rates[peer to broker]?.takeIf { it.samples >= MqttBrokerCatalog.CHUNK_MIN_SAMPLES }
         ?.bytesPerSecond ?: MqttBrokerCatalog.UNMEASURED_CHUNK_BYTES_PER_SECOND.toDouble()

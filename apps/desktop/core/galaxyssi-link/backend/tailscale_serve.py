@@ -87,7 +87,8 @@ def check_source(sock, address, network, port):
         return False
     fields = line[:-2].decode("ascii").split(" ")
     # Windows Serve reports the loopback target port, not the tailnet port.
-    return (len(fields) == 6 and fields[:2] == ["PROXY", "TCP4"]
+    valid = (len(fields) == 6 and fields[:2] == ["PROXY", "TCP4"]
             and ipaddress.IPv4Address(fields[2]) in network and fields[3] == address
             and fields[4].isdecimal() and 0 < int(fields[4]) <= 65535
             and fields[5] in {str(port), str(sock.getsockname()[1])})
+    return fields[2] if valid else False

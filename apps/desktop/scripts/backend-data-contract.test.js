@@ -15,6 +15,7 @@ function checkWith(overrides = {}) {
     require(name) {
       if (name === "node:fs") return { ...fs, ...overrides };
       if (name === "node:path") return path;
+      if (name === "node:vm") return { Script: vm.Script };
       throw new Error(`Unexpected checker dependency: ${name}`);
     }
   }, { timeout: 30000 });
@@ -22,6 +23,16 @@ function checkWith(overrides = {}) {
 
 test("the current packaged backend data satisfies the structure gate", () => {
   assert.doesNotThrow(() => checkWith());
+});
+
+test("duplicate declarations anywhere in the workspace script block packaging", () => {
+  assert.throws(() => checkWith({
+    readFileSync(file, ...args) {
+      const content = fs.readFileSync(file, ...args);
+      return path.resolve(file) === path.join(root, "src/renderer/workspace.js")
+        ? content + "\n{ const retry = 1; const retry = 2; }" : content;
+    }
+  }), /already been declared/);
 });
 
 for (const missing of ["web_source_sites.tsv", "research_contract"]) {

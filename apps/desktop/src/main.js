@@ -2031,7 +2031,23 @@ async function getAgentDiagnostics() {
 
 async function getLinkTransportDiagnostics() {
   await startBackend();
-  return fetchJson("/api/link/transport-diagnostics");
+  const snapshot = await fetchJson("/api/link/transport-diagnostics");
+  const network = snapshot.mqtt?.network;
+  if (network) {
+    const endpoints = { ...network.local_endpoints, tail: snapshot.mqtt.tailscale?.address };
+    delete network.local_endpoints;
+    network.adapters = {};
+    try {
+      const interfaces = Object.entries(os.networkInterfaces());
+      for (const [id, address] of Object.entries(endpoints)) {
+        if (typeof address !== "string" || !address) continue;
+        const matches = interfaces.filter(([, entries]) =>
+          entries?.some(entry => entry.address === address.replace(/^::ffff:/i, "")));
+        if (matches.length === 1) network.adapters[id] = matches[0][0];
+      }
+    } catch { /* Network reconfiguration can invalidate the snapshot. */ }
+  }
+  return snapshot;
 }
 
 async function getAgentExecutionLog(limit = 50) {
@@ -2968,6 +2984,15 @@ ipcMain.handle("mobile:sync-status", syncMobileStatus);
 ipcMain.handle("peer-messages:list", (_event, clientRouteId, limit) =>
   listPeerMessages(clientRouteId, limit));
 ipcMain.handle("peer-messages:send", (_event, payload) => sendPeerMessage(payload));
+ipcMain.handle("peer-messages:retry-files", async (event, route, id) => {
+  if (!mainWindow || event.sender !== mainWindow.webContents ||
+      typeof route !== "string" || !route || typeof id !== "string" || !/^[0-9a-f-]{36}$/i.test(id)) {
+    throw new Error("Invalid file retry");
+  }
+  await startBackend();
+  return fetchJson("/api/peer/messages/" + id + "/retry-files?client_route_id=" + encodeURIComponent(route),
+    { method: "POST" });
+});
 ipcMain.handle("peer-reminders:respond", (_event, id, action) => {
   if (!mainWindow || _event.sender !== mainWindow.webContents ||
       !/^[a-zA-Z0-9-]{16,64}$/.test(String(id)) || !["muted", "dismissed", "acknowledged"].includes(action)) {

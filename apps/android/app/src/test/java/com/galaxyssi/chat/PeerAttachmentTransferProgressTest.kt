@@ -6,6 +6,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PeerAttachmentTransferProgressTest {
+    @Test fun duplicateChunksDoNotRefreshAStalledSpeed() {
+        val payload = org.json.JSONObject().put("peer_chat", true).put("contact_id", "pc").put("size_bytes", 4000)
+        val id = "download-stall"
+        fun receive(bytes: Long, t: Long) {
+            PeerFileMeter.receive("pc", payload, AgentDesktopArtifactIngestResult(
+                bytes == 4000L, id, "uri", "sha", "task", bytes), "tail", t)
+        }
+        receive(1000, 0)
+        receive(2000, 1000)
+        assertEquals(1000L, PeerFileMeter.downloadSample(id, 1500)!!.bytesPerSecond)
+        receive(2000, 5600)
+        assertTrue(PeerFileMeter.downloadSample(id, 6000)!!.waiting)
+        assertEquals(0L, PeerFileMeter.downloadSample(id, 6000)!!.bytesPerSecond)
+        receive(3000, 7000)
+        assertFalse(PeerFileMeter.downloadSample(id, 7100)!!.waiting)
+        receive(4000, 8000)
+        assertFalse(PeerFileMeter.downloadSample(id, 16000)!!.waiting)
+    }
+
     @Test fun outboundMediaRemainsUploadingUntilTheReceiverConfirmsIt() {
         for (mime in listOf("image/jpeg", "image/heif", "audio/ogg")) {
             val state = PeerAttachmentTransferProgress.outboundState(mime)

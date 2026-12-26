@@ -430,6 +430,9 @@ button:disabled { cursor: default; opacity: 0.48; }
 .peer-message-row.outbound .peer-message-bubble.image-only { padding: 0; border: 0; background: transparent; }
 .peer-message-bubble p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.94rem; line-height: 1.45; }
 .peer-message-delivery { margin-top: 3px; padding: 0 2px; color: var(--muted); font-size: 0.66rem; line-height: 1; }
+.peer-file-retry { padding: 4px 2px; background: transparent; border: 0; color: var(--green); font-size: .78rem; cursor: pointer; }
+.peer-file-retry:hover { text-decoration: underline; }
+.peer-file-retry:disabled { opacity: .55; cursor: wait; }
 .peer-attachment-list { display: grid; gap: 4px; margin-top: 1px; }
 .peer-file-progress { display: grid; grid-template-columns: 1fr auto; gap: 3px 8px; padding: 2px 4px; font-size: .73rem; color: #345e57; font-variant-numeric: tabular-nums; }
 .peer-file-progress progress { grid-column: 1 / -1; width: 100%; height: 5px; accent-color: #087964; }

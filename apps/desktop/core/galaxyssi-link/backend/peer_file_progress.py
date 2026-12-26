@@ -21,7 +21,8 @@ class PeerFiles:
                 data=dict(client_route_id=route, direction=direction, file_id=file_id,
                           message_id=payload["task_id"], name=str(payload.get("name") or "attachment")[:180],
                           created_at_ms=int(time.time() * 1000), size_bytes=int(payload["size_bytes"]),
-                          received_bytes=0, speed=0, path="", complete=False))
+                          received_bytes=0, speed=0, path="", complete=False, retrying=False,
+                          progress_ms=int(time.time() * 1000)))
         self.files.move_to_end(key)
         return key
 
@@ -49,11 +50,28 @@ class PeerFiles:
             self.pending[route, token] = (key, index, payload["chunk_size_bytes"])
             return token
 
-    def path(self, route, message_id, broker):
+    def attach(self, route, token, payload):
+        """Recover the volatile progress association after startup or manual retry."""
+        if not payload.get("peer_chat"):
+            return
+        with self.lock:
+            if (route, token) in self.pending:
+                return
+            key = self._open(route, "outbound", payload["artifact_id"], payload)
+            index = payload["chunk_index"]
+            for previous in [k for k, part in self.pending.items() if part[:2] == (key, index)]:
+                del self.pending[previous]
+            self.pending[route, token] = (key, index, payload["chunk_size_bytes"])
+
+    def pause(self, route, artifact_id):
+        with self.lock:
+            self._forget((route, "outbound", artifact_id))
+
+    def path(self, route, message_id, broker, *, retry=False):
         with self.lock:
             part = self.pending.get((route, message_id))
             if part:
-                self._sample(*part, broker=broker, accepted=False)
+                self._sample(*part, broker=broker, accepted=False, retry=retry)
 
     def ack(self, route, message_id):
         with self.lock:
@@ -83,7 +101,7 @@ class PeerFiles:
             self._sample(key, index, size,
                          broker=broker, stored=stored)
 
-    def _sample(self, key, index, size, *, broker="", accepted=True, stored=False):
+    def _sample(self, key, index, size, *, broker="", accepted=True, stored=False, retry=False):
         from peer_chat_store import peer_chat_store
         file = self.files[key]
         data = file["data"]
@@ -94,11 +112,14 @@ class PeerFiles:
         if accepted and index is not None and index not in file["indices"]:
             file["indices"].add(index)
             data["received_bytes"] = min(data["size_bytes"], data["received_bytes"] + size)
+            data.update(progress_ms=int(time.time() * 1000), retrying=False)
+        if retry:
+            data.update(retrying=True, retry_ms=int(time.time() * 1000))
         if stored:
             data["received_bytes"] = data["size_bytes"]
             data["complete"] = True
         data["speed"] = int(data["received_bytes"] / max(.05, now - file["start"]))
-        if (file["last"] is not None and now - file["last"] < .15 and
+        if (not retry and file["last"] is not None and now - file["last"] < .15 and
                 data["received_bytes"] < data["size_bytes"] and not stored):
             return
         file["last"] = now

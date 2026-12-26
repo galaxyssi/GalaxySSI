@@ -501,7 +501,7 @@ class BrokerPoolTests(unittest.TestCase):
         self.assertTrue(self.pool.wait_closed(timeout=1))
 
     def test_real_client_factory_enforces_tls_hostname_checks(self):
-        with patch("mqtt_broker_pool.mqtt.Client") as factory:
+        with patch("mqtt_broker_pool.LinkMqttClient") as factory:
             BrokerPool._new_client("mosquitto", 1)
             factory.return_value.tls_set.assert_called_once_with()
             factory.return_value.tls_insecure_set.assert_called_once_with(False)
