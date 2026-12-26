@@ -13,8 +13,11 @@ internal object CollaborationGoalRecruitment {
     const val PUBLISHED = "collaboration_research_recruit_published"
     const val FEEDBACK = "collaboration_research_recruit_feedback"
     private const val BINDINGS = "collaboration_research_recruit_bindings"
+    // Alias history belongs to a person. It must not consume another person's roster capacity.
+    private const val MAX_ALIASES_PER_PERSON = 1024
     data class Plan(val people: List<AgentTeamMember>, val aliases: Map<String, String>, val error: String = "",
-                    val organization: CollaborationTeamOrganization.Decision? = null)
+                    val organization: CollaborationTeamOrganization.Decision? = null,
+                    val choices: Map<String, CollaborationVacancyMatcher.Choice> = emptyMap())
 
     fun plan(people: List<AgentTeamMember>, requests: JSONArray?, work: JSONArray, names: List<String>,
              checkpoint: CollaborationTeamOrganization.Checkpoint? = null): Plan {
@@ -26,12 +29,26 @@ internal object CollaborationGoalRecruitment {
             val jobs = (0 until work.length()).map { work.getJSONObject(it) }
             val occupied = jobs.filter { CollaborationWorkGraph.id(it) !in checkpoint?.finishedWork.orEmpty() }
                 .mapTo(hashSetOf()) { it.optString("member") }
+            val byAlias = jobs.groupBy { it.optString("member") }
+            val boundById = mutableMapOf<String, AgentTeamMember>()
+            val bySignature = mutableMapOf<String, AgentTeamMember>()
+            val fullHistories = hashSetOf<String>()
+            if ((requests?.length() ?: 0) > 0) people.forEach { member ->
+                member.context[VACANCY]?.let { boundById[it] = member }
+                member.context[SIGNATURE]?.let { bySignature[it] = member }
+                val saved = bindings(member)
+                if (saved.length() >= MAX_ALIASES_PER_PERSON) fullHistories += CollaborationTeamOrganization.person(member)
+                saved.keys().forEach { boundById[it] = member }
+            }
+            val slots = mutableListOf<CollaborationVacancyMatcher.Slot>()
+            val seen = hashSetOf<String>()
             repeat(requests?.length() ?: 0) { index ->
                 val item = requests!!.getJSONObject(index)
                 val id = item.getString("id").trim()
                 require(id.matches(Regex("[A-Za-z0-9_-]{1,80}"))) { "Recruitment needs a stable vacancy ID" }
-                require("recruit:$id" !in aliases) { "Duplicate vacancy ID" }
-                require((0 until work.length()).any { work.optJSONObject(it)?.optString("member") == "recruit:$id" }) {
+                require(seen.add(id)) { "Duplicate vacancy ID" }
+                val vacancyWork = byAlias["recruit:$id"].orEmpty()
+                require(vacancyWork.isNotEmpty()) {
                     "A recruit must have concrete assigned work in this batch"
                 }
                 val template = requireNotNull(templates[item.getString("template_member")]) { "Use an existing authorized member as template" }
@@ -42,24 +59,33 @@ internal object CollaborationGoalRecruitment {
                 val signature = fingerprint(listOf(template.agentId, template.context["collaboration_model_id"].orEmpty(), role, scope))
                 val personId = UUID.nameUUIDFromBytes(
                     "${template.context["collaboration_group_id"]}:recruit:$signature".toByteArray()).toString()
-                val sameId = roster.firstOrNull { it.context[VACANCY] == id || bindings(it).has(id) }
+                val sameId = boundById[id]
                 require(sameId == null || (if (sameId.context[VACANCY] == id) sameId.context[SIGNATURE]
                     else bindings(sameId).optString(id)) == signature) { "A vacancy ID cannot be reused for a different role or scope" }
-                val existing = sameId ?: roster.firstOrNull { it.context[SIGNATURE] == signature ||
-                    it.context[CollaborationResearchWorkflow.PERSON] == personId }
+                val existing = sameId ?: bySignature[signature] ?: templates[personId]
                 require(existing == null || existing.agentId == template.agentId && existing.role.equals(role, true) &&
                     existing.requiredCapabilities == template.requiredCapabilities &&
                     existing.context["collaboration_group_id"] == template.context["collaboration_group_id"] &&
                     existing.context["collaboration_model_id"].orEmpty() == template.context["collaboration_model_id"].orEmpty()) {
                     "Existing member was edited; reuse its current role or choose a distinct scope"
                 }
-                val vacancyWork = jobs.filter { it.optString("member") == "recruit:$id" }
-                require(checkpoint == null || existing == null || CollaborationTeamOrganization.availableForReuse(
-                    existing, vacancyWork, occupied + aliases.values, checkpoint)) {
-                    "Bound vacancy member is busy, coordinating or a target author; retain its identity and replan with an available authorized member"
+                slots += CollaborationVacancyMatcher.Slot(id, template, role, vacancyWork, existing, signature, personId, scope)
+            }
+            val choices = checkpoint?.let {
+                // A full history can still serve explicit assignments and all of its old aliases.
+                val reusable = if (fullHistories.isEmpty()) people else people.filterNot { member ->
+                    CollaborationTeamOrganization.person(member) in fullHistories
                 }
-                val reused = if (checkpoint != null && existing == null) CollaborationTeamOrganization.reusable(
-                    roster, template, role, vacancyWork, occupied + aliases.values, checkpoint) else null
+                CollaborationVacancyMatcher.plan(reusable, slots, occupied, it)
+            }.orEmpty()
+            val positions = people.mapIndexed { index, member -> CollaborationTeamOrganization.person(member) to index }.toMap()
+            slots.forEach { slot ->
+                val (id, template, role, _, bound, signature, personId, scope) = slot
+                val existing = bound ?: bySignature[signature]
+                require(checkpoint == null || bound != null || existing == null) {
+                    "Duplicate recruitment scope; reuse one vacancy or specify distinct responsibilities"
+                }
+                val reused = choices[id]?.takeIf { !it.created && !it.bound }?.let { templates.getValue(it.selected) }
                 val person = existing ?: reused ?: run {
                     require(roster.size < CollaborationGroup.MAX_MEMBERS) { "Group directory is full; reassign existing members instead" }
                     template.copy(instanceId = personId, deliveryMode = AgentDeliveryMode.IGNORE,
@@ -70,14 +96,14 @@ internal object CollaborationGoalRecruitment {
                             "_galaxyssi_role_hint" to role, "collaboration_receive_results" to "false",
                             VACANCY to id, SIGNATURE to signature, TEMPLATE to template.context.getValue(CollaborationResearchWorkflow.PERSON),
                             PUBLISHED to "false"
-                        )).also(roster::add)
+                        )).also {
+                            roster.add(it)
+                            bySignature[signature] = it
+                        }
                 }
                 aliases["recruit:$id"] = person.context.getValue(CollaborationResearchWorkflow.PERSON)
                 if (reused != null) {
-                    require(roster.sumOf { bindings(it).length() } < CollaborationGroup.MAX_MEMBERS) {
-                        "Vacancy binding directory is full; assign existing person IDs directly instead of adding vacancy aliases"
-                    }
-                    val position = roster.indexOf(reused)
+                    val position = positions.getValue(CollaborationTeamOrganization.person(reused))
                     roster[position] = reused.copy(context = reused.context + (BINDINGS to bindings(reused).put(id, signature).toString()))
                 }
             }
@@ -93,7 +119,7 @@ internal object CollaborationGoalRecruitment {
             } }
             if (checkpoint != null) CollaborationTeamOrganization.validateWork(resolved, checkpoint)
             val organization = checkpoint?.let { CollaborationTeamOrganization.allocate(roster, resolved, it) }
-            Plan(organization?.people ?: roster, aliases, organization = organization)
+            Plan(organization?.people ?: roster, aliases, organization = organization, choices = choices)
         }.getOrElse { Plan(people, emptyMap(), it.message ?: "Invalid recruitment request") }
     }
 

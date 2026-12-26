@@ -14,7 +14,8 @@ data class CollaborationAcceptanceReceipt internal constructor(
     val nodeId: String,
     val accepted: Boolean,
     val feedback: String,
-    val checkedAt: Long
+    val checkedAt: Long,
+    internal val reviewTrail: String = ""
 ) {
     internal fun matches(raw: String, criteria: String, goal: String, run: String, turn: String, node: String) =
         assessmentHash == AgentNativeJsonCodec.sha256(raw) && criteriaHash == AgentNativeJsonCodec.sha256(criteria) &&
@@ -23,12 +24,13 @@ data class CollaborationAcceptanceReceipt internal constructor(
     internal fun encode() = JSONObject().put("assessment_hash", assessmentHash).put("criteria_hash", criteriaHash)
         .put("goal_hash", goalHash).put("run_id", runId).put("turn_id", turnId).put("node_id", nodeId)
         .put("accepted", accepted).put("feedback", feedback).put("checked_at", checkedAt)
+        .apply { if (reviewTrail.isNotEmpty()) put("review_trail", reviewTrail) }
 
     internal companion object {
         fun decode(json: JSONObject?): CollaborationAcceptanceReceipt? = json?.let { runCatching {
             CollaborationAcceptanceReceipt(it.getString("assessment_hash"), it.getString("criteria_hash"),
                 it.getString("goal_hash"), it.getString("run_id"), it.getString("turn_id"), it.getString("node_id"),
-                it.getBoolean("accepted"), it.getString("feedback"), it.getLong("checked_at"))
+                it.getBoolean("accepted"), it.getString("feedback"), it.getLong("checked_at"), it.optString("review_trail"))
         }.getOrNull() }
     }
 }
@@ -58,20 +60,24 @@ internal class CollaborationGoalAcceptance(
         val assessmentHash = AgentNativeJsonCodec.sha256(raw)
         val criteriaHash = AgentNativeJsonCodec.sha256(criteria)
         val goalHash = AgentNativeJsonCodec.sha256(goal)
+        val trail = CollaborationReviewTrail()
+        var total: Int? = null
         fun receipt(failure: Throwable?) = CollaborationAcceptanceReceipt(assessmentHash, criteriaHash, goalHash,
             scope.runId, scope.turnId, scope.nodeId, failure == null,
             if (failure != null) failure.message?.take(1200) ?: "Acceptance validation failed" else
                 "Host source-ID coverage and independent review integrity checked; " +
                     "computational qualification covers only the selected validator's preserved inputs and operations. " +
                     "semantic support is a reviewer judgment, not objective scientific truth and not empirical validation; " +
-                    "source classification is not a compliance audit or a user/device delivery receipt", now)
+                    "source classification is not a compliance audit or a user/device delivery receipt", now, trail.encode(total))
         return runCatching {
             val assessment = requireNotNull(CollaborationGoalLoop.decode(raw)) { "Invalid goal assessment" }
             require(!CollaborationCandidateEvolution.requested(assessment)) { "Candidate cycle work remains requested" }
             val prior = JSONArray(criteria)
             require(prior.length() > 0) { "Establish the original acceptance criteria before submitting completion" }
             val current = assessment.getJSONArray("criteria")
+            total = current.length()
             val byId = (0 until current.length()).associate { current.getJSONObject(it).let { item -> item.getString("id") to item } }
+            require(byId.size == current.length()) { "Duplicate current criterion" }
             val priorIds = hashSetOf<String>()
             repeat(prior.length()) { index ->
                 val before = prior.getJSONObject(index)
@@ -111,7 +117,7 @@ internal class CollaborationGoalAcceptance(
                 require(criterion.optString("verification") != "computational" || criterion.getString("id") in priorIds) {
                     "Establish computational inputs in preserved criteria before requesting completion"
                 }
-                validateCriterion(scope, criterion, snapshot)
+                validateCriterion(scope, criterion, snapshot, trail = trail)
             }
             workspace.withAcceptanceFence(snapshot) { receipt(null) }
         }.getOrElse { receipt(it) }
@@ -142,7 +148,7 @@ internal class CollaborationGoalAcceptance(
     }
 
     private fun validateCriterion(access: CollaborationWorkspaceAccess, criterion: JSONObject, snapshot: CollaborationAcceptanceReviewSnapshot,
-                                  contentOnly: Boolean = false) {
+                                  contentOnly: Boolean = false, trail: CollaborationReviewTrail? = null) {
         val id = criterion.getString("id")
         require(contentOnly || criterion.getString("status") == "met") { "$id: criterion remains open" }
         val deliveryRef = criterion.getJSONObject("delivery")
@@ -172,6 +178,7 @@ internal class CollaborationGoalAcceptance(
         require(check.getString("criterion_id") == id && check.getString("requirement") == criterion.getString("requirement")) {
             "$id: review addresses a different requirement"
         }
+        val bound = trail?.bind(id, delivery, review, check)
         val readiness = if (contentOnly) CollaborationInterimDelivery.readiness(check) else check
         require(readiness.getString("verdict") == "supported" && readiness.getJSONArray("unresolved").length() == 0) {
             "$id: review is negative, incomplete or has unresolved objections"
@@ -197,6 +204,8 @@ internal class CollaborationGoalAcceptance(
         }
         // Interim content can precede post-delivery evidence, but never satisfies the original goal contract.
         if (!contentOnly) CollaborationEvidenceRequirements.validate(criterion, reviewedObservations)
+        bound?.put("complete_evidence_reads", reviewedObservations.map { it.getString("evidence_id") }.distinct().size)
+            ?.put("criterion_checks_passed", true)
     }
 
     private fun validateIndependentReview(access: CollaborationWorkspaceAccess, deliveryRef: JSONObject, delivery: JSONObject,

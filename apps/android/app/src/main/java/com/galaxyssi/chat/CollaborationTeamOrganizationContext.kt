@@ -26,12 +26,14 @@ internal object CollaborationTeamOrganizationContext {
         Copy available bindings from host context, never invent them. Schedule the revised mapping and its independent review, not completed tool calls or side effects. Status/evidence updates are not material input changes.
         Independent verification must retain different authors and target dependencies; do not turn off independent_review to bypass an author conflict.
         Host outcome counts mean dispatch completion/failure, not task quality or scientific validity. Missing cost, quality or timing is unknown, never zero.
+        Vacancy counts describe eligible idle alternatives at this checkpoint, not expertise. Reserve scarce independent reviewers; do not repeat a completed task to increase activity.
         Subgroups describe dependencies only and grant no evidence access. Standby retains the same role, identity and history for future work; it never cancels a running task.
         Allocation is reconsidered at settled checkpoints. Do not stop the user goal because a batch or observation-cache window ended.
     """.trimIndent()
 
     fun checkpointContext(record: AgentTeamExecutionRecord, history: CollaborationTeamOrganizationHistory.Snapshot,
-                          decision: CollaborationTeamOrganization.Decision): Map<String, String> {
+                          decision: CollaborationTeamOrganization.Decision,
+                          choices: Map<String, CollaborationVacancyMatcher.Choice> = emptyMap()): Map<String, String> {
         val groupId = record.definition.members.first().context.getValue("collaboration_group_id")
         val stats = history.checkpoint.observations.groupBy { listOf(it.personId, it.agentId, it.modelId, it.role, it.stage) }
         val summary = JSONObject().put("version", 1).put("run_id", record.request.runId).put("group_id", groupId)
@@ -57,6 +59,17 @@ internal object CollaborationTeamOrganizationContext {
                     .put("provenance_sources", JSONArray(rows.map { it.provenanceSource }.filter(String::isNotBlank).distinct()))
                     .put("dispatch_sample", JSONArray(rows.map { it.dispatchId }.take(MAX_IDS_SHOWN)))
             })).put("omitted_metric_groups", (stats.size - MAX_METRICS_SHOWN).coerceAtLeast(0))
+        if (choices.isNotEmpty()) {
+            val free = choices.values.filterNot { it.bound }
+            summary.put("vacancy_assignment", JSONObject().put("version", 1)
+                .put("bound", choices.size - free.size).put("created", free.count { it.created })
+                .put("reused", free.count { !it.created }).put("multiple_options", free.count { it.eligible > 1 })
+                .put("single_option", free.count { it.eligible == 1 }).put("no_option", free.count { it.eligible == 0 })
+                .put("sample", JSONArray(choices.entries.take(MAX_IDS_SHOWN).map { (id, choice) ->
+                    JSONObject().put("id", id).put("person", choice.selected).put("eligible", choice.eligible)
+                        .put("bound", choice.bound).put("created", choice.created)
+                })))
+        }
         return mapOf(CollaborationTeamOrganizationHistory.HISTORY to history.history, SUMMARY to summary.toString())
     }
 

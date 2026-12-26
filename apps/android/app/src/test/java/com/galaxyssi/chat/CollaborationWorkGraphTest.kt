@@ -96,16 +96,20 @@ class CollaborationWorkGraphTest {
             assertEquals(mapOf("model" to "Frozen candidate"), CollaborationDataDependencies.from(check))
             assertEquals(mapOf("probes" to "Restore apparatus"), CollaborationCompletionBarriers.from(check))
             assertEquals(2, check.dependsOnAgentIds.size)
-            var checked = false
+            var checked: AgentTeamMemberExecutionContext? = null
             runtime.resume(checkpoint) { execution ->
                 if (execution.member.context[CollaborationGoalLoop.WORK_ID] == "check") {
-                    assertEquals(setOf("Result of model", "Result of probes"), execution.handoff.dependencies.map { it.output }.toSet())
-                    checked = true
+                    checked = execution
                 }
                 AgentSubagentOutput(if (execution.member.deliveryMode == AgentDeliveryMode.RESPOND) assessment(emptyList()).toString()
                     else "Result of ${execution.member.context[CollaborationGoalLoop.WORK_ID]}")
             }.await()
-            assertTrue(checked)
+            // Both edges constrain scheduling, but only the reviewed model grants access to an original.
+            val model = checkpoint.definition.members.single { it.context[CollaborationGoalLoop.WORK_ID] == "model" }
+            val review = requireNotNull(checked)
+            assertEquals(mapOf("model" to (model.memberId to "person-1")), review.reviewProducers)
+            assertEquals(setOf(model.memberId), review.member.dependsOnAgentIds)
+            assertTrue(review.handoff.dependencies.isEmpty())
         }
     }
 
@@ -180,7 +184,7 @@ class CollaborationWorkGraphTest {
             val jobs = listOf(work("producer"), work("slow", "person-3"),
                 work("review", "person-2", "producer").put("stage", "VERIFY").put("independent_review", true))
             val slowStarted = CompletableDeferred<Unit>()
-            val reviewStarted = CompletableDeferred<Unit>()
+            val reviewStarted = CompletableDeferred<AgentTeamMemberExecutionContext>()
             val releaseSlow = CompletableDeferred<Unit>()
             var calls = 0
             val store = InMemoryAgentTeamExecutionStore()
@@ -193,21 +197,25 @@ class CollaborationWorkGraphTest {
                         when (execution.member.context[CollaborationGoalLoop.WORK_ID]) {
                             "slow" -> { slowStarted.complete(Unit); releaseSlow.await() }
                             "producer" -> slowStarted.await()
-                            "review" -> {
-                                assertEquals(1, execution.handoff.dependencies.size)
-                                assertTrue(execution.handoff.dependencies.single().output.contains("producer"))
-                                assertFalse(releaseSlow.isCompleted)
-                                reviewStarted.complete(Unit)
-                            }
+                            "review" -> reviewStarted.complete(execution)
                         }
                         AgentSubagentOutput("Result of ${execution.member.context[CollaborationGoalLoop.WORK_ID]}")
                     }
                 }
                 runtime.start(team(), request(), worker).await()
                 assertTrue(store.advanceGoal("run", "person-0", System.currentTimeMillis()))
-                val handle = runtime.resume(requireNotNull(store.resumeCheckpoint("run")), worker)
-                reviewStarted.await()
-                releaseSlow.complete(Unit)
+                val checkpoint = requireNotNull(store.resumeCheckpoint("run"))
+                val producer = checkpoint.definition.members.single { it.context[CollaborationGoalLoop.WORK_ID] == "producer" }
+                val handle = runtime.resume(checkpoint, worker)
+                try {
+                    val review = reviewStarted.await()
+                    assertFalse(releaseSlow.isCompleted)
+                    assertEquals(mapOf("producer" to (producer.memberId to "person-1")), review.reviewProducers)
+                    assertEquals(setOf(producer.memberId), review.member.dependsOnAgentIds)
+                    assertTrue(review.handoff.dependencies.isEmpty())
+                } finally {
+                    releaseSlow.complete(Unit)
+                }
                 handle.await()
                 assertEquals(2, calls)
             }

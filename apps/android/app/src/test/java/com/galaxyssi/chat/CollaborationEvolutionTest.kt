@@ -101,6 +101,77 @@ class CollaborationEvolutionTest {
         }
     }
 
+    private fun paired(): Fixture = Fixture(this) { spec ->
+        spec.getJSONArray("cases").getJSONObject(0).put("repetitions", 3).put("minimum_gain", 0)
+            .put("paired_acceptance", JSONObject().put("test_suite_sha256", "a".repeat(64)))
+    }
+
+    private fun Fixture.binaryReport(change: (JSONObject) -> Unit = {}) = report { report ->
+        val data = report.getJSONArray("measurements")
+        repeat(data.length()) { index ->
+            val row = data.getJSONObject(index)
+            if (row.getString("case_id") == "target") {
+                row.put("value", if (row.getString("variant") == "candidate") 1 else 0)
+                    .put("case_key", "fixture-${row.getInt("repetition")}")
+                    .put("test_suite_sha256", "a".repeat(64)).put("acceptance_path", "direct")
+                    .put("tested_sha256", row.getString("variant_sha256"))
+                change(row)
+            }
+        }
+    }
+
+    private fun Fixture.fullResult(): JSONObject {
+        val pointer = ref(publishResult())
+        val saved = requireNotNull(workspace.read(access("audit", 5), pointer.getString("object_id"), pointer.getInt("revision")))
+        assertEquals(pointer.getString("sha256"), saved.getString("sha256"))
+        return saved.getJSONObject(HOST)
+    }
+
+    @Test fun averageImprovementCannotConcealABrokenCase() {
+        val f = paired()
+        f.trial(f.binaryReport { row ->
+            if (row.getInt("repetition") == 3) row.put("value", 1 - row.getInt("value"))
+        })
+        val host = f.fullResult()
+        val counts = host.getJSONArray("cases").getJSONObject(0).getJSONObject("paired_changes")
+        assertEquals(2, counts.getInt("improved"))
+        assertEquals(1, counts.getInt("worsened"))
+        assertEquals(1, counts.getInt("direct_losses"))
+        assertEquals("regressed", host.getString("state"))
+        assertFalse(host.getBoolean("eligible_for_retention"))
+    }
+
+    @Test fun fallbackIsNotADirectPassAndMissingPairsAreUnknown() {
+        val f = paired()
+        f.trial(f.binaryReport { row ->
+            if (row.getInt("repetition") == 1 && row.getString("variant") == "candidate")
+                row.put("acceptance_path", "fallback").put("tested_sha256", "b".repeat(64))
+        })
+        val host = f.fullResult()
+        assertEquals("fallback_dependent", host.getString("state"))
+        val counts = host.getJSONArray("cases").getJSONObject(0).getJSONObject("paired_changes")
+        assertEquals(1, counts.getInt("candidate_fallback_passes"))
+        assertEquals(2, counts.getInt("direct_wins"))
+        assertFalse(host.getBoolean("eligible_for_retention"))
+        val missing = paired()
+        missing.trial(missing.binaryReport().apply { getJSONArray("measurements").remove(0) })
+        val partial = missing.fullResult()
+        assertEquals("incomplete", partial.getString("state"))
+        assertEquals(1, partial.getJSONArray("cases").getJSONObject(0).getJSONObject("paired_changes").getInt("unknown"))
+    }
+
+    @Test fun onlyMatchedPairsAndExactTestedVersionsCanEarnDirectWins() {
+        val ok = paired()
+        ok.trial(ok.binaryReport())
+        assertTrue(ref(ok.publishResult()).getJSONObject(HOST).getBoolean("eligible_for_retention"))
+        for ((field, replacement) in listOf("tested_sha256" to "c".repeat(64), "case_key" to "other",
+            "test_suite_sha256" to "d".repeat(64), "acceptance_path" to "fallback", "value" to "0.5")) {
+            val f = paired()
+            f.trial(f.binaryReport().apply { getJSONArray("measurements").getJSONObject(0).put(field, replacement) })
+            assertNotEquals(field, "recorded", f.publishResult().optString("status"))
+        }
+    }
+
     @Test fun measuredInnovationBecomesDurableScopedLessonWithoutInstallingAnything() {
         val f = Fixture(this); f.trial()
         val result = ref(f.publishResult())
