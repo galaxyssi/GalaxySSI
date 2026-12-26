@@ -21,6 +21,7 @@ class Conversation:
     root: Optional[str] = None
     checkout: Optional[Checkout] = None
     project_id: Optional[str] = None
+    private_chat: bool = False
 
     @classmethod
     def from_row(cls, row, archived):
