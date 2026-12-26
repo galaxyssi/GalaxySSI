@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import struct
+import zlib
 
 from cryptography.exceptions import InvalidTag
 
@@ -19,6 +20,7 @@ MAX_BLOCK = 512 * 1024 + 28
 
 class StreamPacket(bytes):
     """Set only by the authenticated binary transport, never by an MQTT header."""
+    lane_slot: int = -1
 
 
 @dataclass(frozen=True)
@@ -51,6 +53,17 @@ def decode_block(packet, secret):
     data = raw[2 + length:]
     if type(first) is not int or not 0 <= first < query.count:
         raise ValueError("Invalid stream offset")
+    if "zlib_bytes" in header:
+        expected = header["zlib_bytes"]
+        if type(expected) is not int or not 1 <= expected <= 3 * STRIDE:
+            raise ValueError("Invalid packed block size")
+        decoder = zlib.decompressobj()
+        try:
+            data = decoder.decompress(data, expected + 1)
+        except zlib.error as exc:
+            raise ValueError("Invalid packed block") from exc
+        if (len(data) != expected or not decoder.eof or decoder.unused_data or decoder.unconsumed_tail):
+            raise ValueError("Invalid packed block boundary")
     end = first * STRIDE + len(data)
     if (type(total) is not int or not STRIDE < total <= MAX_REASSEMBLED_BYTES
             or query.count != (total + STRIDE - 1) // STRIDE

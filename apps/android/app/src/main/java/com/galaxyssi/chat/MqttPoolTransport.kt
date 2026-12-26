@@ -45,6 +45,8 @@ internal class MqttPoolTransport(
         check(tail == null)
         tail = TailscaleLink(endpoint, listener::onPacket, ::onPhysicalPublished, ::directChanged)
         policy.directGeneration = { tail?.generation(it) }
+        policy.directFilesStalled = { tail?.filesStalled(it) == true }
+        policy.directUploadRate = { tail?.fileRate(it) }
     }
 
     private fun directChanged() {

@@ -2,6 +2,7 @@
 import base64
 import json
 import struct
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -95,6 +96,90 @@ class DurableChunkBridgeTest(unittest.TestCase):
         self.base.decrypt.assert_called_once()
         self.base.handle.assert_called_once()
         self.assertEqual(("dispatched", 1), self.base.state())
+
+    def test_file_lane_durably_stages_then_hands_off_to_signal_once(self):
+        parts = [json.loads(p) for p in encode_wire_payload(
+            self.wire, direct_limit_bytes=60 * 1024, chunk_data_bytes=STRIDE)]
+        first = Chunk.parse(parts[0])
+        query = Query(first.transfer, first.manifest_hash, first.count, "e" * 32)
+        client = Mock(spec=bridge.MqttPoolClient)
+        routes = client.peer_routes = Mock()
+        routes.handle_verified.return_value = False
+        routes.accept_delivery_receipt.return_value = (False, False)
+        routes.chunk_ingress.return_value = True
+        with patch.object(bridge, "_queue_inbound_message", return_value=True) as queue:
+            for index in range(0, first.count, 3):
+                header = json.dumps({FIELD: query.wire(), "from": "phone", "to": "desktop",
+                                     "total": len(self.wire), "first": index}).encode()
+                raw = struct.pack(">H", len(header)) + header + self.wire.encode()[index * STRIDE:(index + 3) * STRIDE]
+                sealed = seal_wire_packet(raw, self.base.paired["link_secret"])
+                packet = StreamPacket(base64.urlsafe_b64decode(sealed + "=="))
+                packet.lane_slot = index % 4
+                msg = SimpleNamespace(topic="up", broker_id="tail", broker_generation=1, payload=packet)
+                self.assertTrue(bridge.on_mqtt_message(client, None, msg))
+                _, key, queued = queue.call_args.args
+                self.assertEqual("file:phone", key)
+                self.assertEqual(index % 4, queued.stream_lane)
+                bridge.on_message(client, None, queued)
+                self.base.decrypt.assert_not_called()
+            _, key, ready = queue.call_args.args
+            self.assertEqual("signal:phone", key)
+            self.assertEqual(self.wire, ready.assembled)
+            self.assertEqual(tuple(range(first.count)), self.store.stored_indices(self.scope, first.transfer))
+            routes.chunk_ingress.return_value = False
+            bridge.on_message(client, None, ready)
+            self.base.decrypt.assert_not_called()
+            routes.chunk_ingress.return_value = True
+            bridge.on_message(client, None, ready)
+            bridge.on_message(client, None, ready)
+        self.base.log.error.assert_not_called()
+        self.base.decrypt.assert_called_once()
+        self.base.handle.assert_called_once()
+        self.assertEqual(("dispatched", 1), self.base.state())
+
+    def test_real_pool_checkpoints_while_peer_signal_lane_is_busy(self):
+        client = Mock(spec=bridge.MqttPoolClient)
+        routes = client.peer_routes = Mock()
+        routes.handle_verified.return_value = False
+        routes.accept_delivery_receipt.return_value = (False, False)
+        routes.chunk_ingress.return_value = True
+        blocked, release, staged = threading.Event(), threading.Event(), threading.Event()
+        def process(item):
+            if item is None:
+                blocked.set()
+                release.wait(15)
+            else:
+                bridge.on_message(item[0], None, item[1])
+                if item[1].assembled is None and item[1].stream.chunks[-1].index == first.count - 1:
+                    staged.set()
+        pool = bridge.InboundRoutePool(process)
+        self.addCleanup(pool.close)
+        parts = encode_wire_payload(self.wire, direct_limit_bytes=60 * 1024, chunk_data_bytes=STRIDE)
+        first = Chunk.parse(json.loads(parts[0]))
+        query = Query(first.transfer, first.manifest_hash, first.count, "f" * 32)
+        with patch.object(bridge, "inbound_route_pool", pool), patch.object(bridge, "inbound_route_accepting", True):
+            try:
+                self.assertEqual("accepted", pool.submit("signal:phone", None, 256))
+                self.assertTrue(blocked.wait(5))
+                for index in range(0, first.count, 3):
+                    header = json.dumps({FIELD: query.wire(), "from": "phone", "to": "desktop",
+                                         "total": len(self.wire), "first": index}).encode()
+                    raw = struct.pack(">H", len(header)) + header + self.wire.encode()[index * STRIDE:(index + 3) * STRIDE]
+                    sealed = seal_wire_packet(raw, self.base.paired["link_secret"])
+                    packet = StreamPacket(base64.urlsafe_b64decode(sealed + "=="))
+                    msg = SimpleNamespace(topic="up", broker_id="tail", broker_generation=1, payload=packet)
+                    self.assertTrue(bridge.on_mqtt_message(client, None, msg))
+                self.assertTrue(staged.wait(8))
+                self.assertEqual(tuple(range(first.count)), self.store.stored_indices(self.scope, first.transfer))
+                self.assertEqual(1, pool.snapshot()["pending"])
+                self.base.decrypt.assert_not_called()
+                self.base.handle.assert_not_called()
+            finally:
+                release.set()
+                self.assertTrue(pool.wait_idle(8))
+        self.base.log.error.assert_not_called()
+        self.base.decrypt.assert_called_once()
+        self.base.handle.assert_called_once()
 
     def test_corrupt_first_copy_cannot_poison_the_durable_transfer(self):
         self.send({**self.parts[0], "data": base64.b64encode(b"invalid").decode()})

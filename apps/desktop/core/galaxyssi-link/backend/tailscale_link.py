@@ -25,6 +25,10 @@ NETWORK = ipaddress.ip_network("100.64.0.0/10")
 LIMIT = CATALOG["limits"]["encoded_packet_bytes"]
 WINDOW = CATALOG["limits"]["global_inflight_packets"]
 MAGIC = b"GalaxySSI/Tail/1\0"
+# Same challenge entropy as ML4. Legacy clients negotiate the wide single lane.
+PARALLEL_PREFIX = STREAM_PREFIX + b"MZ5"  # Compact frames + shared Agent/contact prefetch.
+LANE_MARKER = b"GSSILANEML4:"
+MAX_LANES = 4
 
 
 def _executable():
@@ -70,20 +74,41 @@ def _close(sock):
 
 
 class _Session:
-    def __init__(self, owner, sock, binding, generation, key, parent=None):
+    def __init__(self, owner, sock, binding, generation, key, parent=None, slot=0):
         self.owner, self.sock, self.binding = owner, sock, binding
         self.generation, self.key = generation, key
         self.pending = {}
         self.outbox = queue.PriorityQueue(WINDOW * 2 + 2)
         self.queue_order = itertools.count()
-        self.parent, self.bulk = parent, None
+        self.parent, self.slot = parent, slot
+        self.lanes = {}
+        self.sizes = {}
+        self.parallel = False
+        self.lanes_lost_at = None
+        self.window = 128 * 1024
+        self.last_ack = time.monotonic()
+        self.file_ack = self.last_ack
         self.sequence = parent.sequence if parent else itertools.count(1)
         self.last_seen = time.monotonic()
 
     def ready(self):
         now = time.monotonic()
-        return (self.sock.fileno() >= 0 and now - self.last_seen < 30 and
-                all(started is None or now - started < 45 for _, started in self.pending.values()))
+        idle, timeout = (90, 90) if self.parent else (30, 45)
+        return (self.sock.fileno() >= 0 and now - self.last_seen < idle and
+                all(started is None or now - (max(started, self.last_ack) if self.parent else started) < timeout
+                    for _, started in self.pending.values()))
+
+    def file_lane(self):
+        # Keep a single aggregate window. Slow sockets retain their unacknowledged
+        # bytes, so new chunks naturally move to the sockets making progress.
+        if sum(len(s.pending) for s in self.lanes.values()) >= WINDOW:
+            return None
+        available = [s for s in self.lanes.values() if s.ready() and
+                     (not s.parallel or sum(s.sizes.values()) < s.window)]
+        # Legacy single-socket peers can send files on the primary. After lane
+        # negotiation a reconnect must never pour a file into the control socket.
+        fallback = self if not self.parallel and not self.lanes else None
+        return min(available, key=lambda s: sum(s.sizes.values()), default=fallback)
 
     def enqueue(self, body, *, chunk=False):
         # Only reorder whole, unsent packets. Wire sequence numbers are assigned
@@ -98,6 +123,7 @@ class _Session:
         self.enqueue(b"D" + struct.pack(">QH", mid, len(header)) + header + packet, chunk=chunk)
         physical = PhysicalKey("tail", self.generation, mid)
         self.pending[mid] = PublishReceipt(mid, physical, attempt, True), None
+        self.sizes[mid] = len(packet)
         return physical
 
     def write_loop(self):
@@ -144,6 +170,16 @@ class _Session:
             if data[:1] == b"A" and size == 9:
                 with self.owner.lock:
                     accepted = self.pending.pop(mid, None)
+                    if accepted:
+                        self.sizes.pop(mid, None)
+                        self.last_ack = self.last_seen
+                        if self.parent and accepted[1] is not None:
+                            elapsed = self.last_ack - accepted[1]
+                            self.parent.file_ack = self.last_ack
+                            if elapsed > 3:
+                                self.window = 64 * 1024
+                            elif elapsed < 1.2:
+                                self.window = min(2 * 1024 * 1024, self.window * 2)
                 if accepted:
                     self.owner.published(accepted[0])
             elif data[:1] in (b"D", b"B") and size > 11:
@@ -155,6 +191,7 @@ class _Session:
                     if len(packet) > MAX_BLOCK:
                         return
                     packet = StreamPacket(packet)
+                    packet.lane_slot = self.slot if self.parent else -1
                 elif publish_packet_bytes(topic, len(packet)) > LIMIT:
                     return
                 self.owner.packet(Ingress("tail", self.generation, self.last_seen), topic, packet)
@@ -225,7 +262,7 @@ class TailServer:
 
     def current(self, session):
         if session.parent:
-            return session.parent.bulk is session and self.current(session.parent)
+            return session.parent.lanes.get(session.slot) is session and self.current(session.parent)
         return (self.enabled and not self.closed.is_set() and self.sessions.get(session.binding.scope) is session
                 and self.bindings.get(session.binding.scope) == session.binding)
 
@@ -236,6 +273,24 @@ class TailServer:
                 return link.generation
         return None
 
+    def files_stalled(self, scope):
+        with self.lock:
+            link = self.sessions.get(scope)
+            if not link or not self.current(link):
+                return False
+            # Heartbeats alone do not prove the file sockets are draining.
+            cutoff = time.monotonic() - 20
+            if link.lanes_lost_at is not None and link.lanes_lost_at < cutoff:
+                return True
+            return link.file_ack < cutoff and any(
+                started is not None and started < cutoff
+                for lane in link.lanes.values() for _, started in lane.pending.values())
+
+    def files_busy(self, scope):
+        with self.lock:
+            link = self.sessions.get(scope)
+            return bool(link and self.current(link) and link.file_lane() is None)
+
     def active_topics(self):
         with self.lock:
             return {t for scope, s in self.sessions.items() if self.generation(scope) for t in s.binding.receive_topics}
@@ -245,17 +300,18 @@ class TailServer:
             live = [s for s in self.sessions.values() if self.current(s) and s.ready()]
             return dict(address=self.address, port=PORT, state=self.state, enabled=self.enabled,
                         serve=self.use_serve, serve_supported=os.name == "nt",
-                        connected=len(live), bulk_connected=sum(1 for s in live if s.bulk and s.bulk.ready()))
+                        connected=len(live), bulk_connected=sum(any(l.ready() for l in s.lanes.values()) for s in live),
+                        bulk_lanes=sum(l.ready() for s in live for l in s.lanes.values()))
 
     def publish(self, generation, topic, packet, attempt, *, chunk=False):
         with self.lock:
             for session in self.sessions.values():
                 if session.generation == generation and self.current(session):
                     try:
-                        lane = session.bulk if chunk and session.bulk and session.bulk.ready() else session
-                        return lane.send(topic, packet, attempt, chunk=chunk)
+                        lane = session.file_lane() if chunk else session
+                        return lane.send(topic, packet, attempt, chunk=chunk) if lane else None
                     except queue.Full:
-                        _close(session.sock)
+                        _close(lane.sock)
         return None
 
     def _listen(self):
@@ -351,12 +407,12 @@ class TailServer:
         try:
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             sock.settimeout(5)
-            challenge = STREAM_PREFIX + secrets.token_bytes(32 - len(STREAM_PREFIX))
+            challenge = PARALLEL_PREFIX + secrets.token_bytes(32 - len(PARALLEL_PREFIX))
             sock.sendall(MAGIC + challenge)
             nonce, proof = read(sock, 32), read(sock, 32)
             seed = challenge + nonce
-            # A second socket keeps interactive traffic out of a large TCP write.
-            # It authenticates against the live parent and shares its generation.
+            # Each file socket authenticates against the live parent. Its slot is
+            # part of the authenticated nonce. Legacy phones only use slot zero.
             with self.lock:
                 if nonce.startswith(b"GSSILANE"):
                     candidates = [(s.binding, s.key, s) for s in self.sessions.values() if s.ready()]
@@ -371,7 +427,7 @@ class TailServer:
             sock.sendall(tag(key, b"desktop", seed))
             if not hmac.compare_digest(read(sock, 32), tag(key, b"ready", seed)):
                 return
-            sock.settimeout(30)
+            sock.settimeout(90 if parent else 30)
             with self.lock:
                 if (not self.enabled or self.closed.is_set() or listener is not self.listener
                         or self.bindings.get(binding.scope) != binding):
@@ -379,10 +435,16 @@ class TailServer:
                 if parent:
                     if not self.current(parent) or not parent.ready():
                         return
-                    if parent.bulk:
-                        _close(parent.bulk.sock)
-                    session = _Session(self, sock, binding, parent.generation, key, parent)
-                    parent.bulk = session
+                    slot = nonce[len(LANE_MARKER)] if nonce.startswith(LANE_MARKER) else 0
+                    if slot >= MAX_LANES:
+                        return
+                    if slot in parent.lanes:
+                        _close(parent.lanes[slot].sock)
+                    session = _Session(self, sock, binding, parent.generation, key, parent, slot)
+                    session.parallel = nonce.startswith(LANE_MARKER)
+                    parent.parallel = parent.parallel or session.parallel
+                    parent.lanes_lost_at = None
+                    parent.lanes[slot] = session
                 else:
                     previous = self.sessions.get(binding.scope)
                     if previous:
@@ -398,10 +460,12 @@ class TailServer:
             _close(sock)
             if session:
                 with self.lock:
-                    if session.bulk:
-                        _close(session.bulk.sock)
-                    if session.parent and session.parent.bulk is session:
-                        session.parent.bulk = None
+                    for lane in session.lanes.values():
+                        _close(lane.sock)
+                    if session.parent and session.parent.lanes.get(session.slot) is session:
+                        session.parent.lanes.pop(session.slot)
+                        if session.parent.parallel and not session.parent.lanes:
+                            session.parent.lanes_lost_at = time.monotonic()
                     if self.sessions.get(binding.scope) is session:
                         self.sessions.pop(binding.scope)
                     pending = list(session.pending.values())

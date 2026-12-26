@@ -105,10 +105,21 @@ class AttachmentTransferReceipt:
         }
 
 
+def _prefetched(payload: dict, manifest: dict) -> int:
+    count = payload.get("prefetched_chunks")
+    legacy_peer = (manifest["conversation_id"] == "peer:" + manifest["client_route_id"]
+                   and manifest["task_id"].startswith("peer:"))
+    if (type(count) is int and 0 < count <= min(8, manifest["chunk_count"])
+            and (legacy_peer or payload.get("prefetch_mode") == "desktop-v1")
+            and not payload.get("resume") and not payload.get("defer_media_upload")):
+        return count
+    return 0
+
+
 def ingest_manifest(payload: dict, *, client_route_id: str) -> AttachmentTransferReceipt | None:
     """Persist a declaration and request the first bounded chunk window."""
     with _lock:
-        prune_expired_transfers()
+        _schedule_cleanup()
         manifest = _ensure_manifest(payload, client_route_id=client_route_id)
         missing = _missing_indices(manifest)
         if not missing:
@@ -119,8 +130,12 @@ def ingest_manifest(payload: dict, *, client_route_id: str) -> AttachmentTransfe
             return None
         requested = missing[:ATTACHMENT_REQUEST_WINDOW_CHUNKS]
         manifest["requested_indices"] = requested
+        prefix = _prefetched(payload, manifest)
+        if prefix:
+            manifest["pipelined"] = True
         _write_manifest(_transfer_directory(manifest), manifest)
-        return _receipt_for(manifest, requested)
+        needed = [i for i in requested if i >= prefix]
+        return _receipt_for(manifest, needed) if needed else None
 
 
 def ingest_chunk(
@@ -130,7 +145,7 @@ def ingest_chunk(
 ) -> AttachmentTransferReceipt | None:
     """Accept one idempotent chunk and return stored or missing state."""
     with _lock:
-        prune_expired_transfers()
+        _schedule_cleanup()
         manifest = _ensure_manifest(payload, client_route_id=client_route_id)
         if bool(manifest.get("complete")) and _completed_path(manifest).is_file():
             return _receipt_for(manifest)
@@ -163,13 +178,16 @@ def ingest_chunk(
         missing = _missing_indices(manifest)
         if missing:
             requested = [int(value) for value in manifest.get("requested_indices") or []]
+            # File and control lanes are independent; a prefix block can win
+            # the race. The durable manifest will request the remaining window.
+            if not requested and _prefetched(payload, manifest):
+                return None
             outstanding = set(requested).intersection(missing)
-            # Peer sends used to idle at every window boundary. Request only
-            # never-requested blocks while the last half is still in flight.
+            # Refill negotiated uploads before the last half of the window drains.
             peer = (manifest["conversation_id"] == f"peer:{client_route_id}"
                     and manifest["task_id"].startswith("peer:"))
             limit = ATTACHMENT_REQUEST_WINDOW_CHUNKS
-            if outstanding and (not peer or len(outstanding) > limit // 2):
+            if outstanding and (not (peer or manifest.get("pipelined")) or len(outstanding) > limit // 2):
                 return None
             next_window = [i for i in missing if i not in outstanding][:limit - len(outstanding)]
             if not next_window:
@@ -211,9 +229,9 @@ def resolved_attachment_path(
     if not SHA256_PATTERN.fullmatch(transfer_id):
         return None
     with _lock:
-        prune_expired_transfers()
+        _schedule_cleanup()
         manifest = _read_manifest(_transfer_directory_for(task_id, transfer_id))
-        if manifest is None:
+        if manifest is None or _expired(manifest, time.time()):
             return None
         if any(
             str(manifest.get(key) or "") != expected
@@ -276,56 +294,64 @@ def ingest_verified_stream(payload: dict, blocks, *, client_route_id: str,
         temporary.unlink(missing_ok=True)
 
 
+def _expired(manifest: dict, now: float) -> bool:
+    return int(manifest.get("created_at") or 0) < int((now - TRANSFER_TTL_SECONDS) * 1000)
+
+
+def _schedule_cleanup() -> None:
+    # Called under _lock. Pin this profile before handing work to a daemon;
+    # traversing thousands of task directories must not hold the receive lock.
+    global _last_prune_at
+    now = time.time()
+    if now - _last_prune_at < PRUNE_INTERVAL_SECONDS:
+        return
+    _last_prune_at = now
+    threading.Thread(target=_sweep, args=(workspace_root() / "tasks", now),
+                     name="attachment-cleanup", daemon=True).start()
+
+
 def prune_expired_transfers(
     *,
     now_seconds: float | None = None,
     force: bool = False,
 ) -> int:
     """Remove abandoned transfer state and unclaimed completed input files."""
-    with _lock:
-        return _prune_expired_transfers_locked(
-            now_seconds=now_seconds,
-            force=force,
-        )
-
-
-def _prune_expired_transfers_locked(
-    *,
-    now_seconds: float | None,
-    force: bool,
-) -> int:
     global _last_prune_at
     now = time.time() if now_seconds is None else float(now_seconds)
-    if not force and now - _last_prune_at < PRUNE_INTERVAL_SECONDS:
-        return 0
-    _last_prune_at = now
-    tasks_root = workspace_root() / "tasks"
+    with _lock:
+        if not force and now - _last_prune_at < PRUNE_INTERVAL_SECONDS:
+            return 0
+        _last_prune_at = now
+    return _sweep(workspace_root() / "tasks", now)
+
+
+def _sweep(tasks_root: Path, now: float) -> int:
     if not tasks_root.is_dir():
         return 0
     removed = 0
-    cutoff_millis = int((now - TRANSFER_TTL_SECONDS) * 1000)
     for manifest_path in tasks_root.glob(
         f"*/downloads/input/{TRANSFER_DIRECTORY}/*/{MANIFEST_NAME}"
     ):
         transfer_dir = manifest_path.parent
-        manifest = _read_manifest(transfer_dir)
-        created_at = (
-            int(manifest.get("created_at") or 0)
-            if isinstance(manifest, dict)
-            else int(manifest_path.stat().st_mtime * 1000)
-        )
-        if created_at >= cutoff_millis:
+        try:
+            with _lock:
+                manifest = _read_manifest(transfer_dir)
+                if manifest is None:
+                    if manifest_path.stat().st_mtime >= now - TRANSFER_TTL_SECONDS:
+                        continue
+                elif not _expired(manifest, now):
+                    continue
+                _remove_expired(transfer_dir, manifest)
+                removed += 1
+        except (OSError, TypeError, ValueError):
             continue
-        if isinstance(manifest, dict):
-            try:
-                _completed_path_without_creating_workspace(manifest, transfer_dir).unlink(
-                    missing_ok=True
-                )
-            except (OSError, TypeError, ValueError):
-                pass
-        shutil.rmtree(transfer_dir, ignore_errors=True)
-        removed += 1
     return removed
+
+
+def _remove_expired(transfer_dir: Path, manifest: dict | None) -> None:
+    if manifest is not None:
+        _completed_path_without_creating_workspace(manifest, transfer_dir).unlink(missing_ok=True)
+    shutil.rmtree(transfer_dir)
 
 
 def _ensure_manifest(payload: dict, *, client_route_id: str) -> dict:
@@ -334,7 +360,9 @@ def _ensure_manifest(payload: dict, *, client_route_id: str) -> dict:
     existing = _read_manifest(transfer_dir)
     if existing is not None:
         _require_same_manifest(existing, manifest)
-        return existing
+        if not _expired(existing, time.time()):
+            return existing
+        _remove_expired(transfer_dir, existing)
     attachment_root = transfer_dir.parent
     # Recovery attempts are distinct transfers of the same logical attachment.
     existing_attachments = set()
@@ -456,7 +484,7 @@ def _receipt_for(
     else:
         status = "missing"
         missing_ranges = tuple(_compact_ranges(
-            _missing_indices(manifest) if missing is None else missing
+            all_missing if missing is None else missing
         ))
     return AttachmentTransferReceipt(
         transfer_id=str(manifest["transfer_id"]),

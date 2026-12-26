@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -43,6 +44,84 @@ class InputAttachmentTransferTests(unittest.TestCase):
 
         self.assertEqual("missing", receipt.status)
         self.assertEqual(((0, 2),), receipt.missing_ranges)
+
+    def _prefetch(self, content, prefix):
+        manifest = self._manifest(content)
+        manifest.update(conversation_id=f"peer:{self.route_id}", task_id="peer:123", prefetched_chunks=prefix)
+        manifest["transfer_id"] = transfer_id_for(*(manifest[key] for key in (
+            "client_route_id", "conversation_id", "task_id", "turn_id", "attachment_id", "sha256")))
+        return manifest
+
+    def test_peer_prefix_can_arrive_before_manifest_and_resume_only_holes(self):
+        content = b"a" * 1344274
+        m = self._prefetch(content, 6)
+        for i in [3, 0, 0]:
+            self.assertIsNone(ingest_chunk(self._chunk(m, content, i), client_route_id=self.route_id))
+        self.assertIsNone(ingest_manifest(m, client_route_id=self.route_id))
+        receipt = ingest_manifest(dict(m, resume=True), client_route_id=self.route_id)
+        self.assertEqual(((1, 2), (4, 5)), receipt.missing_ranges)
+        for i in [5, 1, 4, 2]:
+            receipt = ingest_chunk(self._chunk(m, content, i), client_route_id=self.route_id)
+        self.assertEqual("stored", receipt.status)
+        self.assertEqual(len(content), receipt.received_bytes)
+
+    def test_peer_requests_only_rest_of_first_window_then_refills(self):
+        content = b"b" * (25 * ATTACHMENT_CHUNK_BYTES)
+        m = self._prefetch(content, 8)
+        receipt = ingest_manifest(m, client_route_id=self.route_id)
+        self.assertEqual(((8, 15),), receipt.missing_ranges)
+        for i in range(8):
+            receipt = ingest_chunk(self._chunk(m, content, i), client_route_id=self.route_id)
+        self.assertEqual(((16, 23),), receipt.missing_ranges)
+
+    def test_agent_prefetch_handles_early_duplicate_chunks_and_recovery(self):
+        content = b"a" * 1344274
+        m = dict(self._manifest(content), prefetch_mode="desktop-v1", prefetched_chunks=6)
+        for index in (2, 0, 2):
+            self.assertIsNone(ingest_chunk(self._chunk(m, content, index), client_route_id=self.route_id))
+        self.assertIsNone(ingest_manifest(m, client_route_id=self.route_id))
+        receipt = ingest_manifest(dict(m, resume=True), client_route_id=self.route_id)
+        self.assertEqual(((1, 1), (3, 5)), receipt.missing_ranges)
+        for index in (5, 3, 4, 1):
+            receipt = ingest_chunk(self._chunk(m, content, index), client_route_id=self.route_id)
+        self.assertEqual("stored", receipt.status)
+        self.assertEqual(len(content), receipt.received_bytes)
+
+    def test_agent_prefetch_continues_half_window_without_requesting_the_prefix(self):
+        content = b"z" * (25 * ATTACHMENT_CHUNK_BYTES)
+        m = dict(self._manifest(content), prefetch_mode="desktop-v1", prefetched_chunks=8)
+        self.assertEqual(((8, 15),), ingest_manifest(m, client_route_id=self.route_id).missing_ranges)
+        requests = []
+        for index in (7, 7, *range(7), *range(8, 25)):
+            receipt = ingest_chunk(self._chunk(m, content, index), client_route_id=self.route_id)
+            if receipt and receipt.status == "missing":
+                requests.append(receipt.missing_ranges)
+        self.assertEqual([((16, 23),), ((24, 24),)], requests)
+        self.assertEqual("stored", receipt.status)
+
+    def test_invalid_prefix_and_non_peer_do_not_suppress_missing_receipt(self):
+        content = b"c" * ATTACHMENT_CHUNK_BYTES
+        for m in [self._prefetch(content, 2), dict(self._manifest(content), prefetched_chunks=1),
+                  dict(self._manifest(content), prefetched_chunks=1, prefetch_mode="desktop-v1", defer_media_upload=True),
+                  dict(self._manifest(content), prefetched_chunks=1, prefetch_mode="unknown")]:
+            self.assertEqual(((0, 0),), ingest_manifest(m, client_route_id=self.route_id).missing_ranges)
+
+    def test_first_manifest_does_not_wait_for_workspace_scan(self):
+        started, release, done = threading.Event(), threading.Event(), threading.Event()
+        def wait_for_release(root, now):
+            started.set()
+            release.wait(5)
+            done.set()
+        with patch("input_attachment_transfer._last_prune_at", 0), patch(
+                "input_attachment_transfer._sweep", side_effect=wait_for_release):
+            try:
+                self.assertEqual("missing", ingest_manifest(self._manifest(b"test"),
+                                                           client_route_id=self.route_id).status)
+                self.assertTrue(started.wait(2))
+                self.assertFalse(done.is_set())
+            finally:
+                release.set()
+                self.assertTrue(done.wait(2))
 
     def test_peer_refills_while_half_window_still_in_flight(self):
         content = b"p" * (ATTACHMENT_CHUNK_BYTES * 25)

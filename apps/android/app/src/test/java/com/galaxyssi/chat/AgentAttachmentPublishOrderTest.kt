@@ -47,6 +47,7 @@ class AgentAttachmentPublishOrderTest {
         )
 
         val large = attachment.copy(
+            transferId = "e".repeat(64),
             sizeBytes = 2L * 1024L * 1024L,
             originalSizeBytes = 2L * 1024L * 1024L,
             chunkCount = 8
@@ -70,7 +71,7 @@ class AgentAttachmentPublishOrderTest {
             originalName = "archive.zip",
             mimeType = "application/zip"
         )
-        val peerPlan = AgentAttachmentPublishOrder.peerMessagePlan(
+        val peerPlan = AgentAttachmentPublishOrder.messagePlan(
             listOf(attachment, file),
             eagerAttachment = { candidate ->
                 PeerAttachmentTransferProgress.shouldAutoReceive(candidate.mimeType)
@@ -91,7 +92,7 @@ class AgentAttachmentPublishOrderTest {
             peerPlan.blockedTransferIds
         )
 
-        val largePeerPlan = AgentAttachmentPublishOrder.peerMessagePlan(
+        val largePeerPlan = AgentAttachmentPublishOrder.messagePlan(
             listOf(large),
             eagerAttachment = { true }
         )
@@ -100,6 +101,24 @@ class AgentAttachmentPublishOrderTest {
             largePeerPlan.transferSteps.map { it.type }
         )
         assertEquals(listOf(large.transferId), largePeerPlan.blockedTransferIds)
+
+        val document = file.copy(sizeBytes = 1_344_274, chunkCount = 6)
+        val fast = AgentAttachmentPublishOrder.messagePlan(
+            listOf(document, large), fastDesktop = true, eagerAttachment = { false })
+        assertEquals(listOf(6, 2), fast.transferSteps.filter { it.chunkIndex == null }.map { it.prefetched })
+        assertEquals(listOf(null, 0, 1, 2, 3, 4, 5, null, 0, 1), fast.transferSteps.map { it.chunkIndex })
+        assertEquals(listOf(file.transferId, large.transferId), fast.blockedTransferIds)
+        assertEquals(6, fast.transferSteps.first().payload().getInt("prefetched_chunks"))
+        assertEquals("desktop-v1", fast.transferSteps.first().payload().getString("prefetch_mode"))
+        val agent = AgentAttachmentPublishOrder.messagePlan(listOf(document, large), fastDesktop = true) { true }
+        assertEquals(fast, agent)
+        val mixed = AgentAttachmentPublishOrder.messagePlan(
+            listOf(attachment, document.copy(requiresValidatedNetwork = true), large),
+            fastDesktop = true, blobIds = setOf(attachment.transferId)) { true }
+        assertEquals(listOf(0, minOf(8, large.chunkCount)),
+            mixed.transferSteps.filter { it.chunkIndex == null }.map { it.prefetched })
+        assertEquals(listOf(attachment.transferId, file.transferId, large.transferId).distinct(), mixed.blockedTransferIds)
+        assertEquals(false, largePeerPlan.transferSteps.first().payload().has("prefetched_chunks"))
 
         val recoveryScope = attachment.scope.copy(attachmentRequestId = "f".repeat(32))
         val largeRecoveries = List(10) { index ->
