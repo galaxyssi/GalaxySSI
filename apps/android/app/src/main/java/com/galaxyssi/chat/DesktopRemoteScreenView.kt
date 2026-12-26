@@ -13,6 +13,13 @@ import android.widget.ImageView
 import kotlin.math.abs
 import kotlin.math.min
 
+// A letterboxed desktop can move within its margins; an oversized one stops at its edges.
+internal fun desktopPanLimit(viewport: Int, fitted: Float, zoom: Float): Float {
+    if (zoom <= 1f) return 0f
+    val overflow = fitted * zoom - viewport
+    return if (overflow >= 0f) overflow / 2f else min(-overflow, viewport * (zoom - 1f)) / 2f
+}
+
 class DesktopRemoteScreenView(context: Context) : FrameLayout(context) {
     private val imageView = ImageView(context).apply {
         scaleType = ImageView.ScaleType.FIT_CENTER
@@ -27,7 +34,7 @@ class DesktopRemoteScreenView(context: Context) : FrameLayout(context) {
     private var downY = 0f
     private var lastX = 0f
     private var lastY = 0f
-    private var moved = false
+    private var panning = false
     private var scaledDuringGesture = false
 
     var onImageTap: ((xRatio: Float, yRatio: Float) -> Unit)? = null
@@ -169,7 +176,7 @@ class DesktopRemoteScreenView(context: Context) : FrameLayout(context) {
                 downY = event.y
                 lastX = event.x
                 lastY = event.y
-                moved = false
+                panning = false
                 scaledDuringGesture = false
                 wheel.reset()
                 anchor = imagePoint(event.x, event.y)
@@ -185,39 +192,39 @@ class DesktopRemoteScreenView(context: Context) : FrameLayout(context) {
             }
 
             MotionEvent.ACTION_MOVE -> {
-                if (event.pointerCount == 2 && zoomScale > MIN_ZOOM) {
+                if (event.pointerCount == 2) {
                     val x = (event.getX(0) + event.getX(1)) / 2
                     val y = (event.getY(0) + event.getY(1)) / 2
-                    contentTranslationX += x - multiX
-                    contentTranslationY += y - multiY
+                    if (zoomScale > MIN_ZOOM) {
+                        contentTranslationX += x - multiX
+                        contentTranslationY += y - multiY
+                        applyTransform()
+                    } else if (!scaleDetector.isInProgress) {
+                        scrollDistance += y - multiY
+                        if (abs(scrollDistance) > touchSlop * 3) {
+                            anchor?.let { onRemoteScroll?.invoke(it.first, it.second, if (scrollDistance > 0) 120 else -120) }
+                            scrollDistance = 0f
+                        }
+                    }
                     multiX = x
-                    applyTransform()
-                } else if (event.pointerCount == 2 && !scaleDetector.isInProgress && zoomScale == MIN_ZOOM) {
-                    val y = (event.getY(0) + event.getY(1)) / 2
-                    scrollDistance += y - multiY
                     multiY = y
-                    if (abs(scrollDistance) > touchSlop * 3) {
-                        anchor?.let { onRemoteScroll?.invoke(it.first, it.second, if (scrollDistance > 0) 120 else -120) }
-                        scrollDistance = 0f
+                } else if (event.pointerCount == 1 && !scaleDetector.isInProgress) {
+                    val dx = event.x - downX
+                    val dy = event.y - downY
+                    // Panning is local even when the remote wheel callback is installed.
+                    if (zoomScale > MIN_ZOOM) {
+                        if (!panning && !scaledDuringGesture && dx * dx + dy * dy <= touchSlop * touchSlop) return true
+                        panning = true
+                        contentTranslationX += event.x - lastX
+                        contentTranslationY += event.y - lastY
+                        lastX = event.x
+                        lastY = event.y
+                        applyTransform()
+                    } else if (!scaledDuringGesture && onRemoteScroll != null) {
+                        val delta = wheel.move(dx, dy)
+                        if (delta != 0) anchor?.let { onRemoteScroll?.invoke(it.first, it.second, delta) }
                     }
                 }
-                if (event.pointerCount >= 2) multiY = (event.getY(0) + event.getY(1)) / 2
-                if (!scaledDuringGesture && event.pointerCount == 1 && onRemoteScroll != null) {
-                    val delta = wheel.move(event.x - downX, event.y - downY)
-                    if (delta != 0) anchor?.let { onRemoteScroll?.invoke(it.first, it.second, delta) }
-                } else if (!scaledDuringGesture && !scaleDetector.isInProgress && event.pointerCount == 1 && zoomScale > MIN_ZOOM) {
-                    val dx = event.x - lastX
-                    val dy = event.y - lastY
-                    if (abs(event.x - downX) > touchSlop || abs(event.y - downY) > touchSlop) {
-                        moved = true
-                    }
-                    contentTranslationX += dx
-                    contentTranslationY += dy
-                    applyTransform()
-                    parent?.requestDisallowInterceptTouchEvent(true)
-                }
-                lastX = event.x
-                lastY = event.y
             }
 
             MotionEvent.ACTION_POINTER_UP -> {
@@ -259,8 +266,8 @@ class DesktopRemoteScreenView(context: Context) : FrameLayout(context) {
             contentTranslationY = 0f
             return
         }
-        val maxX = ((bounds.width() * zoomScale - width) / 2f).coerceAtLeast(0f)
-        val maxY = ((bounds.height() * zoomScale - height) / 2f).coerceAtLeast(0f)
+        val maxX = desktopPanLimit(width, bounds.width(), zoomScale)
+        val maxY = desktopPanLimit(height, bounds.height(), zoomScale)
         contentTranslationX = contentTranslationX.coerceIn(-maxX, maxX)
         contentTranslationY = contentTranslationY.coerceIn(-maxY, maxY)
     }
