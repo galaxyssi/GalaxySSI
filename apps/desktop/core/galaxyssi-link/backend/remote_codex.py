@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from contextlib import contextmanager
+from dataclasses import replace
 import hashlib
 import json
 import os
@@ -13,6 +14,7 @@ import time
 import uuid
 
 from codex_voice_project import Project, ProjectStop, continue_project, project_server, require
+from codex_storage import mobile_chat_ids, private_home
 from remote_codex_sidebar import Sidebar
 from remote_codex_index import CatalogIndex, front_page, state_delta
 from remote_codex_native import native_turns, public_user_text
@@ -188,7 +190,8 @@ class ReplyStream:
 
 class Reader:
     """Share a read-only App Server between foreground page reads; release it when idle."""
-    def __init__(self):
+    def __init__(self, private=False):
+        self.private = private
         self.lock = threading.Lock()
         self.session = self.timer = None
 
@@ -210,7 +213,8 @@ class Reader:
             if self.session and not self.server.is_ready():
                 self._close()
             if not self.session:
-                session = project_server(local_access=True)
+                session = (project_server(local_access=True, new_chat=True) if self.private
+                           else project_server(local_access=True))
                 self.server = session.__enter__()
                 self.session = session
             try:
@@ -225,6 +229,7 @@ class RemoteCodex:
     def __init__(self, composer=None):
         self.composer = composer
         self.reader = Reader()
+        self.private_reader = Reader(private=True)
         self.index = CatalogIndex(Reader(), lambda: ProjectRoots(projects().path.with_name("voice_project_roots.json")))
         self.dot_badge = DotBadge()
         self.catalogs = OrderedDict()
@@ -233,6 +238,32 @@ class RemoteCodex:
         self.delivering = set()
         self.read_slots = threading.BoundedSemaphore(4)
         self.write_slots = threading.BoundedSemaphore(6)
+
+    def _include_private_chats(self, rows, sidebar, active):
+        # Do not publish internal runs from the same store, even on older servers
+        # which ignore the originators filter. The phone never chooses the store.
+        ids = mobile_chat_ids(private_home())
+        if not ids:
+            return
+        private = []
+        known = {c.thread for c in rows}
+        with self.private_reader.open() as server:
+            for offset in range(0, len(ids), 50):
+                require(active(), "project_access_revoked")
+                batch = ids[offset:offset + 50]
+                page = server._request("thread/list", dict(archived=False, limit=len(batch),
+                    useStateDbOnly=True, modelProviders=[], includedThreadIds=batch), 15)
+                for row in page["data"]:
+                    if row.get("id") not in batch or row.get("originator") != "galaxyssi-remote-chat":
+                        continue
+                    chat = replace(Conversation.from_row(row, False), private_chat=True)
+                    require(chat.thread not in known, "project_changed")
+                    known.add(chat.thread)
+                    sidebar.observe(row, (page.get("readStates") or {}).get(chat.thread))
+                    private.append(chat)
+        if private:
+            rows.extend(private)
+            rows.sort(key=sidebar.order)
 
     def receive(self, route, pairing, request, publish, active):
         sid, rid = request.get("session_id"), request.get("request_id")
@@ -292,6 +323,7 @@ class RemoteCodex:
                     rows = [c.located(roots) for c in inventory(server, active, all_providers=True,
                                                               observe=sidebar.observe)]
                     rows.sort(key=sidebar.order)
+            self._include_private_chats(rows, sidebar, active)
             require(active(), "project_access_revoked")
             with self.lock:
                 if not initial:
@@ -392,11 +424,18 @@ class RemoteCodex:
                 if not ids and not recent:
                     emit("states", states=[])
                     return
+            private = {c.thread for c in rows if c.private_chat}
+            native_ids = [i for i in ids if i not in private]
+            private_ids = [i for i in ids if i in private]
+            details = request.get("details") is True
             with self.reader.open() as server:
-                states = visible_states(server, ids, active, details=request.get("details") is True) if ids else []
+                states = visible_states(server, native_ids, active, details=details) if native_ids else []
                 head = sidebar.recent(server, active, roots, rows) if recent else []
-                data = (state_delta(sidebar, request, states, head) if "known" in request
-                        else dict(states=states, recent=head))
+            if private_ids:
+                with self.private_reader.open() as server:
+                    states.extend(visible_states(server, private_ids, active, details=details))
+            data = (state_delta(sidebar, request, states, head) if "known" in request
+                    else dict(states=states, recent=head))
             require(active(), "project_access_revoked")
             emit("states", **data)
             return
@@ -405,9 +444,12 @@ class RemoteCodex:
         require(op in ("history", "send", "image"), "project_invalid")
         if op == "image":
             saved = sidebar.images.lookup(chat.thread, request.get("image"))
-        with self.reader.open() as server:
+        reader = self.private_reader if chat.private_chat else self.reader
+        with reader.open() as server:
             require(active(), "project_access_revoked")
             row = chat.read(server)
+            if chat.private_chat:
+                require(row.get("originator") == "galaxyssi-remote-chat", "project_changed")
             if op == "history":
                 head_info = {}
                 result = history(server, chat, request, row=row, head_info=head_info,
@@ -420,7 +462,7 @@ class RemoteCodex:
             return
         if op == "history":
             require(active(), "project_access_revoked")
-            if (self.composer and request.get("prompt_hint") is True and head_info
+            if (not chat.private_chat and self.composer and request.get("prompt_hint") is True and head_info
                     and not chat.archived and not row.get("archived")):
                 result["prompt_hint"] = self.composer.hint(
                     chat.thread, row, server.env, (route, pairing), head_info, active)
@@ -455,7 +497,8 @@ class RemoteCodex:
             answer = registry.execute(route=route, pairing=pairing, conversation=sid,
                 ticket=ticket, proposal=rid, goal=goal, active=active, started=lambda: emit("running", turn_id=stream.turn),
                 waiting=lambda _: emit("queued"), checkpoint=stream.checkpoint, remote_stream=stream,
-                native_dispatch=dispatch if self.composer else None)
+                native_dispatch=dispatch if self.composer and not chat.private_chat else None,
+                private_chat=chat.private_chat)
         except ProjectStop:
             raise
         except Exception:
@@ -484,7 +527,7 @@ class RemoteCodex:
             authorize()
             # Never run new conversations in the packaged backend or in an existing checkout.
             home = Path(server.env.get("USERPROFILE") or server.env.get("HOME") or Path.home())
-            cwd = home / "Documents" / "Codex" / time.strftime("%Y-%m-%d") / ("chat-" + uuid.uuid4().hex[:12])
+            cwd = home / "Documents" / "GalaxySSI" / time.strftime("%Y-%m-%d") / ("chat-" + uuid.uuid4().hex[:12])
             cwd.mkdir(parents=True, exist_ok=False)
             row = server._request("thread/start", dict(cwd=str(cwd), ephemeral=False), 30)["thread"]
             project = Project.identify(row)
@@ -492,7 +535,7 @@ class RemoteCodex:
             authorize()
             name = _label(goal)[:60] or "New chat"
             server._request("thread/name/set", dict(threadId=project.thread, name=name), 10)
-            chat = Conversation.from_row(dict(row, name=name), False)
+            chat = replace(Conversation.from_row(dict(row, name=name), False), private_chat=True)
             with self.lock:
                 rows.append(chat)
             entry = sidebar.entry(chat)

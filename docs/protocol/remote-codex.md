@@ -1,9 +1,22 @@
 # Paired Codex conversation browser
 
-Android 0.20.113 and Desktop 0.20.112 use the existing authenticated application envelope on the
+Android 0.20.113 and Desktop 0.20.116 use the existing authenticated application envelope on the
 paired Link. Requests (`codex_remote`) and responses (`codex_remote_event`) are
 transient. The computer, route, executor grant and pairing identity must still match
-at publish time. There is no new listening port, credential, or mobile-side model call.
+at publish time. There is no new listening port or mobile-side model call.
+
+Desktop-managed Codex processes use their own CODEX_HOME and CODEX_SQLITE_HOME
+under %LOCALAPPDATA%/GalaxySSI/codex-private. Sign in once with the official
+Codex CLI in that environment. Do not copy credentials or symlink the native profile.
+Only a native browser read, an explicit continuation of a native thread, or Dot
+uses the original profile. Never redirect a failed private operation to a native writer.
+The private history persists across Desktop restarts; the phone cannot choose
+the store via a request parameter. Ordinary chats and worker tasks do not belong
+in the paired project browser.
+
+The offline helpers in `apps/desktop/scripts/codex_history_migration.py` are
+never run at startup. Import and source removal are separate operations.
+Keep a verified recovery copy and leave any busy or unverified threads alone.
 
 * The browser generates a new 32-hex session_id per selected device and a fresh
   32-hex request_id per operation. Responses echo these fields, client_route_id
@@ -106,7 +119,9 @@ at publish time. There is no new listening port, credential, or mobile-side mode
   text snapshots with a monotonically increasing version and turn_id. done
   follows verified readback; page the saved turn for the entire answer.
 * create: only the explicit New chat composer can create a thread, on first submit.
-  Start it in a fresh Codex work folder. Events carry the new identity so all
+  Start it in a fresh GalaxySSI work folder in the private profile. Merge only
+  galaxyssi-remote-chat IDs into the browser snapshot, and read their state,
+  history and images from that same store. Events carry the new identity so all
   subsequent sends resume that thread. A failed send never falls back to create.
 * dot_status: retrieve only an integer unread count from the installed Windows
   Codex sidebar's accessibility label. Null means unavailable. No clicks, message
