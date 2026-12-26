@@ -117,6 +117,8 @@ class MultipathPolicy:
         self._rtt: dict[tuple[str, str], deque[tuple[float, float]]] = {}
         self._delivery_samples = {broker: deque(maxlen=32) for broker in BROKER_IDS | {"tail"}}
         self.direct_generation = lambda peer: None
+        self.direct_files_stalled = lambda peer: False
+        self.direct_files_busy = lambda peer: False
         self._lock = threading.RLock()
         self._tie_seed = tie_seed if tie_seed is not None else secrets.token_bytes(16)
         self._network = ""
@@ -259,10 +261,27 @@ class MultipathPolicy:
             self.chunks.expire(now)
             generation = None if mqtt_only else self.direct_generation(peer)
             if generation is not None:
+                if traffic == Traffic.CHUNK:
+                    stalled = self.direct_files_stalled(peer)
+                    direct = self.chunks.measured(peer, "tail", now)
+                    faster = {key for key in self.paths if direct and
+                              (self.chunks.measured(peer, key, now) or 0) > direct * 1.25}
+                    if stalled or faster:
+                        allowed = authorized_paths
+                        if not stalled:
+                            allowed = {(key, self.paths[key].generation) for key in faster}
+                            if authorized_paths is not None:
+                                allowed.intersection_update(authorized_paths)
+                        backup = self.plan(peer, message_id, traffic, wire_bytes, receive_topics, now=now,
+                                           ingress=ingress, attempted=attempted, authorized_paths=allowed,
+                                           include_congested=include_congested, mqtt_only=True)
+                        if backup:
+                            return backup
                 if authorized_paths is not None and ("tail", generation) not in authorized_paths:
                     return ()
                 if not include_congested and (not self._path_headroom("tail", traffic) or
-                        (traffic == Traffic.CHUNK and not self.chunks.can_send(peer, "tail", wire_bytes))):
+                        (traffic == Traffic.CHUNK and (self.direct_files_busy(peer) or
+                                                      not self.chunks.can_send(peer, "tail", wire_bytes)))):
                     return ()
                 return (Dispatch("tail", generation, 0),)
             route = self._routes.get(peer)

@@ -36,8 +36,9 @@ internal object AndroidMqttChunks {
     fun stream(context: Context, topic: String, wire: String, secret: String, peers: MqttPeerRoutes?,
                tail: TailscaleLink, complete: (Boolean) -> Unit): Boolean {
         val binding = peers?.chunkBinding(topic) ?: return false
-        val limit = tail.blockLimit(binding.scope)
-        if (binding.secret != secret || limit == 0) return false
+        if (peers.preferFragmentRouting(binding)) return false
+        val profile = tail.uploadProfile(binding.scope) ?: return false
+        if (binding.secret != secret) return false
         val bytes = wire.toByteArray()
         if (bytes.size !in (MqttWireSizingPolicy.DIRECT_BYTES + 1)..(512 * 1024)) return false
         val manifest = TailUpload.manifest(bytes)
@@ -47,10 +48,10 @@ internal object AndroidMqttChunks {
         if (stride != null && stride != MqttWireSizingPolicy.CHUNK_BYTES) return false
         val selection = state.select(key, manifest)
         if (selection.missing.isEmpty()) return false // The ordinary probe requests the final receipt.
-        val blocks = TailUpload.blocks(bytes, manifest, selection, secret, limit)
-        if (peers.chunkBinding(topic) != binding || !tail.stream(binding.scope, topic, blocks, complete)) return false
+        val blocks = TailUpload.blocks(bytes, manifest, selection, secret, profile.width, profile.compact)
+        if (peers.chunkBinding(topic) != binding || !tail.stream(binding.scope, topic, blocks, profile, complete)) return false
         AgentUploadMeter.path(selection.query.transfer, selection.query.request, "tail")
-        Log.i("GalaxySSITransfer", "path=tail binary_blocks=${blocks.size} missing=${selection.missing.size}/${manifest.count} sealed_bytes=${blocks.sumOf { it.size }}")
+        Log.i("GalaxySSITransfer", "path=tail binary_blocks=${blocks.size} missing=${selection.missing.size}/${manifest.count} sealed_bytes=${blocks.sumOf { it.size }} compact=${profile.compact} lanes=${tail.bulkCount(binding.scope)}")
         return true
     }
 

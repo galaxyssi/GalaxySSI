@@ -1,6 +1,7 @@
 import base64
 import json
 import struct
+import zlib
 import unittest
 import sqlite3
 import tempfile
@@ -24,12 +25,24 @@ class StreamTest(unittest.TestCase):
         meta = Chunk.parse(self.parts[0])
         self.query = Query(meta.transfer, meta.manifest_hash, meta.count, "b" * 32)
 
-    def block(self, first, end, **extra):
+    def block(self, first, end, *, encoded=None, **extra):
         fields = {"from": "phone", "to": "desktop", "first": first, "total": len(self.body),
                   "_mqtt_chunks": self.query.wire(), **extra}
         header = json.dumps(fields).encode()
-        raw = struct.pack(">H", len(header)) + header + self.body[first * STRIDE:end * STRIDE].encode()
+        data = self.body[first * STRIDE:end * STRIDE].encode() if encoded is None else encoded
+        raw = struct.pack(">H", len(header)) + header + data
         return base64.urlsafe_b64decode(seal_wire_packet(raw, self.secret) + "==")
+
+    def test_packed_blocks_preserve_offsets_and_reject_invalid_or_oversized_data(self):
+        packed = zlib.compress(self.body[:3 * STRIDE].encode(), 1)
+        def decode(data, size):
+            return decode_block(self.block(0, 3, encoded=data, zlib_bytes=size), self.secret)
+        self.assertEqual(decode_block(self.block(0, 3), self.secret), decode(packed, 3 * STRIDE))
+        for data, size in [(packed, True), (packed, 4 * STRIDE), (packed, STRIDE),
+                           (packed[:-1], 3 * STRIDE), (packed + b"x", 3 * STRIDE),
+                           (b"bad", 3 * STRIDE), (zlib.compress(b"x" * 1_000_000), 3 * STRIDE)]:
+            with self.assertRaises(ValueError):
+                decode(data, size)
 
     def test_binary_and_backup_share_exact_recovery_offsets(self):
         assembled = {}

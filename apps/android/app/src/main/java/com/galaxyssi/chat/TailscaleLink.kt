@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
-/** Authenticated duplex Link for paired computers and phones, with an optional bulk lane. */
+/** Authenticated duplex Link. Only attachment frames may use parallel file sockets. */
 internal class TailscaleLink(
     private val endpoint: (String) -> String?,
     private val packet: (MqttBrokerPool.Ingress, String, ByteArray) -> Unit,
@@ -34,6 +34,10 @@ internal class TailscaleLink(
     companion object {
         const val PORT = 42974
         private val lanePrefix = "GSSILANE".toByteArray()
+        private val parallelPrefix = "GSSILANEML4:".toByteArray()
+        private const val MAX_LANES = 4
+        private const val LANE_IDLE_MS = 60_000L
+        private const val FILE_STALL_MS = 20_000L
         private val magic = "GalaxySSI/Tail/1\u0000".toByteArray()
         private fun now() = System.nanoTime() / 1_000_000
         fun valid(address: String): Boolean {
@@ -63,6 +67,7 @@ internal class TailscaleLink(
     private val timer = Executors.newSingleThreadScheduledExecutor { Thread(it, "tail-check").apply { isDaemon = true } }
     @Volatile private var peers = emptyMap<String, MqttPeerRoutes.Binding>()
     @Volatile private var closed = false
+    @Volatile var onFileSample: (String) -> Unit = {}
     private var started = false
 
     @Synchronized fun replace(bindings: List<MqttPeerRoutes.Binding>) {
@@ -81,7 +86,7 @@ internal class TailscaleLink(
         if (!closed) runCatching { timer.execute { checkPeers() } }
     }
 
-    private val bulkConnecting = ConcurrentHashMap.newKeySet<Long>()
+    private val bulkConnecting = ConcurrentHashMap.newKeySet<Pair<Long, Int>>()
     @Volatile private var listener: TailscalePeerListener? = null
     val listeningAddress get() = listener?.boundAddress
 
@@ -100,8 +105,12 @@ internal class TailscaleLink(
         sessions.values.forEach { session ->
             if (!session.ready()) session.socket.close()
             else {
-                session.bulk?.takeUnless { it.ready() }?.socket?.close()
-                if (session.dual && session.bulk == null && now() >= session.bulkRetry) startBulk(session)
+                session.lanes.values.forEach { lane ->
+                    if (!lane.ready() || lane.slot > 0 && !session.unified && now() >= session.expandUntil && lane.idle())
+                        lane.socket.close()
+                }
+                session.ensureLanes()
+                session.pump()
             }
         }
         for ((scope, binding) in peers) {
@@ -122,19 +131,20 @@ internal class TailscaleLink(
         }
     }
 
-    private fun startBulk(parent: Session) {
-        if (!parent.current() || !bulkConnecting.add(parent.generation)) return
+    private fun startBulk(parent: Session, slot: Int) {
+        val token = parent.generation to slot
+        if (!parent.current() || !bulkConnecting.add(token)) return
         thread("tail-bulk") {
-            try { dial(parent.binding, parent.address, parent) }
+            try { dial(parent.binding, parent.address, parent, slot) }
             catch (_: Exception) { /* Main socket remains usable, including for files. */ }
             finally {
-                parent.bulkRetry = now() + 3000
-                bulkConnecting.remove(parent.generation)
+                parent.bulkRetry[slot] = now() + 3000
+                bulkConnecting.remove(token)
             }
         }
     }
 
-    private fun dial(binding: MqttPeerRoutes.Binding, address: String, parent: Session?) {
+    private fun dial(binding: MqttPeerRoutes.Binding, address: String, parent: Session?, slot: Int = 0) {
         connect(address).use { socket ->
             socket.tcpNoDelay = true
             socket.soTimeout = 5000
@@ -142,7 +152,10 @@ internal class TailscaleLink(
             val output = DataOutputStream(socket.getOutputStream())
             require(input.take(magic.size).contentEquals(magic))
             val nonce = ByteArray(32).also { SecureRandom().nextBytes(it) }
-            if (parent != null) lanePrefix.copyInto(nonce)
+            if (parent?.parallel == true) {
+                parallelPrefix.copyInto(nonce)
+                nonce[parallelPrefix.size] = slot.toByte()
+            } else if (parent != null) lanePrefix.copyInto(nonce)
             val challenge = input.take(32)
             val seed = challenge + nonce
             val secret = parent?.key ?: binding.secret.toByteArray()
@@ -158,8 +171,12 @@ internal class TailscaleLink(
                 else -> 0
             }
             val dual = parent == null && banner.startsWith(if (binding.phone) "GSSIPEER+" else "GSSIBIN1WIDE+")
+            val unified = dual && !binding.phone && banner.startsWith("GSSIBIN1WIDE+MZ5")
+            val compact = unified || (dual && !binding.phone && banner.startsWith("GSSIBIN1WIDE+MZ4"))
             val session = Session(socket, binding, address, parent?.generation ?: generations.incrementAndGet(),
-                key, limit, parent, dual)
+                key, limit, parent, dual, slot = slot,
+                parallel = compact || (dual && !binding.phone && banner.startsWith("GSSIBIN1WIDE+ML4")),
+                compact = compact, unified = unified)
             runSession(session, input, output)
         }
     }
@@ -193,54 +210,218 @@ internal class TailscaleLink(
     private fun runSession(session: Session, input: DataInputStream, output: DataOutputStream) {
         val parent = session.parent
         val scope = session.binding.scope
-        session.socket.soTimeout = 30000
+        session.socket.soTimeout = if (parent == null) 30000 else 90000
         synchronized(this) {
             if (!session.bound()) return
             if (parent == null) sessions.put(scope, session)?.socket?.close()
             else {
                 if (!parent.ready()) return
-                parent.bulk?.socket?.close()
-                parent.bulk = session
+                parent.lanes.put(session.slot, session)?.socket?.close()
             }
         }
         try {
             thread("tail-send") { session.writeLoop(output) }
             if (parent == null) {
+                session.ensureLanes()
                 changed()
-                if (session.dual) startBulk(session)
+            } else {
+                parent.drain()
             }
             session.readLoop(input)
         } finally {
             synchronized(this) {
                 if (parent == null) {
                     sessions.remove(scope, session)
-                    session.bulk?.socket?.close()
-                } else if (parent.bulk === session) parent.bulk = null
+                    session.lanes.values.forEach { it.socket.close() }
+                } else parent.lanes.remove(session.slot, session)
             }
             try { if (parent == null) changed() } finally { session.abort() }
         }
     }
 
-    fun bulkReady(scope: String) = sessions[scope]?.bulk?.ready() == true
+    fun bulkReady(scope: String) = bulkCount(scope) > 0
+    fun bulkCount(scope: String) = sessions[scope]?.lanes?.values?.count { it.ready() } ?: 0
+    fun filesStalled(scope: String) = sessions[scope]?.stalled() == true
+    fun fileRate(scope: String) = sessions[scope]?.recentRate()
+    fun warmUpload(scope: String, agent: Boolean = false): Boolean {
+        val session = sessions[scope]?.takeIf { it.compact && it.ready() && !it.stalled() } ?: return false
+        if (agent && !session.unified) return false
+        session.expand()
+        return true
+    }
+
+    data class UploadProfile(val generation: Long, val width: Int, val compact: Boolean)
+    fun uploadProfile(scope: String) = sessions[scope]?.takeIf { it.blockLimit > 0 && it.ready() }?.let {
+        val width = when {
+            !it.parallel -> it.blockLimit
+            it.allSlow() -> 1
+            it.compact -> 3
+            else -> 5
+        }
+        UploadProfile(it.generation, width, it.compact)
+    }
 
     fun generation(scope: String): Long? = sessions[scope]?.takeIf { it.ready() }?.generation
     fun blockLimit(scope: String) = sessions[scope]?.takeIf { it.ready() }?.blockLimit ?: 0
     fun supportsStream(scope: String) = blockLimit(scope) > 0
-    fun stream(scope: String, topic: String, blocks: List<ByteArray>, complete: (Boolean) -> Unit) =
-        sessions[scope]?.fileLane()?.stream(topic, blocks, complete) == true
+    fun stream(scope: String, topic: String, blocks: List<ByteArray>, profile: UploadProfile? = null,
+               complete: (Boolean) -> Unit) =
+        sessions[scope]?.takeIf { profile == null || it.generation == profile.generation }
+            ?.submit(topic, blocks, complete) == true
     fun activeTopics() = sessions.values.filter { it.ready() }.flatMap { it.binding.receiveTopics }.toSet()
     fun publish(generation: Long, topic: String, bytes: ByteArray, attempt: String, chunk: Boolean = false): Long? =
         sessions.values.firstOrNull { it.generation == generation }?.let {
-            (if (chunk) it.fileLane() else it).send(topic, bytes, attempt, chunk)
+            (if (chunk) it.fileLane() else it)?.send(topic, bytes, attempt, chunk)
         }
 
-    private class Pending(val done: (Boolean) -> Unit, val streamBytes: Int = 0, var writtenAt: Long? = null)
+    private class Pending(val done: (Boolean) -> Unit, val streamBytes: Int = 0,
+                          val bytes: Int = streamBytes, var writtenAt: Long? = null, val started: Long = now())
+    private class Upload(val topic: String, val block: ByteArray, val queuedAt: Long = now(), val done: (Boolean) -> Unit)
     private inner class Session(val socket: Socket, val binding: MqttPeerRoutes.Binding,
                                 val address: String, val generation: Long, val key: ByteArray, val blockLimit: Int,
-                                val parent: Session?, val dual: Boolean, val listening: (() -> Boolean)? = null) {
-        @Volatile var bulk: Session? = null
-        @Volatile var bulkRetry = 0L
-        fun fileLane(): Session = bulk?.takeIf { it.ready() } ?: this
+                                val parent: Session?, val dual: Boolean, val listening: (() -> Boolean)? = null,
+                                val slot: Int = 0, val parallel: Boolean = false, val compact: Boolean = false,
+                                val unified: Boolean = false) {
+        val lanes = ConcurrentHashMap<Int, Session>()
+        val bulkRetry = ConcurrentHashMap<Int, Long>()
+        @Volatile var expandUntil = 0L
+        private val stats = TailLaneStats()
+        private var reportedAt = 0L
+        fun allSlow(): Boolean {
+            val live = lanes.values.filter { it.ready() }
+            return live.isNotEmpty() && live.all { it.stats.slow }
+        }
+        @Volatile private var fileAck = 0L
+        private var batchStart = 0L
+        private var batchBytes = 0L
+        private var batchAcks = 0
+        private var measuredAt = 0L
+        private var measuredRate = 0.0
+        @Synchronized fun recentRate() = measuredRate.takeIf { it > 0 && now() - measuredAt < 30_000 }
+        @Synchronized private fun progress(ack: Pending) {
+            val at = now()
+            if (at - fileAck > 30_000 || batchStart == 0L) {
+                batchStart = ack.started
+                batchBytes = 0L
+                batchAcks = 0
+            }
+            fileAck = at
+            batchBytes += ack.bytes
+            if (++batchAcks >= MqttBrokerCatalog.CHUNK_MIN_SAMPLES && at - batchStart >= 1000) {
+                measuredRate = batchBytes * 1000.0 / (at - batchStart)
+                measuredAt = at
+                batchStart = at
+                batchBytes = 0L
+                batchAcks = 0
+            }
+        }
+        private var lastAck = 0L
+        private var window = 128 * 1024
+        fun ensureLanes() {
+            if (!dual) return
+            val at = now()
+            for (i in 0 until (if (unified || at < expandUntil) MAX_LANES else 1)) {
+                if (!lanes.containsKey(i) && at >= (bulkRetry[i] ?: 0)) startBulk(this, i)
+            }
+        }
+        fun expand() {
+            if (!parallel) return
+            expandUntil = now() + LANE_IDLE_MS
+            ensureLanes()
+        }
+        @Synchronized fun idle() = pending.isEmpty() && queue.size == 0 && writingSince == null
+        @Synchronized private fun cost(limitWindow: Boolean): Long? {
+            if (!ready()) return null
+            val bytes = pending.values.sumOf { it.bytes }
+            if (!limitWindow) return bytes.toLong()
+            if (bytes >= window) return null
+            if (parent?.compact != true) return bytes.toLong()
+            return stats.cost(bytes, oldest()?.let { now() - it } ?: 0L)
+        }
+        @Synchronized private fun oldest() = pending.values.minOfOrNull { it.started }
+        @Synchronized fun stalled(): Boolean {
+            val since = lanes.values.mapNotNull { it.oldest() }.minOrNull() ?: uploads.firstOrNull()?.queuedAt
+                ?: return false
+            return now() - maxOf(since, fileAck) >= FILE_STALL_MS
+        }
+        @Synchronized private fun acknowledge(id: Long): Pending? {
+            val ack = pending.remove(id) ?: return null
+            val at = now()
+            if (parent != null) {
+                lastAck = at
+                val elapsed = at - ack.started
+                stats.record(ack.started, at, ack.bytes)
+                if (elapsed > 3000) {
+                    window = if (parent.compact) 96 * 1024 else 64 * 1024
+                } else if (elapsed < 1200) {
+                    window = (window * 2).coerceAtMost(2 * 1024 * 1024)
+                }
+            }
+            return ack
+        }
+        @Synchronized private fun sample(ack: Pending): String? {
+            val at = now()
+            if (ack.streamBytes == 0 || (pending.isNotEmpty() && at - reportedAt < 1000)) return null
+            reportedAt = at
+            return "path=tail lane=$slot ack_ms=${lastAck - ack.started} " +
+                "write_ms=${ack.writtenAt?.minus(ack.started) ?: -1} rate_Bps=${stats.rate} " +
+                "pending_bytes=${pending.values.sumOf { it.bytes }} queued=${queue.size} " +
+                "oldest_ms=${oldest()?.let { at - it } ?: 0L} slow=${stats.slow}"
+        }
+        fun fileLane(limitWindow: Boolean = false): Session? {
+            expand()
+            return lanes.values.mapNotNull { lane -> lane.cost(limitWindow)?.let { lane to it } }
+                .minByOrNull { it.second }?.first
+                ?: takeIf { !parallel && lanes.isEmpty() }
+        }
+        // Share the original byte credit across all sockets. Keep excess blocks here
+        // until an ACK or a new lane arrives, not behind a slow socket's TCP writes.
+        private val uploads = ArrayDeque<Upload>()
+        private var uploadBytes = 0
+        private var uploadCount = 0
+        @Synchronized fun submit(topic: String, blocks: List<ByteArray>, complete: (Boolean) -> Unit): Boolean {
+            if (!parallel) return fileLane()?.stream(topic, blocks, complete) == true
+            if (!ready() || topic !in binding.sendTopics || blocks.isEmpty() ||
+                blocks.size > 3 * MqttBrokerCatalog.INFLIGHT_PACKETS ||
+                blocks.any { it.size !in 33..(512 * 1024 + 28) } ||
+                uploadBytes + blocks.sumOf { it.size } > MqttBrokerCatalog.INFLIGHT_BYTES ||
+                uploadCount + blocks.size > 3 * MqttBrokerCatalog.INFLIGHT_PACKETS) return false
+            val left = AtomicLong(blocks.size.toLong())
+            val failed = java.util.concurrent.atomic.AtomicBoolean()
+            for (block in blocks) {
+                uploadBytes += block.size
+                uploadCount++
+                uploads.addLast(Upload(topic, block) { ok ->
+                    synchronized(this) {
+                        uploadBytes -= block.size
+                        uploadCount--
+                    }
+                    if (!ok) failed.set(true)
+                    val last = left.decrementAndGet() == 0L
+                    if (last) complete(ok && !failed.get())
+                })
+            }
+            drain()
+            return true
+        }
+        fun pump() {
+            val expired = synchronized(this) {
+                if (uploads.isEmpty()) return
+                drain()
+                if (uploads.isEmpty() || !stalled() || lanes.values.any { it.ready() }) return
+                uploads.toList().also { uploads.clear() }
+            }
+            // Only release work not yet assigned to a socket. Never replay a live write.
+            expired.forEach { it.done(false) }
+        }
+        @Synchronized fun drain() {
+            while (uploads.isNotEmpty() && current()) {
+                val lane = fileLane(limitWindow = true) ?: break
+                val item = uploads.first()
+                if (!lane.stream(item.topic, listOf(item.block), item.done)) break
+                uploads.removeFirst()
+            }
+        }
         private val pending = mutableMapOf<Long, Pending>()
         private val queue = MqttSendQueue<ByteArray>()
         private val queued = Semaphore(0)
@@ -249,13 +430,15 @@ internal class TailscaleLink(
         fun bound() = !closed && !socket.isClosed && peers[binding.scope] == binding &&
             (listening?.invoke() ?: (endpoint(binding.scope) == address))
         fun current(): Boolean = bound() && if (parent == null) sessions[binding.scope] === this
-            else parent.bulk === this && parent.current()
+            else parent.lanes[slot] === this && parent.current()
 
         @Volatile private var writingSince: Long? = null
         @Synchronized fun ready(): Boolean {
             val at = now()
-            return current() && at - seen < 30000 && writingSince?.let { at - it < 45000 } != false &&
-                pending.values.all { entry -> entry.writtenAt?.let { at - it < 45000 } != false }
+            val idle = if (parent == null) 30_000L else 90_000L
+            val timeout = if (parent == null) 45_000L else 90_000L
+            return current() && at - seen < idle && writingSince?.let { at - it < timeout } != false &&
+                pending.values.all { entry -> entry.writtenAt?.let { at - maxOf(it, lastAck) < timeout } != false }
         }
 
         @Synchronized private fun offer(body: ByteArray, chunk: Boolean): Boolean {
@@ -274,7 +457,8 @@ internal class TailscaleLink(
                 .putShort(name.size.toShort()).put(name).put(data).array()
             if (!offer(body, chunk)) return null
             val physical = MqttMultipathPolicy.PhysicalKey("tail", generation, id.toInt())
-            pending[id] = Pending({ ok -> published(MqttBrokerPool.PublishReceipt(id, physical, attempt, ok)) })
+            pending[id] = Pending({ ok -> published(MqttBrokerPool.PublishReceipt(id, physical, attempt, ok)) },
+                bytes = data.size)
             return id
         }
 
@@ -305,6 +489,8 @@ internal class TailscaleLink(
 
         fun abort() {
             socket.close()
+            val waiting = synchronized(this) { uploads.toList().also { uploads.clear() } }
+            waiting.forEach { it.done(false) }
             val lost = synchronized(this) { pending.values.toList().also { pending.clear() } }
             lost.forEach { it.done(false) }
         }
@@ -343,9 +529,16 @@ internal class TailscaleLink(
                     'P' -> require(size == 1)
                     'A' -> {
                         require(size == 9)
-                        synchronized(this) { pending.remove(frame.long) }?.done?.invoke(true)
+                        acknowledge(frame.long)?.let { ack ->
+                            parent?.progress(ack)
+                            // Refill before a completion callback can block on durable storage.
+                            parent?.drain()
+                            ack.done(true)
+                            if (parent != null) sample(ack)?.let { line -> runCatching { onFileSample(line) } }
+                        }
                     }
                     'D' -> {
+                        if (size >= 32 * 1024) parent?.expand()
                         val id = frame.long
                         val length = frame.short.toInt() and 65535
                         require(length in 1 until frame.remaining())

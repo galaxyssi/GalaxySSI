@@ -186,8 +186,19 @@ object GalaxySSILinkProtocol {
     internal fun wirePacketSize(size: Int) = ((wireBucket(size) + 12 + 16) * 4 + 2) / 3
 
     internal fun sealWireBytes(raw: ByteArray, secret: String): ByteArray {
+        return sealPaddedBytes(raw, secret, wireBucket(raw.size))
+    }
+
+    // File-only frames retain random padding in 16 KiB increments. The public
+    // MQTT, control and text packet size classes are unchanged.
+    internal fun sealFileBlock(raw: ByteArray, secret: String): ByteArray {
+        val quantum = 16 * 1024
+        require(raw.size in 1..(wireBuckets.last() - 5))
+        return sealPaddedBytes(raw, secret, ((raw.size + 5 + quantum - 1) / quantum) * quantum)
+    }
+
+    private fun sealPaddedBytes(raw: ByteArray, secret: String, bucket: Int): ByteArray {
         val required = 5 + raw.size
-        val bucket = wireBucket(raw.size)
         val plaintext = ByteBuffer.allocate(bucket)
             .put(VERSION.toByte())
             .putInt(raw.size)

@@ -84,6 +84,12 @@ class ChunkThroughput:
         window = self.windows.get((peer, broker), (0, 262144))[1]
         return pending == 0 or pending + size <= window
 
+    def measured(self, peer, broker, now):
+        value = self.rates.get((peer, broker))
+        if value and 0 <= now - value[0] <= 30 and value[2] >= CATALOG["timing"]["chunk_throughput_min_samples"]:
+            return value[1]
+        return None
+
     def rate(self, peer, broker):
         value = self.rates.get((peer, broker))
         if value and value[2] >= CATALOG["timing"]["chunk_throughput_min_samples"]:
