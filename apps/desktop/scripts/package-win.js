@@ -212,6 +212,7 @@ function ensureRuntimePythonVenv() {
 
 requirePath(path.join(electronDist, "electron.exe"), "Electron runtime executable");
 run(process.execPath, ["--check", path.join(root, "src", "main.js")]);
+run(process.execPath, ["--check", path.join(root, "src", "renderer", "workspace.js")]);
 requirePath(backendSrc, "GalaxySSI backend");
 ensureSignalSidecarRuntime();
 requirePath(sidecarRuntimeDir, "GalaxySSI Link sidecar runtime");

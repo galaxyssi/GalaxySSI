@@ -71,6 +71,19 @@ class MultipathPolicyTests(unittest.TestCase):
         self.assertEqual("inflight_packet_limit", reserve("excess", attempt))
         self.assertEqual(self.policy.limits.inflight_packets, self.policy.diagnostics()["pending_attempts"])
 
+    def test_direct_file_lanes_do_not_spend_chat_or_broker_credit(self):
+        self.policy.direct_generation = lambda peer: 1
+        file = Attempt("peer", "m", HASH, "tail", 1, 699_300, Traffic.CHUNK, 0.0)
+        reserve = self.policy.reserve_reason
+        for index in range(4):
+            self.assertEqual("", reserve(str(index), replace(file, message_id=str(index))))
+        self.assertEqual("", reserve("chat", replace(file, traffic=Traffic.MESSAGE, wire_bytes=1600)))
+        self.assertEqual("", reserve("ack", replace(file, traffic=Traffic.RECEIPT, wire_bytes=500)))
+        mqtt = replace(file, path="emqx")
+        self.assertEqual("", reserve("mqtt1", mqtt))
+        self.assertEqual("", reserve("mqtt2", mqtt))
+        self.assertEqual("peer_byte_limit", reserve("mqtt3", mqtt))
+
     def test_reservation_reasons_preserve_byte_and_tracking_limits(self):
         attempt = Attempt("peer", "m", HASH, "emqx", 1, 1_048_576, Traffic.CONTROL, 0.0)
         reserve = self.policy.reserve_reason

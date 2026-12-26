@@ -4,6 +4,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MqttChunkThroughputTest {
+    @Test fun timeoutDoesNotRefreshAnOldSpeedMeasurement() {
+        val stats = MqttChunkThroughput()
+        repeat(3) { index ->
+            stats.track("peer", MqttChunkThroughput.Chunk("t", "r", index, true), "emqx", 1, 1024, index * 1000L)
+            stats.confirmed("peer", "t", "r", listOf(index), mapOf("emqx" to 1), index * 1000L + 100)
+        }
+        assertEquals(10240L, stats.latestRate("emqx", 3000))
+        stats.track("peer", MqttChunkThroughput.Chunk("t", "r", 3, true), "emqx", 1, 1024, 3000)
+        stats.expire(34000)
+        assertNull(stats.latestRate("emqx", 34000))
+        assertNull(stats.measured("peer", "emqx", 34000))
+    }
+
     @Test fun coldPathPipelinesPrivacyBucketsWithoutUnboundedGrowth() {
         val stats = MqttChunkThroughput()
         repeat(2) { index ->

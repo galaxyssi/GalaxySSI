@@ -45,7 +45,8 @@ internal class MqttMultipathPolicy(
     data class DeliveryStats(val samples: Int, val p50Ms: Long?, val p95Ms: Long?, val latestMs: Long?)
     data class Diagnostics(val paths: Map<String, PathSnapshot>, val inflightPackets: Int,
                            val inflightBytes: Long, val pendingAttempts: Int,
-                           val verifiedDelivery: Map<String, DeliveryStats>)
+                           val verifiedDelivery: Map<String, DeliveryStats>,
+                           val recentBytesPerSecond: Map<String, Long?> = emptyMap())
     private data class DeliverySample(val peer: String, val at: Long, val elapsed: Long)
     private data class Path(var generation: Long = 0, var connected: Boolean = false,
                             var packetBytes: Int = MqttBrokerCatalog.PACKET_BYTES,
@@ -374,6 +375,7 @@ internal class MqttMultipathPolicy(
             DeliveryStats(sorted.size, sorted.getOrNull(ceil(sorted.size * .50).toInt() - 1),
                 if (sorted.size >= 30) sorted[ceil(sorted.size * .95).toInt() - 1] else null,
                 fresh.lastOrNull()?.elapsed)
-        }
+        },
+        paths.keys.associateWith { chunks.latestRate(it, now) }
     )
 }

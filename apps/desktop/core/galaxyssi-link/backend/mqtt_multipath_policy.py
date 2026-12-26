@@ -107,6 +107,10 @@ class Attempt:
     slot_held: bool = True
     peer_accepted: bool = False
 
+    @property
+    def direct_file(self):
+        return self.path == "tail" and self.traffic == Traffic.CHUNK
+
 
 class MultipathPolicy:
     def __init__(self, limits: Limits | None = None, *, tie_seed: bytes | None = None):
@@ -368,7 +372,12 @@ class MultipathPolicy:
                 return "path_inflight_packet_limit"
             if sum(value.wire_bytes for value in active) + attempt.wire_bytes > byte_limit:
                 return "inflight_byte_limit"
-            if (sum(value.wire_bytes for value in active if value.peer == attempt.peer)
+            # Dedicated file sockets must not exhaust the phone's MQTT/chat credit.
+            # Charge the full pre-binary size against the global memory budget above.
+            if attempt.direct_file:
+                peer_byte_limit = max(peer_byte_limit, self.limits.inflight_bytes // 2)
+            if (sum(value.wire_bytes for value in active if value.peer == attempt.peer
+                    and value.direct_file == attempt.direct_file)
                     + attempt.wire_bytes > peer_byte_limit):
                 return "peer_byte_limit"
             self._attempts[attempt_id] = replace(attempt, broker_acked=False, slot_held=True, peer_accepted=False)

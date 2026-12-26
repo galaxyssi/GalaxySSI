@@ -117,6 +117,7 @@ const html = fs.readFileSync(path.join(root, "src/renderer/index.html"), "utf8")
 const connectingAnimation = fs.readFileSync(path.join(root, "src/renderer/connecting-animation.js"), "utf8");
 const renderer = fs.readFileSync(path.join(root, "src/renderer/renderer.js"), "utf8");
 const workspaceRenderer = fs.readFileSync(path.join(root, "src/renderer/workspace.js"), "utf8");
+new (require("node:vm").Script)(workspaceRenderer, { filename: "src/renderer/workspace.js" });
 const evolutionV2Panel = fs.readFileSync(path.join(root, "src/renderer/evolution-v2-panel.js"), "utf8");
 const styles = fs.readFileSync(path.join(root, "src/renderer/styles.css"), "utf8");
 const localeZh = JSON.parse(fs.readFileSync(path.join(root, "src", "renderer", "locales", "zh-CN.json"), "utf8"));

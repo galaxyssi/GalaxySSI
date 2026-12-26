@@ -67,6 +67,7 @@ from link_delivery import (
     outbound_inflight_count,
     outbound_status,
     pending_outbound,
+    prepare_file_wire,
     pending_task_results as pending_persisted_task_results,
     queue_outbound,
     stored_wire_receipt,
@@ -76,6 +77,7 @@ from link_delivery import (
 )
 from mqtt_pool_client import MqttPoolClient, Publication
 from peer_file_progress import peer_files
+import file_outbox
 from mqtt_peer_routes import PeerBinding, PeerRoutes
 from mqtt_multipath_policy import Traffic
 from link_protocol import (
@@ -3076,10 +3078,11 @@ def _publish_mqtt_wire_payload(
     transient_identity: tuple[str, str, str, str] | None = None,
     alternate_heartbeat: bool = False,
 ):
-    # One existing sealed D frame fits a 256 KiB artifact block. The durable
+    # One sealed frame fits a 256 KiB artifact block. The durable
     # outbox (not a giant broker packet) owns retry on direct path loss.
     if (transport_traffic == "chunk" and timing_scope and isinstance(mqttc, MqttPoolClient)
-            and mqttc.tail.generation(timing_scope[0]) and len(wire_payload.encode()) <= 512 * 1024 - 8):
+            and mqttc.tail.generation(timing_scope[0]) and not mqttc.tail.files_stalled(timing_scope[0])
+            and len(wire_payload.encode()) <= 512 * 1024 - 8):
         paired = get_client(timing_scope[0])
         if not paired or paired.get("link_secret") != link_secret:
             return _DeferredPublishInfo()
@@ -4858,6 +4861,11 @@ def _publish_task_artifacts(
     )
     all_published = True
     for artifact in artifacts:
+        if (identity_common.get("peer_chat") and durable is not False and
+                file_outbox.state(identity_common["client_route_id"], artifact.task_id,
+                                  artifact.artifact_id, artifact.chunk_count) == "paused"):
+            all_published = False
+            continue
         for payload in artifact_chunk_payloads(artifact, common=identity_common, chunk_indices=chunk_indices):
             try:
                 if payload.get("peer_chat") and durable is not False:
@@ -4878,6 +4886,57 @@ def _publish_task_artifacts(
     return all_published
 
 
+def _peer_recovery_context(route, message):
+    return dict(source_message_id=message, conversation_id=f"peer:{route}",
+                turn_id=f"peer-redelivery:{message}", contact_id=desktop_id(),
+                desktop_id=desktop_id(), desktop_name=desktop_name(), peer_chat=True,
+                client_route_id=route)
+
+
+def retry_peer_files(route, message):
+    from artifact_delivery import artifact_for_redelivery, files_stored
+    from peer_chat_store import peer_chat_store
+    from peer_delivery_status import project_files
+
+    paired = get_client(route)
+    store = peer_chat_store()
+    card = store.get_message(message)
+    if (not paired or paired.get("client_route_id") != route or not card
+            or card["client_route_id"] != route or card["direction"] != "outbound"
+            or card["delivery_status"] not in {"file_failed", "file_failed_pending"}):
+        return {"resumed": 0}
+    resumed = 0
+    unavailable = False
+    for item in card["attachments"]:
+        if not item.get("link_file") or files_stored(route, message, [item]):
+            continue
+        try:
+            artifact = artifact_for_redelivery(item, client_route_id=route)
+            if not artifact or artifact.task_id != message:
+                unavailable = True
+                continue
+            state = file_outbox.state(route, message, artifact.artifact_id, artifact.chunk_count)
+            if state == "active":
+                continue
+            if state != "paused" or not file_outbox.resume(
+                    route, artifact, binding=_receipt_binding_for_client(paired),
+                    sender=desktop_id(), target=paired["signal_name"], topic=_topics_for_client(paired).send,
+                    common=_peer_recovery_context(route, message)):
+                unavailable = True
+                continue
+            resumed += 1
+        except Exception as exc:
+            unavailable = True
+            log.warning("Peer file retry unavailable: %s", type(exc).__name__)
+    if resumed:
+        if not unavailable:
+            store.update_delivery_status(message, "sent", only_if=("file_failed",))
+            store.update_delivery_status(message, "queued", only_if=("file_failed_pending",))
+        outbound_retry_wake_event.set()
+    project_files(route, message, store=store)
+    return {"resumed": resumed, "unavailable": unavailable}
+
+
 def replay_pending_task_artifacts(mqttc) -> int:
     from artifact_delivery import pending_artifacts_for_redelivery
     from peer_chat_store import peer_chat_store
@@ -4895,15 +4954,12 @@ def replay_pending_task_artifacts(mqttc) -> int:
                 or peer_message.get("direction") != "outbound"
             ):
                 continue
-            common = {
-                "source_message_id": artifact.task_id,
-                "conversation_id": f"peer:{client_route_id}",
-                "turn_id": f"peer-redelivery:{artifact.task_id}",
-                "contact_id": desktop_id(),
-                "desktop_id": desktop_id(),
-                "desktop_name": desktop_name(),
-                "peer_chat": True,
-            }
+            state = file_outbox.state(client_route_id, artifact.task_id, artifact.artifact_id, artifact.chunk_count)
+            if state == "paused":
+                peer_chat_store().mark_outbound_failed(client_route_id, artifact.task_id, file_block=True)
+            if state or peer_message.get("delivery_status") in {"file_failed", "file_failed_pending"}:
+                continue
+            common = _peer_recovery_context(client_route_id, artifact.task_id)
         else:
             if task.client_route_id != client_route_id:
                 continue
@@ -8406,6 +8462,7 @@ def _dispatch_application_payload(mqttc, paired_client, wire_payload, applicatio
         accepted = acknowledge_artifact(payload, client_route_id=client_route_id)
         if accepted:
             from peer_delivery_status import project_files
+            file_outbox.finish(client_route_id, payload.get("task_id"), payload["artifact_id"])
             peer_files.complete(client_route_id, payload["artifact_id"])
             project_files(client_route_id, str(payload.get("task_id") or ""))
         if not accepted:
@@ -8468,15 +8525,12 @@ def _dispatch_application_payload(mqttc, paired_client, wire_payload, applicatio
                     client_route_id[-8:],
                 )
                 return
-            redelivery_common = {
-                "source_message_id": artifact.task_id,
-                "conversation_id": f"peer:{client_route_id}",
-                "turn_id": f"peer-redelivery:{artifact.task_id}",
-                "contact_id": desktop_id(),
-                "desktop_id": desktop_id(),
-                "desktop_name": desktop_name(),
-                "peer_chat": True,
-            }
+            if missing_only:
+                from artifact_delivery import files_stored
+                if files_stored(client_route_id, artifact.task_id, [dict(
+                        artifact_id=artifact.artifact_id, sha256=artifact.sha256)]):
+                    return
+            redelivery_common = _peer_recovery_context(client_route_id, artifact.task_id)
         else:
             if original_task.client_route_id != client_route_id:
                 log.warning(
@@ -9605,6 +9659,12 @@ def _publish_to_registered_client(
                 preferred_client_route_id=client_route_id,
             )
             return published.get((client_route_id, message_id), _DeferredPublishInfo())
+        if durable and payload.get("type") == ARTIFACT_CHUNK_TYPE and isinstance(mqttc, MqttPoolClient):
+            queue_outbound(client_route_id, message_id, topic, "", priority=OUTBOUND_PRIORITY_ARTIFACT,
+                           receipt_binding=_receipt_binding_for_client(paired_client),
+                           transport_traffic="chunk", file_envelope=application_envelope)
+            outbound_retry_wake_event.set()
+            return _DeferredPublishInfo()
         from agent_reply_timing import measure as measure_reply
         encrypted = measure_reply(transport_task_id(payload), "encrypt", lambda: encrypt_signal_payload(
             application_envelope,
@@ -9731,6 +9791,11 @@ def flush_outbound_messages(
         from peer_chat_store import peer_chat_store
         for exhausted in fail_exhausted_outbound(active_messages=broker_owned_messages,
                 before_quarantine=lambda route, message: peer_files.exhausted(peer_chat_store(), route, message)):
+            if exhausted.get("file_group"):
+                task, artifact = file_outbox.identity(exhausted["file_group"])
+                route = exhausted["client_route_id"]
+                peer_files.pause(route, artifact)
+                peer_chat_store().mark_outbound_failed(route, task, file_block=True)
             log.error(
                 "MQTT durable delivery exhausted client=%s message=%s attempts=%s",
                 str(exhausted["client_route_id"])[-8:],
@@ -9745,7 +9810,7 @@ def flush_outbound_messages(
         # Reserve capacity persists across flush calls, including expired application
         # retry timers whose MQTT tokens are still owned by Paho.
         terminal_emergency_available = max(0, MAX_DURABLE_OUTBOUND_INFLIGHT + 1 - global_inflight)
-        artifact_available = None
+        artifact_inflight = None
         file_candidates: list[dict] = []
         route_candidates: list[list[dict]] = []
         for paired_client in _ordered_outbound_clients(preferred_client_route_id):
@@ -9760,14 +9825,21 @@ def flush_outbound_messages(
             )
             route_available = max(0, MAX_DURABLE_OUTBOUND_INFLIGHT_PER_CLIENT - route_inflight)
             route_reserved_available = max(0, MAX_DURABLE_OUTBOUND_INFLIGHT_PER_CLIENT + 1 - route_inflight)
-            direct_files = isinstance(mqttc, MqttPoolClient) and mqttc.tail.generation(client_route_id)
-            file_slots = 2 if direct_files else MAX_ARTIFACT_OUTBOUND_INFLIGHT_PER_CLIENT
+            tail = getattr(mqttc, "tail", None) if isinstance(mqttc, MqttPoolClient) else None
+            direct_files = tail and tail.generation(client_route_id) and not tail.files_stalled(client_route_id)
+            file_slots, grace = (tail.file_budget(client_route_id) if direct_files
+                                 else (MAX_ARTIFACT_OUTBOUND_INFLIGHT_PER_CLIENT, None))
+            if direct_files and tail.files_busy(client_route_id):
+                file_slots = 0
+            # File receipt credits are charged inside pending_outbound, by file.
+            # Only actual transport occupancy is shared across the route.
             candidates = pending_outbound(
                 limit=MAX_DURABLE_OUTBOUND_BATCH,
                 client_route_id=client_route_id,
                 artifact_priority=OUTBOUND_PRIORITY_ARTIFACT,
                 artifact_limit=file_slots,
                 active_messages=broker_owned_messages,
+                **({"file_grace": grace} if direct_files else {}),
             )
             accepted: list[dict] = []
             terminal_reserve_used = False
@@ -9784,19 +9856,20 @@ def flush_outbound_messages(
                 if priority == OUTBOUND_PRIORITY_ARTIFACT:
                     # A small independent lane lets current images pass old ordinary
                     # ciphertext retries without removing their durable records.
-                    if artifact_available is None:
-                        artifact_available = max(0, MAX_ARTIFACT_OUTBOUND_INFLIGHT -
-                            outbound_inflight_count(priority=OUTBOUND_PRIORITY_ARTIFACT,
+                    if artifact_inflight is None:
+                        artifact_inflight = outbound_inflight_count(priority=OUTBOUND_PRIORITY_ARTIFACT,
                                 active_messages=broker_owned_messages, awaiting_broker_only=True,
-                                active_priorities=broker_priorities))
+                                active_priorities=broker_priorities)
+                    if direct_files and route_artifact_available is None:
+                        route_artifact_available = file_slots
                     if route_artifact_available is None:
                         route_artifact_available = max(0, file_slots -
                             outbound_inflight_count(client_route_id=client_route_id, priority=OUTBOUND_PRIORITY_ARTIFACT,
                                 active_messages=broker_owned_messages, awaiting_broker_only=not direct_files,
                                 active_priorities=broker_priorities))
-                    if artifact_available > 0 and route_artifact_available > 0:
+                    if artifact_inflight < (16 if direct_files else MAX_ARTIFACT_OUTBOUND_INFLIGHT) and route_artifact_available > 0:
                         file_candidates.append(candidate)
-                        artifact_available -= 1
+                        artifact_inflight += 1
                         route_artifact_available -= 1
                     continue
                 if (
@@ -9884,10 +9957,16 @@ def _publish_reserved_outbound(mqttc, selected: list[dict]) -> dict[tuple[str, s
             # No callback-owned lock may span network I/O; retain early ACKs
             # separately and fence registration if disconnect changed generation.
             generation = mqtt_connection_generation
+            wire_payload = pending["wire_payload"]
+            if pending.get("deferred_file"):
+                wire_payload = prepare_file_wire(pending, _receipt_binding_for_client(paired_client),
+                    desktop_id(), paired_client["signal_name"], encrypt_signal_payload, on_prepare=peer_files.attach)
+                if wire_payload is None:
+                    continue
             info = _publish_mqtt_wire_payload(
                 mqttc,
                 _topics_for_client(paired_client).send,
-                pending["wire_payload"],
+                wire_payload,
                 str(paired_client.get("link_secret") or ""),
                 timing_scope=(client_route_id, message_id),
                 transport_traffic=str(pending.get("transport_traffic") or "message"),
@@ -9900,7 +9979,8 @@ def _publish_reserved_outbound(mqttc, selected: list[dict]) -> dict[tuple[str, s
                 continue
             if info.rc == mqtt.MQTT_ERR_SUCCESS:
                 if pending.get("transport_traffic") == "chunk" and isinstance(getattr(info, "broker_id", None), str):
-                    peer_files.path(client_route_id, message_id, info.broker_id)
+                    peer_files.path(client_route_id, message_id, info.broker_id,
+                                    retry=pending.get("attempts", 0) > 0)
                 track_outbound_publish(info, client_route_id, message_id,
                                        mqttc=mqttc, generation=generation)
         except Exception as exc:

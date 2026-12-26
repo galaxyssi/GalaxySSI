@@ -183,6 +183,7 @@ object GalaxySSIMqttClient {
     fun isSecureReady(): Boolean = secureReady
 
     internal fun transportDiagnostics(): MqttMultipathPolicy.Diagnostics? = client?.diagnostics()
+    internal fun tailDiagnostics(scope: String) = client?.tail?.fileStats(scope)
     internal fun transportPathDiagnostics(): Map<String, MqttBrokerPool.PathSnapshot> = client?.snapshot().orEmpty()
     internal fun retryDirect() { client?.tail?.retry() }
     internal fun recoverMeetingControl(context: Context, link: GalaxySSILinkProtocol.ServerLink) {

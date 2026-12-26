@@ -22,7 +22,7 @@ internal class TailscaleLink(
     private val published: (MqttBrokerPool.PublishReceipt) -> Unit,
     private val changed: () -> Unit,
     private val connect: (String) -> Socket = { address ->
-        Socket().apply {
+        LinkNetwork.open().apply {
             try {
                 connect(InetSocketAddress(address, PORT), 3500)
                 check(valid(localAddress.hostAddress.orEmpty()))
@@ -35,6 +35,7 @@ internal class TailscaleLink(
         const val PORT = 42974
         private val lanePrefix = "GSSILANE".toByteArray()
         private val parallelPrefix = "GSSILANEML4:".toByteArray()
+        private val duplexPrefix = "GSSILANEML6:".toByteArray()
         private const val MAX_LANES = 4
         private const val LANE_IDLE_MS = 60_000L
         private const val FILE_STALL_MS = 20_000L
@@ -151,19 +152,21 @@ internal class TailscaleLink(
             val input = DataInputStream(socket.getInputStream())
             val output = DataOutputStream(socket.getOutputStream())
             require(input.take(magic.size).contentEquals(magic))
+            val challenge = input.take(32)
+            val banner = String(challenge, Charsets.US_ASCII)
+            val duplex = !binding.phone && banner.startsWith("GSSIBIN1WIDE+MZ6")
             val nonce = ByteArray(32).also { SecureRandom().nextBytes(it) }
             if (parent?.parallel == true) {
-                parallelPrefix.copyInto(nonce)
-                nonce[parallelPrefix.size] = slot.toByte()
+                val prefix = if (duplex) duplexPrefix else parallelPrefix
+                prefix.copyInto(nonce)
+                nonce[prefix.size] = slot.toByte()
             } else if (parent != null) lanePrefix.copyInto(nonce)
-            val challenge = input.take(32)
             val seed = challenge + nonce
             val secret = parent?.key ?: binding.secret.toByteArray()
             output.write(nonce + tag(secret, "phone", seed))
             val key = tag(secret, "session", seed)
             require(MessageDigest.isEqual(tag(key, "desktop", seed), input.take(32)))
             output.write(tag(key, "ready", seed))
-            val banner = String(challenge, Charsets.US_ASCII)
             val limit = when {
                 binding.phone -> 0
                 banner.startsWith("GSSIBIN1WIDE") -> 11
@@ -171,12 +174,12 @@ internal class TailscaleLink(
                 else -> 0
             }
             val dual = parent == null && banner.startsWith(if (binding.phone) "GSSIPEER+" else "GSSIBIN1WIDE+")
-            val unified = dual && !binding.phone && banner.startsWith("GSSIBIN1WIDE+MZ5")
+            val unified = dual && !binding.phone && (duplex || banner.startsWith("GSSIBIN1WIDE+MZ5"))
             val compact = unified || (dual && !binding.phone && banner.startsWith("GSSIBIN1WIDE+MZ4"))
             val session = Session(socket, binding, address, parent?.generation ?: generations.incrementAndGet(),
                 key, limit, parent, dual, slot = slot,
                 parallel = compact || (dual && !binding.phone && banner.startsWith("GSSIBIN1WIDE+ML4")),
-                compact = compact, unified = unified)
+                compact = compact, unified = unified, binaryDown = duplex && parent?.parallel == true)
             runSession(session, input, output)
         }
     }
@@ -243,6 +246,8 @@ internal class TailscaleLink(
     fun bulkCount(scope: String) = sessions[scope]?.lanes?.values?.count { it.ready() } ?: 0
     fun filesStalled(scope: String) = sessions[scope]?.stalled() == true
     fun fileRate(scope: String) = sessions[scope]?.recentRate()
+    data class FileStats(val adapter: String?, val rate: Long?, val ackMs: Long?)
+    fun fileStats(scope: String) = sessions[scope]?.takeIf { it.ready() }?.statsSnapshot()
     fun warmUpload(scope: String, agent: Boolean = false): Boolean {
         val session = sessions[scope]?.takeIf { it.compact && it.ready() && !it.stalled() } ?: return false
         if (agent && !session.unified) return false
@@ -281,7 +286,9 @@ internal class TailscaleLink(
                                 val address: String, val generation: Long, val key: ByteArray, val blockLimit: Int,
                                 val parent: Session?, val dual: Boolean, val listening: (() -> Boolean)? = null,
                                 val slot: Int = 0, val parallel: Boolean = false, val compact: Boolean = false,
+                                val binaryDown: Boolean = false,
                                 val unified: Boolean = false) {
+        val adapter = if (parent == null) LinkNetwork.interfaceName(socket) else null
         val lanes = ConcurrentHashMap<Int, Session>()
         val bulkRetry = ConcurrentHashMap<Int, Long>()
         @Volatile var expandUntil = 0L
@@ -297,6 +304,9 @@ internal class TailscaleLink(
         private var batchAcks = 0
         private var measuredAt = 0L
         private var measuredRate = 0.0
+        private var fileAckMs: Long? = null
+        @Synchronized fun statsSnapshot() = FileStats(adapter, recentRate()?.toLong(),
+            fileAckMs?.takeIf { now() - fileAck < 30_000 })
         @Synchronized fun recentRate() = measuredRate.takeIf { it > 0 && now() - measuredAt < 30_000 }
         @Synchronized private fun progress(ack: Pending) {
             val at = now()
@@ -306,6 +316,7 @@ internal class TailscaleLink(
                 batchAcks = 0
             }
             fileAck = at
+            fileAckMs = at - ack.started
             batchBytes += ack.bytes
             if (++batchAcks >= MqttBrokerCatalog.CHUNK_MIN_SAMPLES && at - batchStart >= 1000) {
                 measuredRate = batchBytes * 1000.0 / (at - batchStart)
@@ -525,7 +536,7 @@ internal class TailscaleLink(
                 if (!current()) break
                 seen = now()
                 val frame = ByteBuffer.wrap(body)
-                when (frame.get().toInt().toChar()) {
+                when (val kind = frame.get().toInt().toChar()) {
                     'P' -> require(size == 1)
                     'A' -> {
                         require(size == 9)
@@ -537,15 +548,22 @@ internal class TailscaleLink(
                             if (parent != null) sample(ack)?.let { line -> runCatching { onFileSample(line) } }
                         }
                     }
-                    'D' -> {
+                    'D', 'B' -> {
+                        require(kind != 'B' || binaryDown)
                         if (size >= 32 * 1024) parent?.expand()
                         val id = frame.long
                         val length = frame.short.toInt() and 65535
                         require(length in 1 until frame.remaining())
                         val topic = ByteArray(length).also { frame.get(it) }.decodeToString(throwOnInvalidSequence = true)
-                        require(topic in binding.receiveTopics &&
-                            mqttPublishPacketBytes(topic, frame.remaining()) <= MqttBrokerCatalog.PACKET_BYTES)
-                        packet(MqttBrokerPool.Ingress("tail", generation, seen), topic, body.copyOfRange(frame.position(), size))
+                        require(topic in binding.receiveTopics)
+                        val raw = body.copyOfRange(frame.position(), size)
+                        // Restore the canonical opaque packet before the normal Link and Signal checks.
+                        val payload = if (kind == 'B') {
+                            require(raw.size in 33..(512 * 1024 + 28))
+                            java.util.Base64.getUrlEncoder().withoutPadding().encode(raw)
+                        } else raw
+                        require(mqttPublishPacketBytes(topic, payload.size) <= MqttBrokerCatalog.PACKET_BYTES)
+                        packet(MqttBrokerPool.Ingress("tail", generation, seen), topic, payload)
                         check(offer(byteArrayOf('A'.code.toByte()) + sequence(id), chunk = false))
                     }
                     else -> error("Unexpected link frame")

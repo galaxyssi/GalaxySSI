@@ -4,6 +4,8 @@
     <string name="agent_file_retries">重试 %1$d 次</string>
     <string name="agent_file_uploading">传输中</string>
     <string name="agent_file_failed">传输失败</string>
+    <string name="peer_file_waiting_data">等待接收数据</string>
+    <string name="peer_file_waiting_ack">等待接收确认</string>
     <string name="agent_file_closed">传输已结束</string>
     <string name="agent_file_resuming">正在续传</string>
     <string name="agent_file_read">已识别</string>

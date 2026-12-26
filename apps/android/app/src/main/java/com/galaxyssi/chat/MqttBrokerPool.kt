@@ -8,8 +8,6 @@ import org.eclipse.paho.client.mqttv3.MqttAsyncClient
 import org.eclipse.paho.client.mqttv3.MqttCallbackExtended
 import org.eclipse.paho.client.mqttv3.MqttConnectOptions
 import org.eclipse.paho.client.mqttv3.MqttMessage
-import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence
-import java.util.UUID
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -27,7 +25,7 @@ internal fun mqttPublishPacketBytes(topic: String, payloadBytes: Int): Long {
 internal class MqttBrokerPool(
     private val listener: Listener,
     private val clientFactory: (String, MqttBrokerCatalog.Endpoint) -> IMqttAsyncClient = { _, endpoint ->
-        MqttAsyncClient(endpoint.serverUri, UUID.randomUUID().toString().replace("-", "").take(22), MemoryPersistence())
+        LinkMqttClient(endpoint)
     },
     private val now: () -> Long = { System.nanoTime() / 1_000_000 }
 ) : AutoCloseable {
@@ -43,7 +41,7 @@ internal class MqttBrokerPool(
     enum class PathState { DISCONNECTED, CONNECTING, SUBSCRIBING, RECEIVE_READY, RECOVERING, NETWORK_UNAVAILABLE }
     data class PathSnapshot(val generation: Long, val connected: Boolean, val activeSubscriptions: Int,
                             val pendingSubscriptions: Int, val pendingPublishes: Int, val lastError: String,
-                            val state: PathState, val reconnectAttempts: Long)
+                            val state: PathState, val reconnectAttempts: Long, val adapter: String? = null)
     private data class PendingPublish(val logicalId: Long, val attemptId: String, val startedAt: Long,
                                       val timeoutMs: Long, var packetId: Int = 0)
     private class Path(val brokerId: String) {
@@ -372,7 +370,8 @@ internal class MqttBrokerPool(
                 else -> PathState.DISCONNECTED
             }
             PathSnapshot(path.generation, path.connected, path.activeTopics.size, path.pendingTopics.size,
-                path.publications.size, path.lastError, state, (path.generation - 1).coerceAtLeast(0))
+                path.publications.size, path.lastError, state, (path.generation - 1).coerceAtLeast(0),
+                if (path.connected) (path.client as? LinkMqttClient)?.adapter else null)
         } }
     }
 

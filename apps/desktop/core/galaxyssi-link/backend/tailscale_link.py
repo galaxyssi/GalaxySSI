@@ -1,4 +1,5 @@
 """Pair-scoped duplex transport for sealed GalaxySSI Link packets, never a LAN listener."""
+import base64
 import hashlib
 import hmac
 import ipaddress
@@ -26,8 +27,9 @@ LIMIT = CATALOG["limits"]["encoded_packet_bytes"]
 WINDOW = CATALOG["limits"]["global_inflight_packets"]
 MAGIC = b"GalaxySSI/Tail/1\0"
 # Same challenge entropy as ML4. Legacy clients negotiate the wide single lane.
-PARALLEL_PREFIX = STREAM_PREFIX + b"MZ5"  # Compact frames + shared Agent/contact prefetch.
+PARALLEL_PREFIX = STREAM_PREFIX + b"MZ6"
 LANE_MARKER = b"GSSILANEML4:"
+DUPLEX_MARKER = b"GSSILANEML6:"
 MAX_LANES = 4
 
 
@@ -81,9 +83,13 @@ class _Session:
         self.outbox = queue.PriorityQueue(WINDOW * 2 + 2)
         self.queue_order = itertools.count()
         self.parent, self.slot = parent, slot
+        self.peer_address = ""
         self.lanes = {}
         self.sizes = {}
         self.parallel = False
+        self.binary_down = False
+        self.rate = 0.0
+        self.ack_seconds = 0.0
         self.lanes_lost_at = None
         self.window = 128 * 1024
         self.last_ack = time.monotonic()
@@ -108,7 +114,8 @@ class _Session:
         # Legacy single-socket peers can send files on the primary. After lane
         # negotiation a reconnect must never pour a file into the control socket.
         fallback = self if not self.parallel and not self.lanes else None
-        return min(available, key=lambda s: sum(s.sizes.values()), default=fallback)
+        return min(available, key=lambda s: (bool(s.pending),
+                   (sum(s.sizes.values()) + 524316) / (s.rate or 524316)), default=fallback)
 
     def enqueue(self, body, *, chunk=False):
         # Only reorder whole, unsent packets. Wire sequence numbers are assigned
@@ -120,7 +127,14 @@ class _Session:
             return None
         mid = next(self.sequence)
         header = topic.encode()
-        self.enqueue(b"D" + struct.pack(">QH", mid, len(header)) + header + packet, chunk=chunk)
+        kind = b"D"
+        if chunk and self.binary_down:
+            # Remove only the outer base64url. Keep the complete authenticated Link packet.
+            raw = base64.b64decode(packet + b"=" * (-len(packet) % 4), altchars=b"-_", validate=True)
+            if not 33 <= len(raw) <= 512 * 1024 + 28:
+                raise ValueError("Invalid binary file packet")
+            packet, kind = raw, b"B"
+        self.enqueue(kind + struct.pack(">QH", mid, len(header)) + header + packet, chunk=chunk)
         physical = PhysicalKey("tail", self.generation, mid)
         self.pending[mid] = PublishReceipt(mid, physical, attempt, True), None
         self.sizes[mid] = len(packet)
@@ -137,12 +151,13 @@ class _Session:
                     if not self.owner.current(self) or not self.ready():
                         break
                 mac = tag(self.key, b"S", struct.pack(">Q", seq) + body)
-                self.sock.sendall(struct.pack(">I", len(body)) + body + mac)
-                if body[:1] == b"D":
+                if body[:1] in (b"D", b"B"):
+                    # Include socket backpressure; the reader can observe an ACK before sendall returns.
                     mid, = struct.unpack_from(">Q", body, 1)
                     with self.owner.lock:
-                        if mid in self.pending:  # A fast ACK may already have removed it.
+                        if mid in self.pending:
                             self.pending[mid] = self.pending[mid][0], time.monotonic()
+                self.sock.sendall(struct.pack(">I", len(body)) + body + mac)
         except OSError:
             pass
         finally:
@@ -171,15 +186,16 @@ class _Session:
                 with self.owner.lock:
                     accepted = self.pending.pop(mid, None)
                     if accepted:
-                        self.sizes.pop(mid, None)
+                        size_sent = self.sizes.pop(mid, 0)
                         self.last_ack = self.last_seen
                         if self.parent and accepted[1] is not None:
                             elapsed = self.last_ack - accepted[1]
                             self.parent.file_ack = self.last_ack
-                            if elapsed > 3:
-                                self.window = 64 * 1024
-                            elif elapsed < 1.2:
-                                self.window = min(2 * 1024 * 1024, self.window * 2)
+                            sample = size_sent / max(.02, elapsed)
+                            self.ack_seconds = elapsed if not self.ack_seconds else .75 * self.ack_seconds + .25 * elapsed
+                            self.rate = sample if not self.rate else .75 * self.rate + .25 * sample
+                            # One block still fits an idle lane even on a high-latency connection.
+                            self.window = int(max(64 * 1024, min(2 * 1024 * 1024, self.rate * 1.25)))
                 if accepted:
                     self.owner.published(accepted[0])
             elif data[:1] in (b"D", b"B") and size > 11:
@@ -291,9 +307,29 @@ class TailServer:
             link = self.sessions.get(scope)
             return bool(link and self.current(link) and link.file_lane() is None)
 
+    def file_budget(self, scope):
+        """Per-peer outstanding blocks and receipt grace. Physical lane credit is separate."""
+        with self.lock:
+            link = self.sessions.get(scope)
+            if not link or not self.current(link) or not link.ready():
+                return 1, 30.0
+            lanes = [s for s in link.lanes.values() if s.ready()]
+            if not lanes:
+                return 1, 15.0
+            # Leave one block per lane waiting for durable storage while the next travels.
+            # The cap bounds memory, not the link rate. Do not queue behind a slow socket.
+            slots = sum(1 + min(3, int(s.rate * 1.25 / 524316)) + int(s.ack_seconds < 2)
+                        for s in lanes)
+            grace = max((s.ack_seconds for s in lanes), default=0) * 2 + 3
+            return min(16, slots), min(24.0, max(8.0, grace))
+
     def active_topics(self):
         with self.lock:
             return {t for scope, s in self.sessions.items() if self.generation(scope) for t in s.binding.receive_topics}
+
+    def connected_addresses(self):
+        with self.lock:
+            return tuple(s.peer_address for s in self.sessions.values() if self.current(s) and s.ready())
 
     def status(self):
         with self.lock:
@@ -393,16 +429,17 @@ class TailServer:
 
     def _serve(self, sock, listener, proxy_address=None):
         try:
-            if proxy_address and not check_source(sock, proxy_address, NETWORK, PORT):
+            peer = check_source(sock, proxy_address, NETWORK, PORT) if proxy_address else sock.getpeername()[0]
+            if not peer:
                 return
-            self.serve(sock, listener)
+            self.serve(sock, listener, peer)
         except (OSError, ValueError):
             pass
         finally:
             _close(sock)
             self.slots.release()
 
-    def serve(self, sock, listener):
+    def serve(self, sock, listener, peer_address=""):
         session = None
         try:
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -435,13 +472,15 @@ class TailServer:
                 if parent:
                     if not self.current(parent) or not parent.ready():
                         return
-                    slot = nonce[len(LANE_MARKER)] if nonce.startswith(LANE_MARKER) else 0
+                    parallel = nonce.startswith((LANE_MARKER, DUPLEX_MARKER))
+                    slot = nonce[len(LANE_MARKER)] if parallel else 0
                     if slot >= MAX_LANES:
                         return
                     if slot in parent.lanes:
                         _close(parent.lanes[slot].sock)
                     session = _Session(self, sock, binding, parent.generation, key, parent, slot)
-                    session.parallel = nonce.startswith(LANE_MARKER)
+                    session.parallel = parallel
+                    session.binary_down = nonce.startswith(DUPLEX_MARKER)
                     parent.parallel = parent.parallel or session.parallel
                     parent.lanes_lost_at = None
                     parent.lanes[slot] = session
@@ -450,6 +489,7 @@ class TailServer:
                     if previous:
                         _close(previous.sock)
                     session = _Session(self, sock, binding, next(self.generations), key)
+                    session.peer_address = peer_address
                     self.sessions[binding.scope] = session
             if not parent:
                 self.changed()

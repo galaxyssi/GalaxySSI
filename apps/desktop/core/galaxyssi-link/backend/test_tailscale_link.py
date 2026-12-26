@@ -59,6 +59,21 @@ class TailscaleLinkTest(unittest.TestCase):
         self.assertEqual([b"command", b"chat", b"part-a", b"part-b"], [f[15:] for f in frames])
         self.assertEqual([2, 4, 1, 3], [int.from_bytes(f[1:9], "big") for f in frames])
 
+    def test_binary_writes_have_live_ack_deadlines_before_socket_returns(self):
+        session = _Session(self.server, self.peer, self.binding, 1, b"fixture")
+        session.binary_down = True
+        session.send("down", b"A" * 64, "file", chunk=True)
+        self.assertIsNone(session.pending[1][1])
+        def blocked_write(frame):
+            self.assertEqual(b"B", frame[4:5])
+            self.assertIsNotNone(session.pending[1][1])
+            raise OSError("test disconnect")
+        with patch.object(self.server, "current", return_value=True), patch.object(session, "sock") as sock:
+            sock.fileno.return_value = 1
+            sock.sendall.side_effect = blocked_write
+            session.write_loop()
+            sock.sendall.assert_called_once()
+
     def test_no_business_readiness_for_wrong_pair(self):
         self.peer.sendall(self.nonce + tag(b"j" * 43, b"phone", self.seed))
         self.worker.join(3)
