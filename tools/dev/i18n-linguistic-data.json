@@ -70,6 +70,14 @@
       "reason": "Multilingual research-intent matching corpus, not user-facing UI text"
     },
     {
+      "path": "apps/android/app/src/main/java/com/galaxyssi/chat/CollaborationGoalInput.kt",
+      "reason": "Multilingual goal delegation commands, negations and questions; display labels are in Android resources"
+    },
+    {
+      "path": "apps/android/app/src/main/java/com/galaxyssi/chat/CollaborationDecisionCouncil.kt",
+      "reason": "Multilingual council requests, opt-outs, complexity patterns and delegation identifiers"
+    },
+    {
       "path": "apps/android/app/src/main/java/com/galaxyssi/chat/DoorAccessConfiguration.kt",
       "reason": "Unicode punctuation and traditional-to-simplified normalization, not UI text"
     },

@@ -1003,7 +1003,11 @@ class AndroidAgentActionExecutor(private val context: Context) : AgentActionExec
                 context = requestContext,
                 idempotencyKey = spec.supervisorRunId
             )
-            val started = runCatching { runtime.startAgentTeam(spec.definition, request) }
+            val started = runCatching {
+                val definition = if (pin != null) CollaborationDecisionCouncil.planOnConfirmedRoute(spec.definition, request.goal)
+                    else spec.definition
+                runtime.startAgentTeam(definition, request)
+            }
             if (started.isFailure) {
                 return AgentActionResult(
                     action.id,

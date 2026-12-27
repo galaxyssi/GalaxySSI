@@ -99,7 +99,8 @@ internal object CollaborationLiveGraph {
         val results = (projection?.verifiedResults ?: record.events.mapNotNull { it.result }.associateBy { it.childId })
             .filterKeys { it in completedIds }
         val applied = strings(record.request.context[APPLIED]?.toString()).toMutableSet()
-        var next = record
+        var next = if (projection != null && control == AgentTeamUserControl.RUN && primary !in admittedIds.orEmpty())
+            CollaborationDecisionCouncil.expand(record, results) else record
         var admissionLeft = candidateAdmission
         record.definition.members.filter { planner(it) && it.memberId in results && it.memberId !in applied &&
             (control == AgentTeamUserControl.RUN || CollaborationMilestoneDispatch.inputs(it).isEmpty()) }.forEach { member ->

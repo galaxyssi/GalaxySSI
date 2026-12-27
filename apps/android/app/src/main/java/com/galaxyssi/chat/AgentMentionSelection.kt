@@ -21,7 +21,8 @@ data class AgentRequestedMember(
     val providerLabel: String = "",
     val receivePeerResults: Boolean = false,
     val modelId: String = "",
-    val collaborationWorkflow: String = "AUTO"
+    val collaborationWorkflow: String = "AUTO",
+    val collaborationGoalInput: CollaborationGoalInput? = null
 ) {
     val instanceId: String
         get() = persistentInstanceId.ifBlank { "$agentId:mention-$occurrence".take(96) }
@@ -110,7 +111,7 @@ internal object AgentTurnMentionRegistry {
         selections.remove(turnId)
     }
 
-    private const val MAX_MEMBERS = 12
+    private const val MAX_MEMBERS = CollaborationGroup.MAX_MEMBERS
 }
 
 private const val MAX_ROLE_HINT_CHARACTERS = 240

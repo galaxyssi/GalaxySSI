@@ -55,7 +55,8 @@ internal fun MobileNativeAgent.submitGoal(
     val requestedGoal = if (VoiceTaskRoute.isDirect(turnId)) goal else goal.trim()
     activeConversationContext = conversationContext
     activeConversationTurnId = turnId
-    activeRequestedMembers = if (CollaborationResearchWorkflow.enabled(requestedGoal, requestedMembers)) requestedMembers else requestedMembers.take(12)
+    activeRequestedMembers = if (CollaborationResearchWorkflow.enabled(requestedGoal, requestedMembers)) requestedMembers
+        else requestedMembers.take(CollaborationGroup.MAX_MEMBERS)
     if (AgentActiveTurnPolicy.hasLocalControlTarget(currentPlan != null)) {
         when {
             retryTaskCommand(requestedGoal) -> return retryFailedAction()

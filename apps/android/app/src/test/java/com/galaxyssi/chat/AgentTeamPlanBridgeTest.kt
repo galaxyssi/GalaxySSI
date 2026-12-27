@@ -8,6 +8,59 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AgentTeamPlanBridgeTest {
+    @Test fun guidedInputSurvivesExpansionWithoutChangingTheGoalOrPersistingDecisionsOnTheGroup() {
+        val goal = "Compare the two proposals"
+        val group = CollaborationGroup("chat", listOf("One", "Two").map {
+            CollaborationMember(name = it, agentId = "fixture", providerLabel = "Fixture")
+        })
+        val input = CollaborationGoalInput(CollaborationInputMode.GUIDED, "Only compare maintenance costs")
+        val selected = input.select(group.requested(emptyList()))
+        val resources = listOf(target("fixture", AgentConnectorKind.AGENT))
+        val seed = requireNotNull(CollaborationRoutingPolicy.seed("turn", selected))
+        val result = AgentTeamPlanCompiler.compile(plan(seed).copy(goal = goal), resources, enabled = false,
+            registrations = targetRegistrations(resources), requestedMembers = selected)
+        val action = result.actions.single()
+        assertEquals(goal, result.goal)
+        assertEquals(goal, action.parameters["original_goal"])
+        assertEquals(goal, action.parameters["prompt"])
+        val spec = requireNotNull(AgentTeamDispatchSpecCodec.decode(action.parameters.getValue(AGENT_TEAM_SPEC_PARAMETER)))
+        val lead = spec.definition.members.single { it.memberId == group.coordinatorId }
+        assertEquals("一起定方案", lead.context["collaboration_goal_mode"])
+        assertTrue(input.decisions in lead.objective)
+        assertTrue(group.requested(emptyList()).all { it.collaborationGoalInput == null })
+        assertTrue(CollaborationFollowupPolicy.respondents(group, "Update?", selected).all { it.collaborationGoalInput == null })
+    }
+
+    @Test fun decisionCouncilCannotAddPeopleOutsideADesktopPin() {
+        val route = PinnedDesktopTeam.Route("desktop_fixture:codex", "fixture-model", AgentModelReasoningEffort.HIGH, "Fixture", "pin")
+        val group = PinnedDesktopTeam.newGroup("chat", "turn", route, listOf("One", "Two"))
+        val members = CollaborationGoalInput(CollaborationInputMode.GUIDED).select(group.requested(emptyList()))
+        val seed = requireNotNull(CollaborationRoutingPolicy.seed("turn", members)).let {
+            it.copy(parameters = it.parameters + (PinnedDesktopTeam.PIN to route.digest))
+        }
+        val targets = listOf(target(route.target, AgentConnectorKind.AGENT))
+        val result = AgentTeamPlanCompiler.compile(plan(seed).copy(goal = "请使用决策委员会分析方案"), targets,
+            enabled = false, registrations = targetRegistrations(targets), requestedMembers = members)
+        val spec = requireNotNull(AgentTeamDispatchSpecCodec.decode(result.actions.single().parameters.getValue(AGENT_TEAM_SPEC_PARAMETER)))
+        assertTrue(PinnedDesktopTeam.ownsSpec(group, spec, "turn", route))
+        assertTrue(spec.definition.members.any { "一起定方案" in it.objective })
+        val planned = CollaborationDecisionCouncil.planOnConfirmedRoute(spec.definition, result.goal)
+        assertEquals(3, planned.members.count { CollaborationDecisionCouncil.SEAT in it.context })
+        assertEquals(group.members.map { it.id }.toSet(),
+            planned.members.map { it.context[CollaborationResearchWorkflow.PERSON] }.toSet())
+        assertTrue(planned.members.all { it.agentId == route.target && it.context["collaboration_model_id"] == route.model })
+        assertEquals(planned, CollaborationDecisionCouncil.planOnConfirmedRoute(planned, result.goal))
+    }
+
+    @Test fun turnRegistryPreservesTheWholeTeamThroughDispatch() {
+        val members = (1..1024).map { AgentRequestedMember("fixture", "member-$it", occurrence = it) }
+        val turn = "full-roster-dispatch"
+        AgentTurnMentionRegistry.put(turn, members)
+        assertEquals(members, AgentTurnMentionRegistry.peek(turn))
+        assertEquals(members, AgentTurnMentionRegistry.take(turn))
+        assertTrue(AgentTurnMentionRegistry.peek(turn).isEmpty())
+    }
+
     @Test fun anUnavailablePinnedContactIsNeverReplacedByTheCodexAliasOrAnotherDesktop() {
         val route = PinnedDesktopTeam.Route("desktop_one:codex", "fixture-model", AgentModelReasoningEffort.HIGH,
             "Trip planner", "fixture-pin")

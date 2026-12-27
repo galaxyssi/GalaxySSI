@@ -8,7 +8,7 @@ import java.util.Locale
 import java.util.UUID
 
 internal object AgentConnectorCapacityPolicy {
-    const val MAX_PARALLEL_RUNS = 10
+    const val MAX_PARALLEL_RUNS = CollaborationGroup.MAX_MEMBERS
 
     fun normalize(value: Int): Int = value.coerceIn(1, MAX_PARALLEL_RUNS)
 }

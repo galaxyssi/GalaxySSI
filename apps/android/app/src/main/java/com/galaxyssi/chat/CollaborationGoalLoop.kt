@@ -403,6 +403,8 @@ internal object CollaborationGoalLoop {
                     projection?.verifiedResults?.values ?: record.events.mapNotNull { it.result }),
                 ACCEPTANCE_FEEDBACK to acceptanceContext(record.request.goal, criteria,
                     if (contractError.isNotBlank()) contractError
+                    else if (assessment?.optString("decision") == "achieved" && CollaborationDecisionCouncil.missingDelivery(primaryMember, assessment))
+                        CollaborationDecisionCouncil.DELIVERY_REQUIRED
                     else if (assessment?.optString("decision") == "achieved") previousResult?.collaborationAcceptance?.feedback
                         ?: "No host acceptance receipt. Publish the delivery, mapping and independent reviews of their exact versions."
                     else ""),

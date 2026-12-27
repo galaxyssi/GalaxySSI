@@ -664,7 +664,7 @@ class AgentDynamicTeamCompiler(
     }
 
     private companion object {
-        const val MAX_TEAM_MEMBERS = 12
+        const val MAX_TEAM_MEMBERS = CollaborationGroup.MAX_MEMBERS
         const val MAX_OBJECTIVE_CHARACTERS = 4_000
         const val PINNED_AGENT_SCORE = 4_000
         val LEAD_CAPABILITIES = setOf(
