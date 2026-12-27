@@ -8,7 +8,7 @@ internal object CollaborationLabelPolicy {
 /** A group has its own projection; single-Agent process collapsing must never select its rows. */
 internal object CollaborationPagePolicy {
     fun project(entries: List<AgentTranscriptEntry>, currentEntries: List<AgentTranscriptEntry> = emptyList()): List<AgentTranscriptEntry> {
-        val canonical = AgentFinalResponseIdentity.coalesce(entries + currentEntries)
+        val canonical = AgentFinalResponseIdentity.coalesce(entries.map(CollaborationAssessmentNotice::present) + currentEntries)
         val positions = canonical.withIndex().associate { it.value.id to it.index }
         val decoded = canonical.mapNotNull { entry ->
             CollaborationTranscriptMetadata.decode(entry.collaborationJson)?.let { entry to it }
