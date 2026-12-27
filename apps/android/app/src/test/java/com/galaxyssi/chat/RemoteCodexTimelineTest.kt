@@ -231,6 +231,53 @@ class RemoteCodexTimelineTest {
         assertEquals(listOf("a", "b", "fresh", "reply"), view.items.map { it.text })
     }
 
+    @Test fun incompleteDotPacketsNeverReplaceTheLastGoodPage() {
+        val view = RemoteCodexTimeline()
+        val key = "a".repeat(32)
+        view.mergeDot(page("old" to "saved").put("dot_target", "first"), false)
+        fun packet(n: Int, id: Int = n) = page("$key:$id" to "line$n")
+            .put("dot_target", "first").put("dot_count", 3).put("dot_window", true)
+            .put("part", n).put("parts", 3)
+        view.dotQuery(false)
+        assertNull(view.dotPage(packet(2)))
+        assertNull(view.dotPage(packet(0)))
+        assertNull(view.dotPage(packet(2)))
+        assertNull(view.dotPage(packet(1).put("before", "different")))
+        assertNull(view.dotPage(packet(1).put("dot_count", 4)))
+        assertNull(view.dotPage(packet(1, 2)))
+        assertEquals("saved", view.items.single().text)
+        view.dotReadFailed()
+        view.dotQuery(false)
+        assertNull(view.dotPage(packet(1)))
+        assertNull(view.dotPage(packet(2)))
+        view.mergeDot(view.dotPage(packet(0))!!, false)
+        assertEquals("line0line1line2", view.items.single().text)
+    }
+
+    @Test fun dotRendersWholeMarkdownBeforeTablesAndKeepsTheNextRowSeparate() {
+        val view = RemoteCodexTimeline()
+        val a = "a".repeat(32)
+        val b = "b".repeat(32)
+        val data = page("$a:0" to "See [Site](<https://ex", "$a:1" to "ample.org/a(b)>)",
+            "$a:2" to "[[\"column\"]]", "$a:3" to "after", "$b:0" to "after")
+            .put("dot_count", 5).put("dot_window", true).put("dot_partial", true)
+        data.getJSONArray("items").getJSONObject(2).put("role", "dotTable")
+        view.mergeDot(view.dotPage(data)!!, false)
+        assertTrue(view.dotPartial)
+        val parts = AgentInlineMarkdown.parse(view.items.first().text)
+        assertEquals("https://example.org/a(b)", parts.single { it.style == AgentInlineStyle.LINK }.url)
+        assertEquals(listOf("dotTable", "assistant", "assistant"), view.items.drop(1).map { it.role })
+        assertTrue(view.dotPartial)
+        view.mergeDot(JSONObject().put("unchanged", true), false)
+        assertTrue(view.dotPartial)
+        view.mergeDot(data.put("dot_partial", false), false)
+        assertFalse(view.dotPartial)
+        assertNull(view.dotPage(data.put("dot_count", 6)))
+        assertNull(view.dotPage(data.put("dot_count", 5).apply {
+            getJSONArray("items").getJSONObject(1).put("key", "$a:9")
+        }))
+    }
+
     @Test fun dotReloadDoesNotMergeSnapshotsOrDuplicateMessages() {
         val view = RemoteCodexTimeline()
         assertTrue(view.mergeDot(page("b" to "newest").put("before", "b"), false))

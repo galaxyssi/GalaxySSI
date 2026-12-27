@@ -937,7 +937,18 @@ class RemoteCodexActivity : Activity() {
                 watchList()
             }
             selected == DOT && thread == DOT && id == reading && op == "dot_history" -> {
-                val page = timeline.dotPage(event) ?: return
+                val page = timeline.dotPage(event)
+                if (page == null) {
+                    val progress = timeline.dotProgress
+                    // A lost packet must not replace good rows or stall until the full RPC timeout.
+                    main.postDelayed({
+                        if (reading == id && timeline.dotProgress == progress) {
+                            receive(JSONObject().put("op", "error").put("thread", DOT)
+                                .put("request_id", id).put("code", "dot_unavailable"))
+                        }
+                    }, 6000L)
+                    return
+                }
                 reading = ""
                 val previousRevision = timeline.revision
                 val first = previousRevision.isEmpty()
@@ -956,6 +967,7 @@ class RemoteCodexActivity : Activity() {
                 message(when {
                     !timeline.canSendDot -> R.string.remote_codex_dot_failed
                     requested && !sendNow -> R.string.remote_codex_dot_review
+                    timeline.dotPartial -> R.string.remote_codex_dot_partial
                     timeline.items.isEmpty() -> R.string.remote_codex_dot_empty
                     else -> 0
                 })

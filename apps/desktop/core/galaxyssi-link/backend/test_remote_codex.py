@@ -2,6 +2,7 @@
 from contextlib import nullcontext
 import base64
 import json
+import os
 import sqlite3
 from pathlib import Path
 import tempfile
@@ -610,6 +611,135 @@ class RemoteTests(unittest.TestCase):
                 self.call("dot_history")
             read.assert_not_called()
             opened.assert_not_called()
+
+    def test_dot_page_fits_windows_command_line(self):
+        from remote_codex_dot import _VIEW, _PAGE
+        command = _VIEW + "\n$anchor='" + "f" * 32 + "'\n" + _PAGE
+        self.assertLess(len(base64.b64encode(command.encode("utf-16le"))), 32000)
+
+    def read_controls(self, fixture):
+        from remote_codex_dot import _CONTENT, _run
+        # Exercise the same traversal as both Dot readers without opening a desktop window.
+        data = _run(r"""
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$type = [Windows.Automation.ControlType]
+$lists = $type::List
+$all = 0
+function control($kind) { $kind }
+function node($kind, $label, $children=@(), $url='', $class='') {
+    $n = [pscustomobject]@{Current=[pscustomobject]@{Name=$label; ClassName=$class; ControlType=$kind};
+        Children=$children; Url=$url}
+    $n | Add-Member ScriptMethod FindAll {
+        param($scope, $filter)
+        return ,@($this.Children | Where-Object { !$filter -or $_.Current.ControlType -eq $filter })
+    }
+    $n | Add-Member ScriptMethod GetCurrentPropertyValue { $this.Url }
+    return $n
+}
+""" + _CONTENT + r"""
+$lines = [Collections.ArrayList]::new()
+$out = [Collections.ArrayList]::new()
+$role = 'assistant'
+""" + fixture)
+        self.assertIsNotNone(data)
+        return json.loads(data)
+
+    @unittest.skipUnless(os.name == "nt", "Windows accessibility adapter")
+    def test_dot_tables_wrapped_text_images_and_controls(self):
+        result = self.read_controls(r"""
+$link = node $type::Hyperlink 'Site' @() 'https://example.org/'
+$header = node $type::Header '' @((node $type::HeaderItem 'Column'))
+$row = node $type::DataItem '' @((node $type::DataItem 'More: Site' @($link)))
+$table = node $type::Table '' @($header, $row)
+$code = node $type::Custom '' @((node $type::Text 'x = 1'))
+readContent (node $type::Group '' @($code, $table, (node $type::Text 'After')))
+$complete = !$coverage.partial
+readContent (node $type::Group '' @((node $type::Image 'Chart'), (node $type::Edit 'draft')))
+addText
+ConvertTo-Json -InputObject @{complete=$complete; partial=$coverage.partial; parts=@($out)} -Depth 8 -Compress
+""")
+        self.assertTrue(result["complete"])
+        self.assertTrue(result["partial"])
+        self.assertEqual(result["parts"], [
+            dict(role="assistant", text="x = 1"),
+            dict(role="dotTable", cells=[["Column"], ["More: [Site](https://example.org/)"]]),
+            dict(role="assistant", text="After\nChart"),
+        ])
+
+    @unittest.skipUnless(os.name == "nt", "Windows accessibility adapter")
+    def test_dot_list_item_names_keep_bullets_and_inline_links_once(self):
+        lines = self.read_controls(r"""
+$first = node $type::Hyperlink 'Site' @() 'https://example.org/one'
+$second = node $type::Hyperlink 'Site' @() 'https://example.org/two(v2)'
+$sub = node $type::List '' @((node $type::ListItem 'Nested'))
+$list = node $type::List '' @(
+    (node $type::ListItem 'First detail'),
+    (node $type::ListItem 'First detail' @((node $type::Text 'First detail'))),
+    (node $type::ListItem 'See Site and Site.' @($first, $second, $sub)),
+    (node $type::ListItem '' @((node $type::Text 'Fallback'))),
+    (node $type::ListItem 'Secret' @() '' 'sr-only')
+)
+readContent (node $type::Group '' @((node $type::Text 'Heading'), $list, (node $type::Text 'After')))
+ConvertTo-Json -InputObject @($lines) -Compress
+""")
+        self.assertEqual(lines, [
+            "Heading", "\u2022 First detail", "\u2022 First detail",
+            "\u2022 See [Site](https://example.org/one) and [Site](<https://example.org/two(v2)>).",
+            "\u2022 Nested", "Fallback", "After",
+        ])
+
+    @patch("remote_codex_dot._read_view")
+    def test_dot_missing_rows_are_not_reported_as_a_complete_head(self, read):
+        from remote_codex_dot import _window_page
+        row = dict(id="a" * 32, parts=[dict(role="assistant", text="text")])
+        for raw in (dict(rows=[dict(row, parts=[])]), dict(rows=[], more=True),
+                    dict(rows=[row], tailMissing=True), dict(rows=[row, row])):
+            read.return_value = raw
+            with self.assertRaisesRegex(ProjectStop, "dot_unavailable"):
+                _window_page("", "old", False, lambda: True)
+        read.return_value = dict(rows=[row], partial=True)
+        partial = _window_page("", "", False, lambda: True)
+        self.assertTrue(partial["dot_partial"])
+        self.assertEqual(1, partial["dot_count"])
+        read.return_value = dict(rows=[row])
+        full = _window_page("", partial["revision"], False, lambda: True)
+        self.assertFalse(full["dot_partial"])
+        self.assertNotEqual(partial["revision"], full["revision"])
+        self.assertEqual(full["items"], partial["items"])
+
+    @patch("remote_codex_dot.time.sleep")
+    @patch("remote_codex_dot._read_view")
+    def test_dot_confirms_empty_refresh_but_never_reopens_or_replays(self, read, sleep):
+        from remote_codex_dot import _window_page
+        full = dict(rows=[dict(id="a" * 32, parts=[dict(role="assistant", text="text")])])
+        empty = dict(rows=[])
+        read.side_effect = [empty, full, empty, empty, empty, empty]
+        page = _window_page("", "previous", True, lambda: True)
+        self.assertEqual(page["items"][0]["text"], "text")
+        self.assertFalse(read.call_args_list[1].args[1])
+        cleared = _window_page("", page["revision"], False, lambda: True)
+        self.assertEqual(cleared["items"], [])
+        self.assertTrue(_window_page("", cleared["revision"], False, lambda: True)["unchanged"])
+        self.assertEqual(read.call_count, 5)
+        with self.assertRaisesRegex(ProjectStop, "project_access_revoked"):
+            _window_page("", "previous", True, lambda: False)
+        self.assertEqual(read.call_count, 6)
+
+    def test_dot_long_list_keeps_references_with_their_rows_across_packets(self):
+        from remote_codex_dot import _blocks, dot_packets
+        line = "\u2022 Details [Site](https://example.org/details)"
+        body = ("x" * 2380 + "\n" + line + "\n") * 10
+        items = [dict(key=str(i), role=role, text=text)
+                 for i, (role, text) in enumerate(_blocks("assistant", body))]
+        packets = dot_packets(dict(dot_window=True, items=items))
+        self.assertGreater(len(packets), 1)
+        blocks = [item["text"] for packet in packets for item in packet["items"]]
+        self.assertEqual("".join(blocks), body)
+        self.assertEqual(sum(block.count(line) for block in blocks), 10)
+        self.assertTrue(all(len(block) <= 2400 for block in blocks))
 
     @patch("remote_codex_dot._run")
     def test_dot_only_returns_messages_and_preserves_order_and_repeats(self, run):

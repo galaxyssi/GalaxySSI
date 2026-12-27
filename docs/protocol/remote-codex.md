@@ -152,8 +152,15 @@ Keep a verified recovery copy and leave any busy or unverified threads alone.
   older rows using a row: cursor, current revision and the original dot_target.
   Only such a pull may scroll the native message panel to mount older rows.
   Restore its position afterward. Reassemble zero-based part/parts packets
-  within the same request and revision before prepending once. Background
-  polls neither scroll nor activate Dot. A closed view clears stale hints,
+  within the same request, target, revision and cursor before prepending once.
+  On a full window response, optional dot_count counts all blocks across
+  packets, before rendering. Each row uses consecutive zero-based block
+  keys consisting of a 32-digit hexadecimal row ID, a colon and an index.
+  Reject incomplete or duplicate
+  blocks and retry the read, never the send. Render adjacent text blocks of
+  the same row together. Optional dot_partial indicates that the native view
+  did not expose all content; retain the warning on unchanged responses.
+  Background polls neither scroll nor activate Dot. A closed view clears stale hints,
   never the input bar or the draft.
 * dot_send: only a deliberate Send to @dot with text and the last dot_target
   can submit to the native Dot editor. An explicit pull or a Send with
