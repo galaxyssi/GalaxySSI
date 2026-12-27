@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="link_no_app_proxy">Link application proxy: Off</string>
+    <string name="link_http_configured">System HTTP proxy configured · System routing applies</string>
+    <string name="link_http_absent">No system HTTP proxy · System routing applies</string>
+    <string name="link_http_unknown">System HTTP proxy unknown · System routing applies</string>
+    <string name="link_adapter_unknown">Unknown interface</string>
     <string name="communication_channels">Communication channels</string>
     <string name="channel_auto">Prefer Tailscale</string>
     <string name="channel_fallback">Automatic MQTT fallback · MQTT only when off</string>

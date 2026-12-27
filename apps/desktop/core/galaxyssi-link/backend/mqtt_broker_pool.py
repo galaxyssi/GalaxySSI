@@ -23,6 +23,12 @@ from mqtt_multipath_policy import PhysicalKey
 log = logging.getLogger(__name__)
 
 
+class LinkMqttClient(mqtt.Client):
+    """Only Link's broker sockets opt out of Paho MQTT_PROXY and PySocks defaults."""
+    def _get_proxy(self):
+        return None
+
+
 def publish_packet_bytes(topic: str, payload_bytes: int) -> int:
     remaining = 2 + len(topic.encode("utf-8")) + 2 + payload_bytes
     encoded_length_bytes = 1
@@ -91,7 +97,7 @@ class BrokerPool:
 
     @staticmethod
     def _new_client(broker: str, generation: int):
-        client = mqtt.Client(callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
+        client = LinkMqttClient(callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
                              client_id=secrets.token_urlsafe(16), clean_session=True,
                              reconnect_on_failure=False, protocol=mqtt.MQTTv311)
         client.tls_set()
@@ -443,6 +449,21 @@ class BrokerPool:
             self._emit(self._on_publish, PublishReceipt(logical_id, PhysicalKey(broker, generation, int(info.mid)),
                                                        attempt_id, early))
         return logical_id
+
+    def local_endpoints(self):
+        # Only for the authenticated diagnostics endpoint, never /health or logs.
+        endpoints = {}
+        for broker, path in self._paths.items():
+            with path.lock:
+                if not path.connected or not isinstance(path.client, LinkMqttClient):
+                    continue
+                try:
+                    sock = path.client.socket()
+                    if sock is not None:
+                        endpoints[broker] = sock.getsockname()[0]
+                except OSError:
+                    pass  # A concurrent disconnect has no current interface.
+        return endpoints
 
     def snapshot(self) -> dict:
         with self._lock:

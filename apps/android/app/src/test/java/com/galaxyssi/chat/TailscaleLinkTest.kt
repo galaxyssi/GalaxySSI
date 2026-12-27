@@ -168,6 +168,15 @@ class TailscaleLinkTest {
                     assertEquals(index.toString(), receipt.attemptId)
                 }
                 roundTrip(-1, ByteArray(500 * 1024) { it.toByte() })
+                assertNotNull(link.publish(first, "up", "binary-download".toByteArray(), "download"))
+                assertTrue(receipts.poll(6, TimeUnit.SECONDS)!!.brokerAcked)
+                val downloads = List(4) {
+                    val incoming = received.poll(6, TimeUnit.SECONDS)!!
+                    val text = GalaxySSILinkProtocol.openWirePacket(incoming, binding.secret)
+                    assertEquals(text.first().toString().repeat(360750), text)
+                    text.first()
+                }
+                assertEquals("0123", downloads.sorted().joinToString(""))
                 assertTrue(link.supportsStream("pc"))
                 val opaque = ByteArray(360750).also(java.util.Random(118L)::nextBytes)
                 val wire = org.json.JSONObject().put("scheme", "signal").put("from", "phone").put("to", "pc")

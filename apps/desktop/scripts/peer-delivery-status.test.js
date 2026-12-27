@@ -23,6 +23,19 @@ test("legacy sent and failure statuses preserve their existing translations", ()
   }
 });
 
+test("retry is offered only for paused outbound link attachments", () => {
+  const card = {direction: "outbound", attachments: [{link_file: true, artifact_id: "x"}]};
+  for (const delivery_status of ["file_failed", "file_failed_pending"]) {
+    assert.equal(context.peerDeliveryLabel(delivery_status), "文件传输已暂停");
+    assert.equal(context.canRetryPeerFiles({...card, delivery_status}), true);
+    assert.equal(context.canRetryPeerFiles({...card, delivery_status, direction: "inbound"}), false);
+    assert.equal(context.canRetryPeerFiles({...card, delivery_status, attachments: []}), false);
+  }
+  for (const delivery_status of ["sent", "queued", "failed", "delivered", "read"]) {
+    assert.equal(context.canRetryPeerFiles({...card, delivery_status}), false);
+  }
+});
+
 test("unknown states never claim successful delivery", () => {
   for (const status of [undefined, "", "uploading", "constructor", "toString"]) {
     assert.equal(context.peerDeliveryLabel(status), translations.Queued);
@@ -36,7 +49,8 @@ test("contact rendering uses the shared label function", () => {
 
 test("a live file placeholder is scoped to its peer and folded into the final attachment", () => {
   const state = {peerFiles: new Map(), activePeerRouteId: "background"};
-  const view = vm.createContext({state, t: text => text, escapeHtml: text => text, formatBytes: n => String(n)});
+  const view = vm.createContext({state, t: text => text, escapeHtml: text => text, formatBytes: n => String(n),
+    Date: {now: () => 2}, setTimeout() {}, clearTimeout() {}});
   vm.runInContext(source.slice(source.indexOf("function transferKey("), source.indexOf("function renderPeerAttachments(")), view);
   const file = {client_route_id: "a", direction: "inbound", file_id: "x", size_bytes: 500,
     received_bytes: 250, speed: 100, path: "Tailscale", created_at_ms: 2};
@@ -50,4 +64,30 @@ test("a live file placeholder is scoped to its peer and folded into the final at
   assert.match(view.fileProgressHtml({...file, received_bytes: 500, complete: true}), /File received.*100%/s);
   view.rememberPeerFile({...file, received_bytes: 0});
   assert.equal([...state.peerFiles.values()][0].received_bytes, 250);
+});
+
+test("transfer stalls clear stale rates without a new progress event", () => {
+  let now = 1000;
+  let expire;
+  const state = {peerFiles: new Map(), activePeerRouteId: "a"};
+  const row = {dataset: {peerTransfer: JSON.stringify(["a", "outbound", "x"])}};
+  const view = vm.createContext({state, t: text => text, escapeHtml: text => text, formatBytes: String,
+    Date: {now: () => now}, setTimeout: fn => { expire = fn; }, clearTimeout() {},
+    elements: {messages: {querySelectorAll: () => [row]}}});
+  vm.runInContext(source.slice(source.indexOf("function transferKey("), source.indexOf("function peerFileRows(")), view);
+  const file = {client_route_id: "a", direction: "outbound", file_id: "x", size_bytes: 500,
+    received_bytes: 250, speed: 100, path: "Tailscale", progress_ms: now};
+  view.rememberPeerFile(file);
+  assert.match(row.innerHTML, /100\/s/);
+  now += 5010;
+  expire();
+  assert.match(row.innerHTML, /Waiting for file confirmation/);
+  assert.doesNotMatch(row.innerHTML, /100\/s/);
+  assert.match(view.fileProgressHtml({...file, direction: "inbound"}), /Waiting for file data/);
+  view.rememberPeerFile({...file, retrying: true, retry_ms: now});
+  assert.match(row.innerHTML, /Retrying/);
+  assert.doesNotMatch(row.innerHTML, /100\/s/);
+  view.rememberPeerFile({...file, complete: true, received_bytes: 500});
+  expire();
+  assert.match(row.innerHTML, /File received.*100%/s);
 });

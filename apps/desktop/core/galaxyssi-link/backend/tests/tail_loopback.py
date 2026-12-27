@@ -19,6 +19,15 @@ hold_lock = threading.Lock()
 
 def echo(ingress, topic, payload):
     assert topic == "up"
+    if payload == b"binary-download":
+        with link.lock:
+            lanes = link.sessions["phone"].lanes
+            assert len(lanes) == 4 and all(s.binary_down for s in lanes.values())
+            for slot in (2, 0, 3, 1):
+                sealed = seal_wire_packet(str(slot) * 360750, "k" * 43).encode("ascii")
+                assert link.publish(ingress.generation, "down", sealed, "download", chunk=True)
+            assert all(0 < sum(s.sizes.values()) <= 524316 for s in lanes.values())
+        return
     if isinstance(payload, StreamPacket):
         block = decode_block(payload, "k" * 43)
         if block.query.request == "d" * 32:

@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="link_no_app_proxy">通信通道不使用应用层代理</string>
+    <string name="link_http_configured">系统已配置 HTTP 代理 · 仍遵循系统路由</string>
+    <string name="link_http_absent">系统未配置 HTTP 代理 · 仍遵循系统路由</string>
+    <string name="link_http_unknown">系统 HTTP 代理状态未知 · 仍遵循系统路由</string>
+    <string name="link_adapter_unknown">网卡未知</string>
     <string name="communication_channels">通信通道</string>
     <string name="channel_auto">优先使用 Tailscale</string>
     <string name="channel_fallback">断开时自动切换到 MQTT，关闭后仅使用 MQTT</string>

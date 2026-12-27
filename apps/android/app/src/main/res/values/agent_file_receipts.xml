@@ -4,6 +4,8 @@
     <string name="agent_file_retries">Retries: %1$d</string>
     <string name="agent_file_uploading">Transferring</string>
     <string name="agent_file_failed">Transfer failed</string>
+    <string name="peer_file_waiting_data">Waiting for data</string>
+    <string name="peer_file_waiting_ack">Waiting for confirmation</string>
     <string name="agent_file_closed">Transfer ended</string>
     <string name="agent_file_resuming">Resuming transfer</string>
     <string name="agent_file_read">Recognized</string>

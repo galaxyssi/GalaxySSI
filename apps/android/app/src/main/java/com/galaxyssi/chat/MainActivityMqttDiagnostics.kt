@@ -3,6 +3,10 @@ package com.galaxyssi.chat
 import android.view.View
 import android.widget.LinearLayout
 
+internal fun MainActivity.linkRouteLabel(adapter: String?, bytesPerSecond: Long?): String =
+    listOfNotNull(adapter ?: getString(R.string.link_adapter_unknown),
+        bytesPerSecond?.let { android.text.format.Formatter.formatFileSize(this, it) + "/s" }).joinToString(" · ")
+
 internal fun MainActivity.addMqttDeliveryDiagnostics() {
     val snapshot = GalaxySSIMqttClient.transportDiagnostics()
     val paths = GalaxySSIMqttClient.transportPathDiagnostics()
@@ -28,7 +32,9 @@ internal fun MainActivity.addMqttDeliveryDiagnostics() {
         val count = getString(R.string.mqtt_diagnostics_sample_count, stats?.samples ?: 0)
         val activity = getString(R.string.mqtt_diagnostics_path_activity, path?.reconnectAttempts ?: 0L,
             path?.pendingPublishes ?: 0)
-        val row = featureRow(name, "$state\n$activity\n$count\n$detail", R.drawable.ic_protocol_link, "") as LinearLayout
+        val route = if (path?.connected == true)
+            " · " + linkRouteLabel(path.adapter, snapshot?.recentBytesPerSecond?.get(id)) else ""
+        val row = featureRow(name, "$state$route\n$activity\n$count\n$detail", R.drawable.ic_protocol_link, "") as LinearLayout
         row.getChildAt(row.childCount - 1).visibility = View.GONE
         featureContent.addView(row)
     }

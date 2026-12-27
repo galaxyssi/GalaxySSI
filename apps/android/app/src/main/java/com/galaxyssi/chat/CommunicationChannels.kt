@@ -46,6 +46,18 @@ internal fun MainActivity.showCommunicationChannelsPage() {
     val settings = CommunicationChannels(this)
     showFeaturePage(getString(R.string.communication_channels))
     addSectionTitle(getString(R.string.my_agent_connection))
+    val proxy = runCatching {
+        getSystemService(android.net.ConnectivityManager::class.java).defaultProxy != null
+    }.getOrNull()
+    val proxyLabel = when (proxy) {
+        true -> R.string.link_http_configured
+        false -> R.string.link_http_absent
+        null -> R.string.link_http_unknown
+    }
+    featureContent.addView(featureRow(getString(R.string.link_no_app_proxy), getString(proxyLabel),
+        R.drawable.ic_protocol_link, "").apply {
+        (this as android.widget.LinearLayout).getChildAt(childCount - 1).visibility = android.view.View.GONE
+    })
     featureContent.addView(featureSwitchRow(getString(R.string.channel_auto),
         getString(R.string.channel_fallback), R.drawable.ic_protocol_link, settings.automatic).apply {
         setOnClickListener {
@@ -59,7 +71,14 @@ internal fun MainActivity.showCommunicationChannelsPage() {
     links.forEach { link ->
         val scope = GalaxySSILinkDeliveryStore.peerScope(link.routes)
         val address = settings.address(scope)
-        val detail = address.ifEmpty { getString(R.string.channel_detect) }
+        val stats = GalaxySSIMqttClient.tailDiagnostics(scope)
+        val detail = buildString {
+            append(address.ifEmpty { getString(R.string.channel_detect) })
+            if (stats != null) {
+                append("\n").append(linkRouteLabel(stats.adapter, stats.rate))
+                stats.ackMs?.let { append(" · ACK ").append(it).append(" ms") }
+            }
+        }
         val row = featureValueRow(link.desktopName.ifEmpty { link.desktopId }, detail, R.drawable.ic_device_node,
             GalaxySSIMqttClient.desktopChannel(link) ?: getString(R.string.status_disconnected))
         row.setOnClickListener {
