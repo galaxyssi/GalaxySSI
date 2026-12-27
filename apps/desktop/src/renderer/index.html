@@ -105,6 +105,15 @@
             <svg class="lucide lucide-audio-lines" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 10v3M6 6v11M10 3v18M14 8v7M18 5v13M22 10v3"/></svg>
             <span hidden></span>
           </button>
+          <label id="goalModeField" class="goal-mode-field" hidden>
+            <span data-i18n="Goal mode">Goal mode</span>
+            <select id="goalModeSelect">
+              <option value="guide" data-i18n="Plan together">Plan together</option>
+              <option value="auto" selected data-i18n="Smart autopilot">Smart autopilot</option>
+              <option value="delegated" data-i18n="Full delegation">Full delegation</option>
+            </select>
+            <small data-i18n="Within existing permissions">Within existing permissions</small>
+          </label>
           <div class="composer-toolbar">
             <button id="attachButton" class="composer-icon attach-icon" title="Add files" aria-label="Add files">+</button>
             <button id="voiceButton" class="composer-icon voice-icon" title="Voice input" aria-label="Voice input"><span></span></button>

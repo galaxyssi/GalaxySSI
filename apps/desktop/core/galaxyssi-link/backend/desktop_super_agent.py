@@ -27,6 +27,7 @@ from desktop_agent_loop import (
     AgentLoopTrace,
     classify_failure,
 )
+from desktop_goal_delivery import GoalDelivery, parse_desktop_goal
 from desktop_native_tools import (
     APP_LAUNCH,
     APP_LIST,
@@ -121,6 +122,8 @@ class DesktopSuperAgent:
         attachments: list[str],
         response_language: str = "",
         execution_policy: AgentExecutionPolicy | None = None,
+        desktop_access_profile: str = "",
+        goal_agent: str = "",
     ) -> DesktopAgentOutcome:
         self._execution_harness = AgentExecutionHarness(
             task_id,
@@ -133,6 +136,30 @@ class DesktopSuperAgent:
             self._execution_harness.policy.execution_mode
             == AgentExecutionMode.PLAN_ONLY
         )
+        policy = self._execution_harness.policy
+        goal = parse_desktop_goal(prompt)
+        if (goal and not plan_only and not policy.result_contract and not policy.pinned_codex_model
+                and "screen_analysis" not in policy.task_intent_signals):
+            task = self.task_manager.get(task_id)
+            if task is None:
+                raise RuntimeError("A Desktop goal requires a managed task")
+            # The takeover runner appends context to the prompt. Keep the initial
+            # request authoritative and never interpret appended text as a goal.
+            original = parse_desktop_goal(task.prompt)
+            if original and prompt.startswith(task.prompt):
+                goal = original
+            profile = desktop_access_profile or ("restricted" if task.client_route_id else "desktop_executor")
+            candidates = self._delegate_candidates(goal.objective)
+            if goal_agent:
+                candidates = [goal_agent] if goal_agent in candidates else []
+            delivery = GoalDelivery(
+                manager=self.task_manager, task=task, harness=self._execution_harness,
+                deliver=self.deliver, candidates=candidates,
+                goal=goal, compiled_prompt=compiled_prompt, response_language=response_language,
+                access_profile="desktop_executor" if profile == "desktop_executor" else "restricted",
+            )
+            reply = delivery.run()
+            return DesktopAgentOutcome(reply, delivery.state.get("actor", ""))
         self._artifact_finalization = None
         if self._configured_loop_budget is None:
             self.loop_budget = self._budget_for_policy(

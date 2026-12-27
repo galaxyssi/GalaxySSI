@@ -475,6 +475,7 @@ button:disabled { cursor: default; opacity: 0.48; }
 .peer-mode #agentPickerButton,
 .peer-mode #autoModeButton,
 .peer-mode #localModeButton,
+.peer-mode #goalModeField,
 .peer-mode #taskBudgetProfileSelect,
 .peer-mode #executionModeButton { display: none; }
 
@@ -664,6 +665,17 @@ button:disabled { cursor: default; opacity: 0.48; }
 .composer { position: relative; width: min(860px, 100%); min-height: 82px; padding: 9px 11px; overflow: hidden; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); box-shadow: 0 7px 18px rgba(30, 38, 46, 0.06); }
 .composer textarea { width: 100%; height: 35px; max-height: 104px; padding: 4px 3px; resize: none; border: 0; outline: 0; background: transparent; color: #252b30; font-size: 1rem; line-height: 1.45; }
 .composer textarea::placeholder { color: #8c949c; }
+.goal-mode-field:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 3px 6px;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.goal-mode-field select { max-width: 100%; min-height: 28px; padding: 0 6px; border: 0; border-radius: 5px; background: var(--green-soft); color: var(--green-ink); font: inherit; }
+.goal-mode-field:not(:has(option[value="delegated"]:checked)) small { display: none; }
 .composer-toolbar { display: flex; align-items: center; gap: 4px; }
 .composer-toolbar button { height: 28px; border: 0; border-radius: 5px; background: transparent; color: #58626b; }
 .composer-toolbar button:hover { background: #f0f3f5; }

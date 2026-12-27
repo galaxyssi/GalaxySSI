@@ -7,7 +7,7 @@ import threading
 import time
 import uuid
 
-from agent_work_pool import AgentWorkPool, ExecutionKey
+from agent_work_pool import TEAM_CAPACITY, AgentWorkPool, ExecutionKey, local_worker_count
 from agent_worker_client_store import WorkerClientStore
 from agent_worker_leases import _canonical
 from agent_worker_local import WorkerExecutionFenced, WorkerExecutionJournal, WorkerLeaseGuard
@@ -17,15 +17,16 @@ from agent_worker_rpc import WorkerRpcError
 
 
 class WorkerController:
-    def __init__(self, rpc, get_peer, route, ledger, executor, *, max_parallel=10, clock=time.monotonic, rpc_timeout=2, ownership=None):
-        _integer(max_parallel, 1, 10)
+    def __init__(self, rpc, get_peer, route, ledger, executor, *, max_parallel=TEAM_CAPACITY, clock=time.monotonic, rpc_timeout=2, ownership=None):
+        _integer(max_parallel, 1, TEAM_CAPACITY)
         if type(rpc_timeout) not in (int, float) or not 0.01 <= rpc_timeout <= 2:
             raise ValueError("Invalid worker RPC timeout")
         self.rpc, self.get_peer, self.route = rpc, get_peer, route
         self.binding = _binding(get_peer(route))
         self.owner = uuid.uuid4().hex
         self.store, self.journal = WorkerClientStore(ledger), WorkerExecutionJournal(ledger)
-        self.executor, self.capacity, self.clock = executor, max_parallel, clock
+        self.executor, self.clock = executor, clock
+        self.capacity = min(local_worker_count(max_parallel), getattr(executor, "worker_slots", max_parallel))
         self.rpc_timeout = rpc_timeout
         self._control = AgentWorkPool(max_workers=4, max_pending=32)
         self._lock, self._stop = threading.RLock(), threading.Event()
@@ -125,7 +126,7 @@ class WorkerController:
             epoch = self.checkpoint["expected_epoch"] + 1
             if worker.get("incarnation") != self.owner or worker.get("session_epoch") != epoch:
                 raise WorkerExecutionFenced("worker_connect_response_mismatch")
-            self.capacity = min(self.capacity, _integer(worker["max_parallel"], 1, 128))
+            self.capacity = min(self.capacity, _integer(worker["max_parallel"], 1, TEAM_CAPACITY))
             self.checkpoint.update(phase="running", session_epoch=epoch)
             self._state = "running"
         elif slot == "heartbeat":

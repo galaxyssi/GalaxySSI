@@ -17,7 +17,7 @@ from agent_task_run_events import AgentTaskRunEventSink
 from agent_run_storage import RUN_KERNEL_DATABASE_NAME, run_kernel_database_path
 from agent_task_run_migration import migrate_task_run_data
 from agent_task_store import AgentTaskStore, AgentTaskWriteConflict
-from agent_work_pool import AgentQueueFull, AgentWorkPool, ExecutionKey
+from agent_work_pool import TEAM_CAPACITY, AgentQueueFull, AgentWorkPool, ExecutionKey
 from voice_latency import VoiceLatencyTracer, VoiceTraceEvents, voice_latency_tracer
 
 
@@ -333,7 +333,7 @@ class AgentTaskManager:
         self._lock = threading.RLock()
         self._state_changed = threading.Condition(self._lock)
         self._work_pool = work_pool or AgentWorkPool(
-            max_workers=int(os.environ.get("GALAXYSSI_MAX_PARALLEL_TASKS", "10")),
+            max_workers=int(os.environ.get("GALAXYSSI_MAX_PARALLEL_TASKS", TEAM_CAPACITY)),
             max_pending=int(os.environ.get("GALAXYSSI_MAX_PENDING_TASKS", "10000")),
         )
         self._control_work_pool = AgentWorkPool(max_workers=2, max_pending=128)

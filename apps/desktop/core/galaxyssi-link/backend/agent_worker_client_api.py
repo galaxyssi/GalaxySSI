@@ -6,6 +6,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
+from agent_work_pool import TEAM_CAPACITY
 from agent_worker_client_store import WorkerClientStore
 from agent_worker_controller import WorkerController
 from agent_worker_execution import WorkerProcessExecutor
@@ -21,7 +22,7 @@ _LOCK = threading.RLock()
 
 class WorkerActivation(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    max_parallel: StrictInt = Field(default=10, ge=1, le=10)
+    max_parallel: StrictInt = Field(default=TEAM_CAPACITY, ge=1, le=TEAM_CAPACITY)
     sandbox: Literal["read-only", "workspace-write"] = "read-only"
 
 

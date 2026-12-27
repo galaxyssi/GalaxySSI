@@ -686,6 +686,10 @@ def _run_agent_adapter_request(agent_id: str, request: AgentAdapterRequest) -> s
         policy=execution_policy,
     )
     plan_only = harness.policy.execution_mode == AgentExecutionMode.PLAN_ONLY
+    # Internal council replies are JSON, not a partial chat answer or a new deliverable.
+    if (plan_only and request.caller_agent_id == "galaxyssi.desktop.super-agent"
+            and request.checkpoint.get("connector_task_mode") == "desktop_goal_review_v1"):
+        structured_connector_response = True
     contract = execution_contract(harness.policy)
     base_prompt = request.prompt.rstrip()
     if collaboration_context.text:

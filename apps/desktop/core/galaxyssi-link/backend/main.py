@@ -3010,6 +3010,10 @@ class DesktopTaskControlReq(BaseModel):
 
 def _desktop_agent_for(prompt: str, requested: str = "auto") -> str:
     requested_id = str(requested or "auto").strip().lower()
+    if requested_id == "codex":
+        from desktop_goal_delivery import parse_desktop_goal
+        if parse_desktop_goal(prompt):
+            return "desktop"
     if requested_id in {"", "auto", "desktop", "this-desktop"}:
         return "desktop"
     if requested_id.startswith("mcp:"):
@@ -3369,6 +3373,13 @@ def api_start_desktop_task(req: DesktopTaskStartReq, request: Request):
     prompt = str(req.prompt or "").strip()
     if not prompt and not req.attachments:
         raise HTTPException(status_code=400, detail=api_error("desktop_task_empty"))
+    if (prompt.lower().startswith("/goal") and not req.attachments and not req.retry_of
+            and req.execution_mode == "auto_complete" and req.agent_id.strip().lower() in
+            {"", "auto", "desktop", "this-desktop", "codex"}):
+        from desktop_goal_delivery import resume_desktop_goal
+        resumed = resume_desktop_goal(agent_task_manager, req.conversation_id.strip(), prompt, _desktop_resume_runner)
+        if resumed is not None:
+            return resumed.public(include_prompt=True)
     task_id = str(uuid.uuid4())
     conversation_id = str(req.conversation_id or "").strip() or str(uuid.uuid4())
     attachments = _copy_desktop_attachments(task_id, req.attachments)
@@ -3448,6 +3459,7 @@ def api_start_desktop_task(req: DesktopTaskStartReq, request: Request):
                 attachments=attachments,
                 response_language=response_language,
                 execution_policy=desktop_execution_policy,
+                goal_agent="codex" if req.agent_id.strip().lower() == "codex" else "",
             )
             return outcome.reply
         if agent_id.startswith("mcp:"):

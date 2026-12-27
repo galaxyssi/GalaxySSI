@@ -2,6 +2,7 @@
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 from agent_work_pool import AgentQueueFull, AgentWorkPool, ExecutionKey
 
@@ -40,6 +41,27 @@ class AgentWorkPoolTest(unittest.TestCase):
         for future in futures:
             future.result(3)
         self.assertEqual(list("abcabcabc"), observed)
+
+    def test_full_team_shares_bounded_workers_and_deduplicates_pending_jobs(self):
+        with patch("agent_work_pool.os.cpu_count", return_value=12):
+            pool = self.pool()
+        self.assertEqual(pool.snapshot()["team_capacity"], 1024)
+        self.assertEqual(pool.max_workers, 12)
+        release, blockers = self.occupy(pool, 12)
+        seen = []
+        def submit(i):
+            return pool.submit(key(str(i)), lambda: seen.append(i))
+        pending = [submit(i) for i in range(1024)]
+        for index in (10, 128, 1023):
+            self.assertIs(submit(index), pending[index])
+        self.assertEqual(pool.snapshot()["pending"], 1024)
+        self.assertEqual(pool.snapshot()["workers"], 12)
+        release.set()
+        for job in blockers + pending:
+            job.result(5)
+        self.assertEqual(sorted(seen), list(range(1024)))
+        with self.assertRaises(ValueError):
+            self.pool(max_workers=1025)
 
     def test_conversations_alternate_inside_one_app(self):
         pool = self.pool(max_workers=1)
@@ -87,7 +109,8 @@ class AgentWorkPoolTest(unittest.TestCase):
         self.assertEqual("ok", replacement.result(3))
         self.assertEqual([], called)
 
-    def test_ten_thousand_pending_jobs_use_only_ten_workers(self):
+    @patch("agent_work_pool.os.cpu_count", return_value=16)
+    def test_ten_thousand_pending_jobs_use_only_ten_workers(self, _cpu):
         pool = self.pool(max_workers=10, max_pending=10000)
         release, active = self.occupy(pool, 10)
         started = time.monotonic()
