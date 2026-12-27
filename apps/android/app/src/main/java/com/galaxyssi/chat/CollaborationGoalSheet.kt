@@ -8,6 +8,7 @@ import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.text.InputFilter
+import android.text.InputType
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
@@ -43,6 +44,12 @@ internal class CollaborationGoalSheet(
     val objective = field(R.string.collaboration_goal_objective, maxOf(4000, draft.length)).apply { setText(draft) }
     private val result = field(R.string.collaboration_goal_result, 360)
     private val limits = field(R.string.collaboration_goal_limits, 360)
+    private val headcount = if (existingTeam) null else field(R.string.collaboration_size_auto, 12).apply {
+        inputType = InputType.TYPE_CLASS_NUMBER
+        setSingleLine(true)
+        gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        contentDescription = host.getString(R.string.collaboration_size)
+    }
     val submit = Button(context).apply {
         setText(if (existingTeam) R.string.common_send else R.string.collaboration_goal_next)
         isAllCaps = false
@@ -95,6 +102,17 @@ internal class CollaborationGoalSheet(
             }, dp(48), dp(48))
         }, MATCH_PARENT, WRAP_CONTENT)
         body.addView(objective, fieldLayout())
+        headcount?.let { count ->
+            body.addView(LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(TextView(context).apply {
+                    setText(R.string.collaboration_size)
+                    setTextColor(ink)
+                    textSize = 15f
+                }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                addView(count, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1.2f))
+            }, fieldLayout())
+        }
         val choices = RadioGroup(context)
         val options = listOf(
             option(CollaborationInputMode.GUIDED, R.drawable.ic_tab_chat,
@@ -125,10 +143,17 @@ internal class CollaborationGoalSheet(
         window?.setLayout(MATCH_PARENT, WRAP_CONTENT)
     }
 
-    fun input(): CollaborationGoalInput {
+    fun input(): CollaborationGoalInput? {
+        val raw = headcount?.text?.toString().orEmpty()
+        val count = CollaborationGoalInput.parseSize(raw)
+        if (raw.isNotBlank() && count == null) {
+            headcount?.requestFocus()
+            headcount?.error = host.getString(R.string.collaboration_size_error, CollaborationGroup.MAX_MEMBERS)
+            return null
+        }
         val decisions = if (mode != CollaborationInputMode.GUIDED) "" else listOf(result, limits)
             .filter { it.text.isNotBlank() }.joinToString("\n") { "${it.hint} ${it.text.toString().trim()}" }
-        return CollaborationGoalInput(mode, decisions)
+        return CollaborationGoalInput(mode, decisions, count)
     }
 
     private fun dp(value: Int) = host.dp(value)

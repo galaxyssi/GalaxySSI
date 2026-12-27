@@ -334,6 +334,8 @@ internal object AgentTeamPlanCompiler {
         val primary = availableAgents.getValue(primaryRequest.agentId)
         val adaptive = requested.all { it.adaptiveTeam } && (primaryRequest.collaborationGoalInput != null ||
             plan.actions.singleOrNull()?.parameters?.containsKey(PinnedDesktopTeam.PIN) == true)
+        val limit = primaryRequest.collaborationGoalInput?.teamSize
+        require(limit == null || limit == requested.size) { "The selected roster has changed" }
         val memberIds = requested.map(AgentRequestedMember::instanceId)
         val baseMembers = requested.mapIndexed { index, requestedMember ->
             val target = availableAgents.getValue(requestedMember.agentId)
@@ -405,7 +407,8 @@ internal object AgentTeamPlanCompiler {
                 else -> input.mode.phrase + "\n" + plan.goal
             }
             val roster = if (adaptive) baseMembers.map {
-                it.copy(context = it.context + (CollaborationDecisionCouncil.ADAPTIVE to "1"))
+                val context = it.context + (CollaborationDecisionCouncil.ADAPTIVE to "1")
+                it.copy(context = if (limit == null) context else context + (CollaborationGoalInput.LIMIT to limit.toString()))
             }
             else baseMembers
             val expanded = CollaborationResearchWorkflow.expand(roster, routingHint, deferCouncil = pinned)

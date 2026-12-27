@@ -16,6 +16,10 @@ private class GoalModeSelection(context: Context) {
         set(value) { prefs.edit().putString("mode", value.name).apply() }
 }
 
+internal fun Context.collaborationSizeLabel(goal: String, input: CollaborationGoalInput?): String =
+    input?.teamSize?.let { getString(R.string.collaboration_size_fixed, it) }
+        ?: getString(R.string.collaboration_size_initial, CollaborationDecisionCouncil.initialSize(goal))
+
 internal fun CollaborationGoalInput.reviewText(goal: String): String =
     listOf(goal, mode.phrase, decisions).filter(String::isNotBlank).joinToString("\n\n")
 
@@ -102,7 +106,7 @@ private fun MainActivity.showCollaborationGoalEditor(chat: AgentConversation, te
             dialog.objective.error = getString(R.string.agent_empty_goal)
             return@setOnClickListener
         }
-        val input = dialog.input()
+        val input = dialog.input() ?: return@setOnClickListener
         if (!PinnedDesktopTeam.eligibleObjective(goal) || !PinnedDesktopTeam.eligibleObjective(input.reviewText(goal)) ||
             AgentLocalControlCommandPolicy.matches(goal) || AgentTeamControlIntent.parse(goal) != null ||
             AutoGoalTeamCommand.parse(goal) == AutoGoalTeamCommand.Stop) {

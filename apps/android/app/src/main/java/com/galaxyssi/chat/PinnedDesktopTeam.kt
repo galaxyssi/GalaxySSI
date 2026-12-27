@@ -174,9 +174,10 @@ internal object PinnedDesktopTeam {
 
     fun teamId(chat: String) = "$chat:desktop-team"
 
-    fun newGroup(id: String, turn: String, route: Route, names: List<String>, goal: String = ""): CollaborationGroup {
+    fun newGroup(id: String, turn: String, route: Route, names: List<String>, goal: String = "",
+                 size: Int? = null): CollaborationGroup {
         require(turn.isNotBlank())
-        return CollaborationDecisionCouncil.newGroup(id, goal, names, route.target, route.desktop, route.model, turn)
+        return CollaborationDecisionCouncil.newGroup(id, goal, names, route.target, route.desktop, route.model, turn, size)
     }
 
     fun ownsLaunchMembers(group: CollaborationGroup, ids: Collection<String>): Boolean {

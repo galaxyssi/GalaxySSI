@@ -9,6 +9,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CollaborationGoalRecruitmentTest {
+    @Test fun manualHeadcountIsOptionalValidatedAndEnforcedForModelRecruitment() {
+        listOf("", " ", "0", "1", "1.5", "1025", "1000000000000").forEach { assertNull(CollaborationGoalInput.parseSize(it)) }
+        listOf(2, 100, 1024).forEach { assertEquals(it, CollaborationGoalInput.parseSize(" $it ")) }
+        val fixed = people().map { it.copy(context = it.context + (CollaborationGoalInput.LIMIT to "2")) }
+        val plan = CollaborationGoalRecruitment.plan(fixed, JSONArray().put(vacancy()), JSONArray().put(work()), names)
+        assertTrue(plan.error.isNotBlank())
+        assertEquals(fixed, plan.people)
+    }
+
     @Test fun onlyNewIndependentExplorationCanUseAdaptiveSeats() {
         val auto = people().map { member -> member.copy(role = "research contributor",
             context = member.context + (CollaborationDecisionCouncil.ADAPTIVE to "1")) }

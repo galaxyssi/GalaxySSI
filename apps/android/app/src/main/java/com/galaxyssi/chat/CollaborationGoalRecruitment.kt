@@ -20,6 +20,10 @@ internal object CollaborationGoalRecruitment {
                     val choices: Map<String, CollaborationVacancyMatcher.Choice> = emptyMap())
 
     data class Batch(val requests: JSONArray?, val work: JSONArray)
+    private fun capacity(people: List<AgentTeamMember>): Int =
+        people.firstOrNull()?.context?.get(CollaborationGoalInput.LIMIT)?.let {
+            CollaborationGoalInput.parseSize(it) ?: people.size
+        } ?: CollaborationGroup.MAX_MEMBERS
     private val simpleFields = setOf("id", "member", "assignment", "stage", "depends_on",
         "dependency_policy", "independent_review")
 
@@ -43,7 +47,7 @@ internal object CollaborationGoalRecruitment {
         val vacancies = JSONArray()
         val spread = JSONArray()
         val idle = roster.keys - jobs.map { it.getString("member") }.toSet() - checkpoint.coordinatorId
-        var room = CollaborationGroup.MAX_MEMBERS - people.size + idle.count { roster.getValue(it).role == "research contributor" }
+        var room = capacity(people) - people.size + idle.count { roster.getValue(it).role == "research contributor" }
         for (item in jobs) {
             val member = item.getString("member")
             val source = roster.getValue(member)
@@ -131,7 +135,7 @@ internal object CollaborationGoalRecruitment {
                 }
                 val reused = choices[id]?.takeIf { !it.created && !it.bound }?.let { templates.getValue(it.selected) }
                 val person = existing ?: reused ?: run {
-                    require(roster.size < CollaborationGroup.MAX_MEMBERS) { "Group directory is full; reassign existing members instead" }
+                    require(roster.size < capacity(people)) { "Group directory is full; reassign existing members instead" }
                     template.copy(instanceId = personId, deliveryMode = AgentDeliveryMode.IGNORE,
                         role = role, objective = scope, dependsOnAgentIds = emptySet(),
                         context = (template.context - CollaborationGoalLoop.WORK_ID - BINDINGS) + mapOf(

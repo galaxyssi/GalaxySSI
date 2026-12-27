@@ -67,7 +67,7 @@ internal fun MainActivity.reviewDesktopTeam(source: AgentConversation, text: Str
             .setMessage(getString(if (destination == Destination.CURRENT_DRAFT) R.string.desktop_team_confirm_here
                 else R.string.desktop_team_confirm, route.desktop, route.model,
                 getString(route.effort.labelResource()), goalInput?.reviewText(objective) ?: objective,
-                CollaborationDecisionCouncil.initialSize(objective)))
+                collaborationSizeLabel(objective, goalInput)))
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.auto_goal_team_run) { _, _ ->
                 if (eligible()) inspect confirm@{ checked, current ->
@@ -108,7 +108,7 @@ internal fun MainActivity.launchConfirmedDesktopTeam(source: String, destination
         route.desktop, route.effort)
     val names = CollaborationGroupStore.names(this)
     fun create(id: String) = CollaborationGroupStore(this).create(
-        PinnedDesktopTeam.newGroup(id, turn, route, names, objective))
+        PinnedDesktopTeam.newGroup(id, turn, route, names, objective, goalInput?.teamSize))
     var claimed: CollaborationGroup? = null
     if (voiceContact == null) {
         check(PinnedDesktopTeam.destination(applicationContext, agentTranscriptStore, source) {
