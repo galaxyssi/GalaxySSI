@@ -83,6 +83,7 @@ internal object CollaborationEvolutionExperiment {
             }
             require(case.opt("repetitions") is Int && case.getInt("repetitions") > 0) { "repetitions must be a positive integer chosen for this experiment" }
             if (case.getString("purpose") == "feasibility") decimal(case, "threshold")
+            CollaborationPairedTrials.validate(case)
             if (case.has("dimension")) require(text(case, "dimension") in setOf("value", "mechanism", "feasibility", "regression", "transfer")) {
                 "Unknown registered innovation dimension"
             }
@@ -112,6 +113,7 @@ internal object CollaborationEvolutionExperiment {
                 .associateBy { it.getString("id") }
         }.orEmpty()
         val samples = linkedMapOf<String, MutableMap<Pair<String, Int>, BigDecimal>>()
+        val paired = cases.mapValues { CollaborationPairedTrials(it.value) }
         val seenEvidence = hashSetOf<String>()
         val authors = sortedSetOf<String>()
         val totals = JSONObject()
@@ -171,19 +173,24 @@ internal object CollaborationEvolutionExperiment {
                 val values = samples.getOrPut(case.getString("id")) { linkedMapOf() }
                 val key = variant to sample.getInt("repetition")
                 require(key !in values) { "Duplicate case/variant/repetition; do not cherry-pick or count the same trial twice" }
-                values[key] = decimal(sample, "value")
+                val measured = decimal(sample, "value")
+                paired.getValue(case.getString("id")).record(sample, key, measured)
+                values[key] = measured
             }
         }
         val evaluated = JSONArray()
         var incomplete = false
         var regression = false
+        var fallbackDependent = false
         var targetsPass = true
         var transferPass = true
         var feasible = true
         cases.values.forEach { case ->
             val repetitions = case.getInt("repetitions")
             val values = samples[case.getString("id")].orEmpty()
+            val changes = paired.getValue(case.getString("id")).summarize(values)
             val row = JSONObject().put("case_id", case.getString("id")).put("purpose", case.getString("purpose"))
+                .put("paired_changes", changes)
                 .put("received_samples", values.size).put("expected_samples", repetitions.toLong() * 2)
             if (values.size.toLong() != repetitions.toLong() * 2) {
                 incomplete = true
@@ -201,10 +208,15 @@ internal object CollaborationEvolutionExperiment {
                     else -> gain > BigDecimal.ZERO && gain >= decimal(case, "minimum_gain")
                 }
                 val retained = protected[case.getString("id")]?.let { CollaborationCapabilityRetention.passes(it, candidate) } ?: true
-                val passes = relativePass && retained
+                val strict = case.has(CollaborationPairedTrials.FIELD)
+                val lost = strict && (changes.getInt("worsened") > 0 || changes.getInt("direct_losses") > 0)
+                val fallback = strict && changes.getInt("candidate_fallback_passes") > 0
+                if (lost) regression = true
+                if (fallback) fallbackDependent = true
+                val passes = relativePass && retained && !lost && !fallback
                 if (!retained) regression = true
                 protected[case.getString("id")]?.let { row.put("retained_anchor", it.getString("anchor")).put("retention_passed", retained) }
-                if (case.getString("purpose") == "regression" && !passes) regression = true
+                if (case.getString("purpose") == "regression" && !relativePass) regression = true
                 if (case.getString("purpose") == "target" && !passes) targetsPass = false
                 if (case.getString("purpose") == "transfer" && !passes) transferPass = false
                 if (case.getString("purpose") == "feasibility" && !passes) feasible = false
@@ -220,6 +232,7 @@ internal object CollaborationEvolutionExperiment {
             incomplete -> "incomplete"
             !feasible -> "infeasible"
             regression -> "regressed"
+            fallbackDependent -> "fallback_dependent"
             spec.has(CollaborationTransferStudy.KIND) && !transferPass -> "transfer_not_demonstrated"
             !targetsPass -> "inconclusive"
             cases.values.none { it.getString("purpose") == "target" } -> "feasibility_measured"

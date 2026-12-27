@@ -19,7 +19,8 @@ internal object CollaborationTeamOrganizationProjection {
     }
     data class Ownership(val generation: Long, val bindings: List<Binding>, val retired: Set<OwnerKey> = emptySet())
     data class HostEvent(val generation: Long, val event: AgentSubagentEvent)
-    data class Receipt(val owner: OwnerKey, val personId: String, val sequence: Long, val resultDigest: String)
+    data class Receipt(val owner: OwnerKey, val personId: String, val sequence: Long, val resultDigest: String,
+                       val workSignature: String = "")
     data class Ledger(val finishedWork: Set<String> = emptySet(), val finishedAuthors: Map<String, String> = emptyMap(),
                       val receipts: Map<String, Receipt> = emptyMap())
     data class Projection(
@@ -101,7 +102,8 @@ internal object CollaborationTeamOrganizationProjection {
                 if (trusted.status == AgentSubagentStatus.SUCCEEDED && binding.workId.isNotBlank() && binding.workId !in finished) {
                     finished += binding.workId
                     authors[binding.workId] = binding.personId
-                    receipts[binding.workId] = Receipt(binding.key(scope), binding.personId, requireNotNull(event).sequence, resultDigest(trusted))
+                    receipts[binding.workId] = Receipt(binding.key(scope), binding.personId, requireNotNull(event).sequence,
+                        resultDigest(trusted), CollaborationTeamOrganization.storedSignature(binding.member))
                 }
             }
             val savedTerminal = receipt != null && receipt.owner == binding.key(scope) && (sequence == null || sequence <= receipt.sequence)
@@ -164,7 +166,9 @@ internal object CollaborationTeamOrganizationProjection {
         val rows = JSONObject().apply { projection.ledger.receipts.toSortedMap().forEach { (work, receipt) ->
             put(work, JSONObject().put("run_id", receipt.owner.runId).put("dispatch_id", receipt.owner.dispatchId)
                 .put("generation", receipt.owner.generation).put("person_id", receipt.personId)
-                .put("sequence", receipt.sequence).put("result_sha256", receipt.resultDigest))
+                .put("sequence", receipt.sequence).put("result_sha256", receipt.resultDigest).apply {
+                    if (receipt.workSignature.isNotBlank()) put("work_signature", receipt.workSignature)
+                })
         } }
         return mapOf(CollaborationGoalLoop.FINISHED_WORK to JSONArray(projection.finishedWork.sorted()).toString(),
             CollaborationGoalLoop.FINISHED_AUTHORS to JSONObject(projection.finishedAuthors.toSortedMap()).toString(),
@@ -185,7 +189,8 @@ internal object CollaborationTeamOrganizationProjection {
             authors.keys().asSequence().associateWith { authors.getString(it) }, rows.keys().asSequence().associateWith { key ->
                 val row = rows.getJSONObject(key)
                 Receipt(OwnerKey(row.getString("run_id"), row.getString("dispatch_id"), exactLong(row, "generation")),
-                    row.getString("person_id"), exactLong(row, "sequence"), row.getString("result_sha256"))
+                    row.getString("person_id"), exactLong(row, "sequence"), row.getString("result_sha256"),
+                    row.optString("work_signature"))
             })
     }
 

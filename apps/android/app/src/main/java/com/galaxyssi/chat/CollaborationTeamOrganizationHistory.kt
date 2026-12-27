@@ -18,10 +18,6 @@ internal object CollaborationTeamOrganizationHistory {
         val results = projection.latestResults
         val dispatches = projection.ownership.bindings.map { it.member }
         val workers = dispatches.filter { !it.context[CollaborationGoalLoop.WORK_ID].isNullOrBlank() }
-        fun signature(member: AgentTeamMember): String = runCatching {
-            JSONObject(member.context[CollaborationTeamOrganization.SIGNATURES].orEmpty())
-                .optString(member.context.getValue(CollaborationGoalLoop.WORK_ID))
-        }.getOrDefault("")
         val fresh = workers.mapNotNull { member ->
             val result = results[member.memberId]?.takeIf { it.status.isTerminal } ?: return@mapNotNull null
             val observed = projection.verifiedResults[member.memberId] == result
@@ -36,7 +32,7 @@ internal object CollaborationTeamOrganizationHistory {
                 modelId = member.context["collaboration_model_id"].orEmpty(), role = member.role,
                 stage = member.context[CollaborationResearchWorkflow.STAGE].orEmpty(),
                 workId = member.context.getValue(CollaborationGoalLoop.WORK_ID),
-                signature = if (observed) signature(member) else "", outcome = outcome,
+                signature = if (observed) CollaborationTeamOrganization.storedSignature(member) else "", outcome = outcome,
                 elapsedMillis = if (outcome != CollaborationTeamOrganization.Outcome.UNKNOWN && result.startedAtMillis > 0 &&
                     result.completedAtMillis >= result.startedAtMillis) result.completedAtMillis - result.startedAtMillis else null,
                 provenanceSource = if (observed) result.provenance.source else "")
@@ -44,14 +40,15 @@ internal object CollaborationTeamOrganizationHistory {
         val observations = (previous + fresh).associateBy { it.dispatchId }.values.toList().takeLast(MAX_OBSERVATIONS)
         val inFlight = projection.active.map { it.member }.map {
             CollaborationTeamOrganization.InFlight(CollaborationTeamOrganization.person(it),
-                it.context[CollaborationGoalLoop.WORK_ID] ?: "dispatch:${it.memberId}", signature(it))
+                it.context[CollaborationGoalLoop.WORK_ID] ?: "dispatch:${it.memberId}", CollaborationTeamOrganization.storedSignature(it))
         }
         val coordinator = record.definition.members.firstOrNull { it.memberId == record.definition.primaryMemberId }
             ?.context?.get(CollaborationResearchWorkflow.PERSON).orEmpty()
         val checkpoint = CollaborationTeamOrganization.Checkpoint(coordinatorId = coordinator,
             settled = projection.settled,
             inFlight = inFlight, observations = observations,
-            finishedWork = projection.finishedWork, finishedAuthors = projection.finishedAuthors)
+            finishedWork = projection.finishedWork, finishedAuthors = projection.finishedAuthors,
+            receipts = projection.ledger.receipts)
         return Snapshot(checkpoint, encode(observations, record.request.runId, group))
     }
 

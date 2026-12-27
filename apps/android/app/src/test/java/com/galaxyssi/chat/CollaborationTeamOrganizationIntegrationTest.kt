@@ -86,6 +86,20 @@ class CollaborationTeamOrganizationIntegrationTest {
         }
     }
 
+    @Test fun successfulSignatureSurvivesMetricsEvictionAndCheckpointReload() {
+        val batch = Array(134) { work("w$it", assignment = "Check isolated item $it") }
+        val first = advance(initial(assessment(*batch)))
+        val next = advance(settle(first, assessment(work("extra", "backup", assignment = "Inspect extra item"))))
+        assertEquals(CollaborationTeamOrganizationHistory.MAX_OBSERVATIONS, history(next).size)
+        assertFalse(history(next).any { it.workId == "w0" })
+        val receipts = CollaborationTeamOrganizationProjection.readLedger(next).receipts
+        assertEquals(134, receipts.size)
+        assertTrue(receipts.getValue("w0").workSignature.isNotBlank())
+        val duplicate = advance(settle(next, assessment(work("renamed", "backup", assignment = "Check isolated item 0"))))
+        assertTrue(workers(duplicate).isEmpty())
+        assertTrue(duplicate.request.context[CollaborationGoalRecruitment.FEEDBACK].toString().contains("work w0"))
+    }
+
     @Test fun historicalDuplicateUnderNewIdRepairsWithoutStoppingOrReplayingTheGoal() {
         val first = advance(initial(assessment(work("build"))))
         val second = advance(settle(first, assessment(work("renamed-build"))))
@@ -218,6 +232,11 @@ class CollaborationTeamOrganizationIntegrationTest {
         val next = advance(completed)
         // reviewer has no comparable observations, so it must not be treated as free or successful.
         assertEquals("author", workers(next).single().context[CollaborationResearchWorkflow.PERSON])
+        val allocation = JSONObject(next.request.context[CollaborationTeamOrganizationContext.SUMMARY].toString())
+            .getJSONObject("vacancy_assignment")
+        assertEquals(1, allocation.getInt("multiple_options"))
+        assertEquals(1, allocation.getInt("reused"))
+        assertEquals(0, allocation.getInt("created"))
         val withoutUnknown = completed.copy(definition = completed.definition.copy(members = completed.definition.members.filterNot {
             it.memberId == "reviewer" && it.context[CollaborationGoalLoop.ROSTER] == "true"
         }))

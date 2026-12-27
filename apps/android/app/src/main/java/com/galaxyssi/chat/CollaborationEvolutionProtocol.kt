@@ -140,6 +140,11 @@ internal object CollaborationEvolutionProtocol {
         ${CollaborationEvolutionExperiment.RESULT_GUIDANCE}
         Read all original observation pages first. Partial results are stored as incomplete, never discarded or called success.
         A target/transfer case passes only with positive gain >= minimum_gain. A regression passes if gain >= -tolerance.
+        For paired pass/fail trials, preregister case.paired_acceptance={test_suite_sha256:<fixed lowercase digest>},
+        direction=maximize. Original tool measurements must include value=0|1, test_suite_sha256, case_key (same for both
+        variants at a repetition, unique per variant), acceptance_path=direct|fallback and tested_sha256 (equal to
+        variant_sha256 only for direct tests). Report fixes, regressions and fallback passes separately. Missing pairs,
+        any lost pass or a candidate fallback pass prevent retention. Never infer success from a handoff.
         All planned repetitions must be present. Missing measurements, a failed target or regression prevent retention.
         Failed transfer does not imply failure in the original domain; inspect per-case state and narrow applicability accordingly.
         A new case/design/target revision needs a new plan. Reuse stored observations after reconnect; do not repeat tools for a lost receipt.

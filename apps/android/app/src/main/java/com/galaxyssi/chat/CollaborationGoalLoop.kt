@@ -242,7 +242,8 @@ internal object CollaborationGoalLoop {
         val recruits = acceptedAssessment?.optJSONArray("recruit")
         val recruitment = if (acceptedAssessment == null) CollaborationGoalRecruitment.Plan(existingPeople, emptyMap())
             else CollaborationGoalRecruitment.plan(existingPeople, recruits, requested,
-                if (recruits != null && recruits.length() > 0) recruitmentNames() else emptyList(), organizationHistory?.checkpoint)
+                if (recruits != null && recruits.length() > 0) recruitmentNames() else emptyList(),
+                organizationHistory?.checkpoint?.copy(milestoneAuthors = availableMilestones.mapValues { it.value.getString("person_id") }))
         val people = recruitment.people
         var byPerson = people.associateBy { it.context.getValue(CollaborationResearchWorkflow.PERSON) }
         var coordinator = byPerson.getValue(coordinatorPerson)
@@ -419,7 +420,8 @@ internal object CollaborationGoalLoop {
                 RETRY_AT to (now + retryDelay).toString(), STALLED to stalled.toString()) +
                 if (projection != null && organizationHistory != null && organization != null)
                     CollaborationTeamOrganizationProjection.finishedContext(projection) +
-                        CollaborationTeamOrganizationContext.checkpointContext(record, organizationHistory, organization)
+                        CollaborationTeamOrganizationContext.checkpointContext(record, organizationHistory, organization,
+                            if (graph.error.isBlank()) recruitment.choices else emptyMap())
                 else emptyMap()),
             events = emptyList(), interruptedAtMillis = now.coerceAtLeast(1L), updatedAtMillis = now)
     }

@@ -36,7 +36,9 @@ internal object CollaborationTeamOrganization {
         val inFlight: List<InFlight> = emptyList(),
         val observations: List<Observation> = emptyList(),
         val finishedWork: Set<String> = emptySet(),
-        val finishedAuthors: Map<String, String> = emptyMap()
+        val finishedAuthors: Map<String, String> = emptyMap(),
+        val receipts: Map<String, CollaborationTeamOrganizationProjection.Receipt> = emptyMap(),
+        val milestoneAuthors: Map<String, String> = emptyMap()
     )
     data class Subgroup(val id: String, val workIds: List<String>, val people: Set<String>)
     data class Decision(
@@ -75,8 +77,20 @@ internal object CollaborationTeamOrganization {
                 }
             }.toString().toByteArray(Charsets.UTF_8)).toString()
 
+    fun storedSignature(member: AgentTeamMember): String = runCatching {
+        JSONObject(member.context[SIGNATURES].orEmpty()).optString(member.context.getValue(CollaborationGoalLoop.WORK_ID))
+    }.getOrDefault("")
+
     fun validateWork(work: List<JSONObject>, checkpoint: Checkpoint) {
         val seen = linkedMapOf<String, String>()
+        // Metrics are sampled, but a successful handoff must not disappear at the cache boundary.
+        val delivered = mutableMapOf<String, Pair<String, String>>()
+        checkpoint.observations.filter { it.outcome == Outcome.SUCCEEDED && it.signature.isNotBlank() }.forEach {
+            delivered[it.signature] = it.workId to it.dispatchId
+        }
+        checkpoint.receipts.forEach { (id, receipt) ->
+            if (receipt.workSignature.isNotBlank()) delivered[receipt.workSignature] = id to receipt.owner.dispatchId
+        }
         work.forEach { item ->
             val id = CollaborationWorkGraph.id(item)
             val key = signature(item)
@@ -94,11 +108,9 @@ internal object CollaborationTeamOrganization {
                 require(duplicate == null) {
                     "Duplicate work $id and $duplicate: reuse one stable work ID and its dependencies, or describe intentional replication"
                 }
-                val prior = checkpoint.observations.lastOrNull {
-                    it.signature == key && it.outcome == Outcome.SUCCEEDED && it.workId != id
-                }
+                val prior = delivered[key]?.takeUnless { it.first == id }
                 require(prior == null) {
-                    "Work $id repeats successful dispatch ${prior?.dispatchId} (work ${prior?.workId}); recall its original, " +
+                    "Work $id repeats successful dispatch ${prior?.second} (work ${prior?.first}); recall its original, " +
                         "reuse its stable work ID, or describe intentional replication. Dispatch success is not goal acceptance. " +
                         "If preserved criteria changed, that alone does not prove this job has new material inputs. " +
                         "For a mapping-only revision, recall saved artifacts and use work.replication={reason,difference} " +
@@ -111,30 +123,11 @@ internal object CollaborationTeamOrganization {
         }
     }
 
-    fun availableForReuse(member: AgentTeamMember, work: List<JSONObject>, occupied: Set<String>, checkpoint: Checkpoint): Boolean {
-        val id = person(member)
-        val targetAuthors = work.filter(::review).flatMap { CollaborationWorkGraph.dependencies(it) }
-            .mapNotNullTo(hashSetOf()) { checkpoint.finishedAuthors[it] }
-        return id !in occupied && id !in targetAuthors && id != checkpoint.coordinatorId &&
-            member.deliveryMode != AgentDeliveryMode.RESPOND && checkpoint.inFlight.none { it.personId == id }
-    }
-
-    fun reusable(
-        people: List<AgentTeamMember>, template: AgentTeamMember, requestedRole: String,
-        work: List<JSONObject>, occupied: Set<String>, checkpoint: Checkpoint
-    ): AgentTeamMember? {
-        val candidates = people.filter {
-            availableForReuse(it, work, occupied, checkpoint) &&
-                it.context[CollaborationGoalRecruitment.PUBLISHED] != "false" &&
-                it.agentId == template.agentId && it.requiredCapabilities == template.requiredCapabilities &&
-                it.context["collaboration_group_id"] == template.context["collaboration_group_id"] &&
-                it.context["collaboration_model_id"].orEmpty() == template.context["collaboration_model_id"].orEmpty() &&
-                role(it.role) == role(requestedRole)
-        }
-        if (candidates.size < 2) return candidates.firstOrNull()
-        val stages = work.map { it.optString("stage") }.toSet()
-        if (stages.size != 1) return candidates.first()
-        val samples = candidates.associateWith { candidate -> checkpoint.observations.filter {
+    /** The host first filters permissions, active work and authorship. A missing metric is never a zero. */
+    fun ranked(candidates: List<AgentTeamMember>, stages: Set<String>, checkpoint: Checkpoint): List<AgentTeamMember> {
+        if (candidates.size < 2 || stages.size != 1 || candidates.size > checkpoint.observations.size) return candidates
+        val byPerson = checkpoint.observations.groupBy { it.personId }
+        val samples = candidates.associateWith { candidate -> byPerson[person(candidate)].orEmpty().filter {
             it.personId == person(candidate) && it.agentId == candidate.agentId &&
                 it.modelId == candidate.context["collaboration_model_id"].orEmpty() && role(it.role) == role(candidate.role) &&
                 it.stage in stages
@@ -151,11 +144,13 @@ internal object CollaborationTeamOrganization {
                 if (costsKnown) add(rows.map { it.costUsdMicros!!.toDouble() }.average())
             }
         }
+        if (!outcomesKnown && !elapsedKnown && !costsKnown) return candidates
         val measured = candidates.associateWith(::metrics)
-        return candidates.first { candidate -> candidates.none { alternative ->
+        val (front, rest) = candidates.partition { candidate -> candidates.none { alternative ->
             val pairs = measured.getValue(alternative).zip(measured.getValue(candidate))
             pairs.all { (a, b) -> a <= b } && pairs.any { (a, b) -> a < b }
         } }
+        return front + rest
     }
 
     fun allocate(people: List<AgentTeamMember>, work: List<JSONObject>, checkpoint: Checkpoint): Decision {
@@ -189,9 +184,12 @@ internal object CollaborationTeamOrganization {
         val canContract = checkpoint.settled && checkpoint.inFlight.isEmpty() && checkpoint.coordinatorId.isNotBlank() &&
             people.any { person(it) == checkpoint.coordinatorId }
         val standby = if (canContract) people.mapTo(linkedSetOf(), ::person) - active else emptySet()
+        val workByPerson = pending.groupBy { it.getString("member") }
+        val groupsByPerson = mutableMapOf<String, MutableList<String>>()
+        groups.forEach { group -> group.people.forEach { groupsByPerson.getOrPut(it) { mutableListOf() }.add(group.id) } }
         val annotated = people.map { member ->
             val id = person(member)
-            val assigned = pending.filter { it.optString("member") == id }
+            val assigned = workByPerson[id].orEmpty()
             val signatures = JSONObject().apply { assigned.forEach { put(CollaborationWorkGraph.id(it), signature(it)) } }
             val state = when {
                 id in active -> "active"
@@ -199,7 +197,7 @@ internal object CollaborationTeamOrganization {
                 else -> member.context[STATE] ?: "retained"
             }
             member.copy(context = member.context + mapOf(STATE to state,
-                SUBGROUPS to JSONArray(groups.filter { id in it.people }.map { it.id }).toString(),
+                SUBGROUPS to JSONArray(groupsByPerson[id].orEmpty()).toString(),
                 SIGNATURES to signatures.toString()))
         }
         return Decision(annotated, groups, active, standby, canContract)

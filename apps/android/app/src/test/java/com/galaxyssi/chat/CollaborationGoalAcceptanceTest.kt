@@ -116,6 +116,32 @@ class CollaborationGoalAcceptanceTest {
         assertEquals("achieved", CollaborationGoalLoop.disposition(raw, f.prior, acceptanceVerified = true))
     }
 
+    @Test fun hostTraceDistinguishesExactReviewVersionsEvidenceAndFinalAcceptance() {
+        for (kind in listOf("decision", CollaborationReviewContract.KIND)) {
+            val f = Fixture(reviewKind = kind, tool = "fixture", reviewCitesOriginal = true)
+            val receipt = f.evaluate()
+            assertTrue(receipt.feedback, receipt.accepted)
+            val restored = CollaborationAcceptanceReceipt.decode(receipt.encode())!!
+            val row = JSONObject(restored.reviewTrail).getJSONArray("bound_reviews").getJSONObject(0)
+            for ((field, ref) in listOf("delivery" to f.delivery, "review" to f.review)) {
+                val pointer = row.getJSONObject(field)
+                for (key in listOf("object_id", "revision", "sha256")) assertEquals(ref.get(key), pointer.get(key))
+                assertFalse(pointer.has("body"))
+            }
+            assertEquals(kind, row.getJSONObject("review").getString("kind"))
+            assertEquals(1, row.getInt("complete_evidence_reads"))
+            assertTrue(row.getBoolean("criterion_checks_passed"))
+            val old = receipt.encode().apply { remove("review_trail") }
+            assertEquals("", CollaborationAcceptanceReceipt.decode(old)!!.reviewTrail)
+        }
+        val missing = Fixture(tool = "fixture", reviewCitesOriginal = true, reviewReadsOriginal = false).evaluate()
+        assertFalse(missing.accepted)
+        val attempted = JSONObject(missing.reviewTrail).getJSONArray("bound_reviews").getJSONObject(0)
+        assertEquals("supported", attempted.getString("selected_verdict"))
+        assertFalse(attempted.getBoolean("criterion_checks_passed"))
+        assertFalse(attempted.has("complete_evidence_reads"))
+    }
+
     @Test fun typedReviewUsesTheSameHostAcceptanceChecks() {
         val independent = Fixture(reviewKind = CollaborationReviewContract.KIND)
         assertTrue(independent.evaluate().accepted)
