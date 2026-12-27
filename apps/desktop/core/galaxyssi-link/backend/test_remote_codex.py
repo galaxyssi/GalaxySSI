@@ -424,6 +424,160 @@ class RemoteTests(unittest.TestCase):
         self.call("list", view="active", query="chat 10099")
         self.assertEqual([i["title"] for i in self.events[-1][1]["entries"]], ["Chat 10099"])
 
+    def dot_editor(self, window, messages):
+        self.client.composer = NativeComposer(window)
+        location = patch("remote_codex_dot.dot_location", return_value="/dots/owner~thread")
+        history = patch("remote_codex_dot._read_messages", side_effect=lambda *args: list(messages))
+        self.addCleanup(location.stop)
+        self.addCleanup(history.stop)
+        route = location.start()
+        history.start()
+        self.call("dot_history", thread="@dot")
+        return route, self.events[-1][1]["dot_target"]
+
+    def test_dot_send_only_acknowledges_a_new_native_user_row_and_never_replays(self):
+        messages = [("user", "repeat"), ("assistant", "ok")]
+        submits = []
+        def window(op, target, title, *, goal, validate, checkpoint):
+            validate()
+            checkpoint()
+            submits.append((op, target, goal))
+            messages.append(("user", goal))
+            return "invoked"
+
+        _, target = self.dot_editor(window, messages)
+        request = dict(thread="@dot", text="repeat", dot_target=target, request_id=uuid.uuid4().hex)
+        self.call("dot_send", **request)
+        self.assertEqual([e[0] for e in self.events[-2:]], ["received", "dot_sent"])
+        saved = self.events[-1][1]
+        self.assertEqual(saved["dot_target"], target)
+        self.assertEqual([item["text"] for item in saved["items"]], ["repeat", "ok", "repeat"])
+        with self.assertRaisesRegex(ProjectStop, "project_unconfirmed"):
+            self.call("dot_send", **request)
+        self.assertEqual(submits, [("send", "@dot", "repeat")])
+        self.assertNotIn("thread/start", self.fake.log)
+        self.assertNotIn("turn/start", self.fake.log)
+
+    def test_dot_rechecks_destination_grant_and_draft_before_invoke(self):
+        calls = []
+        def window(op, *args, **kw):
+            calls.append(op)
+            return "native_draft"
+        route, target = self.dot_editor(window, [])
+        request = dict(thread="@dot", text="check", dot_target=target)
+        for field in (dict(thread=self.thread["id"]), dict(dot_target=""), dict(activate=True),
+                      dict(text=" "), dict(branch_ref="x"), dict(text="x" * 16001)):
+            with self.assertRaisesRegex(ProjectStop, "project_invalid"):
+                self.call("dot_send", **{**request, **field})
+        with self.assertRaisesRegex(ProjectStop, "project_stale"):
+            self.call("dot_send", owner="another", **request)
+        with self.assertRaisesRegex(ProjectStop, "project_access_revoked"):
+            self.call("dot_send", active=lambda: False, **request)
+        route.return_value = "/dots/owner~other"
+        with self.assertRaisesRegex(ProjectStop, "dot_closed"):
+            self.call("dot_send", **request)
+        self.assertFalse(calls)
+        route.return_value = "/dots/owner~thread"
+        with self.assertRaisesRegex(ProjectStop, "native_draft"):
+            self.call("dot_send", **request)
+        self.assertEqual(calls, ["send"])
+
+    def test_dot_manual_refresh_can_reopen_only_the_original_target(self):
+        route, target = self.dot_editor(lambda *a: self.fail("no send"), [])
+        with patch("remote_codex_dot._read_messages", return_value=[]) as read:
+            route.return_value = None
+            with self.assertRaisesRegex(ProjectStop, "dot_closed"):
+                self.call("dot_history", thread="@dot", dot_target=target)
+            read.assert_not_called()
+            route.side_effect = [None, "/dots/owner~thread", None, "/dots/owner~other"]
+            self.call("dot_history", thread="@dot", dot_target=target, activate=True)
+            self.assertEqual(self.events[-1][1]["dot_target"], target)
+            self.assertTrue(read.call_args.args[0])
+            with self.assertRaisesRegex(ProjectStop, "dot_closed"):
+                self.call("dot_history", thread="@dot", dot_target=target, activate=True)
+
+    def test_dot_manual_pull_reads_thirty_rows_and_keeps_duplicate_text_in_order(self):
+        _, target = self.dot_editor(lambda *a: self.fail("read only"), [])
+        def row(i):
+            return dict(id=f"{i:032x}", parts=[dict(role="assistant", text="same" * 460)])
+        recent = dict(rows=[row(30), row(31)], more=True)
+        earlier = dict(rows=[row(i) for i in range(30)], more=False)
+        args = dict(thread="@dot", dot_target=target, page_size=30)
+        with patch("remote_codex_dot._read_view", side_effect=[recent, earlier, recent]) as read:
+            self.call("dot_history", **args)
+            head = self.events[-1][1]
+            self.assertEqual(head["before"], "row:" + row(30)["id"])
+            offset = len(self.events)
+            self.call("dot_history", **args, pull=True, before=head["before"], revision=head["revision"])
+            packets = [e for op, e in self.events[offset:] if op == "dot_history"]
+            self.assertGreater(len(packets), 1)
+            self.assertEqual([e["part"] for e in packets], list(range(len(packets))))
+            self.assertTrue(all(not e["before"] and len(json.dumps(e)) < 19000 for e in packets))
+            self.assertEqual([x["key"] for e in packets for x in e["items"]],
+                             [row(i)["id"] + ":0" for i in range(30)])
+            self.call("dot_history", **args, revision=head["revision"])
+            self.assertTrue(self.events[-1][1]["unchanged"])
+            self.assertTrue(all(not c.args[1] for c in read.call_args_list))
+
+    def test_dot_virtual_scroll_requires_a_valid_explicit_pull(self):
+        _, target = self.dot_editor(lambda *a: self.fail("read only"), [])
+        args = dict(thread="@dot", dot_target=target, pull=True, page_size=30,
+                    before="row:" + "d" * 32, revision="0" * 64)
+        with patch("remote_codex_dot._run") as run:
+            for override in [dict(pull=False), dict(before="row:invalid"), dict(activate=True),
+                             dict(revision="bad"), dict(dot_target=""), dict(page_size=999),
+                             dict(dot_target="e" * 64)]:
+                with self.assertRaises(ProjectStop):
+                    self.call("dot_history", **{**args, **override})
+            run.assert_not_called()
+
+    def test_dot_reopen_rechecks_original_before_sending(self):
+        route, target = self.dot_editor(lambda *a, **kw: self.fail("wrong view"), [])
+        route.side_effect = [None, "/dots/owner~other"]
+        with patch("remote_codex_dot._run", return_value=b"opened") as launch, \
+                patch("remote_codex_dot.time.sleep"), self.assertRaisesRegex(ProjectStop, "dot_closed"):
+            self.call("dot_send", thread="@dot", text="stay here", dot_target=target, reopen=True)
+        launch.assert_called_once()
+
+    def test_dot_missing_receipt_is_uncertain_and_cannot_reclick(self):
+        actions = []
+        def window(op, *args, **kw):
+            kw["checkpoint"]()
+            actions.append(op)
+            return "invoked"
+        _, target = self.dot_editor(window, [("user", "same")])
+        data = dict(thread="@dot", text="same", dot_target=target, request_id=uuid.uuid4().hex)
+        with patch("remote_codex_dot.time.sleep"), self.assertRaisesRegex(ProjectStop, "native_verify"):
+            self.call("dot_send", **data)
+        with self.assertRaisesRegex(ProjectStop, "project_unconfirmed"):
+            self.call("dot_send", **data)
+        self.assertEqual(actions, ["send"])
+        self.assertNotIn("dot_sent", [e[0] for e in self.events])
+
+    def test_dot_can_refresh_hint_on_unchanged_history_without_using_a_project_editor(self):
+        value = "Continue the notes"
+        def window(op, target, title, **kw):
+            self.assertEqual((op, target), ("hint", "@dot"))
+            return "hint:" + base64.b64encode(value.encode()).decode()
+        route, target = self.dot_editor(window, [("assistant", "ok")])
+        rev = self.events[-1][1]["revision"]
+        composer = self.client.composer
+        owner = ("phone", "grant")
+        key = owner, route.return_value
+        def query(want):
+            self.call("dot_history", thread="@dot", revision=rev, dot_target=target, prompt_hint=want)
+            return self.events[-1][1]
+        with patch("remote_codex_composer._route", return_value=route.return_value):
+            composer.visible[owner] = (key[1], rev)
+            composer._probe(key, "Dot", rev, {}, lambda: True)
+            self.assertTrue(query(True)["unchanged"])
+            self.assertEqual(query(True)["prompt_hint"], value)
+            value = "Send a message..."
+            composer._probe(key, "Dot", rev, {}, lambda: True)
+            self.assertEqual(query(True)["prompt_hint"], "")
+            self.assertEqual(query(False)["prompt_hint"], "")
+            self.assertIsNone(composer.visible[owner])
+
     def test_dot_requires_its_own_paired_catalog_and_never_opens_a_browser(self):
         self.assertTrue(self.events[-1][1]["dot_history"])
         with patch("webbrowser.open") as opened, patch("remote_codex_dot._read_messages") as read:

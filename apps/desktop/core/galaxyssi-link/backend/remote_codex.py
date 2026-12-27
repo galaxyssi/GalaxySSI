@@ -17,7 +17,7 @@ from remote_codex_sidebar import Sidebar
 from remote_codex_index import CatalogIndex, front_page, state_delta
 from remote_codex_native import native_turns, public_user_text
 from remote_codex_composer import NativeComposer
-from remote_codex_dot import DotBadge, dot_history
+from remote_codex_dot import DotBadge, dot_history, dot_packets, send_dot
 from remote_codex_content import preview, thread_state, visible_states, work_summary
 from voice_project_bindings import VoiceOwner, projects, _label
 from voice_project_catalog import Conversation, inventory
@@ -247,7 +247,7 @@ class RemoteCodex:
                 publish(dict(type="codex_remote_event", session_id=sid, request_id=rid,
                              thread=thread, op=op, client_route_id=route, **fields))
 
-        write = request.get("op") in ("send", "create")
+        write = request.get("op") in ("send", "create", "dot_send")
         identity = (route, pairing, rid)
         slots = self.write_slots if write else self.read_slots
         with self.lock:
@@ -334,16 +334,44 @@ class RemoteCodex:
             require(active(), "project_access_revoked")
             emit("dot_status", unread=count)
             return
-        if op == "dot_history":
+        if op in ("dot_history", "dot_send"):
             require(request.get("thread") == "@dot" and not request.get("branch_ref"), "project_invalid")
-            if request.get("activate") is True:
-                require(not request.get("before"), "project_invalid")
+            def live():
+                with self.lock:
+                    current = self.catalogs.get(owner, (None,))[0]
+                return current == catalog and active()
+
+            if op == "dot_send":
+                goal, target = request.get("text"), request.get("dot_target")
+                require(self.composer and isinstance(goal, str) and goal.strip() and len(goal) <= 16000
+                        and isinstance(target, str) and re.fullmatch(r"[0-9a-f]{64}", target)
+                        and not request.get("activate"), "project_invalid")
                 self.claim(route, pairing, rid)
-            result = dot_history(request, active)
+                require(projects().claim_remote(route, pairing, rid), "project_unconfirmed")
+                require(live(), "project_access_revoked")
+                emit("received")
+                result = send_dot(self.composer, (route, pairing), target, goal, live,
+                                  reopen=request.get("reopen") is True)
+                require(live(), "project_unconfirmed")
+                emit("dot_sent", **result)
+                return
+            pull = request.get("pull") is True
+            if request.get("activate") is True or pull:
+                require((pull and self.composer and not request.get("activate"))
+                        or (not pull and not request.get("before")), "project_invalid")
+                self.claim(route, pairing, rid)
+            if pull:
+                with self.composer.lock:
+                    require(live(), "project_access_revoked")
+                    result = dot_history(request, live, composer=self.composer, owner=(route, pairing))
+            else:
+                result = dot_history(request, live, composer=self.composer, owner=(route, pairing))
             require(active(), "project_access_revoked")
             with self.lock:
                 require(self.catalogs.get(owner, (None,))[0] == catalog, "project_stale")
-            emit("dot_history", **result)
+            for packet in dot_packets(result):
+                require(live(), "project_access_revoked")
+                emit("dot_history", **packet)
             return
         if op == "create":
             require(not request.get("thread") and not request.get("branch_ref"), "project_invalid")

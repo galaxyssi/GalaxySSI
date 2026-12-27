@@ -1,6 +1,6 @@
 # Paired Codex conversation browser
 
-Android and Desktop 0.20.110 use the existing authenticated application envelope on the
+Android 0.20.113 and Desktop 0.20.112 use the existing authenticated application envelope on the
 paired Link. Requests (`codex_remote`) and responses (`codex_remote_event`) are
 transient. The computer, route, executor grant and pairing identity must still match
 at publish time. There is no new listening port, credential, or mobile-side model call.
@@ -118,7 +118,7 @@ at publish time. There is no new listening port, credential, or mobile-side mode
   Dot view; do not open a browser or turn a failed read into a new chat.
   Only a tap on Dot or manual refresh sets activate=true. If Dot is not
   selected, this can navigate the running packaged Codex app to its fixed
-  codex://dots route and may mark messages read. Polling, pagination and
+  codex://dots route and may mark messages read. Polling, legacy pagination and
   replayed activation requests never navigate. The list cannot activate Dot.
   The native app virtualizes older messages; empty unrendered rows are not
   messages. Tables use role dotTable with an encoded grid of string cells.
@@ -127,6 +127,29 @@ at publish time. There is no new listening port, credential, or mobile-side mode
   before to page backwards within that snapshot. Reject stale cursors. A
   missing view is dot_closed, an unrecognized view is dot_unavailable, and
   neither result is an empty conversation. Legacy dot launch requests fail closed.
+  With a verified Windows Dot route the response also carries an opaque
+  dot_target scoped to this pairing. Echo it on refresh. Without this field
+  Android keeps the editor visible but disables Send. A prompt_hint request can refresh an empty mobile
+  composer even when the message revision is unchanged; the same native-text
+  and isolated vision rules as for project hints apply. Keep drafts local.
+  With page_size=30, a dot_window uses stable native row keys instead of
+  snapshot offsets. At the top, an explicit pull=true can request up to 30
+  older rows using a row: cursor, current revision and the original dot_target.
+  Only such a pull may scroll the native message panel to mount older rows.
+  Restore its position afterward. Reassemble zero-based part/parts packets
+  within the same request and revision before prepending once. Background
+  polls neither scroll nor activate Dot. A closed view clears stale hints,
+  never the input bar or the draft.
+* dot_send: only a deliberate Send to @dot with text and the last dot_target
+  can submit to the native Dot editor. An explicit pull or a Send with
+  reopen=true may reopen the fixed Dot URI if not already on a Dot route;
+  check the exact original target again before proceeding. Deduplicate request IDs
+  across transports and restarts. Revalidate the grant and destination before
+  editing and before the single invocation. Never follow a supplied URI, create a project
+  thread or override a desktop draft. received indicates admission only.
+  dot_sent returns a fresh snapshot after verifying the additional outgoing
+  user row; it does not imply a reply. Continue polling for replies. If the
+  invocation cannot be verified, report native_verify without replaying it.
 * error carries a fixed code, never a raw exception. Losing a response is not
   evidence the instruction failed. Refresh from history; never resend on timeout.
   Closing the UI does not cancel a submitted turn.
