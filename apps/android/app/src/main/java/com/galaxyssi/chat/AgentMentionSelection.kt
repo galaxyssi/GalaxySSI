@@ -22,7 +22,8 @@ data class AgentRequestedMember(
     val receivePeerResults: Boolean = false,
     val modelId: String = "",
     val collaborationWorkflow: String = "AUTO",
-    val collaborationGoalInput: CollaborationGoalInput? = null
+    val collaborationGoalInput: CollaborationGoalInput? = null,
+    val adaptiveTeam: Boolean = false
 ) {
     val instanceId: String
         get() = persistentInstanceId.ifBlank { "$agentId:mention-$occurrence".take(96) }

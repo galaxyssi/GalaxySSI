@@ -332,6 +332,8 @@ internal object AgentTeamPlanCompiler {
     ): AgentPlan {
         val primaryRequest = requested.first()
         val primary = availableAgents.getValue(primaryRequest.agentId)
+        val adaptive = requested.all { it.adaptiveTeam } && (primaryRequest.collaborationGoalInput != null ||
+            plan.actions.singleOrNull()?.parameters?.containsKey(PinnedDesktopTeam.PIN) == true)
         val memberIds = requested.map(AgentRequestedMember::instanceId)
         val baseMembers = requested.mapIndexed { index, requestedMember ->
             val target = availableAgents.getValue(requestedMember.agentId)
@@ -353,6 +355,9 @@ internal object AgentTeamPlanCompiler {
                         }
                         append(" User goal: ").append(plan.goal)
                     }
+                } else if (adaptive) {
+                    // The goal controller supplies each assignment. Do not duplicate the goal and all peers N times.
+                    "Await a distinct assignment from the coordinator."
                 } else {
                     buildString {
                         append("Contribute as ").append(requestedMember.roleHint.ifBlank {
@@ -391,7 +396,7 @@ internal object AgentTeamPlanCompiler {
         }
         val members = if (CollaborationResearchWorkflow.enabled(plan.goal, requested)) {
             val input = primaryRequest.collaborationGoalInput
-            // A desktop pin admits exactly the two confirmed people, not extra council seats.
+            // Admit the confirmed roster before deriving council work for a pinned Desktop.
             // This hint selects a workflow only; the original goal remains the dispatch contract.
             val pinned = plan.actions.singleOrNull()?.parameters?.containsKey(PinnedDesktopTeam.PIN) == true
             val routingHint = when {
@@ -399,7 +404,11 @@ internal object AgentTeamPlanCompiler {
                 input == null -> plan.goal
                 else -> input.mode.phrase + "\n" + plan.goal
             }
-            val expanded = CollaborationResearchWorkflow.expand(baseMembers, routingHint)
+            val roster = if (adaptive) baseMembers.map {
+                it.copy(context = it.context + (CollaborationDecisionCouncil.ADAPTIVE to "1"))
+            }
+            else baseMembers
+            val expanded = CollaborationResearchWorkflow.expand(roster, routingHint, deferCouncil = pinned)
             // Expansion replaces the coordinator objective. Bind steering afterwards.
             if (input == null) expanded else expanded.map { member ->
                 if (member.memberId != primaryRequest.instanceId) member else member.copy(

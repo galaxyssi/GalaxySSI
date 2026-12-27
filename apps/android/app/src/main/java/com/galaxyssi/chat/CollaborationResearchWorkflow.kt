@@ -32,8 +32,10 @@ internal object CollaborationResearchWorkflow {
     fun isResearch(members: List<AgentTeamMember>): Boolean = members.isNotEmpty() &&
         members.all { stage(it) != null && !it.context["collaboration_group_id"].isNullOrBlank() }
 
-    fun expand(members: List<AgentTeamMember>, goal: String): List<AgentTeamMember> =
-        CollaborationDecisionCouncil.seed(CollaborationGoalLoop.initial(members, goal).map {
+    fun expand(members: List<AgentTeamMember>, goal: String, deferCouncil: Boolean = false): List<AgentTeamMember> {
+        val roster = CollaborationGoalLoop.initial(members, goal).map {
             it.copy(context = it.context + (CollaborationLiveGraph.ENABLED to "1"))
-        }, goal)
+        }
+        return if (deferCouncil) roster else CollaborationDecisionCouncil.seed(roster, goal)
+    }
 }

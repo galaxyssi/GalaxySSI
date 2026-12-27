@@ -1475,7 +1475,7 @@ internal class VoiceTaskHandoff(
                 if (!valid()) return@runOnUiThread reject(R.string.desktop_team_unavailable)
                 val route = admission.route ?: return@runOnUiThread reject(admission.notice)
                 val summary = host.getString(R.string.desktop_team_confirm, link.label, route.model,
-                    host.getString(route.effort.labelResource()), item.goal)
+                    host.getString(route.effort.labelResource()), item.goal, CollaborationDecisionCouncil.initialSize(item.goal))
                 review = AlertDialog.Builder(host).setTitle(R.string.voice_team_review)
                     .setMessage(summary)
                     .setOnCancelListener { dismissPending() }

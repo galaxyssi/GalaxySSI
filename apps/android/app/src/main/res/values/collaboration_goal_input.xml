@@ -12,7 +12,7 @@
     <string name="collaboration_goal_result">What would a good result look like?</string>
     <string name="collaboration_goal_limits">What constraints or decisions should we check with you?</string>
     <string name="collaboration_goal_next">Continue</string>
-    <string name="collaboration_goal_confirm_separate">Start a new conversation with two roles on %1$s? Existing permissions and budgets still apply.\n\n%2$s</string>
-    <string name="collaboration_goal_confirm">Start a collaboration with two roles on %1$s? Future messages in this conversation will go to this team. Existing permissions and budgets still apply.\n\n%2$s</string>
+    <string name="collaboration_goal_confirm_separate">Start a new conversation on %1$s with %3$d initial members? The team can grow as needed. Existing permissions and budgets still apply.\n\n%2$s</string>
+    <string name="collaboration_goal_confirm">Start with %3$d members on %1$s? The team can grow as needed. Future messages in this conversation will go to this team. Existing permissions and budgets still apply.\n\n%2$s</string>
     <string name="collaboration_goal_unavailable">Use a regular conversation and a text goal without attachments or mentions.</string>
 </resources>

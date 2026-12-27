@@ -37,7 +37,9 @@ internal data class CollaborationGroup(
     val coordinatorId: String = members.firstOrNull()?.id.orEmpty(),
     val revision: Long = 0,
     val workflow: CollaborationWorkflow = CollaborationWorkflow.AUTO,
-    val confirmedDesktopTurn: String = ""
+    val confirmedDesktopTurn: String = "",
+    // Immutable launch identities; runtime recruits are projected into members, never into this list.
+    val launchMemberIds: List<String> = emptyList()
 ) {
     fun validate(): CollaborationGroup {
         require(conversationId.isNotBlank())
@@ -47,14 +49,20 @@ internal data class CollaborationGroup(
         require(members.all { it.id.isNotBlank() && it.agentId.isNotBlank() &&
             it.name.isNotBlank() && it.name.length <= 48 && it.role.length <= 240 })
         require(members.isEmpty() || members.any { it.id == coordinatorId })
+        if (launchMemberIds.isNotEmpty()) {
+            require(launchMemberIds.size in 2..MAX_MEMBERS && launchMemberIds.all { it.isNotBlank() })
+            require(launchMemberIds.distinct().size == launchMemberIds.size)
+        }
         return this
     }
 
     fun requested(explicit: List<AgentRequestedMember>): List<AgentRequestedMember> {
         if (explicit.isNotEmpty()) return explicit.map { it.copy(collaborationWorkflow = workflow.name) }
+        val adaptive = revision <= 1 && launchMemberIds.isNotEmpty() && launchMemberIds == members.map { it.id } &&
+            members.all { it.observeMessages && it.participation != CollaborationParticipation.MENTION_ONLY }
         return members.filter { it.observeMessages && it.participation != CollaborationParticipation.MENTION_ONLY }
             .sortedBy { if (it.id == coordinatorId) 0 else 1 }
-            .map { it.requested(conversationId).copy(collaborationWorkflow = workflow.name) }
+            .map { it.requested(conversationId).copy(collaborationWorkflow = workflow.name, adaptiveTeam = adaptive) }
     }
 
     companion object { const val MAX_MEMBERS = 1024 }
@@ -106,6 +114,7 @@ internal object CollaborationGroupCodec {
         .put("revision", group.revision)
         .put("workflow", group.workflow.name)
         .apply { if (group.confirmedDesktopTurn.isNotBlank()) put("confirmed_desktop_turn", group.confirmedDesktopTurn) }
+        .apply { if (group.launchMemberIds.isNotEmpty()) put("launch_member_ids", JSONArray(group.launchMemberIds)) }
         .put("members", JSONArray().apply {
             group.members.forEach { member -> put(JSONObject()
                 .put("id", member.id).put("name", member.name).put("agent_id", member.agentId)
@@ -124,6 +133,10 @@ internal object CollaborationGroupCodec {
             coordinatorId = json.getString("coordinator_id"),
             revision = json.optLong("revision"),
             confirmedDesktopTurn = json.optString("confirmed_desktop_turn"),
+            launchMemberIds = if (!json.has("launch_member_ids")) emptyList() else json.getJSONArray("launch_member_ids").let {
+                require(it.length() in 2..CollaborationGroup.MAX_MEMBERS)
+                List(it.length()) { index -> it.getString(index) }
+            },
             workflow = runCatching { CollaborationWorkflow.valueOf(json.optString("workflow")) }.getOrDefault(CollaborationWorkflow.AUTO),
             members = (0 until array.length()).map { index ->
                 val member = array.getJSONObject(index)

@@ -58,11 +58,11 @@ internal object PinnedDesktopFollowup {
             roster.keys != group.members.map { it.id }.toSet() ||
             rows.any { it.memberId != it.context[CollaborationResearchWorkflow.PERSON] }) return false
 
-        // Work and assessment nodes are not additional people. Only published roster rows extend the launch pair.
+        // Work and assessment nodes are not additional people. Verify recruits back to the original roster.
         val (roots, recruits) = rows.partition { row -> with(CollaborationGoalRecruitment) {
             listOf(VACANCY, TEMPLATE, SIGNATURE, PUBLISHED).none(row.context::containsKey)
         } }
-        if (roots.size != 2 || roots.none { it.memberId == group.coordinatorId }) return false
+        if (!PinnedDesktopTeam.ownsLaunchMembers(group, roots.map { it.memberId })) return false
         val byTemplate = recruits.groupBy { it.context[CollaborationGoalRecruitment.TEMPLATE] }
         val admitted = java.util.ArrayDeque(roots)
         var count = 0

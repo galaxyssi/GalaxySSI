@@ -36,7 +36,7 @@ internal fun MainActivity.reviewAutomaticCollaboration(chat: AgentConversation, 
         val message = if (destination == Destination.CURRENT_DRAFT) R.string.collaboration_goal_confirm
             else R.string.collaboration_goal_confirm_separate
         show(AlertDialog.Builder(this).setTitle(R.string.collaboration_goal_input)
-            .setMessage(getString(message, route.label, input.reviewText(goal)))
+            .setMessage(getString(message, route.label, input.reviewText(goal), CollaborationDecisionCouncil.initialSize(goal)))
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.auto_goal_team_run) { _, _ ->
                 if (!ready()) return@setPositiveButton
@@ -48,10 +48,8 @@ internal fun MainActivity.reviewAutomaticCollaboration(chat: AgentConversation, 
                     val names = CollaborationGroupStore.names(this)
                     fun create(id: String): CollaborationGroup {
                         check(review.revision == revision)
-                        val members = names.take(2).map { name ->
-                            CollaborationMember(name = name, agentId = route.target, providerLabel = route.label, modelId = route.model)
-                        }
-                        return CollaborationGroupStore(this).create(CollaborationGroup(id, members))
+                        return CollaborationGroupStore(this).create(CollaborationDecisionCouncil.newGroup(
+                            id, goal, names, route.target, route.label, route.model))
                     }
                     var claimed: CollaborationGroup? = null
                     check(PinnedDesktopTeam.destination(this, agentTranscriptStore, source) {

@@ -19,6 +19,50 @@ internal object CollaborationGoalRecruitment {
                     val organization: CollaborationTeamOrganization.Decision? = null,
                     val choices: Map<String, CollaborationVacancyMatcher.Choice> = emptyMap())
 
+    data class Batch(val requests: JSONArray?, val work: JSONArray)
+    private val simpleFields = setOf("id", "member", "assignment", "stage", "depends_on",
+        "dependency_policy", "independent_review")
+
+    /** Excess independent research becomes vacancies, never additional calls or new work IDs.
+     * Explicit recruitment, specialist assignments and graphs with handoffs remain planner-owned. */
+    fun balanceExploration(people: List<AgentTeamMember>, batch: Batch,
+                           checkpoint: CollaborationTeamOrganization.Checkpoint?): Batch {
+        if (checkpoint?.settled != true || checkpoint.inFlight.isNotEmpty() || batch.work.length() < 2 ||
+            (batch.requests?.length() ?: 0) != 0 || people.any { it.context[CollaborationDecisionCouncil.ADAPTIVE] != "1" })
+            return batch
+        val roster = people.associateBy(CollaborationTeamOrganization::person)
+        val jobs = List(batch.work.length()) { batch.work.optJSONObject(it) ?: return batch }
+        if (jobs.any { item ->
+                item.opt("member") !is String || item.optString("member") !in roster ||
+                    item.opt("id") !is String || item.optString("id").isBlank() ||
+                    item.optString("id") in checkpoint.finishedWork || item.optString("stage") != "EXPLORE" ||
+                    item.optBoolean("independent_review") || item.keys().asSequence().any { it !in simpleFields } ||
+                    item.has("depends_on") && item.optJSONArray("depends_on")?.length() != 0
+            }) return batch
+        val seen = hashSetOf<String>()
+        val vacancies = JSONArray()
+        val spread = JSONArray()
+        val idle = roster.keys - jobs.map { it.getString("member") }.toSet() - checkpoint.coordinatorId
+        var room = CollaborationGroup.MAX_MEMBERS - people.size + idle.count { roster.getValue(it).role == "research contributor" }
+        for (item in jobs) {
+            val member = item.getString("member")
+            val source = roster.getValue(member)
+            if (seen.add(member) || room <= 0 || source.role != "research contributor" ||
+                member == checkpoint.coordinatorId || source.context[PUBLISHED] == "false") {
+                spread.put(item)
+                continue
+            }
+            val key = UUID.nameUUIDFromBytes(JSONArray().put(member).put(item.getString("id")).toString().toByteArray())
+            val vacancy = "parallel-$key"
+            vacancies.put(JSONObject().put("id", vacancy).put("template_member", member)
+                .put("role", source.role).put("scope", "Independent work $key: " + item.optString("assignment").take(1200))
+                .put("reason", "Concurrent independent research assigned to the same contributor"))
+            spread.put(JSONObject(item.toString()).put("member", "recruit:$vacancy"))
+            room--
+        }
+        return if (vacancies.length() == 0) batch else Batch(vacancies, spread)
+    }
+
     fun plan(people: List<AgentTeamMember>, requests: JSONArray?, work: JSONArray, names: List<String>,
              checkpoint: CollaborationTeamOrganization.Checkpoint? = null): Plan {
         if (checkpoint == null && (requests == null || requests.length() == 0)) return Plan(people, emptyMap())
