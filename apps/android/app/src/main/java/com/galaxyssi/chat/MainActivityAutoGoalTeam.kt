@@ -13,7 +13,7 @@ internal class TeamReviewDraft {
         private set
     private class Binding(val ids: Pair<String, String>, val pin: GoalRoute?, var supervised: SupervisedTeamReview? = null)
     @Volatile private var binding: Binding? = null
-    var dialog: AlertDialog? = null
+    var dialog: android.app.Dialog? = null
 
     @Synchronized fun invalidate() {
         revision++

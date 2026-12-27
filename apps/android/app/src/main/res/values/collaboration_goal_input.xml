@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <item type="id" name="agentCollaborationGoal" />
-    <string name="collaboration_goal_input">Collaborative goal</string>
+    <string name="collaboration_goal_input">Multi-agent collaboration</string>
     <string name="collaboration_goal_guided">Plan together</string>
-    <string name="collaboration_goal_guided_hint">Review the key decisions together before proceeding.</string>
+    <string name="collaboration_goal_guided_hint">Confirm key decisions with me before assigning work.</string>
     <string name="collaboration_goal_auto">Smart delegation</string>
-    <string name="collaboration_goal_auto_hint">Ask only when missing information could change the outcome.</string>
+    <string name="collaboration_goal_auto_hint">Keep going and ask only about important trade-offs.</string>
     <string name="collaboration_goal_delegate">Full delegation</string>
-    <string name="collaboration_goal_delegate_hint">Proceed within existing permissions and state reversible assumptions.</string>
+    <string name="collaboration_goal_delegate_hint">Work independently within my existing permissions.</string>
     <string name="collaboration_goal_objective">What should the team accomplish?</string>
     <string name="collaboration_goal_result">What would a good result look like?</string>
     <string name="collaboration_goal_limits">What constraints or decisions should we check with you?</string>

@@ -9,6 +9,9 @@ data class AgentComposerUiState(
 )
 
 object AgentComposerUiPolicy {
+    fun showCollaboration(eligible: Boolean, text: CharSequence?, hasAttachments: Boolean, hasMentions: Boolean) =
+        eligible && !text.isNullOrBlank() && !hasAttachments && !hasMentions
+
     fun resolve(
         hasInput: Boolean,
         textModeActive: Boolean,
