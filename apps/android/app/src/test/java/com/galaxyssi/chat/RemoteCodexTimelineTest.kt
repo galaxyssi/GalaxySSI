@@ -116,6 +116,59 @@ class RemoteCodexTimelineTest {
         assertEquals("phone input", phone.prompt)
     }
 
+    @Test fun dotTapDuringOpenDispatchesOnceOnlyAfterTheCompletePage() {
+        val view = RemoteCodexTimeline()
+        view.dotQuery(false, activate = true)
+        assertTrue(view.openingDot)
+        view.awaitDot("hello")
+        assertTrue(view.waitingToSendDot)
+        assertNull(view.dotMessage("hello"))
+        fun part(n: Int) = page("row$n" to "body").put("dot_target", "first")
+            .put("parts", 2).put("part", n)
+        assertNull(view.dotPage(part(1)))
+        assertNull(view.dotPage(part(0).put("dot_target", "other")))
+        assertTrue(view.waitingToSendDot)
+        view.mergeDot(view.dotPage(part(0))!!, false)
+        assertTrue(view.finishDotOpen("hello", ""))
+        assertFalse(view.openingDot)
+        assertFalse(view.waitingToSendDot)
+        assertEquals("first", view.dotMessage("hello")!!.getString("dot_target"))
+        assertFalse(view.finishDotOpen("hello", ""))
+    }
+
+    @Test fun dotEditOrLostConnectionCannotDeferASendToALaterPoll() {
+        for (edit in listOf(true, false)) {
+            val view = RemoteCodexTimeline()
+            view.dotQuery(false, activate = true)
+            view.awaitDot("original")
+            if (edit) {
+                view.editDot("different")
+                view.editDot("original")
+            } else view.dotReadFailed()
+            assertFalse(view.waitingToSendDot)
+            view.mergeDot(page().put("dot_target", "first"), false)
+            assertFalse(view.finishDotOpen("original", ""))
+        }
+    }
+
+    @Test fun targetlessDotSnapshotMustStillMatchWhenTheRouteBecomesAvailable() {
+        val view = RemoteCodexTimeline()
+        view.mergeDot(page("row" to "old"), false)
+        view.dotQuery(false, activate = true)
+        view.awaitDot("draft")
+        assertFalse(view.finishDotOpen("draft", "rev"))
+        view.awaitDot("draft")
+        view.dotQuery(false, activate = true)
+        view.mergeDot(JSONObject().put("unchanged", true).put("dot_target", "ready"), false)
+        assertTrue(view.finishDotOpen("draft", "rev"))
+        val changed = RemoteCodexTimeline()
+        changed.mergeDot(page("row" to "old"), false)
+        changed.awaitDot("draft")
+        changed.dotQuery(false, activate = true)
+        changed.mergeDot(page("new" to "different").put("dot_target", "other").put("revision", "new"), false)
+        assertFalse(changed.finishDotOpen("draft", "rev"))
+    }
+
     @Test fun dotActivationIsNeverPartOfPollingOrLoadingOlderMessages() {
         val view = RemoteCodexTimeline()
         assertTrue(view.dotQuery(false, true).getBoolean("activate"))

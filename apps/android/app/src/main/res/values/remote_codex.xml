@@ -57,6 +57,9 @@
     <string name="remote_codex_dot_title">Dot</string>
     <string name="remote_codex_dot_upgrade">Update GalaxySSI Desktop to view Dot messages here.</string>
     <string name="remote_codex_dot_closed">Dot is not visible on this computer. Refresh to reopen Dot in Codex.</string>
+    <string name="remote_codex_dot_opening">Connecting to Dot…</string>
+    <string name="remote_codex_dot_inactive">Dot sync paused. Sending will reopen this conversation on the computer.</string>
+    <string name="remote_codex_dot_review">The conversation changed. Check your draft before sending.</string>
     <string name="remote_codex_dot_failed">Cannot read the Dot conversation on this computer. Retrying…</string>
     <string name="remote_codex_dot_empty">No Dot messages are visible yet.</string>
     <string name="remote_codex_wait">Wait for the list to load or update Desktop.</string>

@@ -84,18 +84,43 @@ internal class RemoteCodexTimeline {
     var dotTarget = ""
         private set
     val canSendDot get() = dotTarget.isNotEmpty() && revision.isNotEmpty()
+    var openingDot = false
+        private set
+    private var requestedDraft: String? = null
+    val waitingToSendDot get() = requestedDraft != null
+
+    // The tap belongs to this one explicit open, not a future poll or a new draft.
+    fun awaitDot(draft: String) {
+        if (!canSendDot && draft.isNotBlank()) requestedDraft = draft
+    }
+
+    fun editDot(draft: String) {
+        if (requestedDraft != draft) requestedDraft = null
+    }
+
+    fun finishDotOpen(draft: String, previousRevision: String): Boolean {
+        val requested = openingDot && requestedDraft == draft
+        requestedDraft = null
+        openingDot = false
+        return requested && canSendDot && (previousRevision.isEmpty() || previousRevision == revision)
+    }
+
     var dotWindow = false
         private set
     private var dotParts: Array<JSONArray?>? = null
     private var partRevision = ""
+    private var partTarget = ""
 
     fun dotReadFailed() {
+        requestedDraft = null
+        openingDot = false
         promptHint = ""
         dotParts = null
     }
 
     fun dotQuery(older: Boolean, activate: Boolean = false, wantHint: Boolean = false) =
         position(older).put("activate", activate && !older).put("page_size", 30).apply {
+            openingDot = activate && !older
             dotParts = null
             if (older && before.startsWith("row:")) put("revision", revision).put("pull", true)
             if (wantHint && !older) put("prompt_hint", true)
@@ -114,8 +139,9 @@ internal class RemoteCodexTimeline {
         val pages = dotParts ?: arrayOfNulls<JSONArray>(count).also {
             dotParts = it
             partRevision = rev
+            partTarget = event.optString("dot_target")
         }
-        if (pages.size != count || partRevision != rev) return null
+        if (pages.size != count || partRevision != rev || partTarget != event.optString("dot_target")) return null
         pages[index] = event.optJSONArray("items") ?: return null
         if (pages.any { it == null }) return null
         val joined = JSONArray()

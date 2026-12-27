@@ -56,6 +56,9 @@
     <string name="remote_codex_dot_title">Dot</string>
     <string name="remote_codex_dot_upgrade">请更新 GalaxySSI Desktop 后在此查看 Dot 消息。</string>
     <string name="remote_codex_dot_closed">电脑未显示 Dot。点刷新可重新打开电脑上的 Dot。</string>
+    <string name="remote_codex_dot_opening">正在连接 Dot…</string>
+    <string name="remote_codex_dot_inactive">Dot 同步已暂停，发送时会在电脑上重新打开原对话。</string>
+    <string name="remote_codex_dot_review">对话已更新，请核对草稿后再发送。</string>
     <string name="remote_codex_dot_failed">暂时无法读取这台电脑上的 Dot 对话，正在重试…</string>
     <string name="remote_codex_dot_empty">当前还没有可显示的 Dot 消息。</string>
     <string name="remote_codex_wait">请等待列表加载，或更新电脑端。</string>

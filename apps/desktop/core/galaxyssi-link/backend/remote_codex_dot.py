@@ -27,12 +27,7 @@ $apps = Get-Process -Name Codex,ChatGPT -ErrorAction SilentlyContinue | Where-Ob
     [long]$_.MainWindowHandle -ne 0 -and
     $_.Path -like "$env:ProgramFiles\WindowsApps\OpenAI.Codex_*__2p2nqsd0c76g0\app\*.exe"
 }
-"""
-
-# Badge polling never reads message bodies or activates the conversation.
-_BADGE = _WINDOWS + r"""
-foreach ($app in $apps) {
-    $root = $u::FromHandle($app.MainWindowHandle)
+function dotEntries($root) {
     foreach ($list in $root.FindAll($desc, $lists)) {
         $nav = [Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($list)
         if (!$nav -or $nav.Current.ClassName -notmatch '\bsidebar-foreground\b') { continue }
@@ -41,11 +36,27 @@ foreach ($app in $apps) {
         $label = $rows[0].Current.Name.Trim()
         if ($label -match '^dot\s*(?:未读消息|unread messages?)\s*[:：]\s*([0-9]{1,7})\s*(?:条)?$' -or
             $label -match '^dot[,: ]+\s*([0-9]{1,7})\s+unread messages?$') {
-            [int]$Matches[1]
+            $count = [int]$Matches[1]
         } elseif ($label -eq 'Dot') {
-            0
-        }
+            $count = 0
+        } else { continue }
+        $button = $rows[0].FindFirst($child, [Windows.Automation.PropertyCondition]::new(
+            $u::ControlTypeProperty, $type::Button))
+        [pscustomobject]@{Button=$button; Unread=$count}
     }
+}
+function isDotButton($button) {
+    return ($button -and $button.Current.ClassName -match '\bsidebar-item\b')
+}
+function isSelected($button) {
+    return ((isDotButton $button) -and $button.Current.ClassName -match '(^|\s)text-emphasis(\s|$)')
+}
+"""
+
+# Badge polling never reads message bodies or activates the conversation.
+_BADGE = _WINDOWS + r"""
+foreach ($app in $apps) {
+    foreach ($entry in (dotEntries ($u::FromHandle($app.MainWindowHandle)))) { $entry.Unread }
 }
 """
 
@@ -56,6 +67,19 @@ _OPEN_DOT = _WINDOWS + r"""
 if (@($apps).Count -ne 1) { return }
 $app = @($apps)[0]
 if ($app.Path -notmatch '\\WindowsApps\\OpenAI\.Codex_[^\\]+__2p2nqsd0c76g0\\app\\(ChatGPT|Codex)\.exe$') { return }
+$entries = @(dotEntries ($u::FromHandle($app.MainWindowHandle)))
+if ($entries.Count -gt 1) { return }
+if ($entries.Count -eq 1) {
+    $button = $entries[0].Button
+    if (!(isDotButton $button)) { return }
+    if (isSelected $button) { 'opened'; return }
+    if (!$button.Current.IsEnabled) { return }
+    if ($button.GetCurrentPropertyValue($u::IsInvokePatternAvailableProperty)) {
+        $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        'opened'
+        return
+    }
+}
 Start-Process -FilePath $app.Path -ArgumentList 'codex://dots'
 'opened'
 """
@@ -67,16 +91,8 @@ $walk = [Windows.Automation.TreeWalker]::ControlViewWalker
 function control($t) { [Windows.Automation.PropertyCondition]::new($u::ControlTypeProperty, $t) }
 function byClass($name) { [Windows.Automation.PropertyCondition]::new($u::ClassNameProperty, $name) }
 function activeDot($root) {
-    foreach ($list in $root.FindAll($desc, $lists)) {
-        $nav = $walk.GetParent($list)
-        if (!$nav -or $nav.Current.ClassName -notmatch '\bsidebar-foreground\b') { continue }
-        $entries = $list.FindAll($child, $items)
-        if ($entries.Count -ne 1 -or $entries[0].Current.Name.Trim() -ine 'Dot') { continue }
-        $button = $entries[0].FindFirst($child, (control $type::Button))
-        if ($button -and $button.Current.ClassName -match '\bsidebar-item\b' -and
-            $button.Current.ClassName -match '(^|\s)text-emphasis(\s|$)') { return $true }
-    }
-    return $false
+    $entries = @(dotEntries $root)
+    return ($entries.Count -eq 1 -and (isSelected $entries[0].Button))
 }
 function linkText($node) {
     $label = $node.Current.Name
@@ -113,6 +129,7 @@ $panels = @($root.FindAll($desc, (control $type::Group)) | Where-Object {
     $_.Current.ClassName -match '^messages-scroll\s' -and
     $walk.GetParent($_).Current.ClassName -match '^thread-pane\s'
 })
+if (!$panels.Count) { 'loading'; return }
 if ($panels.Count -ne 1) { return }
 $panel = $panels[0]
 function readBody($body) {
@@ -224,7 +241,7 @@ try {
             $more = $i -gt 0
         }
     }
-    if ($list.Count -and !$result.Count -and !$anchor) { throw 'no mounted rows' }
+    if ($list.Count -and !$result.Count -and !$anchor) { 'loading'; return }
 } finally {
     if ($moved -and $walk.GetParent($panel) -and (activeDot $root)) {
         $sp.SetScrollPercent(-1,$saved)
@@ -256,12 +273,19 @@ def _read_badge():
     return int(data) if data and data.isdigit() and len(data) <= 7 else None
 
 
-def _read_view(script, activate, active):
+def _read_view(script, activate, active, *, wait=False):
     data = _run(script)
-    if data == b"closed" and activate:
+    if activate and data == b"closed":
         require(active(), "project_access_revoked")
-        if _run(_OPEN_DOT) == b"opened":
-            time.sleep(0.7)
+        require(_run(_OPEN_DOT) == b"opened", "dot_closed")
+    if activate or wait:
+        # The sidebar, mounted rows and persisted route become ready separately.
+        # Retry only the read, never the navigation action or a submission.
+        deadline = time.monotonic() + 7
+        for delay in (0.2, 0.4, 0.7, 1.0, 1.5):
+            if data not in (b"closed", b"loading") or time.monotonic() >= deadline:
+                break
+            time.sleep(delay)
             require(active(), "project_access_revoked")
             data = _run(script)
     if data == b"closed":
@@ -273,8 +297,8 @@ def _read_view(script, activate, active):
         raise ProjectStop("dot_unavailable") from None
 
 
-def _read_messages(activate=False, active=lambda: True):
-    return _parts(_read_view(_MESSAGES, activate, active))
+def _read_messages(activate=False, active=lambda: True, wait=False):
+    return _parts(_read_view(_MESSAGES, activate, active, wait=wait))
 
 
 def _parts(rows):
@@ -387,6 +411,24 @@ def dot_history(request, active=lambda: True, *, composer=None, owner=None):
         result = _snapshot(messages, before, revision)
     if composer:
         location = dot_location()
+        if not start and not location and not before:
+            # Never give a writable client a targetless first page. A route
+            # appearing after the read needs a fresh snapshot for that target.
+            for _ in range(8):
+                require(active(), "project_access_revoked")
+                time.sleep(0.15)
+                location = dot_location()
+                if location:
+                    break
+            require(location, "dot_unavailable")
+            require(not target or target == _target(location, owner), "dot_closed")
+            require(active(), "project_access_revoked")
+            start = location
+            if window:
+                result = _window_page("", revision, False, active)
+            else:
+                result = _snapshot(_read_messages(False, active), "", revision)
+            location = dot_location()
         require(not start or location == start, "dot_closed")
         if target:
             require(location and _target(location, owner) == target, "dot_closed")
@@ -432,6 +474,7 @@ def send_dot(composer, owner, target, goal, active, *, reopen=False):
         require(active(), "project_access_revoked")
         location = dot_location()
         require(location and _target(location, owner) == target, "dot_closed")
+        return True
 
     invoked = False
     def checkpoint():
@@ -447,7 +490,9 @@ def send_dot(composer, owner, target, goal, active, *, reopen=False):
         if reopen and not dot_location():
             _reopen(target, owner, active)
         validate()
-        previous = users(_read_messages(False, active))
+        # A restored route can precede the mounted view. Check the original
+        # target before every retry; the actual editor invocation is one-shot.
+        previous = users(_read_messages(False, validate, reopen))
         validate()
         try:
             result = composer.window("send", "@dot", "Dot", validate=validate, goal=goal, checkpoint=checkpoint)
