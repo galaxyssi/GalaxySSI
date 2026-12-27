@@ -40,16 +40,6 @@ internal fun MainActivity.ensureCollaborationLoaded(id: String, onLoaded: () -> 
     return false
 }
 
-internal fun MainActivity.showNewConversationChoices() {
-    AlertDialog.Builder(this).setItems(arrayOf(getString(R.string.agent_session_new), getString(R.string.collaboration_title))) { _, index ->
-        createAgentConversation()
-        if (index == 1) {
-            agentTranscriptStore.renameConversation(agentTranscriptStore.activeConversation().id, getString(R.string.collaboration_title))
-            showCollaborationMembers()
-        }
-    }.show()
-}
-
 private fun MainActivity.collaborationLoad(done: (CollaborationGroup?) -> Unit) {
     val id = agentTranscriptStore.activeConversation().id
     collaborationIo.execute {

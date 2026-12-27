@@ -77,9 +77,20 @@ class AgentConversationWindowsInstrumentedTest {
             await("First message also appears in root list") { draft.id in visibleIds(root).orEmpty() }
             instrumentation.runOnMainSync {
                 assertFalse(visibleIds(root).orEmpty().any { it in conversations && it != draft.id })
-                root.agentSessionsDialog?.dismiss()
+                val hub = requireNotNull(root.agentSessionsDialog)
+                val previous = root.agentTranscriptStore.activeConversation().id
+                val compose = descendants(requireNotNull(hub.window).decorView)
+                    .filterIsInstance<android.widget.ImageButton>()
+                    .single { it.contentDescription == root.getString(R.string.agent_session_new) }
+                assertTrue(compose.performClick())
+                val fresh = root.agentTranscriptStore.activeConversation()
+                conversations += fresh.id
+                assertFalse(hub.isShowing)
+                assertNotEquals(previous, fresh.id)
+                assertEquals("", root.agentGoalInput.text.toString())
                 root.findViewById<View>(R.id.agentActionNewSession).performClick()
                 conversations += root.agentTranscriptStore.activeConversation().id
+                assertNotEquals(fresh.id, root.agentTranscriptStore.activeConversation().id)
                 assertEquals("", root.agentGoalInput.text.toString())
             }
             assertFalse(store.conversationPage(AgentConversationStatus.ACTIVE, pageSize = 500).items.any {
