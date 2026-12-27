@@ -3,10 +3,22 @@ import subprocess
 import sys
 import unittest
 
-from codex_cli_stream import collect_codex_stream, final_codex_answer, supports_json_stream
+from codex_cli_stream import codex_failure_detail, collect_codex_stream, final_codex_answer, supports_json_stream
 
 
 class CodexCliStreamTest(unittest.TestCase):
+    def test_startup_warning_cannot_mask_a_model_error_or_expose_the_transcript(self):
+        from codex_desktop_runtime import model_rejected
+        warning = "Warning: -c/--config for model_reasoning_effort is deprecated. Use --effort <LEVEL>.\nReading prompt from stdin..."
+        partial = '{"type":"item.completed","item":{"text":"PRIVATE unsupported_model"}}'
+        failed = '{"type":"turn.failed","error":{"message":"model_not_found: PRIVATE"}}'
+        for out, rejected in ((partial, False), (partial + "\n" + failed, True)):
+            failure = codex_failure_detail(out, warning, 1)
+            self.assertEqual(rejected, model_rejected(failure))
+            self.assertNotIn("PRIVATE", failure)
+            self.assertNotIn("Warning", failure)
+        self.assertEqual("network timeout", codex_failure_detail("", warning + "\nnetwork timeout", 1))
+
     def test_only_native_exec_commands_are_changed(self):
         self.assertTrue(supports_json_stream(["C:/tools/codex.exe", "exec", "-"]))
         self.assertTrue(supports_json_stream(["codex.cmd", "exec", "resume", "abc", "-"]))

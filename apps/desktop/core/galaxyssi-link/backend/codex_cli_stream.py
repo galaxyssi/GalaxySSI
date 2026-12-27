@@ -100,6 +100,32 @@ def collect_codex_stream(
     return b"".join(stdout), b"".join(stderr)
 
 
+def codex_failure_detail(stdout: str, stderr: str, exit_code: int) -> str:
+    """Don't use startup noise or dump the JSONL transcript as a failure receipt."""
+    from codex_desktop_runtime import model_rejected
+
+    diagnostic = "\n".join(
+        line for line in stderr.splitlines()
+        if not line.strip().startswith(("Warning: -c/--config for model_reasoning_effort is deprecated",
+                                        "Reading prompt from stdin..."))
+    ).strip()
+    for line in reversed(stdout.splitlines()):
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(event, dict) or event.get("type") not in {"turn.failed", "error"}:
+            continue
+        error = event.get("error", event)
+        if isinstance(error, dict):
+            error = " ".join(str(error.get(key) or "") for key in ("code", "message"))
+        if model_rejected(error):
+            return "unsupported_model: The selected model is unavailable for this Codex account."
+        if event.get("type") == "turn.failed":
+            break
+    return diagnostic or f"Codex exited with code {exit_code} without a usable error message"
+
+
 def final_codex_answer(stdout: str) -> str:
     answers: dict[str, str] = {}
     for line in stdout.splitlines():
