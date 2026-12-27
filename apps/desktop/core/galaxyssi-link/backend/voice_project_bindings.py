@@ -336,7 +336,8 @@ class VoiceProjects:
             return db.execute("INSERT OR IGNORE INTO remote_submissions VALUES (?)", (token,)).rowcount == 1
 
     def execute(self, *, route, pairing, conversation, ticket, proposal, goal, active, started, waiting=None,
-                locator=None, work=None, checkpoint=None, remote_stream=None, native_dispatch=None):
+                locator=None, work=None, checkpoint=None, remote_stream=None, native_dispatch=None,
+                private_chat=False):
         peer = VoiceOwner(route, pairing, hashlib.sha256(conversation.encode()).hexdigest())
         if remote_stream is None:
             require(isinstance(goal, str) and goal.strip() == goal and 0 < len(goal) <= 480 and goal.isprintable(),
@@ -415,7 +416,8 @@ class VoiceProjects:
             while True:
                 authorize()
                 try:
-                    with (self.server(local_access=True) if local_access else self.server()) as server:
+                    with (self.server(local_access=True, new_chat=True) if private_chat else
+                          self.server(local_access=True) if local_access else self.server()) as server:
                         if remote_stream is not None:
                             server.remote_stream = remote_stream
                         return continue_project(server, project, goal, authorize, on_start, verified=verified,

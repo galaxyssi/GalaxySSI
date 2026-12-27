@@ -729,6 +729,45 @@ class RemoteTests(unittest.TestCase):
         self.assertNotIn("thread/resume", new.log)
         self.assertNotIn("turn/start", self.fake.log)
 
+    def test_reopened_mobile_chat_keeps_its_private_writer_even_with_native_composer(self):
+        from remote_codex import projects
+        folder = Path(self.thread["cwd"])
+        private = ProjectFixture(folder)
+        private.local_access = True
+        private.env = self.fake.env
+        private.thread.update(originator="galaxyssi-remote-chat", name="Mobile only")
+        key = private.thread["id"]
+        rpc = private._request
+
+        def read(method, args, timeout):
+            if method == "thread/list":
+                return dict(data=[private.thread, dict(self.thread, originator="galaxyssi-desktop")])
+            if method == "thread/turns/list":
+                return dict(data=private.thread["turns"][::-1][:args["limit"]])
+            return rpc(method, args, timeout)
+
+        private._request = read
+        self.client.private_reader.open = lambda: nullcontext(private)
+        with patch("remote_codex.mobile_chat_ids", return_value=[key]):
+            self.catalog = self.call("list", catalog="")
+        listed = self.events[-1][1]["entries"]
+        self.assertEqual([c["thread"] for c in listed].count(key), 1)
+        self.assertEqual([c["thread"] for c in listed].count(self.thread["id"]), 1)
+        self.call("history", thread=key, rich=True)
+        self.assertEqual(self.events[-1][1]["items"][0]["text"], "old private content")
+        self.call("states", threads=[key], details=True)
+        self.assertEqual(self.events[-1][1]["states"][0]["thread"], key)
+        from unittest.mock import Mock
+        self.client.composer = Mock()
+        with patch.object(projects(), "server", return_value=nullcontext(private)) as writer:
+            self.call("send", thread=key, text="continue mobile")
+            writer.assert_called_once_with(local_access=True, new_chat=True)
+        self.client.composer.send.assert_not_called()
+        self.assertEqual(private.log.count("thread/resume"), 1)
+        self.assertEqual(private.log.count("turn/start"), 1)
+        self.assertNotIn("turn/start", self.fake.log)
+        self.assertEqual(self.events[-1][0], "done")
+
     def test_rich_turn_summarizes_work_and_keeps_failures_separate(self):
         self.thread["turns"][0]["items"] = [
             dict(type="commandExecution", status="completed", command="not sent", exitCode=0),
