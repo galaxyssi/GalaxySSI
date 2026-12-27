@@ -1,9 +1,11 @@
 <resources>
     <string name="remote_codex_search">搜索项目或会话</string>
+    <string name="remote_codex_close_search">关闭搜索</string>
     <string name="remote_codex_refresh">刷新</string>
     <string name="remote_codex_back">返回</string>
     <string name="remote_codex_desktop">选择电脑</string>
     <string name="remote_codex_older">查看更早的消息</string>
+    <string name="remote_codex_loading_older">正在加载更早的消息…</string>
     <string name="remote_codex_hint">和 Codex 一起工作</string>
     <string name="remote_codex_unsent">这条指令未发出，请核对草稿后再发送。</string>
     <string name="remote_codex_accept_hint">采用 Codex 建议</string>

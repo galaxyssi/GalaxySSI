@@ -42,7 +42,7 @@ def _route(env):
 # Values travel on the private pipe, not on the command line or the clipboard.
 # Pause before editing and again before Invoke, so the parent can validate the
 # current thread UUID and pairing at both points. Never send a global keystroke.
-_SCRIPT = r"""
+_WINDOW_BASE = r"""
 $ErrorActionPreference = 'Stop'
 function finish($result) { [Console]::WriteLine($result); exit }
 function readLineJson { return ([Console]::ReadLine() | ConvertFrom-Json) }
@@ -65,6 +65,9 @@ $t = [Windows.Automation.ControlType]
 $d = [Windows.Automation.TreeScope]::Descendants
 $w = [Windows.Automation.TreeWalker]::ControlViewWalker
 function ct($type) { [Windows.Automation.PropertyCondition]::new($u::ControlTypeProperty,$type) }
+"""
+
+_THREAD_EDITOR = r"""
 function hintPanel($e) {
     $panel = $w.GetParent($e)
     if ($panel.Current.ClassName -match '(^|\s)ComposerLayoutBody') { $panel = $w.GetParent($panel) }
@@ -88,6 +91,33 @@ function currentEditor {
     if ($edits.Count -ne 1) { finish 'native_input' }
     return $edits[0]
 }
+"""
+
+# Dot is a separate editor inside thread-pane, not the project composer.
+_DOT_EDITOR = r"""
+function hintPanel($e) { $w.GetParent($e) }
+function currentEditor {
+    $root = $u::FromHandle($app.MainWindowHandle)
+    $edits = @($root.FindAll($d,(ct $t::Edit)) | Where-Object {
+        $_.Current.ClassName -match '^ProseMirror(\s|$)' -and $_.Current.IsEnabled -and
+        !$_.Current.IsOffscreen -and !$_.Current.IsPassword -and
+        $w.GetParent((hintPanel $_)).Current.ClassName -match '^thread-pane(\s|$)' -and
+        @(primary $_).Count -eq 1
+    })
+    if ($edits.Count -ne 1) { finish 'dot_closed' }
+    return $edits[0]
+}
+function dotPlaceholder($e,$s) {
+    if ($s -notmatch '^(Send a message|Send message|Message|\u53d1\u9001\u6d88\u606f|\u6d88\u606f)[.\u2026]*$') {return $false}
+    $button = @(primary $e)[0]
+    if ($button.Current.IsEnabled -or $button.Current.Name -notmatch '^(Send|\u53d1\u9001)') {return $false}
+    $parts = $e.FindAll($d,(ct $t::Text))
+    return ($parts.Count -eq 2 -and $parts[0].Current.Name -ceq $s -and
+        $parts[1].Current.ClassName -eq 'ProseMirror-trailingBreak')
+}
+"""
+
+_EDITOR_COMMON = r"""
 function valueOf($e) { $e.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern) }
 function buttons($e) {
     $panel = hintPanel $e
@@ -107,11 +137,15 @@ function noAttachments($e) {
 function emptyEditor($e) {
     $pattern = valueOf $e
     if ($pattern.Current.IsReadOnly) { finish 'native_input' }
-    if ((normalized $pattern.Current.Value).Length) { finish 'native_draft' }
+    $s = normalized $pattern.Current.Value
+    if ($s.Length -and ($req.thread -ne '@dot' -or !(dotPlaceholder $e $s))) { finish 'native_draft' }
     noAttachments $e
 }
 $edit = currentEditor
 """
+
+_SCRIPT = _WINDOW_BASE + _THREAD_EDITOR + _EDITOR_COMMON
+_DOT_SCRIPT = _WINDOW_BASE + _DOT_EDITOR + _EDITOR_COMMON
 
 _HINT = r"""
 if ($req.op -eq 'hint') {
@@ -245,11 +279,11 @@ def _foreground(hwnd):
     return bool(hwnd) and foreground() == hwnd
 
 
-def _read_hint(state, exchange, validate):
+def _read_hint(state, exchange, validate, dot=False):
     if not state.startswith("label:"):
         return state
     _, handle, label = state.split(":", 2)
-    if _is_suggestion(base64.b64decode(label, validate=True).decode().strip()):
+    if _is_suggestion(base64.b64decode(label, validate=True).decode().strip(), dot):
         return "hint:" + label
     if not validate or not _foreground(int(handle)) or not validate():
         return "empty"
@@ -266,7 +300,7 @@ def _window(op, thread, title, *, validate=None, goal=None, checkpoint=None):
     require(not os.getenv("GALAXYSSI_TEST_MODE") and not os.getenv("GALAXYSSI_TEST_ROOT"), "native_closed")
     cmd = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     # Read probes never load the editor write/submit code.
-    script = _SCRIPT + (_HINT + CAPTURE if op == "hint" else _SUBMIT)
+    script = (_DOT_SCRIPT if thread == "@dot" else _SCRIPT) + (_HINT + CAPTURE if op == "hint" else _SUBMIT)
     encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
     with subprocess.Popen([str(cmd), "-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand", encoded],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -283,7 +317,7 @@ def _window(op, thread, title, *, validate=None, goal=None, checkpoint=None):
         try:
             state = exchange(json.dumps(dict(op=op, thread=thread, title=title)))
             if op == "hint":
-                return _read_hint(state, exchange, validate)
+                return _read_hint(state, exchange, validate, thread == "@dot")
             if op != "send" or state != "ready":
                 return state
             validate()
@@ -302,8 +336,12 @@ def _window(op, thread, title, *, validate=None, goal=None, checkpoint=None):
                 child.kill()
 
 
-def _is_suggestion(text):
-    return 0 < len(text.strip()) <= 16000 and "".join(text.casefold().split()).rstrip(".\u2026") not in (
+def _is_suggestion(text, dot=False):
+    key = "".join(text.casefold().split()).rstrip(".\u2026")
+    if dot and key in ("message", "sendmessage", "sendamessage", "messagedot", "dot",
+                       "\u6d88\u606f", "\u53d1\u9001\u6d88\u606f", "\u7ed9dot\u53d1\u6d88\u606f"):
+        return False
+    return 0 < len(text.strip()) <= 16000 and key not in (
         "codex", "prompt", "message", "askanything", "codexeditor", "messagecodex",
         "workwithcodex", "\u548ccodex\u4e00\u8d77\u5de5\u4f5c")
 
@@ -330,7 +368,8 @@ class NativeComposer:
         title = display_title(row)
         key = owner, thread
         revision = head["revision"]
-        visible = not head["busy"] and title and _route(env) == "/local/" + thread
+        route = thread if thread.startswith("/dots/") else "/local/" + thread
+        visible = not head["busy"] and title and _route(env) == route
         with self.hint_lock:
             now = time.monotonic()
             self.visible[owner] = (thread, revision) if visible else None
@@ -338,7 +377,8 @@ class NativeComposer:
             if len(self.visible) > 24:
                 self.visible.popitem(last=False)
             old = self.cached.get(key)
-            if old and (old[0] != revision or now >= old[1] + 600 or head["busy"]):
+            if old and (old[0] != revision or now >= old[1] + 600 or head["busy"]
+                        or (thread.startswith("/dots/") and not visible)):
                 self.cached.pop(key)
                 old = None
             if visible and not self.probing and (not old or now >= old[1] + (5 if old[2] else 1)):
@@ -350,21 +390,23 @@ class NativeComposer:
         text = None
         try:
             _, thread = key
-            route = "/local/" + thread
+            dot = thread.startswith("/dots/")
+            route = thread if dot else "/local/" + thread
+            editor = "@dot" if dot else thread
             def valid():
                 with self.hint_lock:
                     current = self.visible.get(key[0])
                 return current == (thread, revision) and active() and _route(env) == route
             if not valid():
                 return
-            state = self.window("hint", thread, title, validate=valid)
+            state = self.window("hint", editor, title, validate=valid)
             if not valid():
                 return
             if state in ("empty", "native_draft"):
                 text = ""
             elif state.startswith("hint:"):
                 candidate = base64.b64decode(state[5:], validate=True).decode().strip()
-                text = candidate if _is_suggestion(candidate) else ""
+                text = candidate if _is_suggestion(candidate, dot) else ""
             elif state.startswith("frame:"):
                 _, handle, frame = state.split(":", 2)
                 def live():
@@ -373,12 +415,12 @@ class NativeComposer:
                 if not live():
                     return
                 # The user may have typed, or the suggestion changed while vision ran.
-                if candidate and self.window("hint", thread, title, validate=valid) != state:
+                if candidate and self.window("hint", editor, title, validate=valid) != state:
                     with self.hint_lock:
                         self.cached.pop(key, None)
                     return
                 if valid():
-                    text = candidate if _is_suggestion(candidate) else ""
+                    text = candidate if _is_suggestion(candidate, dot) else ""
         except (OSError, ValueError, KeyError, ProjectStop):
             pass
         finally:

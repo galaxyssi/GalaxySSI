@@ -123,6 +123,61 @@ class RemoteCodexTimelineTest {
         assertFalse(view.dotQuery(true, true).getBoolean("activate"))
     }
 
+    @Test fun dotHintsCanChangeWithoutNewMessagesButNeverReplaceADraft() {
+        val view = RemoteCodexTimeline()
+        assertTrue(view.dotQuery(false, wantHint = true).getBoolean("prompt_hint"))
+        assertFalse(view.dotQuery(true, wantHint = true).has("prompt_hint"))
+        assertTrue(view.dotMessage("test") == null)
+        view.mergeDot(page("a" to "old").put("dot_target", "first"), false)
+        assertFalse(view.mergeDot(JSONObject().put("unchanged", true).put("dot_target", "first")
+            .put("prompt_hint", "Check the next step"), false))
+        assertEquals("Check the next step", view.availableHint(true, false))
+        assertEquals("", view.availableHint(false, false))
+        assertEquals("", view.availableHint(true, true))
+        assertFalse(view.mergeDot(page("b" to "other").put("dot_target", "other"), false))
+        val message = view.dotMessage(" My own prompt ")!!
+        assertEquals(" My own prompt ", message.getString("text"))
+        assertEquals("first", message.getString("dot_target"))
+        assertFalse(message.has("prompt_hint"))
+        assertTrue(view.dotMessage(" ") == null)
+        assertEquals("first", view.dotQuery(false).getString("dot_target"))
+    }
+
+    @Test fun dotReadFailureClearsOnlyStaleHintsAndKeepsTheSendTarget() {
+        val view = RemoteCodexTimeline()
+        assertFalse(view.canSendDot)
+        view.mergeDot(page("b" to "current").put("dot_target", "first").put("prompt_hint", "old"), false)
+        view.dotReadFailed()
+        assertEquals("", view.promptHint)
+        assertTrue(view.canSendDot)
+        val msg = view.dotMessage("unsent draft")!!
+        assertEquals("first", msg.getString("dot_target"))
+        assertTrue(msg.getBoolean("reopen"))
+        assertEquals("current", view.items.single().text)
+    }
+
+    @Test fun dotPullCollectsReorderedPacketsOnceAndKeepsOlderRowsOnUpdate() {
+        val view = RemoteCodexTimeline()
+        fun window(key: String) = page(key to key).put("dot_target", "first").put("dot_window", true)
+        view.mergeDot(window("c").put("before", "row:anchor"), false)
+        val pull = view.dotQuery(true)
+        assertEquals(30, pull.getInt("page_size"))
+        assertTrue(pull.getBoolean("pull"))
+        assertEquals("rev", pull.getString("revision"))
+        assertFalse(view.dotQuery(false).has("pull"))
+        val end = window("b").put("parts", 2).put("part", 1)
+        assertNull(view.dotPage(end))
+        assertNull(view.dotPage(end))
+        assertNull(view.dotPage(window("x").put("dot_target", "other").put("parts", 2).put("part", 0)))
+        val complete = view.dotPage(window("a").put("parts", 2).put("part", 0))!!
+        assertTrue(view.mergeDot(complete, true))
+        assertEquals(listOf("a", "b", "c"), view.items.map { it.key })
+        assertFalse(view.hasOlder)
+        view.mergeDot(page("c" to "fresh", "d" to "reply").put("dot_target", "first")
+            .put("revision", "new").put("dot_window", true), false)
+        assertEquals(listOf("a", "b", "fresh", "reply"), view.items.map { it.text })
+    }
+
     @Test fun dotReloadDoesNotMergeSnapshotsOrDuplicateMessages() {
         val view = RemoteCodexTimeline()
         assertTrue(view.mergeDot(page("b" to "newest").put("before", "b"), false))
@@ -195,7 +250,7 @@ class RemoteCodexTimelineTest {
         fun batch(start: Int) = page(*(start until start + 30).map { "$it" to "Entry $it" }.toTypedArray(),
             cursor = if (start == 0) "" else "before-$start")
         assertEquals(30, view.query(false).getInt("page_size"))
-        assertFalse(view.dotQuery(false).has("page_size"))
+        assertEquals(30, view.dotQuery(false).getInt("page_size"))
         view.merge(batch(60).put("head_rev", "latest"), false)
         assertEquals(30, view.items.size)
         for (start in listOf(30, 0)) {

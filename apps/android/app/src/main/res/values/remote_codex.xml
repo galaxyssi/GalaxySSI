@@ -1,10 +1,12 @@
 <resources>
     <string name="remote_codex_title" translatable="false">Codex</string>
     <string name="remote_codex_search">Search projects or conversations</string>
+    <string name="remote_codex_close_search">Close search</string>
     <string name="remote_codex_refresh">Refresh</string>
     <string name="remote_codex_back">Back</string>
     <string name="remote_codex_desktop">Select computer</string>
     <string name="remote_codex_older">Load earlier messages</string>
+    <string name="remote_codex_loading_older">Loading earlier messages…</string>
     <string name="remote_codex_hint">Work with Codex</string>
     <string name="remote_codex_unsent">This message was not sent. Check your draft before resending.</string>
     <string name="remote_codex_accept_hint">Use Codex suggestion</string>

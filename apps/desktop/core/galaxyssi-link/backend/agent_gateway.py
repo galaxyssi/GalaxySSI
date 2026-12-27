@@ -3404,7 +3404,7 @@ def _mark_native_session_synced(
     )
 
 
-def _agent_env(spec: AgentSpec, *, restricted_workspace: bool = False) -> dict:
+def _agent_env(spec: AgentSpec, *, restricted_workspace: bool = False, native_codex: bool = False) -> dict:
     env = {**os.environ, "GALAXYSSI_AGENT_MODE": "1"}
     env["GALAXYSSI_DESKTOP_ACCESS_PROFILE"] = (
         "restricted" if restricted_workspace else "desktop_executor"
@@ -3416,6 +3416,9 @@ def _agent_env(spec: AgentSpec, *, restricted_workspace: bool = False) -> dict:
         env["HERMES_YOLO_MODE"] = "1"
     if spec.id == "codex":
         from codex_proxy import codex_proxy_environment
+        if not native_codex:
+            from codex_storage import private_environment
+            env = private_environment(env)
         env = codex_proxy_environment(env, _tcp_available)
     return env
 
