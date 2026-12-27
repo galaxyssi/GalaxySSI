@@ -6016,6 +6016,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                         attachments=desktop_attachments,
                         response_language=preferred_response_language,
                         execution_policy=execution_policy,
+                        desktop_access_profile=DESKTOP_EXECUTOR if full_desktop_executor else RESTRICTED,
                     )
                     delivery = {"reply": outcome.reply}
                 else:
@@ -9512,7 +9513,8 @@ def capability_manifest(client_route_id: str = "") -> dict:
             "supported_audio": ["pcm_s16le_16000_mono"],
         },
         "limits": {
-            "max_parallel_tasks": int(os.environ.get("GALAXYSSI_MAX_PARALLEL_TASKS", "10")),
+            "max_parallel_tasks": agent_task_manager.model_work_pool.max_workers,
+            "team_capacity": agent_task_manager.model_work_pool.team_capacity,
             "max_message_bytes": 524288,
             "mqtt_direct_wire_bytes": DIRECT_LIMIT_BYTES,
             "mqtt_fragment_data_bytes": CHUNK_DATA_BYTES,

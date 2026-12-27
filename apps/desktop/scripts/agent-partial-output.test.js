@@ -15,7 +15,14 @@ const context = vm.createContext({
   taskExecutionView: () => ({}), agentName: () => "Codex", statusLabel: (status) => status,
   taskStatusLabel: (task) => task.status, formatDuration: () => "1s", taskElapsed: () => 1,
 });
+vm.runInContext(source.slice(source.indexOf("const GOAL_MODES ="), source.indexOf("function updateSendState(")), context);
 vm.runInContext(renderSource, context);
+
+test("goal turns render the user's objective, not the internal mode prefix", () => {
+  const html = context.renderTurn({ task_id: "goal", status: "running", prompt: "/goal 智能托管：Review changes" });
+  assert.match(html, /\/goal Review changes/);
+  assert.doesNotMatch(html, /智能托管/);
+});
 
 test("quota windows expire without assuming a refill and missing reset times are explicit", () => {
   const scope = vm.createContext({ state: { language: "en" },

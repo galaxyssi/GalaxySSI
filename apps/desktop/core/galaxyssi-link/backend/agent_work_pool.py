@@ -4,9 +4,20 @@ from __future__ import annotations
 from collections import OrderedDict
 from concurrent.futures import Future
 from dataclasses import dataclass
+import os
 import threading
 import time
 from typing import Callable
+
+
+TEAM_CAPACITY = 1024
+
+
+def local_worker_count(capacity: int) -> int:
+    """Logical team capacity is not permission to launch one OS thread per member."""
+    if not 1 <= capacity <= TEAM_CAPACITY:
+        raise ValueError("Invalid team capacity")
+    return min(capacity, 128, max(1, os.cpu_count() or 4))
 
 
 class AgentQueueFull(RuntimeError):
@@ -32,10 +43,12 @@ class _Work:
 class AgentWorkPool:
     """Queue waiting work, not waiting threads; callbacks never hold the queue lock."""
 
-    def __init__(self, *, max_workers=10, max_pending=10000, idle_seconds=5.0):
-        if not 1 <= int(max_workers) <= 128 or not 1 <= int(max_pending) <= 10000:
+    def __init__(self, *, max_workers=TEAM_CAPACITY, max_pending=10000, idle_seconds=5.0):
+        if not 1 <= int(max_pending) <= 10000:
             raise ValueError("Worker and pending limits are outside supported bounds")
-        self.max_workers, self.max_pending = int(max_workers), int(max_pending)
+        self.team_capacity = int(max_workers)
+        self.max_workers = local_worker_count(self.team_capacity)
+        self.max_pending = int(max_pending)
         self.idle_seconds = max(0.01, float(idle_seconds))
         self._condition = threading.Condition()
         self._apps: OrderedDict[str, OrderedDict] = OrderedDict()
@@ -76,6 +89,20 @@ class AgentWorkPool:
                     raise
             self._condition.notify_all()
             return work.future
+
+    def try_child(self, parent: ExecutionKey, key: ExecutionKey, callback: Callable[[], object]) -> Future | None:
+        """Borrow a free worker for a non-nesting read; never enqueue a blocking parent behind another."""
+        with self._condition:
+            if (parent not in self._active or self._closed or len(self._pending) >= self.max_pending
+                    or len(self._active) + len(self._pending) >= self.max_workers):
+                return None
+            future = self.submit(key, callback)
+            # A later parent must not take the last slot ahead of this child.
+            if key in self._pending:
+                self._apps.move_to_end(key.app, last=False)
+                self._apps[key.app].move_to_end(key.conversation, last=False)
+                self._apps[key.app][key.conversation].move_to_end(key, last=False)
+            return future
 
     def _remove_pending(self, key: ExecutionKey) -> _Work | None:
         work = self._pending.pop(key, None)
@@ -136,6 +163,7 @@ class AgentWorkPool:
     def snapshot(self) -> dict:
         with self._condition:
             return {"max_workers": self.max_workers, "max_pending": self.max_pending,
+                    "team_capacity": self.team_capacity,
                     "active": len(self._active), "pending": len(self._pending),
                     "workers": len(self._workers), "queued_apps": len(self._apps),
                     "rejected": self._rejected, "closed": self._closed}

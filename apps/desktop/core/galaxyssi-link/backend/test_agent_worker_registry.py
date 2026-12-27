@@ -63,6 +63,11 @@ class WorkerRegistryTest(WorkerFixture):
         with self.assertRaises(WorkerAccessError):
             self.registry.status(self.peer, "forged-source")
 
+    def test_team_capacity_round_trips_through_enrollment(self):
+        for slots in (11, 129, 1024):
+            record = self.registry.enroll(self.peer, "worker-a", max_parallel=slots, providers=["codex"])
+            self.assertEqual(slots, record["max_parallel"])
+
     def test_capacity_and_provider_permission_are_bounded(self):
         self.enroll()
         with self.assertRaises(WorkerAccessError):

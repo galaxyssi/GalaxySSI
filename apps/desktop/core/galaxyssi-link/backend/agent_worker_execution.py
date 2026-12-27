@@ -11,7 +11,7 @@ import threading
 import time
 
 from agent_worker_local import WorkerExecutionFenced
-from agent_work_pool import AgentQueueFull, AgentWorkPool, ExecutionKey
+from agent_work_pool import TEAM_CAPACITY, AgentQueueFull, AgentWorkPool, ExecutionKey
 
 
 class WorkerProcessExecutor:
@@ -21,15 +21,16 @@ class WorkerProcessExecutor:
     not poll a coordinator, grant permissions or restart ambiguous executions.
     """
 
-    def __init__(self, journal, root, *, sandbox="read-only", max_workers=10, work_pool=None):
+    def __init__(self, journal, root, *, sandbox="read-only", max_workers=TEAM_CAPACITY, work_pool=None):
         if sandbox not in {"read-only", "workspace-write"}:
             raise ValueError("Worker execution requires a bounded local sandbox policy")
         self.journal, self.root, self.sandbox = journal, Path(root).resolve(), sandbox
-        if type(max_workers) is not int or not 1 <= max_workers <= 128:
+        if type(max_workers) is not int or not 1 <= max_workers <= TEAM_CAPACITY:
             raise ValueError("Worker limit is outside supported bounds")
         self._owns_pool = work_pool is None
         self._pool = work_pool if work_pool is not None else AgentWorkPool(max_workers=max_workers, max_pending=max_workers)
-        self._max_outstanding = max_workers * 2 if self._owns_pool else max_workers
+        self.worker_slots = min(max_workers, self._pool.max_workers)
+        self._max_outstanding = self.worker_slots * 2 if self._owns_pool else self.worker_slots
         self._lock, self._guards, self._closed = threading.RLock(), {}, False
         self._request_bytes, self._max_request_bytes = 0, 8 * 1024 * 1024
 

@@ -359,7 +359,10 @@ class WorkerClientApiTest(WorkerFixture):
         import agent_worker_client_api as api
         import main
         from pydantic import ValidationError
-        for options in ({"max_parallel": 11}, {"max_parallel": True}, {"sandbox": "danger-full-access"}, {"providers": ["arbitrary"]}):
+        self.assertEqual(api.WorkerActivation().max_parallel, 1024)
+        for size in (1, 11, 129, 1024):
+            self.assertEqual(api.WorkerActivation(max_parallel=size).max_parallel, size)
+        for options in ({"max_parallel": 1025}, {"max_parallel": 0}, {"max_parallel": True}, {"sandbox": "danger-full-access"}, {"providers": ["arbitrary"]}):
             with self.subTest(options=options), self.assertRaises(ValidationError):
                 api.WorkerActivation(**options)
         with patch.object(main, "_desktop_task_stream_token", return_value="test-token"), \

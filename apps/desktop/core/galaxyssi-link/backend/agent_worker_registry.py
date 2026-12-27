@@ -6,6 +6,7 @@ import json
 import re
 import time
 
+from agent_work_pool import TEAM_CAPACITY
 from agent_run_kernel import AgentRunEventLedger
 from agent_worker_leases import AgentWorkerLeaseLedger
 from pairing_access import grant_binding
@@ -87,7 +88,7 @@ class AgentWorkerRegistry:
     def enroll(self, peer, worker_id, *, max_parallel, providers):
         """Called only by the authenticated loopback operator API, never by MQTT."""
         binding, worker_id = _binding(peer), _identifier(worker_id)
-        capacity = _integer(max_parallel, 1, 128)
+        capacity = _integer(max_parallel, 1, TEAM_CAPACITY)
         providers = _providers(providers)
         route = peer["client_route_id"]
         with self.ledger.transaction() as connection:

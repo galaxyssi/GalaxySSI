@@ -26,6 +26,7 @@ from desktop_agent_adapters import (
     AgentRunPriority,
     DesktopAgentProvider,
 )
+from agent_work_pool import TEAM_CAPACITY, local_worker_count
 from agent_run_kernel import AgentRunEventLedger, runtime_projection_event
 from agent_run_storage import RUN_KERNEL_DATABASE_NAME
 from desktop_agent_runtime_journal import restore_checkpoint_rows, runtime_checkpoint
@@ -33,8 +34,8 @@ from desktop_agent_runtime_journal import restore_checkpoint_rows, runtime_check
 
 RUNTIME_PROTOCOL = "galaxyssi.agent-runtime/1.0"
 RUNTIME_STATE_VERSION = 4
-DEFAULT_MAX_WORKERS = 4
-DEFAULT_MAX_QUEUED_RUNS = 64
+DEFAULT_MAX_WORKERS = min(32, local_worker_count(TEAM_CAPACITY))
+DEFAULT_MAX_QUEUED_RUNS = TEAM_CAPACITY
 DEFAULT_AGENT_FAILURE_THRESHOLD = 3
 DEFAULT_AGENT_FAILURE_COOLDOWN_SECONDS = 30.0
 MAX_RUNTIME_RUNS = 2_000

@@ -317,6 +317,8 @@ const elements = {
   attachments: $("#attachmentTray"),
   selectedAgent: $("#selectedAgentLabel"),
   executionMode: $("#executionModeButton"),
+  goalModeField: $("#goalModeField"),
+  goalMode: $("#goalModeSelect"),
   taskBudgetProfile: $("#taskBudgetProfileSelect"),
   agentCount: $("#agentCount"),
   capabilityCount: $("#capabilityCount"),
@@ -420,7 +422,7 @@ function syncPromptPlaceholder() {
 }
 
 function titleFromPrompt(prompt) {
-  const clean = String(prompt || t("Attached files")).replace(/\s+/g, " ").trim();
+  const clean = displayTaskPrompt(prompt || t("Attached files")).replace(/\s+/g, " ").trim();
   return clean.length > 42 ? `${clean.slice(0, 42)}...` : clean;
 }
 
@@ -631,7 +633,7 @@ function unifiedConversationGroups() {
       kind: evolution ? "evolution" : "agent",
       id: group.id,
       title: titleFromPrompt(ordered[0]?.prompt),
-      preview: conversationPreview(latest.result, latest.prompt || taskStatusLabel(latest)),
+      preview: conversationPreview(latest.result, displayTaskPrompt(latest.prompt) || taskStatusLabel(latest)),
       updatedAt: Number(latest.updated_at || latest.created_at || 0),
       pinned: state.pinnedConversationIds.has(group.id),
       running: group.tasks.some((task) => !TERMINAL_STATES.has(task.status)),
@@ -1472,7 +1474,7 @@ function renderTurn(task) {
   ].join("");
   return `
     <article class="task-turn ${isEvolution ? "self-evolution-turn" : ""}" data-task-id="${escapeHtml(task.task_id)}">
-      <div class="user-message-row"><div class="user-message ${isEvolution ? "self-evolution-message" : ""}">${originLabel}${escapeHtml(task.prompt || t("Attached files"))}</div></div>${attachmentRows}
+      <div class="user-message-row"><div class="user-message ${isEvolution ? "self-evolution-message" : ""}">${originLabel}${escapeHtml(displayTaskPrompt(task.prompt) || t("Attached files"))}</div></div>${attachmentRows}
       <div class="execution-run-row">
         <button class="run-summary ${statusClass}" data-toggle-run="${escapeHtml(task.task_id)}">
           <span class="status-pulse"></span>
@@ -1734,8 +1736,47 @@ async function connectTaskStream() {
   }
 }
 
+// Desktop task IPC carries the goal mode in the command, independently of UI language.
+const GOAL_MODES = { guide: "一起定方案", auto: "智能托管", delegated: "全权委托" };
+const GOAL_COMMAND = /^\/goal(?=$|[\s:：])[\s:：]*/i;
+const GOAL_MODE_PREFIX = new RegExp("^(/goal[\\s:：]+)(?:" + Object.values(GOAL_MODES).join("|") + ")(?=$|[\\s:：])", "i");
+
+function bindGoalMode() {
+  const key = "galaxyssi-desktop-goal-mode";
+  let saved;
+  try { saved = localStorage.getItem(key); } catch {}
+  elements.goalMode.value = Object.hasOwn(GOAL_MODES, saved) ? saved : "auto";
+  elements.goalMode.addEventListener("change", () => {
+    try { localStorage.setItem(key, elements.goalMode.value); } catch {}
+  });
+}
+
+function goalDraftPrefix(prompt) {
+  const prefix = GOAL_COMMAND.exec(prompt)?.[0];
+  if (!prefix || GOAL_MODE_PREFIX.test(prompt)) return null;
+  const objective = prompt.slice(prefix.length);
+  if (/^(?:status|状态|help|帮助|pause|暂停|stop|停止|resume|继续)(?:\s|$)/i.test(objective)) return null;
+  return prefix;
+}
+
+function goalTaskPrompt(prompt, mode) {
+  const prefix = goalDraftPrefix(prompt);
+  if (!prefix || prefix.length === prompt.length) return prompt;
+  const label = Object.hasOwn(GOAL_MODES, mode) ? GOAL_MODES[mode] : GOAL_MODES.auto;
+  return prefix + label + "：" + prompt.slice(prefix.length);
+}
+
+function displayTaskPrompt(prompt) {
+  const text = String(prompt || "");
+  const match = GOAL_MODE_PREFIX.exec(text);
+  if (!match || text[match[0].length] !== "：") return text;
+  return match[1] + text.slice(match[0].length + 1);
+}
+
 function updateSendState() {
-  const ready = Boolean(elements.prompt.value.trim() || state.attachments.length);
+  const prompt = elements.prompt.value.trim();
+  elements.goalModeField.hidden = !goalDraftPrefix(prompt);
+  const ready = Boolean(prompt || state.attachments.length);
   elements.send.classList.toggle("ready", ready);
   elements.send.disabled = !ready || state.peerSendPending || Boolean(!state.activePeerRouteId && state.composerVoice?.busy);
   elements.prompt.style.height = "35px";
@@ -1914,6 +1955,7 @@ async function sendTask() {
   }
   state.emptyConversationIntent = false;
   const attachments = [...state.attachments];
+  const taskPrompt = goalTaskPrompt(prompt, elements.goalMode.value);
   elements.prompt.value = "";
   state.attachments = [];
   renderAttachmentTray();
@@ -1922,7 +1964,7 @@ async function sendTask() {
     task_id: `pending-${Date.now()}`,
     conversation_id: state.currentConversationId,
     source_message_id: "desktop:pending",
-    prompt: prompt || t("Attached files"),
+    prompt: taskPrompt || t("Attached files"),
     agent_id: state.selectedAgentId,
     status: "accepted",
     created_at: Date.now(),
@@ -1936,7 +1978,7 @@ async function sendTask() {
   renderConversation(true);
   try {
     const task = await window.galaxyssi.startDesktopTask({
-      prompt,
+      prompt: taskPrompt,
       agentId: state.selectedAgentId,
       conversationId: state.currentConversationId,
       attachments,
@@ -5665,6 +5707,7 @@ async function loadFullTaskOutput(taskId, button) {
 }
 
 function bindEvents() {
+  bindGoalMode();
   $("#newTaskButton").addEventListener("click", () => newTask());
   $("#closePeerImageViewerButton").addEventListener("click", closePeerImageViewer);
   $("#savePeerImageButton").addEventListener("click", saveViewedPeerImage);
