@@ -166,8 +166,10 @@ internal fun MainActivity.showConversationHub(
             renderBody()
         },
         onNewConversation = {
-            dialog.dismiss()
-            showNewConversationChoices()
+            if (dialog.isShowing && !initialAgentHydrationPending && !conversationWindow.openingWindow) {
+                dialog.dismiss()
+                createAgentConversation()
+            }
         }
     )
     root.addView(header, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(58)))
