@@ -123,6 +123,36 @@ class ConnectorPresenceTest(unittest.TestCase):
             mqtt_bridge.connector_status_fingerprints.clear()
             mqtt_bridge.connector_status_last_publish_at.clear()
 
+    def test_codex_cooldown_expiry_triggers_new_phone_status_without_new_grants(self):
+        import agent_gateway
+        from pairing_access import grant_for_executor
+        route = "a" * 22
+        target = {"client_route_id": route, "access": grant_for_executor(False)}
+        spec = agent_gateway.BASE_AGENTS["codex"]
+        runtime = {"status": "unavailable", "unavailable_until": 1000, "active_tasks": 0}
+        with (
+            patch.object(agent_gateway, "_agent_runtime_snapshot", return_value=runtime),
+            patch.object(agent_gateway, "_quick_agent_available", return_value=(True, "Command detected")),
+            patch.object(mqtt_bridge, "connector_diagnostics", side_effect=lambda **_: {
+                "agents": [agent_gateway.agent_status(spec, quick=True)]}),
+            patch.object(mqtt_bridge, "desktop_id", return_value="pc"),
+            patch.object(mqtt_bridge, "desktop_name", return_value="Test PC"),
+            patch.object(mqtt_bridge, "get_signal_bundle", return_value={"identityKeySha256": "abc"}),
+            patch.object(mqtt_bridge, "get_client", return_value=target),
+            patch.object(mqtt_bridge, "list_clients", return_value=[target]),
+            patch.object(agent_gateway.time, "time", return_value=999) as clock,
+        ):
+            before = mqtt_bridge.mobile_connector_agents(route, detailed=False)
+            self.assertEqual("unavailable", before[0]["status"])
+            mqtt_bridge._record_connector_status_publish(route, before, published_at=50)
+            self.assertEqual([], mqtt_bridge._due_connector_status_publications(now=51))
+            clock.return_value = 1000
+            self.assertEqual([(route, "state_changed")], mqtt_bridge._due_connector_status_publications(now=52))
+            after = mqtt_bridge.mobile_connector_agents(route, detailed=False)
+            self.assertEqual("ready", after[0]["status"])
+            self.assertEqual("degraded", after[0]["runtime_status"])
+            self.assertEqual(before[0]["desktop_access_scopes"], after[0]["desktop_access_scopes"])
+
     def test_mobile_agent_status_uses_epoch_milliseconds(self) -> None:
         diagnostics = {
             "agents": [

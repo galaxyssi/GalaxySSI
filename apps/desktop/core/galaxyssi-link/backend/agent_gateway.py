@@ -1575,6 +1575,21 @@ def provider_profile_catalog(
     )
 
 
+def _connector_runtime_status(agent_id: str, runtime: dict) -> tuple[str, str]:
+    """Return admission and last runtime health separately; neither is a success receipt."""
+    status = str(runtime.get("status") or "")
+    if status != "unavailable":
+        return status, status
+    until = float(runtime.get("unavailable_until") or 0)
+    if until > time.time():
+        return status, status
+    # Android only routes to ready/busy connectors. Advertising degraded forever
+    # prevents the next authorized request from ever proving recovery.
+    if agent_id == "codex" and until > 0 and not runtime.get("active_tasks"):
+        return "ready", "degraded"
+    return "degraded", "degraded"
+
+
 def agent_selection_snapshot() -> dict:
     """Select delegates without probing endpoints or enumerating historical runs."""
     rows = []
@@ -1587,10 +1602,10 @@ def agent_selection_snapshot() -> dict:
         else:
             ok, _ = _quick_agent_available(spec)
             status = "ready" if ok else "needs_setup"
-        if ok and runtime.get("status") in {"busy", "ready", "degraded", "unavailable"}:
-            status = runtime["status"]
-            if status == "unavailable" and float(runtime.get("unavailable_until") or 0) <= time.time():
-                status = "degraded"
+        if ok:
+            admission, _ = _connector_runtime_status(spec.id, runtime)
+            if admission in {"busy", "ready", "degraded", "unavailable"}:
+                status = admission
         rows.append({"id": spec.id, "status": status})
     return {"agents": rows}
 
@@ -1695,14 +1710,10 @@ def agent_status(spec: AgentSpec, quick: bool = False) -> dict:
             command = _command_for(spec)
             ok, detail = _command_available(command[0]) if command else (False, "No command")
     runtime = _agent_runtime_snapshot(spec.id)
-    runtime_status = str(runtime.get("status") or "")
-    if ok and runtime_status == "unavailable":
-        unavailable_until = float(runtime.get("unavailable_until") or 0)
-        if unavailable_until <= time.time():
-            runtime_status = "degraded"
+    admission, runtime_status = _connector_runtime_status(spec.id, runtime)
     status = "ready" if ok else "needs_setup"
-    if ok and runtime_status in {"busy", "degraded", "unavailable"}:
-        status = runtime_status
+    if ok and admission in {"busy", "degraded", "unavailable"}:
+        status = admission
         detail = str(runtime.get("detail") or detail)
     detail_code = _agent_detail_code(spec, status in {"ready", "busy", "degraded"}, detail)
     adapter_descriptor = next(
@@ -2962,11 +2973,14 @@ def _run_cli_agent_process(
             _capture_native_session(spec, conversation_id, stderr_text, stdout_text)
         if process.returncode != 0:
             failure = stderr_text or stdout_text or f"Process exited with code {process.returncode}"
+            if stream_codex:
+                from codex_cli_stream import codex_failure_detail
+                failure = codex_failure_detail(stdout_text, stderr_text, process.returncode)
             if (
                 not plan_only
                 and conversation_id
                 and not retried_stale_session
-                and _is_stale_native_session_error(spec, failure)
+                and _is_stale_native_session_error(spec, (stderr_text or stdout_text) if stream_codex else failure)
             ):
                 from agent_conversation_sessions import agent_conversation_sessions
 

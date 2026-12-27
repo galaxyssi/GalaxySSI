@@ -62,6 +62,39 @@ class AgentRuntimeStatusTest(unittest.TestCase):
         self.assertEqual("ready", status["status"])
         deep_probe.assert_not_called()
 
+    def test_phone_can_send_again_after_persisted_codex_cooldown(self):
+        spec = agent_gateway.BASE_AGENTS["codex"]
+        with patch.object(agent_gateway, "_quick_agent_available", return_value=(True, "Command detected")), \
+                patch.object(agent_gateway, "visible_agent_specs", return_value={"codex": spec}), \
+                patch.object(agent_gateway.time, "time", return_value=1000) as clock:
+            agent_gateway._agent_execution_finished("codex", False, "prior CLI failure")
+            with agent_gateway._agent_runtime_lock:
+                agent_gateway._agent_runtime.clear()
+                agent_gateway._agent_runtime_loaded = False
+            for elapsed, expected in ((299, "unavailable"), (300, "ready"), (60_000, "ready")):
+                clock.return_value = 1000 + elapsed
+                with self.subTest(elapsed=elapsed):
+                    phone = agent_gateway.agent_status(spec, quick=True)
+                    self.assertEqual(expected, phone["status"])
+                    self.assertEqual(expected, agent_gateway.agent_selection_snapshot()["agents"][0]["status"])
+                    if expected == "ready":
+                        self.assertEqual("degraded", phone["runtime_status"])
+                        self.assertNotIn("prior CLI failure", phone["detail"])
+            self.assertEqual(1000, agent_gateway._agent_runtime_snapshot("codex")["last_failure_at"])
+            self.assertEqual(0, agent_gateway._agent_runtime_snapshot("codex")["last_success_at"])
+            agent_gateway._agent_execution_started("codex")
+            self.assertEqual("busy", agent_gateway.agent_status(spec, quick=True)["status"])
+            agent_gateway._agent_execution_finished("codex", False, "new failure")
+            self.assertEqual("unavailable", agent_gateway.agent_status(spec, quick=True)["status"])
+
+    def test_expired_cooldown_cannot_make_a_missing_codex_routable(self):
+        spec = agent_gateway.BASE_AGENTS["codex"]
+        with patch.object(agent_gateway, "_quick_agent_available", return_value=(False, "not installed")), \
+                patch.object(agent_gateway, "visible_agent_specs", return_value={"codex": spec}):
+            agent_gateway._agent_runtime["codex"] = {"status": "unavailable", "unavailable_until": 1}
+            self.assertEqual("needs_setup", agent_gateway.agent_status(spec, quick=True)["status"])
+            self.assertEqual("needs_setup", agent_gateway.agent_selection_snapshot()["agents"][0]["status"])
+
     @patch.object(agent_gateway, "_local_model_available", return_value=(False, "Local model API is offline"))
     def test_quick_local_model_status_requires_a_reachable_runtime(self, _available):
         status = agent_gateway.agent_status(agent_gateway.BASE_AGENTS["local-llm"], quick=True)
