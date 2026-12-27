@@ -84,7 +84,7 @@ Start-Process -FilePath $app.Path -ArgumentList 'codex://dots'
 'opened'
 """
 
-_VIEW = _WINDOWS + r"""
+_PANEL = _WINDOWS + r"""
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $all = [Windows.Automation.Condition]::TrueCondition
 $walk = [Windows.Automation.TreeWalker]::ControlViewWalker
@@ -93,34 +93,6 @@ function byClass($name) { [Windows.Automation.PropertyCondition]::new($u::ClassN
 function activeDot($root) {
     $entries = @(dotEntries $root)
     return ($entries.Count -eq 1 -and (isSelected $entries[0].Button))
-}
-function linkText($node) {
-    $label = $node.Current.Name
-    $url = $node.GetCurrentPropertyValue([Windows.Automation.ValuePattern]::ValueProperty)
-    if ($url -match '^https?://[^\s]+$' -and $label -and $url -ne $label) {
-        return '[' + $label + '](' + $url + ')'
-    }
-    return $label
-}
-function addTable($node) {
-    $table = $node.FindFirst($desc, (control $type::Table))
-    if (!$table) { return }
-    $grid = [Collections.ArrayList]::new()
-    foreach ($line in $table.FindAll($child, (control $type::DataItem))) {
-        $cells = foreach ($cell in $line.FindAll($child, (control $type::DataItem))) {
-            $link = $cell.FindFirst($desc, (control $type::Hyperlink))
-            if ($link -and $link.Current.Name -eq $cell.Current.Name) { linkText $link }
-            else { [string]$cell.Current.Name }
-        }
-        if ($cells) { [void]$grid.Add(@($cells)) }
-    }
-    if ($grid.Count) { [void]$out.Add(@{role='dotTable'; cells=$grid}) }
-}
-function addText {
-    if ($lines.Count) {
-        [void]$out.Add(@{role=$role; text=($lines -join [char]10)})
-        $lines.Clear()
-    }
 }
 if (@($apps).Count -ne 1) { 'closed'; return }
 $root = $u::FromHandle(@($apps)[0].MainWindowHandle)
@@ -132,29 +104,133 @@ $panels = @($root.FindAll($desc, (control $type::Group)) | Where-Object {
 if (!$panels.Count) { 'loading'; return }
 if ($panels.Count -ne 1) { return }
 $panel = $panels[0]
-function readBody($body) {
-    $row = $walk.GetParent($body)
-    $class = $row.Current.ClassName
-    if ($class -notmatch '^message-row(\s|$)' -or !$panel.Equals($walk.GetParent($row))) { return }
-    $role = if ($class -match '(^|\s)self(\s|$)') { 'user' } else { 'assistant' }
-    foreach ($part in $body.FindAll($child, $all)) {
+"""
+
+_CONTENT = r"""
+$coverage = @{partial=$false}
+function linkText($node) {
+    $label = $node.Current.Name
+    $url = $node.GetCurrentPropertyValue([Windows.Automation.ValuePattern]::ValueProperty)
+    if ($url -match '^https?://[^\s<>]+$' -and $label) {
+        if ($url.Contains(')')) { $url = '<' + $url + '>' }
+        return '[' + $label + '](' + $url + ')'
+    }
+    if (!$label -or $url -notmatch '^https?://[^\s<>]+$') { $coverage.partial = $true }
+    return $label
+}
+function addTable($table) {
+    $grid = [Collections.ArrayList]::new()
+    foreach ($line in $table.FindAll($child, $all)) {
+        if ($line.Current.ClassName -match '\bsr-only\b') { continue }
+        $cells = [Collections.ArrayList]::new()
+        foreach ($cell in $line.FindAll($child, $all)) {
+            $c = $cell.Current
+            if ($c.IsPassword -or $c.ClassName -match '\bsr-only\b') { continue }
+            if ($c.ControlType -eq $type::Hyperlink) {
+                [void]$cells.Add((linkText $cell))
+                continue
+            }
+            if ($c.ControlType -notin @($type::DataItem,$type::HeaderItem,$type::Text,$type::Custom,$type::Group)) {
+                $coverage.partial = $true
+                [void]$cells.Add('')
+                continue
+            }
+            $name = [string]$c.Name
+            if (!$name) {
+                $name = ($cell.FindAll($desc,(control $type::Text)) | Where-Object {
+                    $_.Current.ClassName -notmatch '\bsr-only\b'
+                } | ForEach-Object { $_.Current.Name }) -join ' '
+            }
+            [void]$cells.Add((inlineLinks $cell $name $desc))
+        }
+        if ($cells.Count) { [void]$grid.Add(@($cells)) }
+        else { $coverage.partial = $true }
+    }
+    if ($grid.Count) { [void]$out.Add(@{role='dotTable'; cells=$grid}) }
+    else { $coverage.partial = $true }
+}
+function addText {
+    if ($lines.Count) {
+        [void]$out.Add(@{role=$role; text=($lines -join [char]10)})
+        $lines.Clear()
+    }
+}
+function inlineLinks($item, $value, $scope) {
+    # Chromium exposes the whole sentence on ListItem.Name, including the
+    # visible link labels. Replace from right to left, once per actual link.
+    $links = $item.FindAll($scope, (control $type::Hyperlink))
+    $tail = ''
+    for ($i = $links.Count - 1; $i -ge 0; $i--) {
+        $label = $links[$i].Current.Name
+        if (!$label) { $coverage.partial = $true; continue }
+        $link = linkText $links[$i]
+        $pos = $value.LastIndexOf($label, [StringComparison]::Ordinal)
+        if ($pos -lt 0) {
+            $tail = ' ' + $link + $tail
+        } else {
+            $tail = $link + $value.Substring($pos + $label.Length) + $tail
+            $value = $value.Substring(0, $pos)
+        }
+    }
+    return $value + $tail
+}
+function readContent($node) {
+    foreach ($part in $node.FindAll($child, $all)) {
         $info = $part.Current
-        if ($info.ClassName -match '(^|\s)(sr-only|message-inline-actions)(\s|$)') { continue }
+        if ($info.IsPassword -or $info.ClassName -match '(^|\s)(sr-only|message-inline-actions)(\s|$)') { continue }
         if ($info.ControlType -eq $type::Group -and $info.ClassName -match '\bTableContainer-') {
+            $table = $part.FindFirst($desc, (control $type::Table))
+            if ($table) {
+                addText
+                addTable $table
+            } else {
+                readContent $part
+                $coverage.partial = $true
+            }
+        } elseif ($info.ControlType -in @($type::Table, $type::DataGrid)) {
             addText
             addTable $part
         } elseif ($info.ControlType -eq $type::Text -and $info.Name) {
             [void]$lines.Add($info.Name)
         } elseif ($info.ControlType -eq $type::Hyperlink) {
             [void]$lines.Add((linkText $part))
-        } elseif ($info.ControlType -in @($type::List, $type::Group)) {
-            foreach ($text in $part.FindAll($desc, (control $type::Text))) {
-                if ($text.Current.Name -and $text.Current.ClassName -notmatch '^sr-only') {
-                    [void]$lines.Add($text.Current.Name)
-                }
+        } elseif ($info.ControlType -eq $type::ListItem -and ![string]::IsNullOrWhiteSpace($info.Name)) {
+            $nestedLists = $part.FindAll($child, $lists)
+            $scope = if ($nestedLists.Count) { $child } else { $desc }
+            $line = inlineLinks $part $info.Name $scope
+            if ($line -notmatch '^\s*(?:[\u2022\u25cf\u25e6*-]|\d+[.)])\s') {
+                $line = [string][char]0x2022 + ' ' + $line
             }
+            [void]$lines.Add($line)
+            # Named rows already include their inline Text children.
+            foreach ($nested in $nestedLists) { readContent $nested }
+        } elseif ($info.ControlType -in @($type::List, $type::ListItem, $type::Group, $type::Custom,
+                                        $type::Pane, $type::Document, $type::Header, $type::HeaderItem, $type::DataItem)) {
+            $n = $lines.Count + $out.Count
+            readContent $part
+            if ($n -eq ($lines.Count + $out.Count) -and $info.Name) {
+                if ($info.ControlType -in @($type::Header, $type::HeaderItem, $type::DataItem)) {
+                    [void]$lines.Add($info.Name)
+                } else { $coverage.partial = $true }
+            }
+        } elseif ($info.ControlType -eq $type::Image) {
+            if ($info.Name -and $info.Name -notmatch '^(?:[/\\]|[a-z]+:)') { [void]$lines.Add($info.Name) }
+            $coverage.partial = $true
+        } elseif ($info.ControlType -notin @($type::Text,$type::Separator,$type::ScrollBar)) {
+            # Never fall back to a control's value or a draft.
+            $coverage.partial = $true
         }
     }
+}
+"""
+
+_VIEW = _PANEL + _CONTENT + r"""
+function readBody($body) {
+    $row = $walk.GetParent($body)
+    $class = $row.Current.ClassName
+    if ($class -notmatch '^message-row(\s|$)' -or !$panel.Equals($walk.GetParent($row))) { return }
+    $role = if ($class -match '(^|\s)self(\s|$)') { 'user' } else { 'assistant' }
+    readContent $body
     addText
 }
 $out = [Collections.ArrayList]::new()
@@ -202,6 +278,7 @@ $result = [Collections.ArrayList]::new()
 $condition = byClass 'message-body'
 $moved = $false
 $more = $false
+$tailMissing = $false
 try {
     $end = $list.Count
     if ($anchor) {
@@ -221,6 +298,7 @@ try {
         $body = $r.FindFirst($child,$condition)
         if (!$body -and !$anchor) {
             if ($result.Count) {break}
+            $tailMissing = $true
             continue
         }
         if (!$body -and $sp.Current.VerticallyScrollable) {
@@ -233,12 +311,14 @@ try {
             }
             if (!$body) {throw 'row not available'}
         }
-        if (!$body) {continue}
+        if (!$body) {throw 'row not available'}
         $out.Clear()
         readBody $body
         if ($out.Count) {
             [void]$result.Insert(0,@{id=(rowKey $r); parts=@($out)})
             $more = $i -gt 0
+        } else {
+            $coverage.partial = $true
         }
     }
     if ($list.Count -and !$result.Count -and !$anchor) { 'loading'; return }
@@ -249,7 +329,7 @@ try {
     $sha.Dispose()
 }
 if (!(activeDot $root) -or !$walk.GetParent($panel)) { 'closed'; return }
-ConvertTo-Json -InputObject @{rows=@($result); more=$more} -Depth 10 -Compress
+ConvertTo-Json -InputObject @{rows=@($result); more=$more; partial=$coverage.partial; tailMissing=$tailMissing} -Depth 10 -Compress
 """
 
 
@@ -346,9 +426,23 @@ def _reopen(target, owner, active):
 
 def _window_page(anchor, revision, activate, active):
     require(not anchor or re.fullmatch("[a-f0-9]{32}", anchor), "project_invalid")
-    raw = _read_view(_VIEW + "\n$anchor='" + anchor + "'\n" + _PAGE, activate, active)
+    script = _VIEW + "\n$anchor='" + anchor + "'\n" + _PAGE
+    page = _decode_window(_read_view(script, activate, active), anchor, revision)
+    if not anchor and revision and page.get("items") == []:
+        # During a remount the panel can exist before even its row containers
+        # do. Confirm a transition to empty without navigating or sending.
+        time.sleep(0.4)
+        require(active(), "project_access_revoked")
+        return _decode_window(_read_view(script, False, active), anchor, revision)
+    return page
+
+
+def _decode_window(raw, anchor, revision):
     require(isinstance(raw, dict) and isinstance(raw.get("rows"), list) and len(raw["rows"]) <= 30,
             "dot_unavailable")
+    # Never let an older desktop viewport replace an already loaded head.
+    require(not (revision and not anchor and raw.get("tailMissing")), "dot_unavailable")
+    partial = bool(raw.get("partial") or raw.get("tailMissing"))
     items, seen = [], set()
     for row in raw["rows"]:
         key = row.get("id") if isinstance(row, dict) else None
@@ -360,11 +454,14 @@ def _window_page(anchor, revision, activate, active):
             for kind, text in _blocks(role, value):
                 items.append(dict(key=f"{key}:{index}", role=kind, text=text))
                 index += 1
+        require(index > 0, "dot_unavailable")
+    require(items or not (raw.get("more") or partial), "dot_unavailable")
     before = "row:" + raw["rows"][0]["id"] if items and raw.get("more") else ""
-    digest = hashlib.sha256(json.dumps([items, before], ensure_ascii=False).encode()).hexdigest()
+    digest = hashlib.sha256(json.dumps([items, before, partial], ensure_ascii=False).encode()).hexdigest()
     if not anchor and revision == digest:
         return dict(unchanged=True, dot_window=True)
-    return dict(items=items, before=before, revision=revision if anchor else digest, dot_window=True)
+    return dict(items=items, before=before, revision=revision if anchor else digest, dot_window=True,
+                dot_partial=partial, dot_count=len(items))
 
 
 def dot_packets(result):
@@ -547,8 +644,17 @@ def _blocks(role, value):
             else:
                 yield from _blocks("assistant", " | ".join(header))
         return
-    for start in range(0, len(value), 2400):
-        yield role, value[start:start + 2400]
+    start = 0
+    while start < len(value):
+        end = min(start + 2400, len(value))
+        if role == "assistant" and end < len(value):
+            # The phone renders blocks independently. Keep a list row and
+            # its inline references together whenever they fit in one block.
+            line = value.rfind("\n", start, end)
+            if line > start:
+                end = line + 1
+        yield role, value[start:end]
+        start = end
 
 
 class DotBadge:

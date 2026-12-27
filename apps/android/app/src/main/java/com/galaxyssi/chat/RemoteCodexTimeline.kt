@@ -107,9 +107,12 @@ internal class RemoteCodexTimeline {
 
     var dotWindow = false
         private set
+    var dotPartial = false
+        private set
     private var dotParts: Array<JSONArray?>? = null
-    private var partRevision = ""
-    private var partTarget = ""
+    private var partIdentity = emptyList<String>()
+    var dotProgress = 0
+        private set
 
     fun dotReadFailed() {
         requestedDraft = null
@@ -130,26 +133,57 @@ internal class RemoteCodexTimeline {
     // A page may span several small Link packets. The Activity already checks
     // the request ID. Prepend only once, after all parts have arrived.
     fun dotPage(event: JSONObject): JSONObject? {
-        if (!event.has("parts")) return event
+        if (dotTarget.isNotEmpty() && event.optString("dot_target") != dotTarget) return null
+        if (!event.has("parts")) {
+            if (dotParts != null || event.has("part")) return null
+            return checkedPage(event)
+        }
         val count = event.optInt("parts")
         val index = event.optInt("part", -1)
         val rev = event.optString("revision")
-        if (count !in 2..512 || index !in 0 until count || rev.isBlank() ||
-            (dotTarget.isNotEmpty() && event.optString("dot_target") != dotTarget)) return null
+        if (count !in 2..512 || index !in 0 until count || rev.isBlank() || event.optBoolean("unchanged")) return null
+        val identity = listOf("revision", "dot_target", "before", "dot_count", "dot_partial", "dot_window")
+            .map { event.optString(it) }
         val pages = dotParts ?: arrayOfNulls<JSONArray>(count).also {
             dotParts = it
-            partRevision = rev
-            partTarget = event.optString("dot_target")
+            partIdentity = identity
         }
-        if (pages.size != count || partRevision != rev || partTarget != event.optString("dot_target")) return null
+        if (pages.size != count || partIdentity != identity || pages[index] != null) return null
         pages[index] = event.optJSONArray("items") ?: return null
+        dotProgress++
         if (pages.any { it == null }) return null
         val joined = JSONArray()
         pages.filterNotNull().forEach { block ->
-            for (i in 0 until block.length()) joined.put(block.getJSONObject(i))
+            for (i in 0 until block.length()) joined.put(block.optJSONObject(i) ?: return null)
         }
-        dotParts = null
-        return event.put("items", joined)
+        return checkedPage(event.put("items", joined))?.also { dotParts = null }
+    }
+
+    private fun checkedPage(event: JSONObject): JSONObject? {
+        if (event.optBoolean("unchanged")) return event.takeIf { revision.isNotEmpty() }
+        val data = event.optJSONArray("items") ?: return null
+        if (event.optString("revision").isBlank()) return null
+        val counted = event.has("dot_count")
+        if (counted && event.optInt("dot_count", -1) != data.length()) return null
+        val keys = hashSetOf<String>()
+        var row = ""
+        var position = 0
+        for (i in 0 until data.length()) {
+            val item = data.optJSONObject(i) ?: return null
+            val key = item.optString("key")
+            if (key.isBlank() || !keys.add(key) || item.opt("text") !is String ||
+                item.optString("role") !in setOf("user", "assistant", "dotTable")) return null
+            if (counted) {
+                val current = key.substringBefore(':')
+                if (current != row) {
+                    row = current
+                    position = 0
+                }
+                if (row.length != 32 || key != "$row:$position") return null
+                position++
+            }
+        }
+        return event
     }
 
     fun dotMessage(prompt: String): JSONObject? {
@@ -168,6 +202,7 @@ internal class RemoteCodexTimeline {
         }
         val next = event.getString("revision")
         if (older && revision != next) return false
+        dotPartial = event.optBoolean("dot_partial") || (older && dotPartial)
         if (!older) {
             dotWindow = event.optBoolean("dot_window")
             if (!dotWindow) items = emptyList()
@@ -183,12 +218,30 @@ internal class RemoteCodexTimeline {
         }
         if (event.optBoolean("unchanged")) return
         val data = event.getJSONArray("items")
-        val page = (0 until data.length()).mapNotNull { i ->
+        // A single Dot message can cross transport blocks, even inside a
+        // link or code fence. Join only adjacent blocks of the same native row.
+        val window = event.optBoolean("dot_window")
+        val page = mutableListOf<CodexEntry>()
+        var i = 0
+        while (i < data.length()) {
             val item = data.getJSONObject(i)
+            val key = item.getString("key")
             val role = item.getString("role")
-            val raw = item.getString("text")
-            val text = if (role == "user") publicCodexReply(raw) else raw
-            if (text.isEmpty() && raw.isNotEmpty()) null else CodexEntry(item.getString("key"), role, text)
+            var raw = item.getString("text")
+            i++
+            if (window && role != "dotTable" && key.indexOf(':') == 32) {
+                val prefix = key.substring(0, 33)
+                val joined = StringBuilder(raw)
+                while (i < data.length()) {
+                    val part = data.getJSONObject(i)
+                    if (!part.getString("key").startsWith(prefix) || part.getString("role") != role) break
+                    joined.append(part.getString("text"))
+                    i++
+                }
+                raw = joined.toString()
+            }
+            val text = if (!window && role == "user") publicCodexReply(raw) else raw
+            if (text.isNotEmpty() || raw.isEmpty()) page.add(CodexEntry(key, role, text))
         }
         if (!older) {
             revision = event.getString("revision")
