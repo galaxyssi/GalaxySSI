@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="collaboration_goal_input">协作目标</string>
+    <string name="collaboration_goal_input">多智能体协作</string>
     <string name="collaboration_goal_guided">一起定方案</string>
-    <string name="collaboration_goal_guided_hint">先澄清需求，一起确认关键选择，随时可修改。</string>
+    <string name="collaboration_goal_guided_hint">先和我确认关键选择，再分工。</string>
     <string name="collaboration_goal_auto">智能托管</string>
-    <string name="collaboration_goal_auto_hint">自动推进，只在缺失信息会影响结果时询问。</string>
+    <string name="collaboration_goal_auto_hint">自动推进，遇到关键分歧再问我。</string>
     <string name="collaboration_goal_delegate">全权委托</string>
-    <string name="collaboration_goal_delegate_hint">在已授权范围内直接推进，说明可撤回的假设。</string>
+    <string name="collaboration_goal_delegate_hint">在我已授权的范围内自主完成。</string>
     <string name="collaboration_goal_objective">希望团队完成什么目标？</string>
     <string name="collaboration_goal_result">什么样的结果算完成？</string>
     <string name="collaboration_goal_limits">有哪些限制或需要和你确认的决定？</string>

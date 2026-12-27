@@ -6,6 +6,26 @@ import org.junit.Test
 
 class AgentComposerUiPolicyTest {
     @Test
+    fun collaborationFollowsTheDraftAndPreservesTheSendAction() {
+        fun visible(text: CharSequence?) = AgentComposerUiPolicy.showCollaboration(true, text, false, false)
+        assertFalse(visible(null))
+        assertFalse(visible(""))
+        assertFalse(visible(" \n\t"))
+        assertTrue(visible("a"))
+        assertTrue(AgentComposerUiPolicy.resolve(true, true, false, true).showSendButton)
+        assertFalse(visible(""))
+        assertTrue(visible(StringBuilder("restored draft")))
+    }
+
+    @Test
+    fun collaborationDoesNotOfferAnUnsupportedDraft() {
+        assertFalse(AgentComposerUiPolicy.showCollaboration(false, "text", false, false))
+        assertFalse(AgentComposerUiPolicy.showCollaboration(true, "text", true, false))
+        assertFalse(AgentComposerUiPolicy.showCollaboration(true, "@agent", false, true))
+        assertFalse(AgentComposerUiPolicy.showCollaboration(true, "", true, false))
+    }
+
+    @Test
     fun idleToTypingToBackSwapsVoiceAndMoreInOneSlot() {
         val idle = AgentComposerUiPolicy.resolve(false, false, false, true)
         val typing = AgentComposerUiPolicy.resolve(false, true, false, true)

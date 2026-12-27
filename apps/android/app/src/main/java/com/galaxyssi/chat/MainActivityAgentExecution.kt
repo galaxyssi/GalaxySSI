@@ -239,6 +239,7 @@ internal fun MainActivity.agentClarificationQuestion(question: AgentClarificatio
     )
 
 internal fun MainActivity.updateAgentSubmitButtonAppearance(hasInput: Boolean) {
+    updateCollaborationGoalVisibility()
     agentVoiceConversation?.updateEntry(hasInput)
     val composerState = AgentComposerUiPolicy.resolve(
         hasInput = hasInput,
