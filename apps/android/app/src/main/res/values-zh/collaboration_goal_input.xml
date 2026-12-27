@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="collaboration_goal_input">协作目标</string>
+    <string name="collaboration_goal_guided">一起定方案</string>
+    <string name="collaboration_goal_guided_hint">先澄清需求，一起确认关键选择，随时可修改。</string>
+    <string name="collaboration_goal_auto">智能托管</string>
+    <string name="collaboration_goal_auto_hint">自动推进，只在缺失信息会影响结果时询问。</string>
+    <string name="collaboration_goal_delegate">全权委托</string>
+    <string name="collaboration_goal_delegate_hint">在已授权范围内直接推进，说明可撤回的假设。</string>
+    <string name="collaboration_goal_objective">希望团队完成什么目标？</string>
+    <string name="collaboration_goal_result">什么样的结果算完成？</string>
+    <string name="collaboration_goal_limits">有哪些限制或需要和你确认的决定？</string>
+    <string name="collaboration_goal_next">继续</string>
+    <string name="collaboration_goal_confirm_separate">在新会话中使用 %1$s 的两个角色协作？仍遵守原有权限和预算。\n\n%2$s</string>
+    <string name="collaboration_goal_confirm">在 %1$s 上使用两个角色协作？本会话后续消息将发给该团队，仍遵守原有权限和预算。\n\n%2$s</string>
+    <string name="collaboration_goal_unavailable">请在普通会话中输入纯文字目标，不要附带文件或指定成员。</string>
+</resources>

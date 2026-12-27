@@ -6,7 +6,8 @@ import android.widget.Toast
 import com.galaxyssi.chat.PinnedDesktopTeam.Destination
 import java.util.UUID
 
-internal fun MainActivity.reviewDesktopTeam(source: AgentConversation, text: String, objective: String, hasExtras: Boolean) {
+internal fun MainActivity.reviewDesktopTeam(source: AgentConversation, text: String, objective: String, hasExtras: Boolean,
+    goalInput: CollaborationGoalInput? = null) {
     val review = conversationWindow.teamReview
     val revision = review.revision
     val selected = AgentModelSelectionSettings.selection(this, source.id)
@@ -65,7 +66,7 @@ internal fun MainActivity.reviewDesktopTeam(source: AgentConversation, text: Str
         val dialog = AlertDialog.Builder(this).setTitle(R.string.auto_goal_team_title)
             .setMessage(getString(if (destination == Destination.CURRENT_DRAFT) R.string.desktop_team_confirm_here
                 else R.string.desktop_team_confirm, route.desktop, route.model,
-                getString(route.effort.labelResource()), objective))
+                getString(route.effort.labelResource()), goalInput?.reviewText(objective) ?: objective))
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.auto_goal_team_run) { _, _ ->
                 if (eligible()) inspect confirm@{ checked, current ->
@@ -74,7 +75,7 @@ internal fun MainActivity.reviewDesktopTeam(source: AgentConversation, text: Str
                             agentGoalInput.text.toString().trim(), checked.route)) { notice(checked.notice); return@confirm }
                     agentSubmissionExecutor.execute {
                         runCatching {
-                            launchConfirmedDesktopTeam(source.id, destination, route, objective,
+                            launchConfirmedDesktopTeam(source.id, destination, route, objective, goalInput = goalInput,
                                 stillConfirmed = { review.revision == revision &&
                                     AgentModelSelectionSettings.selection(this, source.id) == selected },
                                 show = { id ->
@@ -98,7 +99,7 @@ internal fun MainActivity.reviewDesktopTeam(source: AgentConversation, text: Str
 
 internal fun MainActivity.launchConfirmedDesktopTeam(source: String, destination: Destination,
     route: PinnedDesktopTeam.Route, objective: String, stillConfirmed: () -> Boolean, show: (String) -> Unit,
-    voiceContact: String? = null, turn: String = UUID.randomUUID().toString()) {
+    voiceContact: String? = null, turn: String = UUID.randomUUID().toString(), goalInput: CollaborationGoalInput? = null) {
     val current = if (voiceContact == null) PinnedDesktopTeam.inspect(applicationContext, source)
         else PinnedDesktopTeam.inspectVoice(applicationContext, source, voiceContact)
     check(stillConfirmed() && current.route == route)
@@ -122,7 +123,7 @@ internal fun MainActivity.launchConfirmedDesktopTeam(source: String, destination
         create(agentTranscriptStore.createAgentConversation(getString(R.string.desktop_team_name), initialSelection = selection).id)
     }
     val id = group.conversationId
-    val members = group.requested(emptyList())
+    val members = group.requested(emptyList()).let { goalInput?.select(it) ?: it }
     val seed = requireNotNull(CollaborationRoutingPolicy.seed(turn, members)).let {
         it.copy(parameters = it.parameters + mapOf(PinnedDesktopTeam.PIN to route.digest,
             "manual_target_locked" to "true", "manual_model_id" to route.model,

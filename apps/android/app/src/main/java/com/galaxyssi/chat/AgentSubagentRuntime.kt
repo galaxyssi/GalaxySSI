@@ -78,7 +78,7 @@ data class AgentSubagentLimits(
     }
 
     companion object {
-        const val DEFAULT_MAX_CHILDREN = 12
+        const val DEFAULT_MAX_CHILDREN = CollaborationGroup.MAX_MEMBERS
         const val DEFAULT_MAX_DEPTH = 3
         const val DEFAULT_MAX_CONCURRENCY = 3
         const val DEFAULT_MAX_CONTEXT_CHARS = 8_000

@@ -6,6 +6,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AgentGlobalRunSlotsTest {
+    @Test fun fullTeamFitsAndAnExplicitSmallerProviderLimitStillApplies() {
+        val ledger = AgentGlobalRunSlotLedger()
+        val capacity = AgentConnectorCapacityPolicy.MAX_PARALLEL_RUNS
+        assertEquals(1024, capacity)
+        repeat(capacity) { slot ->
+            assertTrue(ledger.acquire("team-$slot", "desktop:codex", capacity, slot.toLong()))
+        }
+        assertEquals(capacity, ledger.activeCount("desktop:codex"))
+        assertFalse(ledger.acquire("excess", "desktop:codex", capacity, 2000L))
+        assertTrue(ledger.acquire("small", "other:provider", 1, 2001L))
+        assertFalse(ledger.acquire("another", "other:provider", 1, 2002L))
+    }
+
     @Test
     fun `ten conversations share one runtime capacity`() {
         val ledger = AgentGlobalRunSlotLedger()

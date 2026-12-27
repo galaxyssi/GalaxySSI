@@ -36,7 +36,7 @@ internal fun AgentAction.managedTeamAssignmentPrompt(): String? =
 internal fun isPersistedAgentTeamContextKey(key: String): Boolean = key.startsWith("_galaxyssi_") ||
     key.startsWith("collaboration_research_") ||
     key == CollaborationWorkflowWork.TASK || key == CollaborationPredictionWork.TASK ||
-    key in setOf("collaboration_group_id", "collaboration_name", "collaboration_provider",
+    key in setOf("collaboration_group_id", "collaboration_name", "collaboration_provider", "collaboration_goal_mode",
         "collaboration_receive_results", "collaboration_model_id", CollaborationReasoningSelection.KEY,
         "scheduled_model_id", "scheduled_reasoning_effort")
 
@@ -1460,8 +1460,11 @@ class AgentProductionTeamController(
         AppStoreAgentConnectorRegistry(context).registrations()
     },
     limits: AgentSubagentLimits = AgentSubagentLimits(
-        maxChildren = 12,
-        maxConcurrency = AgentDeviceProfileDetector.detect(context).maxTeamConcurrency
+        maxChildren = CollaborationGroup.MAX_MEMBERS,
+        maxConcurrency = minOf(
+            AgentDeviceProfileDetector.detect(context).maxTeamConcurrency,
+            AgentAdaptiveConcurrencyRuntime.currentLimit(AgentConcurrencyWorkload.READ_REASONING)
+        )
     )
 ) : Closeable {
     private val evidenceContext = context.applicationContext

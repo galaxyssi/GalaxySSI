@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item type="id" name="agentCollaborationGoal" />
+    <string name="collaboration_goal_input">Collaborative goal</string>
+    <string name="collaboration_goal_guided">Plan together</string>
+    <string name="collaboration_goal_guided_hint">Review the key decisions together before proceeding.</string>
+    <string name="collaboration_goal_auto">Smart delegation</string>
+    <string name="collaboration_goal_auto_hint">Ask only when missing information could change the outcome.</string>
+    <string name="collaboration_goal_delegate">Full delegation</string>
+    <string name="collaboration_goal_delegate_hint">Proceed within existing permissions and state reversible assumptions.</string>
+    <string name="collaboration_goal_objective">What should the team accomplish?</string>
+    <string name="collaboration_goal_result">What would a good result look like?</string>
+    <string name="collaboration_goal_limits">What constraints or decisions should we check with you?</string>
+    <string name="collaboration_goal_next">Continue</string>
+    <string name="collaboration_goal_confirm_separate">Start a new conversation with two roles on %1$s? Existing permissions and budgets still apply.\n\n%2$s</string>
+    <string name="collaboration_goal_confirm">Start a collaboration with two roles on %1$s? Future messages in this conversation will go to this team. Existing permissions and budgets still apply.\n\n%2$s</string>
+    <string name="collaboration_goal_unavailable">Use a regular conversation and a text goal without attachments or mentions.</string>
+</resources>

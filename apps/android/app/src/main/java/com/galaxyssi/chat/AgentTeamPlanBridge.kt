@@ -390,7 +390,23 @@ internal object AgentTeamPlanCompiler {
             )
         }
         val members = if (CollaborationResearchWorkflow.enabled(plan.goal, requested)) {
-            CollaborationResearchWorkflow.expand(baseMembers, plan.goal)
+            val input = primaryRequest.collaborationGoalInput
+            // A desktop pin admits exactly the two confirmed people, not extra council seats.
+            // This hint selects a workflow only; the original goal remains the dispatch contract.
+            val pinned = plan.actions.singleOrNull()?.parameters?.containsKey(PinnedDesktopTeam.PIN) == true
+            val routingHint = when {
+                pinned -> ""
+                input == null -> plan.goal
+                else -> input.mode.phrase + "\n" + plan.goal
+            }
+            val expanded = CollaborationResearchWorkflow.expand(baseMembers, routingHint)
+            // Expansion replaces the coordinator objective. Bind steering afterwards.
+            if (input == null) expanded else expanded.map { member ->
+                if (member.memberId != primaryRequest.instanceId) member else member.copy(
+                    objective = member.objective + "\n" + input.assignment(),
+                    context = member.context + ("collaboration_goal_mode" to input.mode.phrase)
+                )
+            }
         } else baseMembers
         val memberActions = requested.mapIndexed { index, member ->
             AgentAction(
@@ -650,7 +666,7 @@ internal object AgentTeamPlanCompiler {
     }
 
     private const val MIN_TEAM_MEMBERS = 2
-    private const val MAX_TEAM_MEMBERS = 12
+    private const val MAX_TEAM_MEMBERS = CollaborationGroup.MAX_MEMBERS
     private const val MAX_MEMBER_OBJECTIVE_CHARACTERS = 4_000
     private const val MAX_MEMBER_KNOWLEDGE_CHARACTERS = 8_000
     private const val TEAM_TIMEOUT_SECONDS = 180
@@ -717,7 +733,7 @@ internal object AgentTeamDispatchSpecCodec {
                 ))
             }
         }
-        if (members.size > 12 && !CollaborationResearchWorkflow.isResearch(members)) return null
+        if (members.size > CollaborationGroup.MAX_MEMBERS && !CollaborationResearchWorkflow.isResearch(members)) return null
         if (members.map { it.memberId }.distinct().size != members.size) return null
         if (members.count { it.deliveryMode == AgentDeliveryMode.RESPOND } != 1) return null
         if (members.none { it.memberId == primaryInstanceId && it.deliveryMode == AgentDeliveryMode.RESPOND }) return null

@@ -15,10 +15,12 @@ internal object CollaborationResearchWorkflow {
             "\\b(research|investigat\\w*|design|propos\\w*|innovate|brainstorm|improv\\w*)\\b", RegexOption.IGNORE_CASE)
 
     fun enabled(goal: String, requested: List<AgentRequestedMember>): Boolean {
-        if (requested.size < 2 || requested.any { it.collaborationGroupId.isBlank() }) return false
+        if (requested.isEmpty() || requested.any { it.collaborationGroupId.isBlank() }) return false
         if (requested.map { it.collaborationGroupId }.distinct().size != 1) return false
+        if (requested.any { it.collaborationWorkflow == CollaborationWorkflow.PARALLEL.name }) return false
+        if (CollaborationDecisionCouncil.requested(goal)) return true
+        if (requested.size < 2) return false
         return when (requested.first().collaborationWorkflow) {
-            CollaborationWorkflow.PARALLEL.name -> false
             CollaborationWorkflow.RESEARCH.name -> true
             else -> researchIntent.containsMatchIn(goal) || AgentTeamControlIntent.parse(goal) == AgentTeamUserControl.RUN
         }
@@ -31,5 +33,7 @@ internal object CollaborationResearchWorkflow {
         members.all { stage(it) != null && !it.context["collaboration_group_id"].isNullOrBlank() }
 
     fun expand(members: List<AgentTeamMember>, goal: String): List<AgentTeamMember> =
-        CollaborationGoalLoop.initial(members, goal).map { it.copy(context = it.context + (CollaborationLiveGraph.ENABLED to "1")) }
+        CollaborationDecisionCouncil.seed(CollaborationGoalLoop.initial(members, goal).map {
+            it.copy(context = it.context + (CollaborationLiveGraph.ENABLED to "1"))
+        }, goal)
 }

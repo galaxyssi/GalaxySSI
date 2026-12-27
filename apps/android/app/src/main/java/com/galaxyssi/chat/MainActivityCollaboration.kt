@@ -357,6 +357,9 @@ internal fun MainActivity.refreshCollaborationStrip(bindPanel: Boolean = true) {
     val strip = findViewById<CollaborationTeamPanelView>(R.id.collaborationMemberStrip) ?: return
     val id = agentRenderedConversationId.ifBlank { agentTranscriptStore.activeConversation().id }
     val group = CollaborationGroupStore.cached(id)
+    findViewById<View>(R.id.agentCollaborationGoal)?.visibility =
+        if (group?.confirmedDesktopTurn.isNullOrBlank() && PinnedDesktopTeam.ordinary(agentTranscriptStore.conversation(id)))
+            View.VISIBLE else View.GONE
     if (isAgentTranscriptAdapterInitialized()) selectConversationOutputPage(group != null)
     strip.visibility = if (group?.members?.isNotEmpty() == true) View.VISIBLE else View.GONE
     if (group != null) {

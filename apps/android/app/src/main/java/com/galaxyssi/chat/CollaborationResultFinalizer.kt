@@ -114,10 +114,13 @@ internal class CollaborationResultFinalizer(
             if (assessment != null) deliveryContent = assessment.toString()
         }
         val accepted = if (stage == CollaborationResearchStage.DELIVER &&
-            execution.member.context[CollaborationGoalLoop.ENABLED] == "1" &&
-            CollaborationGoalLoop.decode(deliveryContent)?.optString("decision") == "achieved")
-            acceptance(access, deliveryContent, execution.request.context[CollaborationGoalLoop.CRITERIA]?.toString() ?: "[]",
-                execution.request.goal) else null
+            execution.member.context[CollaborationGoalLoop.ENABLED] == "1") {
+            val assessment = CollaborationGoalLoop.decode(deliveryContent)
+            if (assessment != null && assessment.optString("decision") == "achieved" &&
+                !CollaborationDecisionCouncil.missingDelivery(execution.member, assessment))
+                acceptance(access, deliveryContent, execution.request.context[CollaborationGoalLoop.CRITERIA]?.toString() ?: "[]",
+                    execution.request.goal) else null
+        } else null
         if (stage == CollaborationResearchStage.DELIVER)
             return output.copy(content = deliveryContent, collaborationAcceptance = accepted, collaborationDelivery = delivery)
         // Route from the archived full original, before compact handoffs can omit request fields.

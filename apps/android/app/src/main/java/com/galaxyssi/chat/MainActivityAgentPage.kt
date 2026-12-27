@@ -467,6 +467,7 @@ private fun MainActivity.configureTranscriptList(list: RecyclerView, transcriptA
 }
 
 private fun MainActivity.configureAgentPageControls() {
+    installCollaborationGoalControl()
     findViewById<View>(R.id.agentSessionTitleTap).setOnClickListener { showAgentSessionsPage() }
     findViewById<View>(R.id.agentModelSelectionTap).setOnClickListener {
         if (collaborationHeaderLabel(agentTranscriptStore.activeConversation().id) != null) showCollaborationMembers()
@@ -1383,7 +1384,8 @@ internal fun MainActivity.submitAgentGoal(
     fileReadSource: AgentFileKey? = null,
     voiceRoute: VoiceTaskRoute? = null,
     voiceWritten: VoiceWrittenInput? = null,
-    userDictation: Boolean = false
+    userDictation: Boolean = false,
+    collaborationInput: CollaborationGoalInput? = null
 ) {
     if (isSubmissionCancelled()) return
     val submissionStartedAt = SystemClock.elapsedRealtime()
@@ -1434,7 +1436,7 @@ internal fun MainActivity.submitAgentGoal(
     val ordinaryInput = voiceRoute == null && healthCareSubmission == null && fileReadSource == null &&
         (goalOverride == null || userDictation || voiceTraceId.isNotBlank()) &&
         this !is ScreenAssistantChatActivity && conversation.globalTopicKey.isBlank()
-    val delegation = if (ordinaryInput) {
+    val delegation = if (ordinaryInput && collaborationInput == null) {
         AgentCodexDelegation.parse(goal, explicitMembers)
     } else null
     val directVoice = voiceRoute?.direct == true || delegation != null
@@ -1443,11 +1445,14 @@ internal fun MainActivity.submitAgentGoal(
             agentGoalInput.text?.toString()?.trim() == goal)) {
             submitAgentGoal(voiceTraceId, pendingVoiceDedupeKey, pendingVoiceConversationId, goalOverride,
                 attachmentsOverride, displayGoalOverride, onTurnCreated, isSubmissionCancelled, healthCareSubmission, fileReadSource,
-                voiceRoute, voiceWritten, userDictation)
+                voiceRoute, voiceWritten, userDictation, collaborationInput)
         }
     }) return
     val pinnedGroup = CollaborationGroupStore.cached(conversation.id)?.takeIf { !directVoice && it.confirmedDesktopTurn.isNotBlank() }
-    if (!directVoice && pinnedGroup == null && goalOverride == null && handleAutoGoalTeam(conversation, goal,
+    if (collaborationInput == null && ordinaryInput && !directVoice && pinnedGroup == null && goalOverride == null &&
+        voiceTraceId.isBlank() && attachments.isEmpty() && explicitMembers.isEmpty() &&
+        offerCollaborationGoal(conversation, goal)) return
+    if (collaborationInput == null && !directVoice && pinnedGroup == null && goalOverride == null && handleAutoGoalTeam(conversation, goal,
             attachments.isNotEmpty() || explicitMembers.isNotEmpty())) return
     if (pinnedGroup != null) {
         val refusal = when {
@@ -1464,7 +1469,13 @@ internal fun MainActivity.submitAgentGoal(
             return
         }
     }
-    val requestedMembers = if (directVoice) emptyList() else collaborationRequestedMembers(conversation.id, explicitMembers, goalOverride == null)
+    val selectedMembers = if (directVoice) emptyList() else collaborationRequestedMembers(conversation.id, explicitMembers, goalOverride == null)
+    if (collaborationInput != null && (pinnedGroup != null || selectedMembers.size < 2 ||
+            selectedMembers.any { it.collaborationGroupId != conversation.id })) {
+        Toast.makeText(this, R.string.collaboration_no_active_members, Toast.LENGTH_LONG).show()
+        return
+    }
+    val requestedMembers = collaborationInput?.select(selectedMembers) ?: selectedMembers
     if (!directVoice && pinnedGroup == null && healthCareSubmission == null && goalOverride == null && attachments.isEmpty() && conversation.globalTopicKey.isBlank()) {
         if (CollaborationGroupStore.cached(conversation.id) != null || requestedMembers.isNotEmpty()) {
             if (offerPrivateLabQuery(conversation.id, goal)) return
@@ -1478,8 +1489,8 @@ internal fun MainActivity.submitAgentGoal(
         Toast.makeText(this, R.string.collaboration_no_active_members, Toast.LENGTH_LONG).show()
         return
     }
-    if (requestedMembers.size > 12) {
-        Toast.makeText(this, getString(R.string.collaboration_dispatch_limit, 12), Toast.LENGTH_LONG).show()
+    if (requestedMembers.size > CollaborationGroup.MAX_MEMBERS) {
+        Toast.makeText(this, getString(R.string.collaboration_dispatch_limit, CollaborationGroup.MAX_MEMBERS), Toast.LENGTH_LONG).show()
         return
     }
     if (voiceRoute != null && (pinnedGroup != null || requestedMembers.isNotEmpty())) return
@@ -2049,7 +2060,8 @@ internal fun MainActivity.continueAgentGoalSubmission(
             correctedConversationContext.copy(summary = listOf(correctedConversationContext.summary, pendingOperation.context())
                 .filter(String::isNotBlank).joinToString("\n"))
         val turnAttachments = AgentTurnAttachmentRegistry.get(turnId)
-        val clarification = AgentClarificationPolicy.decide(
+        val clarification = if (AgentTurnMentionRegistry.peek(turnId).firstOrNull()?.collaborationGoalInput != null)
+            AgentClarificationDecision(AgentClarificationMode.EXECUTE) else AgentClarificationPolicy.decide(
             goal = originalGoal,
             hasAttachments = turnAttachments.isNotEmpty(),
             hasConversationContext = localConversationContext.summary.isNotBlank() ||

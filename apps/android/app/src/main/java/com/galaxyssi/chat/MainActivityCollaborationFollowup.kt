@@ -102,7 +102,9 @@ internal fun MainActivity.routeCollaborationFollowup(
                 }
                 null -> Unit
             }
-            val respondents = CollaborationFollowupPolicy.respondents(requireNotNull(group), goal, AgentTurnMentionRegistry.peek(turnId))
+            val requested = AgentTurnMentionRegistry.peek(turnId)
+            val respondents = CollaborationFollowupPolicy.respondents(requireNotNull(group), goal, requested)
+            val directive = requested.firstOrNull()?.collaborationGoalInput?.reviewText(goal) ?: goal
             val selected = respondents.mapTo(hashSetOf()) { it.instanceId }
             val recipients = active.members.filter {
                 (it.memberId in selected || it.personId in selected) && it.canReceiveTeamMessage(active.state)
@@ -113,7 +115,7 @@ internal fun MainActivity.routeCollaborationFollowup(
             runBlocking {
                 recipients.forEach { recipient ->
                     if (cancelled()) return@forEach
-                    globalSuperAgentRuntime.sendAgentTeamMessage(active.supervisorRunId, recipient.memberId, goal)
+                    globalSuperAgentRuntime.sendAgentTeamMessage(active.supervisorRunId, recipient.memberId, directive)
                 }
             }
             if (active.goalDisposition == "blocked" && recipients.isNotEmpty())
