@@ -98,6 +98,67 @@ class PinnedDesktopFollowupTest {
     private data class RecruitedBatch(val group: CollaborationGroup, val pending: AgentTeamExecutionCheckpoint,
         val published: AgentTeamExecutionCheckpoint, val snapshot: AgentTeamExecutionSnapshot)
 
+    @Test fun adaptiveExplorationFillsIdleSeatsThenExpandsAndRestoresExactlyOnce() = runBlocking {
+        val names = listOf("Alex", "Sam", "Robin", "Jamie", "Kim", "Taylor", "Casey", "Avery")
+        val launch = PinnedDesktopTeam.newGroup(chat, turn, route, names, "Design and test a timetable")
+        assertEquals(6, launch.members.size)
+        val roster = CollaborationGoalLoop.initial(launch.members.map { person ->
+            val lead = person.id == launch.coordinatorId
+            AgentTeamMember(route.target, if (lead) AgentDeliveryMode.RESPOND else AgentDeliveryMode.OBSERVE,
+                instanceId = person.id, role = if (lead) "coordinator" else "research contributor",
+                context = mapOf("collaboration_group_id" to chat, "collaboration_name" to person.name,
+                    "collaboration_model_id" to route.model, CollaborationDecisionCouncil.ADAPTIVE to "1"))
+        }, goal)
+        val start = AgentTeamDefinition(team, route.target, roster, primaryInstanceId = launch.coordinatorId)
+        val history = InMemoryAgentTeamExecutionStore { names }
+        val jobs = JSONArray()
+        repeat(7) { i ->
+            jobs.put(JSONObject().put("id", "route-$i").put("stage", "EXPLORE")
+                .put("member", launch.members[1].id).put("assignment", "Check route $i."))
+        }
+        val assessment = JSONObject().put("format", CollaborationGoalLoop.FORMAT).put("decision", "continue")
+            .put("summary", "Check each route").put("work", jobs).put("blockers", JSONArray())
+            .put("criteria", JSONArray().put(JSONObject().put("id", "times").put("requirement", "Check times")
+                .put("status", "open").put("evidence", JSONArray())))
+        AgentTeamExecutionRuntime(history).use { runtime ->
+            runtime.start(start, request) { AgentSubagentOutput(assessment.toString()) }.await()
+            assertTrue(history.advanceGoal(run, launch.coordinatorId, 1000))
+            val pending = requireNotNull(history.deliveryCheckpoint(run))
+            var directory = launch
+            assertTrue(history.reconcileGoalRecruits(run, pending.definition.primaryMemberId) { recruits ->
+                assertEquals(2, recruits.size)
+                val (updated, admitted) = CollaborationGoalRecruitment.project(directory, recruits, names)
+                directory = updated
+                assertEquals(directory, CollaborationGoalRecruitment.project(updated, recruits, names).first)
+                admitted
+            })
+            val restored = requireNotNull(CollaborationGroupCodec.decode(CollaborationGroupCodec.encode(directory)))
+            assertEquals(8, restored.members.size)
+            val published = requireNotNull(history.deliveryCheckpoint(run))
+            val work = published.definition.members.filter { CollaborationGoalLoop.WORK_ID in it.context }
+            assertEquals(7, work.size)
+            assertEquals((0..6).map { "route-$it" }.toSet(), work.map { it.context[CollaborationGoalLoop.WORK_ID] }.toSet())
+            assertEquals(restored.members.drop(1).map { it.id }.toSet(), work.map(CollaborationTeamOrganization::person).toSet())
+            val snapshot = requireNotNull(history.snapshot(run))
+            assertEquals(Action.RESUME, decision(restored, published, snapshot, hasLiveHandle = false))
+            assertEquals(Action.UNAVAILABLE, decision(restored.copy(launchMemberIds = emptyList()), published, snapshot))
+            assertEquals(Action.UNAVAILABLE, decision(restored.copy(launchMemberIds = restored.members.map { it.id }), published, snapshot))
+            assertTrue(!history.advanceGoal(run, launch.coordinatorId, 1001))
+            val executed = java.util.concurrent.ConcurrentLinkedQueue<String>()
+            runtime.resume(requireNotNull(history.resumeCheckpoint(run))) { task ->
+                task.member.context[CollaborationGoalLoop.WORK_ID]?.let(executed::add)
+                AgentSubagentOutput(assessment.toString())
+            }.await()
+            assertEquals((0..6).map { "route-$it" }, executed.sorted())
+        }
+    }
+
+    @Test fun legacyPairCanStillResumeWithoutALaunchManifest() {
+        val legacy = group.copy(launchMemberIds = emptyList())
+        val decoded = requireNotNull(CollaborationGroupCodec.decode(CollaborationGroupCodec.encode(legacy)))
+        assertEquals(Action.RESUME, decision(decoded, hasLiveHandle = false))
+    }
+
     private fun recruitedBatch(): RecruitedBatch = runBlocking {
         val names = listOf("Alex", "Sam", "Robin", "Jamie")
         val history = InMemoryAgentTeamExecutionStore { names }

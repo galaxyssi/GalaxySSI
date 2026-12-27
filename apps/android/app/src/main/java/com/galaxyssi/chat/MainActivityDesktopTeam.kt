@@ -66,7 +66,8 @@ internal fun MainActivity.reviewDesktopTeam(source: AgentConversation, text: Str
         val dialog = AlertDialog.Builder(this).setTitle(R.string.auto_goal_team_title)
             .setMessage(getString(if (destination == Destination.CURRENT_DRAFT) R.string.desktop_team_confirm_here
                 else R.string.desktop_team_confirm, route.desktop, route.model,
-                getString(route.effort.labelResource()), goalInput?.reviewText(objective) ?: objective))
+                getString(route.effort.labelResource()), goalInput?.reviewText(objective) ?: objective,
+                CollaborationDecisionCouncil.initialSize(objective)))
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.auto_goal_team_run) { _, _ ->
                 if (eligible()) inspect confirm@{ checked, current ->
@@ -106,7 +107,8 @@ internal fun MainActivity.launchConfirmedDesktopTeam(source: String, destination
     val selection = AgentModelSelection(AgentModelSelectionMode.MANUAL, route.target, route.model,
         route.desktop, route.effort)
     val names = CollaborationGroupStore.names(this)
-    fun create(id: String) = CollaborationGroupStore(this).create(PinnedDesktopTeam.newGroup(id, turn, route, names))
+    fun create(id: String) = CollaborationGroupStore(this).create(
+        PinnedDesktopTeam.newGroup(id, turn, route, names, objective))
     var claimed: CollaborationGroup? = null
     if (voiceContact == null) {
         check(PinnedDesktopTeam.destination(applicationContext, agentTranscriptStore, source) {

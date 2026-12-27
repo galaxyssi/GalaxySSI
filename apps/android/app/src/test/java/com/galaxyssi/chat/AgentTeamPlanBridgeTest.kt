@@ -8,6 +8,43 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AgentTeamPlanBridgeTest {
+    @Test fun adaptivePlanningUsesDifferentPeopleOnOrdinaryAndPinnedRoutes() {
+        val route = PinnedDesktopTeam.Route("desktop_fixture:codex", "model", AgentModelReasoningEffort.HIGH, "Desk", "pin")
+        val resources = listOf(target(route.target, AgentConnectorKind.AGENT))
+        val names = listOf("One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten")
+        val examples = mapOf(
+            "翻译一段话" to 3, "研究研究再研究" to 3, "无需会商，分析、设计、开发并测试" to 2,
+            "设计并验证离线同步" to 6, "1. 第一条\n2. 第二条" to 6,
+            "Research, design, implement and test" to 10, "跨端分析、设计并验证" to 10)
+        for ((goal, size) in examples) for (pinned in listOf(false, true)) {
+            val group = if (pinned) PinnedDesktopTeam.newGroup("chat", "turn", route, names, goal)
+                else CollaborationDecisionCouncil.newGroup("chat", goal, names, route.target, route.desktop, route.model)
+            assertEquals(goal, size, group.members.size)
+            assertEquals(group, CollaborationGroupCodec.decode(CollaborationGroupCodec.encode(group)))
+            val requested = group.requested(emptyList())
+            val selected = if (pinned) requested else CollaborationGoalInput(CollaborationInputMode.AUTO).select(requested)
+            val seed = requireNotNull(CollaborationRoutingPolicy.seed("turn", selected)).let {
+                if (!pinned) it else it.copy(parameters = it.parameters + (PinnedDesktopTeam.PIN to route.digest))
+            }
+            val compiled = AgentTeamPlanCompiler.compile(plan(seed).copy(goal = goal), resources, enabled = false,
+                registrations = targetRegistrations(resources), requestedMembers = selected)
+            val spec = requireNotNull(AgentTeamDispatchSpecCodec.decode(
+                compiled.actions.single().parameters.getValue(AGENT_TEAM_SPEC_PARAMETER)))
+            val planned = if (!pinned) spec.definition else {
+                assertTrue(PinnedDesktopTeam.ownsSpec(group, spec, "turn", route))
+                assertTrue(!PinnedDesktopTeam.ownsSpec(group.copy(launchMemberIds = group.launchMemberIds.dropLast(1) + "other"),
+                    spec, "turn", route))
+                CollaborationDecisionCouncil.planOnConfirmedRoute(spec.definition, goal)
+            }
+            val seats = planned.members.filter { CollaborationDecisionCouncil.SEAT in it.context }
+            val expected = if (size == 2) emptySet() else group.launchMemberIds.drop(1).take(5).toSet()
+            assertEquals(goal, expected.size, seats.size)
+            assertEquals(goal, expected, seats.map { it.context[CollaborationResearchWorkflow.PERSON] }.toSet())
+            assertEquals(seats.map { it.memberId }.toSet(), planned.members.first().dependsOnAgentIds)
+            assertTrue(planned.members.all { it.agentId == route.target && it.context["collaboration_model_id"] == route.model })
+        }
+    }
+
     @Test fun guidedInputSurvivesExpansionWithoutChangingTheGoalOrPersistingDecisionsOnTheGroup() {
         val goal = "Compare the two proposals"
         val group = CollaborationGroup("chat", listOf("One", "Two").map {

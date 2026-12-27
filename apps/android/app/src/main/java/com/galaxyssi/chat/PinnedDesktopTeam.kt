@@ -174,11 +174,16 @@ internal object PinnedDesktopTeam {
 
     fun teamId(chat: String) = "$chat:desktop-team"
 
-    fun newGroup(id: String, turn: String, route: Route, names: List<String>): CollaborationGroup {
-        require(names.size >= 2 && turn.isNotBlank())
-        return CollaborationGroup(id, names.take(2).map { name ->
-            CollaborationMember(name = name, agentId = route.target, providerLabel = route.desktop, modelId = route.model)
-        }, workflow = CollaborationWorkflow.RESEARCH, confirmedDesktopTurn = turn).validate()
+    fun newGroup(id: String, turn: String, route: Route, names: List<String>, goal: String = ""): CollaborationGroup {
+        require(turn.isNotBlank())
+        return CollaborationDecisionCouncil.newGroup(id, goal, names, route.target, route.desktop, route.model, turn)
+    }
+
+    fun ownsLaunchMembers(group: CollaborationGroup, ids: Collection<String>): Boolean {
+        // Earlier installations always authorized exactly two roots and stored no launch manifest.
+        val launch = group.launchMemberIds
+        return if (launch.isEmpty()) ids.size == 2 && group.coordinatorId in ids
+            else launch.first() == group.coordinatorId && ids.size == launch.size && ids.toSet() == launch.toSet()
     }
 
     fun memberMatches(group: CollaborationGroup?, person: String?, route: Route): Boolean =
@@ -191,7 +196,8 @@ internal object PinnedDesktopTeam {
             spec.supervisorRunId != AgentTeamDispatchIds.supervisorRunId(spec.definition.teamId) ||
             spec.definition.primaryMemberId != group.coordinatorId) return false
         val members = spec.definition.members
-        return members.size == 2 && members.map { it.memberId }.toSet() == group.members.map { it.id }.toSet() &&
+        return ownsLaunchMembers(group, members.map { it.memberId }) &&
+            members.map { it.memberId }.toSet() == group.members.map { it.id }.toSet() &&
             CollaborationResearchWorkflow.isResearch(members) && members.all {
                 it.agentId == route.target && it.context["collaboration_model_id"] == route.model &&
                     it.context["collaboration_group_id"] == group.conversationId &&

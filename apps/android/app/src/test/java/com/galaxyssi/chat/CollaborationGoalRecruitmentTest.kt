@@ -9,6 +9,34 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CollaborationGoalRecruitmentTest {
+    @Test fun onlyNewIndependentExplorationCanUseAdaptiveSeats() {
+        val auto = people().map { member -> member.copy(role = "research contributor",
+            context = member.context + (CollaborationDecisionCouncil.ADAPTIVE to "1")) }
+        val settled = CollaborationTeamOrganization.Checkpoint(coordinatorId = "lead", settled = true)
+        fun job(id: String) = work("researcher").put("id", id).put("stage", "EXPLORE").put("assignment", "Explore $id")
+        fun pair(second: JSONObject = job("b")) =
+            CollaborationGoalRecruitment.Batch(null, JSONArray().put(job("a")).put(second))
+        val batch = pair()
+        val expanded = CollaborationGoalRecruitment.balanceExploration(auto, batch, settled)
+        assertEquals(1, expanded.requests?.length())
+        assertEquals("researcher", batch.work.getJSONObject(1).getString("member"))
+        assertEquals(expanded.work.toString(), CollaborationGoalRecruitment.balanceExploration(auto, batch, settled).work.toString())
+        for (skip in listOf(pair(job("b").put("depends_on", JSONArray().put("a"))),
+                pair(job("b").put("independent_review", true)), pair(job("b").put("stage", "EXECUTE")),
+                pair(job("b").put("stage", "VERIFY")), pair(job("b").put("member", "unknown")),
+                pair(job("b").put("repair_of", "prior")), batch.copy(requests = JSONArray().put(vacancy())))) {
+            assertSame(skip, CollaborationGoalRecruitment.balanceExploration(auto, skip, settled))
+        }
+        assertSame(batch, CollaborationGoalRecruitment.balanceExploration(people(), batch, settled))
+        assertSame(batch, CollaborationGoalRecruitment.balanceExploration(auto, batch, settled.copy(settled = false)))
+        assertSame(batch, CollaborationGoalRecruitment.balanceExploration(auto, batch, settled.copy(finishedWork = setOf("b"))))
+        val full = auto + List(CollaborationGroup.MAX_MEMBERS - auto.size) { index ->
+            auto.last().copy(instanceId = "other-$index", role = "specialist",
+                context = auto.last().context + (CollaborationResearchWorkflow.PERSON to "other-$index"))
+        }
+        assertSame(batch, CollaborationGoalRecruitment.balanceExploration(full, batch, settled))
+    }
+
     private val names = listOf("Turing", "Hopper", "Curie", "Lovelace", "Faraday", "Newton", "Maxwell")
     private fun people() = CollaborationGoalLoop.initial(listOf("lead", "researcher").mapIndexed { index, id ->
         AgentTeamMember("codex", if (index == 0) AgentDeliveryMode.RESPOND else AgentDeliveryMode.OBSERVE,
