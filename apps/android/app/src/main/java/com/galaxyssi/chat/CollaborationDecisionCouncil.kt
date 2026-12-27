@@ -56,8 +56,8 @@ internal object CollaborationDecisionCouncil {
     }
 
     fun newGroup(id: String, goal: String, names: List<String>, target: String, provider: String,
-                 model: String, turn: String = ""): CollaborationGroup {
-        val count = initialSize(goal).coerceAtMost(names.size)
+                 model: String, turn: String = "", size: Int? = null): CollaborationGroup {
+        val count = size ?: initialSize(goal).coerceAtMost(names.size)
         require(count in 2..CollaborationGroup.MAX_MEMBERS && count <= names.size)
         val members = names.take(count).map {
             CollaborationMember(name = it, agentId = target, providerLabel = provider, modelId = model)

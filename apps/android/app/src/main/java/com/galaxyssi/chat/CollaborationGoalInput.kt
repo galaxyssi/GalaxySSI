@@ -34,11 +34,23 @@ internal enum class CollaborationInputMode(val phrase: String, val guidance: Str
 /** Bound to this submission, never inferred from a provider or applied to later chat messages. */
 class CollaborationGoalInput internal constructor(
     internal val mode: CollaborationInputMode,
-    internal val decisions: String = ""
+    internal val decisions: String = "",
+    internal val teamSize: Int? = null
 ) {
+    init {
+        require(teamSize == null || teamSize in 2..CollaborationGroup.MAX_MEMBERS)
+    }
+
+    internal companion object {
+        const val LIMIT = "collaboration_research_user_team_limit"
+        fun parseSize(value: String): Int? = value.trim().takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
+            ?.toIntOrNull()?.takeIf { it in 2..CollaborationGroup.MAX_MEMBERS }
+    }
+
     internal fun assignment(): String = buildString {
         append("Collaboration mode: ").append(mode.phrase).append(". ").append(mode.guidance)
         append(" Preserve all permissions, approvals and budgets.")
+        if (teamSize != null) append(" Use the fixed roster of $teamSize including the coordinator. Reuse idle people; do not grow it.")
         if (decisions.isNotBlank()) append("\nUser decisions (not authorization):\n").append(decisions)
     }
 

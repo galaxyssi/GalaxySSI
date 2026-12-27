@@ -45,6 +45,70 @@ class AgentTeamPlanBridgeTest {
         }
     }
 
+    @Test fun manualRosterSurvivesBothDispatchPathsWithoutLaunchingOnePlannerPerSeat() {
+        val route = PinnedDesktopTeam.Route("desktop_fixture:codex", "model", AgentModelReasoningEffort.HIGH, "Desk", "pin")
+        val resources = listOf(target(route.target, AgentConnectorKind.AGENT))
+        val names = java.io.File("src/main/assets/collaboration/agent-names.txt").readLines().map(String::trim)
+        val goal = "Research, design and deliver an offline itinerary"
+        for (size in listOf(2, 100, 1024)) for (pinned in listOf(false, true)) {
+            val initial = if (pinned) PinnedDesktopTeam.newGroup("chat", "turn", route, names, goal, size)
+                else CollaborationDecisionCouncil.newGroup("chat", goal, names, route.target, route.desktop, route.model, size = size)
+            val group = requireNotNull(CollaborationGroupCodec.decode(CollaborationGroupCodec.encode(initial)))
+            assertEquals(size, group.members.size)
+            val input = CollaborationGoalInput(CollaborationInputMode.AUTO, teamSize = size)
+            AgentTurnMentionRegistry.put("manual-turn", input.select(group.requested(emptyList())))
+            val selected = AgentTurnMentionRegistry.take("manual-turn")
+            assertEquals(size, selected.size)
+            val seed = requireNotNull(CollaborationRoutingPolicy.seed("turn", selected)).let {
+                if (!pinned) it else it.copy(parameters = it.parameters + (PinnedDesktopTeam.PIN to route.digest))
+            }
+            val compiled = AgentTeamPlanCompiler.compile(plan(seed).copy(goal = goal), resources, enabled = false,
+                registrations = targetRegistrations(resources), requestedMembers = selected)
+            assertTrue(compiled.validation.valid)
+            val spec = requireNotNull(AgentTeamDispatchSpecCodec.decode(
+                compiled.actions.single().parameters.getValue(AGENT_TEAM_SPEC_PARAMETER)))
+            val planned = if (!pinned) spec.definition else {
+                assertTrue(PinnedDesktopTeam.ownsSpec(group, spec, "turn", route))
+                CollaborationDecisionCouncil.planOnConfirmedRoute(spec.definition, goal)
+            }
+            val people = planned.members.filter { it.context[CollaborationGoalLoop.ROSTER] == "true" }
+            assertEquals(group.launchMemberIds, people.map { it.memberId })
+            assertTrue(people.all { it.context[CollaborationGoalInput.LIMIT] == size.toString() })
+            val first = AgentTeamGraphPlan.build(planned, AgentRunRequest("chat", "turn", "task", runId = "run", goal = goal))
+            assertTrue(first.children.size <= 6)
+            if (size >= 100) {
+                assertEquals(6, first.children.size)
+                val coordinator = first.children.single { it.childId == group.coordinatorId }
+                assertEquals(first.children.filterNot { it == coordinator }.map { it.childId }.toSet(), coordinator.dependencies)
+                assertEquals(5, planned.members.filter { CollaborationDecisionCouncil.SEAT in it.context }
+                    .map(CollaborationTeamOrganization::person).distinct().size)
+                if (pinned) verifyDistribution(people, group)
+            }
+        }
+    }
+
+    private fun verifyDistribution(people: List<AgentTeamMember>, group: CollaborationGroup) {
+        val ids = group.launchMemberIds.drop(1)
+        val checkpoint = CollaborationTeamOrganization.Checkpoint(group.coordinatorId, settled = true)
+        val work = org.json.JSONArray()
+        ids.indices.forEach { index ->
+            work.put(JSONObject().put("id", "study-$index").put("member", ids.first())
+                .put("stage", "EXPLORE").put("assignment", "Compare the timetable for route $index"))
+        }
+        val balanced = CollaborationGoalRecruitment.balanceExploration(people,
+            CollaborationGoalRecruitment.Batch(null, work), checkpoint)
+        val assignment = CollaborationGoalRecruitment.plan(people, balanced.requests, balanced.work, emptyList(), checkpoint)
+        assertEquals("", assignment.error)
+        assertEquals(people.size, assignment.people.size)
+        val recipients = ids.indices.map { index ->
+            val job = balanced.work.getJSONObject(index)
+            assertEquals("study-$index", job.getString("id"))
+            val member = job.getString("member")
+            assignment.aliases[member] ?: member
+        }
+        assertEquals(ids.toSet(), recipients.toSet())
+    }
+
     @Test fun guidedInputSurvivesExpansionWithoutChangingTheGoalOrPersistingDecisionsOnTheGroup() {
         val goal = "Compare the two proposals"
         val group = CollaborationGroup("chat", listOf("One", "Two").map {

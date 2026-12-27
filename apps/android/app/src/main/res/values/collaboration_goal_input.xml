@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="collaboration_size">Team size</string>
+    <string name="collaboration_size_auto">Auto (2-1024)</string>
+    <string name="collaboration_size_error">Enter 2 to %1$d or leave blank for Auto</string>
+    <string name="collaboration_size_initial">Starts with %1$d members and grows as needed.</string>
+    <string name="collaboration_size_fixed">%1$d members including the coordinator. Work runs in batches.</string>
     <item type="id" name="agentCollaborationGoal" />
     <string name="collaboration_goal_input">Multi-agent collaboration</string>
     <string name="collaboration_goal_guided">Plan together</string>
@@ -12,7 +17,7 @@
     <string name="collaboration_goal_result">What would a good result look like?</string>
     <string name="collaboration_goal_limits">What constraints or decisions should we check with you?</string>
     <string name="collaboration_goal_next">Continue</string>
-    <string name="collaboration_goal_confirm_separate">Start a new conversation on %1$s with %3$d initial members? The team can grow as needed. Existing permissions and budgets still apply.\n\n%2$s</string>
-    <string name="collaboration_goal_confirm">Start with %3$d members on %1$s? The team can grow as needed. Future messages in this conversation will go to this team. Existing permissions and budgets still apply.\n\n%2$s</string>
+    <string name="collaboration_goal_confirm_separate">Start a new conversation on %1$s? %3$s Existing permissions and budgets still apply.\n\n%2$s</string>
+    <string name="collaboration_goal_confirm">Start a team on %1$s? %3$s Future messages in this conversation will go to this team. Existing permissions and budgets still apply.\n\n%2$s</string>
     <string name="collaboration_goal_unavailable">Use a regular conversation and a text goal without attachments or mentions.</string>
 </resources>
