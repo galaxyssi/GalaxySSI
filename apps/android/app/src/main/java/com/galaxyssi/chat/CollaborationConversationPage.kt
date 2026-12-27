@@ -8,6 +8,14 @@ import androidx.recyclerview.widget.RecyclerView
 
 internal class CollaborationTranscriptRecyclerAdapter(private val host: MainActivity) : AgentTranscriptRecyclerAdapter(host) {
     override fun createRow(entry: AgentTranscriptEntry): View {
+        if (CollaborationAssessmentNotice.needsFullEntry(entry)) {
+            // Individual chunks are not JSON documents. Reuse the conversation's async full-entry cache.
+            return TextView(host).apply {
+                setText(R.string.rich_output_loading)
+                setOnClickListener { host.loadFullAgentTranscriptEntry(entry, this) }
+                post { if (isAttachedToWindow) host.loadFullAgentTranscriptEntry(entry, this) }
+            }
+        }
         CollaborationTranscriptMetadata.decode(entry.collaborationJson)?.let { return host.collaborationTranscriptRow(entry, it) }
         if (entry.role == AgentTranscriptRole.USER) return host.agentUserTranscriptRow(entry)
         return LinearLayout(host).apply {
