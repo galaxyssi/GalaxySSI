@@ -83,6 +83,8 @@ class MqttPoolClient:
         self._last_tick_error = float("-inf")
         self.tail = TailServer(self._packet, self._published, self._direct_changed)
         self.policy.direct_generation = self.tail.generation
+        self.policy.direct_files_stalled = self.tail.files_stalled
+        self.policy.direct_files_busy = self.tail.files_busy
         self.delivery = DeliveryDispatch(self.policy, self._send, self._delivery_completed, clock=clock)
 
     def _send(self, broker, generation, topic, encoded, *, attempt_id):

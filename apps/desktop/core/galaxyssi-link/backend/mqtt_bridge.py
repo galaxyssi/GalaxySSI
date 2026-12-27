@@ -521,6 +521,9 @@ class _InboundMqttMessage:
     broker_generation: int = 0
     stream: StreamBlock | None = None
     stream_binding: str = ""
+    stream_lane: int = -1
+    assembled: str | None = None
+    committed_ns: int = 0
 
 
 @dataclass(frozen=True)
@@ -7943,13 +7946,27 @@ def _process_message(mqttc, userdata, msg):
                         authenticated_identity=_chunk_peer_identity(paired_client))):
                     return
                 chunk_transfer = (_receipt_binding_for_client(paired_client), wire_payload["transfer_id"])
-                if stream is not None:
+                if stream is not None and msg.assembled is not None:
+                    # Revalidated the route, live generation and endpoints above.
+                    assembled = msg.assembled
+                    log.info("Link stream dispatch transfer=%s signal_wait_ms=%d",
+                             chunk_query.transfer[:12], (handler_started_ns - msg.committed_ns) // 1000000)
+                elif stream is not None:
                     before = timing_now_ns()
                     assembled = inbound_chunk_assembler.accept_batch(chunk_transfer[0], stream.chunks)
-                    log.info("Link stream route=tail transfer=%s first=%d last=%d count=%d wire_bytes=%d received_ms=%d queue_ms=%d commit_ms=%d",
+                    committed = timing_now_ns()
+                    log.info("Link stream route=tail transfer=%s first=%d last=%d count=%d wire_bytes=%d received_ms=%d queue_ms=%d commit_ms=%d lane=%d",
                              chunk_query.transfer[:12], part.index + 1, stream.chunks[-1].index + 1, chunk_query.count,
                              part.total, msg.received_at_ms, (before - msg.received_at_ns) // 1000000,
-                             (timing_now_ns() - before) // 1000000)
+                             (committed - before) // 1000000, msg.stream_lane)
+                    if assembled is not None:
+                        # File workers only checkpoint ciphertext. The original per-peer
+                        # Signal lane owns decryption, replay checks and application ACKs.
+                        # If admission fails, durable parts remain available to the next probe.
+                        _queue_inbound_message(mqttc, f"signal:{source}",
+                            replace(msg, assembled=assembled, committed_ns=committed),
+                            dedup_key=("assembled", msg.stream_binding, msg.broker_generation, chunk_query.transfer))
+                        return
                 else:
                     assembled = inbound_chunk_assembler.accept(chunk_transfer[0], wire_payload)
                 if stream is None and chunk_query is not None:
@@ -8880,6 +8897,8 @@ def _queue_inbound_message(mqttc, route_key: str, message: _InboundMqttMessage |
                 else len(message.payload) + len(message.topic.encode("utf-8"))) + 256
         if isinstance(message, _InboundMqttMessage) and message.stream is not None:
             size += sum(len(part.data) + 256 for part in message.stream.chunks)
+            if message.assembled is not None:
+                size += sys.getsizeof(message.assembled)
         result = inbound_route_pool.submit(route_key, (mqttc, message), size, key=dedup_key)
         should_log = result not in {"accepted", "coalesced"} and time.monotonic() - inbound_rejection_last_log >= 5.0
         if should_log:
@@ -8910,12 +8929,15 @@ def on_mqtt_message(mqttc, userdata, msg):
                  "pair:" + hashlib.sha256(str(route_data.get("token") or "").encode("utf-8")).hexdigest())
     dedup_key = None
     stream, stream_binding = None, ""
+    stream_lane = -1
     if isinstance(payload, StreamPacket):
         if route_kind != "client" or getattr(msg, "broker_id", "") != "tail":
             return False
         try:
             stream = decode_block(payload, route_data["link_secret"])
             stream_binding = _receipt_binding_for_client(route_data)
+            route_key = f"file:{identity}"
+            stream_lane = payload.lane_slot
             dedup_key = hashlib.sha256(payload).digest()
             payload = b""
         except (ValueError, KeyError, TypeError):
@@ -8941,7 +8963,7 @@ def on_mqtt_message(mqttc, userdata, msg):
             received_at_ns=getattr(msg, "received_at_ns", 0) or timing_now_ns(),
             broker_id=str(getattr(msg, "broker_id", "") or ""),
             broker_generation=int(getattr(msg, "broker_generation", 0) or 0),
-            stream=stream, stream_binding=stream_binding,
+            stream=stream, stream_binding=stream_binding, stream_lane=stream_lane,
         ),
         dedup_key=dedup_key,
     )

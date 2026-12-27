@@ -38,12 +38,48 @@ in Link frames.
   Its client nonce begins with `GSSILANE` and its handshake uses the live
   primary session key. It shares the primary generation and delivery ID
   allocator but has independent frame sequencing and writes. The file lane
-  cannot replace or outlive the primary. Without it, files use the primary.
+  cannot replace or outlive the primary. Legacy peers can use the primary
+  when there is no file socket.
+- `GSSIBIN1WIDE+ML4` permits up to four authenticated Android-to-Desktop
+  file sockets, usable in both directions. A new client uses the nonce prefix
+  `GSSILANEML4:` followed by a single unsigned slot byte (0 through 3). A
+  replacement only supersedes its own slot. The baseline lane is persistent;
+  the phone retires extra idle lanes after 60 seconds. Control messages never
+  enter this pool. Files use the least outstanding bytes among available
+  lanes, not a round-robin split. ACK timing adjusts queue depth, not a
+  configured bytes-per-second limit. Transport credit remains shared.
+- `GSSIBIN1WIDE+MZ4` adds compact file ranges. The sender can compress
+  the already Signal-encrypted wire representation before sealing each
+  block, retaining random padding in 16 KiB increments. Checkpoint offsets
+  and hashes refer to the original wire bytes, not the packed representation.
+- `GSSIBIN1WIDE+MZ5` extends compact mode to prewarm four file sockets at
+  connection and reconnection. New block assignments account for each
+  lane's ACK delay and throughput. A stalled lane keeps its in-flight
+  writes but does not accumulate new blocks while other lanes make progress.
+  Neither the phone-to-phone handshake nor the control socket changes.
+- In MZ5, Agent and desktop-contact uploads share a budget of eight initial
+  application chunks per message. A `desktop-v1` prefetch declaration
+  suppresses requests for that prefix on first delivery only. The receiver
+  replenishes the request window at half depth. A resume always requests
+  actual holes, including missing prefix chunks. Deferred media and separate
+  blob transfers do not consume this budget.
+- When file ACKs stop for 20 seconds, a new file fragment can use an
+  authorized MQTT route without disconnecting the interactive session.
+  A broker can also win with at least three recent confirmed samples, the
+  latest within 30 seconds, and a measured rate over 125% of the direct
+  rate. Missing data never counts as a measured speed. The normal route
+  lease, subscription, size, generation and capacity checks still apply.
+  Neither policy races a copy of an in-flight packet over another path.
+  Recovery probes and signed checkpoints decide what is still missing.
 - A binary `B` frame carries a sealed range with a two-byte big-endian JSON
   header length, the header (endpoints, first index, total size and chunk
   query), then consecutive wire bytes. The receiver validates the manifest,
   endpoints and current pairing before committing the range in one transaction.
   Both transports use the same durable checkpoint indices and transfer hash.
+  Desktop stages authenticated binary ranges separately from normal messages.
+  Complete ciphertext returns to the per-peer Signal queue for current-route
+  validation, decryption, replay checks and delivery. If that queue is full,
+  the durable ranges remain available to the next recovery probe.
   A socket ACK only acknowledges transport acceptance. Application delivery
   still requires Signal processing and the durable inbox receipt.
 

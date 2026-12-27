@@ -390,6 +390,7 @@ object GalaxySSIMqttClient {
             onChanged = { schedulePoolStateRefresh() })
         val channels = CommunicationChannels(context.applicationContext)
         mqtt.attachDirect(channels::endpoint)
+        mqtt.tail?.onFileSample = { Log.i("GalaxySSITransfer", it) }
         mqtt.tail?.enablePhonePeers(channels::localVpnAddress)
         mqtt.learnAddress = channels::learn
         client = mqtt
@@ -741,27 +742,9 @@ object GalaxySSIMqttClient {
                 AgentOutboundAttachmentTransferStore.discard(activeContext, outboundAttachments.map { it.transferId })
                 return disclosureFailed("Attachment transfer journal could not be saved")
             }
-            val queuedTask = synchronized(outboxDispatchLock) {
-                outboundAttachments.filterNot { it.transferId in blobIds }.forEach(AgentUploadMeter::start)
-                for (attachmentStep in AgentAttachmentPublishOrder.initialSteps(outboundAttachments.filterNot { it.transferId in blobIds })) {
-                    if (!publishJsonResult(
-                            attachmentStep.payload(),
-                            topic,
-                            contactId,
-                            queueOnly = true,
-                            deferQueuedDispatch = true
-                        ).accepted
-                    ) return@synchronized MqttPublishResult.FAILED
-                }
-                publishJsonResult(
-                    payload,
-                    topic,
-                    contactId,
-                    queueOnly = true,
-                    blockedByAttachmentTransferIds = outboundAttachments.map { it.transferId },
-                    deferQueuedDispatch = true
-                )
-            }
+            outboundAttachments.filterNot { it.transferId in blobIds }.forEach(AgentUploadMeter::start)
+            val queuedTask = queueAttachmentMessage(payload, topic, contactId, outboundAttachments,
+                agent = true, blobIds = blobIds)
             if (!queuedTask.accepted) {
                 AndroidBlobTransfers.cancel(activeContext, blobIds)
                 AgentOutboundAttachmentTransferStore.discard(
@@ -778,6 +761,7 @@ object GalaxySSIMqttClient {
             }
             AndroidBlobTransfers.activate(activeContext, blobIds)
             if (client?.isConnected != true) connect(activeContext)
+            dispatchPendingMessages()
             scheduleOutboxRetries()
             return disclosureCompleted(queuedTask).also {
                 recordPublishStage("queued_with_attachments", "result=${it.name}")
@@ -840,12 +824,39 @@ object GalaxySSIMqttClient {
                 )
             )
         }
-        val publishPlan = AgentAttachmentPublishOrder.peerMessagePlan(
+        val queued = queueAttachmentMessage(payload, topic, contactId, prepared, agent = false)
+        if (!queued.accepted) return MqttPublishResult.FAILED.also {
+            AgentOutboundAttachmentTransferStore.discard(context, prepared.map { it.transferId })
+        }
+        if (dispatchQueued) {
+            if (client?.isConnected != true) connect(context)
+            dispatchPendingMessages()
+            scheduleOutboxRetries()
+        }
+        return queued
+    }
+
+    private fun queueAttachmentMessage(
+        payload: JSONObject,
+        topic: String?,
+        contactId: String,
+        prepared: List<AgentPreparedOutboundAttachment>,
+        agent: Boolean,
+        blobIds: Set<String> = emptySet()
+    ): MqttPublishResult {
+        val started = SystemClock.elapsedRealtime()
+        val tail = client?.tail
+        val binding = topic?.let { peerRoutes?.chunkBinding(it) }?.takeUnless { it.phone }
+        val fastDesktop = binding != null && tail?.warmUpload(binding.scope, agent) == true
+        val publishPlan = AgentAttachmentPublishOrder.messagePlan(
             prepared,
+            fastDesktop = fastDesktop,
+            blobIds = blobIds,
             eagerAttachment = { attachment ->
-                PeerAttachmentTransferProgress.shouldAutoReceive(attachment.mimeType)
+                agent || PeerAttachmentTransferProgress.shouldAutoReceive(attachment.mimeType)
             }
         )
+        val planned = SystemClock.elapsedRealtime()
         val queued = synchronized(outboxDispatchLock) {
             for (step in publishPlan.transferSteps) {
                 if (!publishJsonResult(
@@ -866,14 +877,9 @@ object GalaxySSIMqttClient {
                 deferQueuedDispatch = true
             )
         }
-        if (!queued.accepted) return MqttPublishResult.FAILED.also {
-            AgentOutboundAttachmentTransferStore.discard(context, prepared.map { it.transferId })
-        }
-        if (dispatchQueued) {
-            if (client?.isConnected != true) connect(context)
-            dispatchPendingMessages()
-            scheduleOutboxRetries()
-        }
+        Log.i("GalaxySSITransfer", "entry=${if (agent) "agent" else "peer"} plan_ms=${planned - started} " +
+            "outbox_ms=${SystemClock.elapsedRealtime() - planned} lanes=${binding?.let { tail?.bulkCount(it.scope) } ?: 0} " +
+            "prefetched=${publishPlan.transferSteps.filter { it.chunkIndex == null }.sumOf { it.prefetched }}")
         return queued
     }
 
@@ -1471,9 +1477,14 @@ object GalaxySSIMqttClient {
     private val refillOutbox = AtomicBoolean(false)
 
     private fun dispatchPendingMessages() {
-        if (!connected || !outboxDispatchRunning.compareAndSet(false, true)) return
+        if (!connected) return
+        // A receipt or another batch can arrive after the worker took its snapshot.
+        // Record the wake before testing ownership so it cannot be lost on exit.
+        refillOutbox.set(true)
+        if (!outboxDispatchRunning.compareAndSet(false, true)) return
         outboxDispatchExecutor.execute {
             try {
+                refillOutbox.set(false)
                 retryPendingMessages()
             } finally {
                 outboxDispatchRunning.set(false)

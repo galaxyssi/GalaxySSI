@@ -61,6 +61,9 @@ internal class MqttChunkThroughput {
     fun retire(broker: String, generation: Long) {
         flights.values.removeAll { it.broker == broker && it.generation == generation }
     }
+    fun measured(peer: String, broker: String, now: Long): Double? = rates[peer to broker]?.takeIf {
+        it.samples >= MqttBrokerCatalog.CHUNK_MIN_SAMPLES && now - it.updated in 0..30_000L
+    }?.bytesPerSecond
     fun rate(peer: String, broker: String): Double = rates[peer to broker]?.takeIf { it.samples >= MqttBrokerCatalog.CHUNK_MIN_SAMPLES }
         ?.bytesPerSecond ?: MqttBrokerCatalog.UNMEASURED_CHUNK_BYTES_PER_SECOND.toDouble()
     fun forget(peer: String) {

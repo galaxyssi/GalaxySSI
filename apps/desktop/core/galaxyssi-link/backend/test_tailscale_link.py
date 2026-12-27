@@ -3,6 +3,7 @@ from pathlib import Path
 import socket
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -110,14 +111,110 @@ class TailscaleLinkTest(unittest.TestCase):
                 client.settimeout(7)
                 self.assertEqual(b"P", read(client, 5)[-1:])
                 self.assertIs(self.server.sessions["phone"], parent)
-                self.assertIsNotNone(parent.bulk)
+                self.assertEqual([0], list(parent.lanes))
                 self.assertEqual(1, self.server.status()["connected"])
                 self.assertEqual(1, self.server.status()["bulk_connected"])
-                self.assertEqual(parent.generation, parent.bulk.generation)
-                self.assertNotEqual(next(parent.sequence), next(parent.bulk.sequence))
+                self.assertEqual(parent.generation, parent.lanes[0].generation)
+                self.assertNotEqual(next(parent.sequence), next(parent.lanes[0].sequence))
                 self.peer.close()
                 worker.join(3)
                 self.assertFalse(worker.is_alive())
+
+    def test_replacing_one_file_socket_keeps_other_sockets_and_primary(self):
+        from tailscale_link import LANE_MARKER, PARALLEL_PREFIX
+        self.assertTrue(self.seed.startswith(PARALLEL_PREFIX))
+        self.authenticate()
+        parent = self.server.sessions["phone"]
+
+        def attach(slot):
+            with socket.socket() as listener:
+                listener.bind(("127.0.0.1", 0))
+                listener.listen()
+                client = socket.create_connection(listener.getsockname(), timeout=3)
+                self.addCleanup(client.close)
+                accepted, _ = listener.accept()
+            previous = parent.lanes.get(slot)
+            worker = threading.Thread(target=self.server.serve, args=(accepted, None), daemon=True)
+            worker.start()
+            self.assertEqual(MAGIC, read(client, len(MAGIC)))
+            nonce = (LANE_MARKER + bytes([slot])).ljust(32, b"x")
+            seed = read(client, 32) + nonce
+            client.sendall(nonce + tag(parent.key, b"phone", seed))
+            key = tag(parent.key, b"session", seed)
+            self.assertEqual(tag(key, b"desktop", seed), read(client, 32))
+            client.sendall(tag(key, b"ready", seed))
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                with self.server.lock:
+                    current = parent.lanes.get(slot)
+                    if current is not None and current is not previous:
+                        return current, worker
+                time.sleep(0.01)
+            self.fail("No authenticated file socket")
+
+        lanes = [attach(i) for i in range(4)]
+        replacement, _ = attach(2)
+        lanes[2][1].join(3)
+        self.assertFalse(lanes[2][1].is_alive())
+        self.assertFalse(self.server.current(lanes[2][0]))
+        self.assertIs(parent.lanes[2], replacement)
+        for index in (0, 1, 3):
+            self.assertIs(parent.lanes[index], lanes[index][0])
+        self.assertEqual(4, self.server.status()["bulk_lanes"])
+        self.assertEqual(parent.generation, self.server.generation("phone"))
+
+    def test_files_prefer_draining_lanes_and_share_one_window(self):
+        from tailscale_link import WINDOW
+        parent = _Session(self.server, self.peer, self.binding, 1, b"fixture")
+        for slot in range(4):
+            parent.lanes[slot] = _Session(self.server, self.peer, self.binding, 1, b"lane", parent, slot)
+        for index in range(WINDOW):
+            chosen = parent.file_lane()
+            self.assertEqual(index % 4, chosen.slot)
+            chosen.send("down", b"block", str(index), chunk=True)
+        self.assertIsNone(parent.file_lane())
+        drained = parent.lanes[2]
+        ack = next(iter(drained.pending))
+        drained.pending.pop(ack)
+        drained.sizes.pop(ack)
+        self.assertIs(drained, parent.file_lane())
+        self.assertIsNotNone(parent.send("down", b"text", "control"))
+        drained.last_seen -= 60
+        self.assertIs(drained, parent.file_lane())
+        drained.last_seen -= 31
+        self.assertIsNot(drained, parent.file_lane())
+
+    def test_lost_file_sockets_do_not_block_control_or_silently_move_to_the_control_socket(self):
+        self.authenticate()
+        parent = self.server.sessions["phone"]
+        with self.server.lock:
+            parent.parallel = True
+            parent.lanes_lost_at = parent.last_seen
+            self.assertTrue(self.server.files_busy("phone"))
+            self.assertIsNone(self.server.publish(parent.generation, "down", b"data", "file", chunk=True))
+            with patch("tailscale_link.time.monotonic", return_value=parent.last_seen + 21):
+                self.assertTrue(self.server.files_stalled("phone"))
+                self.assertIsNotNone(self.server.publish(parent.generation, "down", b"control", "text"))
+
+    def test_late_file_ack_does_not_abandon_a_healthy_control_channel(self):
+        self.authenticate()
+        parent = self.server.sessions["phone"]
+        with self.server.lock:
+            lane = _Session(self.server, self.peer, self.binding, parent.generation, b"lane", parent)
+            parent.lanes[0] = lane
+            try:
+                sent_at = parent.file_ack
+                lane.send("down", b"test", "file", chunk=True)
+                key = next(iter(lane.pending))
+                lane.pending[key] = lane.pending[key][0], sent_at
+                with patch("tailscale_link.time.monotonic", return_value=sent_at + 21):
+                    self.assertTrue(self.server.files_stalled("phone"))
+                    self.assertFalse(self.server.files_stalled("other"))
+                    self.assertEqual(parent.generation, self.server.generation("phone"))
+                    parent.file_ack = sent_at + 20
+                    self.assertFalse(self.server.files_stalled("phone"))
+            finally:
+                parent.lanes.clear()
 
     def test_disable_closes_sessions_and_preserves_preference(self):
         self.authenticate()

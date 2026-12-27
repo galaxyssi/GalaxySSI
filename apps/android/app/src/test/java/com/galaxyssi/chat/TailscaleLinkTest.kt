@@ -8,6 +8,25 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class TailscaleLinkTest {
+    @Test fun packedTransferReducesSealedBytesOnRandomSignalEnvelopes() {
+        val random = java.util.Random(118L)
+        var original = 0
+        var compact = 0
+        // Six opaque Signal envelopes, the last one only partially filled.
+        for (n in listOf(483000, 480000, 484000, 484000, 485000, 63600)) {
+            val body = java.util.Base64.getEncoder().encodeToString(ByteArray(n).also(random::nextBytes))
+            val head = "{\"scheme\":\"signal\",\"from\":\"phone\",\"to\":\"pc\",\"body\":\""
+            val bytes = (head + body.take(n - head.length - 2) + "\"}").toByteArray()
+            val m = TailUpload.manifest(bytes)
+            val q = MqttChunkReceipts.Query(m.transfer, m.manifestHash, m.count, "b".repeat(32))
+            val selection = MqttOutgoingChunks.Selection(q, (0 until m.count).toList(), ByteArray(m.count))
+            original += TailUpload.blocks(bytes, m, selection, "k".repeat(43), 5).sumOf { it.size }
+            compact += TailUpload.blocks(bytes, m, selection, "k".repeat(43), 3, true).sumOf { it.size }
+        }
+        println("Synthetic sealed file blocks: old=$original new=$compact")
+        assertTrue("old=$original new=$compact", compact * 100L < original * 80L)
+    }
+
     @Test fun packetSizeBoundMatchesRealPaddingAtEachBoundary() {
         val secret = GalaxySSILinkProtocol.newLinkSecret()
         for (bucket in listOf(1024, 16384, 65536, 131072, 262144, 524288)) {
@@ -98,6 +117,14 @@ class TailscaleLinkTest {
                 assertEquals("tail", route("pc", traffic, size).single().brokerId)
             }
         }
+        val chunks = MqttMultipathPolicy.Traffic.CHUNK
+        policy.directFilesStalled = { it == "pc" }
+        assertEquals("emqx", route("pc", chunks, 65536).single().brokerId)
+        assertEquals("tail", route("pc", message, 100).single().brokerId)
+        assertEquals("tail", policy.plan("pc", "test", chunks, 65536, setOf("in"), 1,
+            authorizedPaths = mapOf("tail" to 1L)).single().brokerId)
+        policy.directFilesStalled = { false }
+        assertEquals("tail", route("pc", chunks, 65536).single().brokerId)
         generation = null
         assertEquals("emqx", route("pc", message, 100).single().brokerId)
         generation = 2L
@@ -122,12 +149,15 @@ class TailscaleLinkTest {
                 check(topic == "down")
                 received.add(bytes)
             }, { receipts.add(it) }, { states.add(link.generation("pc") != null) }, { Socket("127.0.0.1", port) })
+            val samples = LinkedBlockingQueue<String>()
+            link.onFileSample = { samples.add(it) }
             link.use {
                 val binding = MqttPeerRoutes.Binding("pc", "a".repeat(64), "b".repeat(64), "k".repeat(43),
                     "up", setOf("up"), setOf("down"))
                 link.replace(listOf(binding))
                 assertEquals(true, states.poll(6, TimeUnit.SECONDS))
-                awaitConnection { link.bulkReady("pc") }
+                awaitConnection { link.bulkCount("pc") == 4 }
+                assertTrue(link.warmUpload("pc", agent = true))
                 val first = link.generation("pc")!!
                 assertNull(link.publish(first, "other", byteArrayOf(1), "denied"))
                 fun roundTrip(index: Int, bytes: ByteArray) {
@@ -139,39 +169,63 @@ class TailscaleLinkTest {
                 }
                 roundTrip(-1, ByteArray(500 * 1024) { it.toByte() })
                 assertTrue(link.supportsStream("pc"))
+                val opaque = ByteArray(360750).also(java.util.Random(118L)::nextBytes)
                 val wire = org.json.JSONObject().put("scheme", "signal").put("from", "phone").put("to", "pc")
-                    .put("payload", "x".repeat(481000)).toString()
+                    .put("body", java.util.Base64.getEncoder().encodeToString(opaque)).toString()
                 val manifest = TailUpload.manifest(wire.toByteArray())
                 val query = MqttChunkReceipts.Query(manifest.transfer, manifest.manifestHash, manifest.count, "b".repeat(32))
                 val expected = MqttWireSizingPolicy.encode(wire)
-                fun upload(missing: List<Int>, blockCount: Int, width: Int = 5) {
+                val negotiated = link.uploadProfile("pc")!!
+                assertTrue(negotiated.compact)
+                assertTrue(link.warmUpload("pc"))
+                fun upload(missing: List<Int>, blockCount: Int, width: Int = 5, compact: Boolean = false,
+                           holdOneLane: Boolean = false) {
+                    val request = if (holdOneLane) query.copy(request = "d".repeat(32)) else query
                     val blocks = TailUpload.blocks(wire.toByteArray(), manifest,
-                        MqttOutgoingChunks.Selection(query, missing, ByteArray(manifest.count)), binding.secret, width)
+                        MqttOutgoingChunks.Selection(request, missing, ByteArray(manifest.count)), binding.secret, width, compact)
                     assertEquals(blockCount, blocks.size)
                     val done = LinkedBlockingQueue<Boolean>()
-                    assertTrue(link.stream("pc", "up", blocks) { done.add(it) })
-                    missing.forEach { i ->
+                    assertTrue(link.stream("pc", "up", blocks, negotiated) { done.add(it) })
+                    // Parallel file sockets may deliver ranges in a different order.
+                    val indices = mutableListOf<Int>()
+                    repeat(missing.size) {
                         val plain = GalaxySSILinkProtocol.openWirePacket(received.poll(6, TimeUnit.SECONDS)!!, binding.secret)
                         val returned = org.json.JSONObject(plain)
-                        assertEquals(query, MqttChunkReceipts.fromChunk(returned))
-                        assertEquals(i, returned.getInt("chunk_index"))
+                        assertEquals(request, MqttChunkReceipts.fromChunk(returned))
+                        val i = returned.getInt("chunk_index")
+                        indices.add(i)
+                        if (holdOneLane && indices.size == 4) {
+                            assertTrue(done.isEmpty())
+                            assertNotNull(link.publish(first, "up", "release-file".toByteArray(), "release"))
+                            assertTrue(receipts.poll(5, TimeUnit.SECONDS)!!.brokerAcked)
+                        }
                         assertEquals(org.json.JSONObject(expected[i]).getString("data"), returned.getString("data"))
                     }
+                    assertEquals(missing, indices.sorted())
                     assertEquals(true, done.poll(6, TimeUnit.SECONDS))
                     assertTrue(done.isEmpty())
                 }
                 upload(expected.indices.toList(), 3)
+                upload(expected.indices.toList(), 4, negotiated.width, true)
+                upload(listOf(0, 1, 6, 9, 10), 3, 3, true)
+                awaitConnection { link.bulkCount("pc") == 4 }
+                upload(expected.indices.toList(), 11, 1, compact = true, holdOneLane = true)
+                awaitConnection { (0..3).all { i -> samples.any { it.contains("lane=$i ") } } }
+                assertTrue(samples.all { it.contains("ack_ms=") && it.contains("pending_bytes=") &&
+                    it.contains("rate_Bps=") && it.contains("oldest_ms=") })
                 assertEquals(11, link.blockLimit("pc"))
                 upload(expected.indices.toList(), 1, link.blockLimit("pc"))
                 upload(listOf(0, 1, 6, 9, 10), 3)
+                upload(listOf(0, 1, 6, 9, 10), 5, 1)
                 repeat(40) { index ->
                     if (index == 17) {
                         link.publish(first, "up", "drop-before-receipt".toByteArray(), "interrupt")
                         assertEquals(false, states.poll(5, TimeUnit.SECONDS))
                         assertFalse(receipts.poll(5, TimeUnit.SECONDS)!!.brokerAcked)
                         assertEquals(true, states.poll(12, TimeUnit.SECONDS))
-                        awaitConnection { link.bulkReady("pc") }
+                        awaitConnection { link.bulkCount("pc") == 4 }
                         assertNotEquals(first, link.generation("pc"))
+                        assertFalse(link.stream("pc", "up", listOf(ByteArray(36)), negotiated) { fail() })
                         assertNull(link.publish(first, "up", byteArrayOf(1), "stale"))
                     }
                     roundTrip(index, ByteArray(256 * 1024) { (index + it).toByte() })
@@ -182,6 +236,45 @@ class TailscaleLinkTest {
             assertTrue(proc.waitFor(6, TimeUnit.SECONDS))
             assertEquals(0, proc.exitValue())
         } finally { proc.destroy() }
+    }
+
+    @Test fun slowLaneDoesNotThrottleSiblingsOrAccumulateMoreWrites() {
+        val fast = TailLaneStats()
+        val slow = TailLaneStats()
+        fast.record(0, 500, 65536)
+        slow.record(0, 4000, 65536)
+        assertEquals(131072L, fast.rate)
+        assertEquals(16384L, slow.rate)
+        assertTrue(slow.slow)
+        assertFalse(fast.slow)
+        assertNull(slow.cost(100, 20))
+        assertNull(fast.cost(100, 1500))
+        assertTrue(fast.cost(0, 0)!! < slow.cost(0, 0)!!)
+        slow.record(4010, 4510, 65536)
+        assertFalse(slow.slow)
+        assertTrue(fast.cost(65536, 0)!! < slow.cost(65536, 0)!!)
+    }
+
+    @Test fun onlyRecentConfirmedFasterFilePathsOverrideTail() {
+        val policy = MqttMultipathPolicy()
+        policy.directGeneration = { 7 }
+        policy.connected("emqx", 1)
+        policy.subscribed("emqx", 1, setOf("in"))
+        policy.acceptVerifiedResume("pc", MqttMultipathPolicy.PeerRoute(1, setOf("emqx"), 1048576, true, 90000), 1)
+        policy.directUploadRate = { 20000.0 }
+        fun route(at: Long) = policy.plan("pc", "file", MqttMultipathPolicy.Traffic.CHUNK,
+            65536, setOf("in"), at).single().brokerId
+        repeat(3) { index ->
+            assertEquals("tail", route(1000L * index + 1))
+            val part = MqttChunkThroughput.Chunk("f", "r", index, true)
+            policy.trackChunk("pc", part, "emqx", 1, 65536, 1000L * index + 1)
+            policy.confirmChunkState("pc", "f", "r", listOf(index), 1000L * index + 501)
+        }
+        assertEquals("emqx", route(2600))
+        policy.directUploadRate = { 120000.0 }
+        assertEquals("tail", route(2800))
+        policy.directUploadRate = { 20000.0 }
+        assertEquals("tail", route(34000))
     }
 
     @Test fun directDoesNotWaitForASecondBrokerToSendNextFragment() {
