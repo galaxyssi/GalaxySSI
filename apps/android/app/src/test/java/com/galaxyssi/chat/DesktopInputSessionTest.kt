@@ -5,6 +5,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DesktopInputSessionTest {
+    @Test fun zoomedDesktopPansToEitherEdgeWithoutExposingMoreBlankSpace() {
+        assertEquals(0f, desktopPanLimit(1800, 600f, 1f), 0f)
+        assertEquals(300f, desktopPanLimit(1800, 600f, 2f), 0f)
+        assertEquals(0f, desktopPanLimit(1800, 600f, 3f), 0f)
+        assertEquals(300f, desktopPanLimit(1800, 600f, 4f), 0f)
+        assertEquals(540f, desktopPanLimit(1080, 1080f, 2f), 0f)
+        assertEquals(9f, desktopPanLimit(1800, 600f, 1.01f), 0.001f)
+    }
+
     @Test fun verticalSwipeKeepsDirectionAndIgnoresTapJitterAndHorizontalDrag() {
         val wheel = DesktopWheelGesture(6f, 32f)
         assertEquals(0, wheel.move(2f, -4f))

@@ -225,7 +225,9 @@ def project_server(*, local_access=False, new_chat=False):
     from agent_gateway import BASE_AGENTS, _agent_env, _find_codex_desktop_cli
     executable = _find_codex_desktop_cli()
     require(executable, "project_unavailable")
-    server = ProjectServer(executable, _agent_env(BASE_AGENTS["codex"], restricted_workspace=not local_access),
+    # Only explicit access to an existing native project uses the native profile.
+    server = ProjectServer(executable, _agent_env(BASE_AGENTS["codex"], restricted_workspace=not local_access,
+                                                  native_codex=not new_chat),
                            local_access=local_access)
     if new_chat:
         server.client_name = "galaxyssi-remote-chat"

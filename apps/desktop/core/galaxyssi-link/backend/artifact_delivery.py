@@ -292,6 +292,7 @@ def acknowledge_artifact(payload: dict, *, client_route_id: str, delivery_scope:
         if (
             str(entry.get("client_route_id") or "") != str(client_route_id or "")
             or str(entry.get("sha256") or "").lower() != digest
+            or (payload.get("task_id") and payload["task_id"] != entry.get("task_id"))
         ):
             return False
         if entry.get("state") == "stored" and entry.get("cleanup_done"):

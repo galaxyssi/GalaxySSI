@@ -19,7 +19,8 @@ import paho.mqtt.client as mqtt
 
 from mqtt_broker_catalog import BROKER_IDS, CATALOG
 from mqtt_broker_pool import BrokerPool, Ingress, publish_packet_bytes
-from tailscale_link import TailServer
+from tailscale_link import TailServer, _executable
+from link_network import LinkNetwork, system_proxy
 from mqtt_multipath_policy import Attempt, MultipathPolicy, Traffic
 from mqtt_chunk_throughput import ChunkAttempt
 from mqtt_delivery_dispatch import DeliveryDispatch
@@ -67,6 +68,7 @@ class MqttPoolClient:
         self._classify = classify_publication
         self._on_paths_changed = on_paths_changed or (lambda *_: None)
         self.policy = MultipathPolicy()
+        self.network = LinkNetwork()
         self._pool = pool_factory(on_state=self._state, on_subscribed=self._subscribed,
                                   on_packet=self._packet, on_publish=self._published)
         self._lock = threading.RLock()
@@ -83,6 +85,8 @@ class MqttPoolClient:
         self._last_tick_error = float("-inf")
         self.tail = TailServer(self._packet, self._published, self._direct_changed)
         self.policy.direct_generation = self.tail.generation
+        self.policy.direct_files_stalled = self.tail.files_stalled
+        self.policy.direct_files_busy = self.tail.files_busy
         self.delivery = DeliveryDispatch(self.policy, self._send, self._delivery_completed, clock=clock)
 
     def _send(self, broker, generation, topic, encoded, *, attempt_id):
@@ -154,6 +158,16 @@ class MqttPoolClient:
 
     def path_snapshot(self):
         return self._pool.snapshot()
+
+    def network_diagnostics(self):
+        peers = self.tail.connected_addresses()
+        path, adapter = self.network.route(peers, _executable()) if peers else ("unknown", None)
+        if peers != self.tail.connected_addresses():
+            path, adapter = "unknown", None
+        return {"application_proxy": False, "system_proxy": system_proxy(),
+                "tail_path": path, "tail_route_hint": adapter,
+                "local_endpoints": self._pool.local_endpoints(),
+                "receive_Bps": self.network.receive_rates(time.monotonic())}
 
     def ready_path_generations(self, topics):
         required = set(topics)
@@ -249,6 +263,7 @@ class MqttPoolClient:
         return mqtt.MQTT_ERR_SUCCESS, mid
 
     def _packet(self, ingress, topic, payload):
+        self.network.record(ingress.broker_id, len(payload), time.monotonic())
         accepted = self._call(self.on_message, self, None, SimpleNamespace(
             topic=topic, payload=payload, broker_id=ingress.broker_id,
             broker_generation=ingress.generation, received_at_ns=time.perf_counter_ns(),

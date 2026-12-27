@@ -45,7 +45,8 @@ internal class MqttMultipathPolicy(
     data class DeliveryStats(val samples: Int, val p50Ms: Long?, val p95Ms: Long?, val latestMs: Long?)
     data class Diagnostics(val paths: Map<String, PathSnapshot>, val inflightPackets: Int,
                            val inflightBytes: Long, val pendingAttempts: Int,
-                           val verifiedDelivery: Map<String, DeliveryStats>)
+                           val verifiedDelivery: Map<String, DeliveryStats>,
+                           val recentBytesPerSecond: Map<String, Long?> = emptyMap())
     private data class DeliverySample(val peer: String, val at: Long, val elapsed: Long)
     private data class Path(var generation: Long = 0, var connected: Boolean = false,
                             var packetBytes: Int = MqttBrokerCatalog.PACKET_BYTES,
@@ -53,6 +54,8 @@ internal class MqttMultipathPolicy(
     private val paths = MqttBrokerCatalog.brokers.keys.associateWith { Path() }
     // Direct sessions are per authenticated pair, never advertised as a shared broker.
     var directGeneration: (String) -> Long? = { null }
+    var directFilesStalled: (String) -> Boolean = { false }
+    var directUploadRate: (String) -> Double? = { null }
     private val routes = mutableMapOf<String, PeerRoute>()
     private val attempts = mutableMapOf<String, Attempt>()
     private val rtt = mutableMapOf<Pair<String, String>, ArrayDeque<Pair<Long, Long>>>()
@@ -182,6 +185,15 @@ internal class MqttMultipathPolicy(
         return chunks.canSend(peer, broker, bytes, if (busy) null else now)
     }
 
+    // Only recent, confirmed samples count. A 25% lead avoids switching on jitter.
+    private fun fasterBackups(peer: String, now: Long): Set<String> {
+        val direct = directUploadRate(peer) ?: chunks.measured(peer, "tail", now) ?: return emptySet()
+        return paths.keys.filterTo(mutableSetOf()) { (chunks.measured(peer, it, now) ?: 0.0) > direct * 1.25 }
+    }
+
+    @Synchronized fun preferFragmentRouting(peer: String, authorized: Map<String, Long>, now: Long): Boolean =
+        directFilesStalled(peer) || fasterBackups(peer, now).any { it in authorized }
+
     @Synchronized fun plan(
         peer: String, messageId: String, traffic: Traffic, wireBytes: Int, receiveTopics: Set<String>,
         now: Long, ingress: String? = null, attempted: Set<String> = emptySet(),
@@ -191,6 +203,18 @@ internal class MqttMultipathPolicy(
         chunks.expire(now)
         if (messageId.isBlank() || wireBytes !in 1..MqttBrokerCatalog.PACKET_BYTES) return emptyList()
         if (!mqttOnly) directGeneration(peer)?.let { generation ->
+            // Ask the normal policy for one authorized backup, never race a live write.
+            if (traffic == Traffic.CHUNK) {
+                val stalled = directFilesStalled(peer)
+                val faster = if (stalled) emptySet() else fasterBackups(peer, now)
+                if (stalled || faster.isNotEmpty()) {
+                    val allowed = if (stalled) authorizedPaths else
+                        (authorizedPaths ?: paths.mapValues { it.value.generation }).filterKeys { it in faster }
+                    val backup = plan(peer, messageId, traffic, wireBytes, receiveTopics, now, ingress, attempted,
+                        allowed, includeCongested, interactiveFinal, mqttOnly = true)
+                    if (backup.isNotEmpty()) return backup
+                }
+            }
             if (authorizedPaths != null && authorizedPaths["tail"] != generation) return emptyList()
             if (!includeCongested && (!pathHeadroom("tail", traffic) ||
                     traffic == Traffic.CHUNK && !chunks.canSend(peer, "tail", wireBytes))) return emptyList()
@@ -351,6 +375,7 @@ internal class MqttMultipathPolicy(
             DeliveryStats(sorted.size, sorted.getOrNull(ceil(sorted.size * .50).toInt() - 1),
                 if (sorted.size >= 30) sorted[ceil(sorted.size * .95).toInt() - 1] else null,
                 fresh.lastOrNull()?.elapsed)
-        }
+        },
+        paths.keys.associateWith { chunks.latestRate(it, now) }
     )
 }

@@ -513,10 +513,12 @@ def api_link_channels(req: ChannelSettings, request: Request):
 def api_link_transport_diagnostics(request: Request):
     require_loopback(request)
     from link_transport_diagnostics import link_transport_diagnostics
-    from mqtt_bridge import mqtt_bridge_status
+    from mqtt_bridge import client, mqtt_bridge_status
 
     snapshot = link_transport_diagnostics().snapshot()
     snapshot["mqtt"] = mqtt_bridge_status()
+    if client and hasattr(client, "network_diagnostics"):
+        snapshot["mqtt"]["network"] = client.network_diagnostics()
     from signal_receive_handoff import storage_snapshot
     snapshot["receive_storage"] = storage_snapshot()
     return snapshot
@@ -840,6 +842,13 @@ def api_send_peer_message(req: PeerMessageReq, request: Request):
         req.attachments,
         req.attachment_metadata,
     )
+
+
+@app.post("/api/peer/messages/{message_id}/retry-files")
+def api_retry_peer_files(message_id: str, request: Request, client_route_id: str = Query(...)):
+    require_desktop_api_token(request)
+    from mqtt_bridge import retry_peer_files
+    return retry_peer_files(client_route_id, message_id)
 
 
 @app.delete("/api/peer/messages/{message_id}")

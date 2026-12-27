@@ -246,6 +246,7 @@ const state = {
   evolutionHealth: null,
   tasks: [],
   peerMessages: [],
+  streamSnapshotRevision: 0,
   peerFiles: new Map(),
   preparingRoute: "",
   peerDirectoryRefreshPromise: null,
@@ -818,12 +819,20 @@ function transferKey(route, direction, id) {
   return JSON.stringify([route, direction, id]);
 }
 
+const peerProgressExpiry = new Map();
+const peerProgressStaleMs = 5000;
+
 function fileProgressHtml(file) {
   const received = Math.min(file.size_bytes, file.received_bytes);
   const percent = file.complete ? 100 : Math.min(99, Math.floor(100 * received / Math.max(file.size_bytes, 1)));
-  const status = file.complete ? t("File received") : received === file.size_bytes ? t("Verifying file")
+  const now = Date.now();
+  const stalled = !file.complete && now - (file.progress_ms || file.created_at_ms) >= peerProgressStaleMs;
+  const retrying = !file.complete && file.retrying && now - file.retry_ms < peerProgressStaleMs;
+  const status = file.complete ? t("File received") : retrying ? t("Retrying")
+    : stalled ? t(file.direction === "inbound" ? "Waiting for file data" : "Waiting for file confirmation")
+    : received === file.size_bytes ? t("Verifying file")
     : file.direction === "inbound" ? t("Receiving") : t("Sending");
-  const rate = file.speed > 0 ? formatBytes(file.speed) + "/s" : "";
+  const rate = !stalled && !retrying && file.speed > 0 ? formatBytes(file.speed) + "/s" : "";
   const info = [status, file.path, rate].filter(Boolean).join(" · ");
   return `<progress max="100" value="${percent}" aria-label="${escapeHtml(status)}"></progress>
     <span>${escapeHtml(info)}</span><b>${percent}%</b>`;
@@ -835,6 +844,19 @@ function rememberPeerFile(file, refresh = true) {
   if (prior?.complete || prior?.received_bytes > file.received_bytes) return;
   state.peerFiles.set(key, file);
   if (state.peerFiles.size > 128) state.peerFiles.delete(state.peerFiles.keys().next().value);
+  clearTimeout(peerProgressExpiry.get(key));
+  peerProgressExpiry.delete(key);
+  const last = Math.max(file.progress_ms || file.created_at_ms || 0, file.retrying ? file.retry_ms : 0);
+  const remaining = last + peerProgressStaleMs - Date.now();
+  if (!file.complete && remaining > 0) {
+    peerProgressExpiry.set(key, setTimeout(() => {
+      peerProgressExpiry.delete(key);
+      if (state.peerFiles.get(key) !== file || file.client_route_id !== state.activePeerRouteId) return;
+      const row = Array.from(elements.messages.querySelectorAll("[data-peer-transfer]"))
+        .find(node => node.dataset.peerTransfer === key);
+      if (row) row.innerHTML = fileProgressHtml(file);
+    }, remaining + 10));
+  }
   if (!refresh || file.client_route_id !== state.activePeerRouteId) return;
   const row = Array.from(elements.messages.querySelectorAll("[data-peer-transfer]"))
     .find(node => node.dataset.peerTransfer === key);
@@ -893,7 +915,7 @@ function renderPeerAttachments(message) {
     const file = attachments[i];
     const key = transferKey(message.client_route_id, message.direction, file.transfer_id || file.artifact_id);
     const progress = state.peerFiles.get(key);
-    if (!progress || ["failed", "file_failed_pending", "file_failed"].includes(message.delivery_status)) return html;
+    if (!progress || ["failed", "file_failed_pending", "file_failed", "delivered", "read"].includes(message.delivery_status)) return html;
     return html + `<div class="peer-file-progress" data-peer-transfer="${escapeHtml(key)}">${fileProgressHtml(progress)}</div>`;
   }).join("")}</div>`;
 }
@@ -1047,8 +1069,13 @@ async function saveViewedPeerImage() {
 
 function peerDeliveryLabel(status) {
   const labels = { sending: "Sending", sent: "Sent", failed: "Failed", delivered: "Delivered", read: "Read",
-    file_failed: "File transfer failed", file_failed_pending: "File transfer failed" };
+    file_failed: "File transfer paused", file_failed_pending: "File transfer paused" };
   return t(Object.hasOwn(labels, status) ? labels[status] : "Queued");
+}
+
+function canRetryPeerFiles(message) {
+  return message.direction === "outbound" && ["file_failed", "file_failed_pending"].includes(message.delivery_status)
+    && Boolean(message.attachments?.some(file => file.link_file && file.artifact_id));
 }
 
 function renderPeerConversation(force = false) {
@@ -1092,6 +1119,7 @@ function renderPeerConversation(force = false) {
       ${renderPeerAttachments(message)}
     </div>
     ${message.direction === "outbound" && !hasMeter ? `<small class="peer-message-delivery">${escapeHtml(fileStatus)}</small>` : ""}
+    ${canRetryPeerFiles(message) ? `<button type="button" class="peer-file-retry" data-retry-peer-files="${escapeHtml(message.message_id)}">${escapeHtml(t("Retry undelivered files"))}</button>` : ""}
   </article>`;
   }).join("");
   hydratePeerImagePreviews();
@@ -1121,8 +1149,10 @@ function openPeerConversation(routeId) {
 }
 
 async function refreshPeerMessages() {
+  const revision = state.streamSnapshotRevision;
   try {
     const response = await window.galaxyssi.listPeerMessages("", 2000);
+    if (revision !== state.streamSnapshotRevision) return;
     state.peerMessages = Array.isArray(response.messages) ? response.messages : [];
     for (const file of response.peer_files || []) rememberPeerFile(file, false);
     observeConversationUnread("messages", state.peerMessages);
@@ -1569,8 +1599,10 @@ function updateHeaderStatus() {
 async function refreshTasks(force = false) {
   if (state.polling) return;
   state.polling = true;
+  const revision = state.streamSnapshotRevision;
   try {
     const payload = await window.galaxyssi.listDesktopTasks(200);
+    if (revision !== state.streamSnapshotRevision) return;
     state.tasks = Array.isArray(payload.tasks) ? payload.tasks : [];
     observeConversationUnread("tasks", state.tasks);
     selectActiveEvolutionTask();
@@ -1655,6 +1687,7 @@ async function connectTaskStream() {
         return;
       }
       if (payload.type === "desktop_tasks_snapshot" && Array.isArray(payload.tasks)) {
+        state.streamSnapshotRevision++;
         state.tasks = payload.tasks;
         state.peerMessages = Array.isArray(payload.peer_messages) ? payload.peer_messages : [];
         state.peerFiles.clear();
@@ -2851,6 +2884,21 @@ function renderGateway() {
 
 let channelRequest = 0;
 let channelPending = false;
+function channelMeasurements(mqtt, id) {
+  const stats = mqtt.scheduling?.verified_delivery?.paths?.[id];
+  const rate = mqtt.network?.receive_Bps?.[id];
+  const values = [mqtt.network?.adapters?.[id] || t("Unknown interface")];
+  if (id === "tail" && mqtt.network?.tail_path === "direct" && mqtt.network.tail_route_hint) {
+    values.push(t("Preferred OS route: {adapter}", { adapter: mqtt.network.tail_route_hint }));
+  }
+  if (stats?.samples && Number.isFinite(stats.p50_ms)) values.push("P50 " + Math.round(stats.p50_ms) + " ms");
+  if (Number.isFinite(rate) && rate > 0) {
+    const speed = rate >= 1024 ? (rate / 1024).toFixed(1) + " KiB/s" : rate + " B/s";
+    values.push(t("Received (5s): {speed}", { speed }));
+  }
+  return values.join(" · ");
+}
+
 async function refreshChannels(preference, servePreference) {
   if (channelPending && typeof preference !== "boolean") return;
   channelPending = true;
@@ -2863,6 +2911,10 @@ async function refreshChannels(preference, servePreference) {
     const { mqtt } = await window.galaxyssi.getLinkTransportDiagnostics();
     if (sequence !== channelRequest) return;
     const direct = mqtt.tailscale || {};
+    const net = mqtt.network;
+    $("#channelProxy").textContent = net?.application_proxy === false ?
+      [t("Link app proxy: Off"), t(net.system_proxy === true ? "Proxy configured" :
+        net.system_proxy === false ? "No configured proxy detected" : "Proxy status unknown")].join(" · ") : "";
     toggle.checked = direct.enabled === true;
     toggle.disabled = typeof direct.enabled !== "boolean";
     $("#channelServeRow").hidden = !direct.serve_supported;
@@ -2878,7 +2930,12 @@ async function refreshChannels(preference, servePreference) {
       t(({ disabled: "Off", unpaired: "No phone paired", listening: "Waiting for phone",
         serve_failed: "Tailscale Serve unavailable", starting: "Connecting",
         bind_failed: "Cannot listen on Tailscale" })[direct.state] || "Tailscale unavailable");
-    $("#channelAddress").textContent = direct.address ? direct.address + ":" + direct.port : "";
+    const connection = { direct: "Direct peer", derp: "DERP relay", peer_relay: "Peer relay", mixed: "Mixed paths" };
+    if (primary) $("#channelTail").textContent += " · " + t(connection[net?.tail_path] || "Peer path unknown");
+    $("#channelAddress").textContent = [
+      direct.address ? direct.address + ":" + direct.port : "",
+      primary ? channelMeasurements(mqtt, "tail") : ""
+    ].filter(Boolean).join(" · ");
     $("#channelBackup").textContent = !backup ? t("Offline") : t(primary && !mixed ? "Standby" : "Channel ready");
     const rows = Object.entries({ emqx: "EMQX", hivemq: "HiveMQ", mosquitto: "Mosquitto" }).map(([id, name]) => {
       const row = document.createElement("div");
@@ -2886,10 +2943,9 @@ async function refreshChannels(preference, servePreference) {
       const label = document.createElement("span");
       label.textContent = name;
       const detail = document.createElement("span");
-      const stats = mqtt.scheduling?.verified_delivery?.paths?.[id];
       const path = mqtt.paths?.[id];
       detail.textContent = t(path?.state === "receive_ready" ? "Channel ready" : path?.connected ? "Connecting" : "Offline");
-      if (stats?.samples) detail.textContent += " · P50 " + Math.round(stats.p50_ms) + " ms";
+      if (path?.connected) detail.textContent += " · " + channelMeasurements(mqtt, id);
       row.append(label, detail);
       return row;
     });
@@ -2901,7 +2957,7 @@ async function refreshChannels(preference, servePreference) {
     $("#channelCurrent").textContent = "";
     $("#settingsChannelCurrent").textContent = "";
     $("#channelPaths").replaceChildren();
-    for (const id of ["#channelTail", "#channelBackup", "#channelAddress"]) $(id).textContent = "";
+    for (const id of ["#channelTail", "#channelBackup", "#channelAddress", "#channelProxy"]) $(id).textContent = "";
     $("#channelError").textContent = t("Channel status unavailable");
   } finally {
     if (sequence === channelRequest) channelPending = false;
@@ -5743,6 +5799,28 @@ function bindEvents() {
     renderConversation(true);
   });
   elements.messages.addEventListener("click", async (event) => {
+    const fileRetry = event.target.closest("[data-retry-peer-files]");
+    if (fileRetry) {
+      const route = state.activePeerRouteId;
+      const id = fileRetry.dataset.retryPeerFiles;
+      const card = state.peerMessages.find(m => m.client_route_id === route && m.message_id === id);
+      if (!route || !card || fileRetry.disabled || !canRetryPeerFiles(card)) return;
+      fileRetry.disabled = true;
+      for (const file of card.attachments) {
+        state.peerFiles.delete(transferKey(route, "outbound", file.artifact_id));
+      }
+      try {
+        const result = await window.galaxyssi.retryPeerFiles(route, id);
+        if (result.unavailable) showToast(t("Some files could not be resumed. Please select them again."));
+        else if (!result.resumed) showToast(t("No paused files to retry"));
+      } catch {
+        showToast(t("Could not retry file transfer"));
+      } finally {
+        await refreshPeerMessages();
+        fileRetry.disabled = false;
+      }
+      return;
+    }
     const peerVoice = event.target.closest("[data-play-peer-voice]");
     if (peerVoice) {
       try {
@@ -6306,16 +6384,16 @@ async function init() {
   updateExecutionMode();
   fillTaskBudgetSettings();
   updateSendState();
+  // The shell is usable now. Backend readiness is reported by its own badge.
+  window.galaxyssiConnecting?.finish();
   await refreshBackend();
-  await Promise.all([
-    refreshAgents(),
-    refreshGateway(),
-    refreshDesktopControl(),
-    refreshCapabilities(),
-    refreshTasks(true),
-    refreshPeerMessages()
-  ]);
-  connectTaskStream();
+  // Subscribe independently of slow history or agent discovery. Settings-only
+  // data is already refreshed when the corresponding drawer opens.
+  void connectTaskStream();
+  void refreshGateway();
+  void refreshTasks(true);
+  void refreshPeerMessages();
+  void refreshAgents();
   window.setInterval(updateElapsedLabels, 1000);
   window.setInterval(() => {
     if (!state.taskStreamConnected) {
@@ -6335,7 +6413,6 @@ async function init() {
       refreshEvolutionTasks(false);
     }
   }, 2_000);
-  window.galaxyssiConnecting?.finish();
 }
 
 init().catch((error) => {

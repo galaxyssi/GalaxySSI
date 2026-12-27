@@ -69,6 +69,18 @@ internal class RemoteCodexViews(val context: Context) : BaseAdapter() {
         isFocusable = true
     }
 
+    fun computer(label: String, current: Boolean, click: () -> Unit): View = row().apply {
+        setPadding(dp(20), 0, dp(20), 0)
+        isSelected = current
+        isFocusable = true
+        addView(text(label, 14, bold = current).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        if (current) addView(icon(R.drawable.ic_attention_check, 20, R.color.composer_send_icon))
+        setOnClickListener { click() }
+    }
+
     fun section(label: Int, expanded: Boolean, click: () -> Unit): View = row().apply {
         setPadding(dp(20), dp(6), dp(20), 0)
         minimumHeight = dp(42)

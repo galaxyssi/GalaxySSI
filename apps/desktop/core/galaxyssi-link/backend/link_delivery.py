@@ -23,10 +23,11 @@ OUTBOUND_RETENTION_SECONDS = 7 * 24 * 60 * 60
 OUTBOUND_RETRY_BASE_SECONDS = 5.0
 OUTBOUND_RETRY_MAX_SECONDS = 300.0
 OUTBOUND_MAX_ATTEMPTS = 6
+FILE_RETRY_MAX_SECONDS = 24.0
 OUTBOUND_PRIORITY_NORMAL = 50
 SECURE_STORAGE_VERSION = "1"
 # Bump when this module or either delegated schema initializer gains a migration.
-INITIALIZATION_VERSION = "1"
+INITIALIZATION_VERSION = "3"
 ROUTE_PURPOSE = "link-delivery-route"
 
 
@@ -140,6 +141,9 @@ def _initialize_connection(db: sqlite3.Connection) -> sqlite3.Connection:
             status TEXT NOT NULL,
             priority INTEGER NOT NULL DEFAULT 50,
             receipt_proof TEXT NOT NULL DEFAULT '',
+            file_source TEXT NOT NULL DEFAULT '',
+            file_group TEXT NOT NULL DEFAULT '',
+            file_part INTEGER NOT NULL DEFAULT -1,
             transport_traffic TEXT NOT NULL DEFAULT '',
             PRIMARY KEY (client_route_id, message_id)
         )"""
@@ -158,15 +162,18 @@ def _initialize_connection(db: sqlite3.Connection) -> sqlite3.Connection:
             )
         db.commit()
     for table, column in (("outbound_messages", "receipt_proof"), ("inbound_ciphertexts", "receipt_hash"),
-                          ("outbound_messages", "transport_traffic")):
+                          ("outbound_messages", "transport_traffic"), ("outbound_messages", "file_source"),
+                          ("outbound_messages", "file_group"), ("outbound_messages", "file_part")):
         columns = {str(row[1]) for row in db.execute(f"PRAGMA table_info({table})")}
         if column not in columns:
             db.execute("BEGIN IMMEDIATE")
             if column not in {str(row[1]) for row in db.execute(f"PRAGMA table_info({table})")}:
-                db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+                definition = "INTEGER NOT NULL DEFAULT -1" if column == "file_part" else "TEXT NOT NULL DEFAULT ''"
+                db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
             db.commit()
     db.execute("CREATE INDEX IF NOT EXISTS inbound_ciphertext_message ON inbound_ciphertexts(client_route_id,message_id,received_at)")
     db.execute("CREATE INDEX IF NOT EXISTS outbound_messages_status_route ON outbound_messages(status,client_route_id)")
+    db.execute("CREATE INDEX IF NOT EXISTS outbound_file_group ON outbound_messages(client_route_id,file_group,status)")
     db.execute(
         """CREATE TABLE IF NOT EXISTS delivery_metadata (
             key TEXT PRIMARY KEY,
@@ -205,6 +212,8 @@ def _initialize_connection(db: sqlite3.Connection) -> sqlite3.Connection:
                 (SECURE_STORAGE_VERSION,),
             )
         db.commit()
+    from file_outbox import migrate
+    migrate(db)
     from task_result_outbox import ensure_schema
     ensure_schema(db)
     from signal_receive_handoff import ensure_schema as ensure_receive_schema
@@ -428,6 +437,11 @@ def previous_acknowledgement(client_route_id: str, message_id: str) -> dict:
     return value
 
 
+def protect_file_source(binding, envelope):
+    return _protect(json.dumps({"binding": binding, "envelope": envelope},
+                               ensure_ascii=False, separators=(",", ":")), "file-source")
+
+
 def queue_outbound(
     client_route_id: str,
     message_id: str,
@@ -437,12 +451,24 @@ def queue_outbound(
     priority: int = OUTBOUND_PRIORITY_NORMAL,
     receipt_binding: str = "",
     transport_traffic: str = "message",
+    file_envelope: dict | None = None,
 ) -> None:
     from mqtt_multipath_policy import Traffic
     transport_traffic = Traffic(transport_traffic).value
     now = time.time()
     proof = ""
-    if receipt_binding:
+    source = ""
+    file_group, file_part = "", -1
+    if file_envelope is not None:
+        from file_outbox import metadata
+        from mqtt_delivery_envelope import HASH
+        if (transport_traffic != "chunk" or wire_payload or not HASH.fullmatch(receipt_binding)
+                or file_envelope.get("message_id") != message_id
+                or file_envelope.get("payload", {}).get("type") != "artifact_chunk"):
+            raise ValueError("Invalid deferred file")
+        file_group, file_part = metadata(file_envelope)
+        source = protect_file_source(receipt_binding, file_envelope)
+    elif receipt_binding:
         from mqtt_delivery_envelope import HASH, content_hash
         if not HASH.fullmatch(receipt_binding):
             raise ValueError("Invalid outbound receipt binding")
@@ -451,10 +477,17 @@ def queue_outbound(
     with _lock:
         db = _connect()
         try:
+            if file_group:
+                db.execute("BEGIN IMMEDIATE")
+                if db.execute("""SELECT 1 FROM outbound_messages WHERE client_route_id=? AND file_group=?
+                        AND (status IN ('paused','failed') OR file_part=?) LIMIT 1""",
+                        (_route(client_route_id), file_group, file_part)).fetchone():
+                    return
             db.execute(
                 """INSERT OR IGNORE INTO outbound_messages
-                   (client_route_id,message_id,topic,wire_payload,created_at,updated_at,attempts,status,priority,receipt_proof,transport_traffic)
-                   VALUES(?,?,?,?,?,?,0,'queued',?,?,?)""",
+                   (client_route_id,message_id,topic,wire_payload,created_at,updated_at,attempts,status,priority,
+                    receipt_proof,transport_traffic,file_source,file_group,file_part)
+                   VALUES(?,?,?,?,?,?,0,'queued',?,?,?,?,?,?)""",
                 (
                     _route(client_route_id),
                     message_id,
@@ -465,9 +498,61 @@ def queue_outbound(
                     int(priority),
                     _protect(proof, "receipt-proof") if proof else "",
                     transport_traffic,
+                    source,
+                    file_group,
+                    file_part,
                 ),
             )
             db.commit()
+        finally:
+            db.close()
+
+
+def prepare_file_wire(pending, binding, sender, target, encrypt, *, on_prepare=None):
+    """Serialize one reserved block with the current Signal session, outside queue locks."""
+    from mqtt_delivery_envelope import content_hash
+    from link_protocol import validate_envelope
+    route, message = pending["client_route_id"], pending["message_id"]
+    key = (_route(route), message, pending["attempts"] + 1)
+    with _lock:
+        db = _connect()
+        try:
+            row = db.execute("""SELECT file_source,receipt_proof FROM outbound_messages
+                WHERE client_route_id=? AND message_id=? AND attempts=? AND status='sending'
+                  AND transport_traffic='chunk'""", key).fetchone()
+        finally:
+            db.close()
+    if not row:
+        return None  # Revoked or already confirmed during batch dispatch.
+    source = json.loads(_reveal(row[0], "file-source"))
+    if source["binding"] != binding:
+        raise ValueError("File owner changed")
+    envelope = validate_envelope(source["envelope"])
+    if (envelope["message_id"] != message or envelope["source_id"] != sender or envelope["target_id"] != target
+            or envelope["payload"].get("type") != "artifact_chunk"):
+        raise ValueError("File owner changed")
+    if on_prepare is not None:
+        on_prepare(route, message, envelope["payload"])
+    proofs = json.loads(_reveal(row[1], "receipt-proof")) if row[1] else []
+    # Local admission refusal does not consume a physical attempt or a new Signal seal.
+    if (pending["status"] == "queued" and pending["wire_payload"]
+            and len(proofs) > pending["attempts"]):
+        return pending["wire_payload"]
+    if len(proofs) >= OUTBOUND_MAX_ATTEMPTS:
+        raise ValueError("File proof limit reached")
+    sealed = encrypt(envelope, remote_name=target)
+    wire = json.dumps(sealed, ensure_ascii=False, separators=(",", ":"))
+    proofs.append({"message_id": message, "binding": binding, "content_hash": content_hash(sealed)})
+    protected = _protect(wire, "wire-payload")
+    receipt = _protect(json.dumps(proofs, separators=(",", ":")), "receipt-proof")
+    with _lock:
+        db = _connect()
+        try:
+            changed = db.execute("""UPDATE outbound_messages SET wire_payload=?,receipt_proof=?
+                WHERE client_route_id=? AND message_id=? AND attempts=? AND status='sending'
+                  AND receipt_proof=? AND file_source=?""", (protected, receipt, *key, row[1], row[0])).rowcount
+            db.commit()
+            return wire if changed else None
         finally:
             db.close()
 
@@ -496,7 +581,7 @@ def mark_outbound_batch_sending(keys: list[tuple[str, str]]) -> None:
             db.executemany(
                 """UPDATE outbound_messages
                    SET status='sending', attempts=attempts+1, updated_at=?
-                   WHERE client_route_id=? AND message_id=?""",
+                   WHERE client_route_id=? AND message_id=? AND status IN ('queued','sending','published')""",
                 rows,
             )
             db.commit()
@@ -510,7 +595,7 @@ def mark_outbound_published(client_route_id: str, message_id: str) -> None:
         try:
             db.execute(
                 """UPDATE outbound_messages SET status='published', updated_at=?
-                   WHERE client_route_id=? AND message_id=?""",
+                   WHERE client_route_id=? AND message_id=? AND status IN ('queued','sending','published')""",
                 (time.time(), _route(client_route_id), message_id),
             )
             db.commit()
@@ -524,7 +609,7 @@ def mark_outbound_retryable(client_route_id: str, message_id: str) -> None:
         try:
             db.execute(
                 """UPDATE outbound_messages SET status='queued', updated_at=?
-                   WHERE client_route_id=? AND message_id=?""",
+                   WHERE client_route_id=? AND message_id=? AND status IN ('queued','sending','published')""",
                 (time.time(), _route(client_route_id), message_id),
             )
             db.commit()
@@ -563,7 +648,7 @@ def fail_exhausted_outbound(
         db = _connect()
         try:
             rows = db.execute(
-                """SELECT client_route_id,message_id,attempts,status,updated_at
+                """SELECT client_route_id,message_id,attempts,status,updated_at,file_group
                    FROM outbound_messages
                    WHERE attempts>=? AND status IN ('queued','sending','published')
                    ORDER BY created_at""",
@@ -571,7 +656,8 @@ def fail_exhausted_outbound(
             ).fetchall()
             rows = [row for row in rows
                     if (_unroute(row[0]), str(row[1])) not in active
-                    and _outbound_retry_due(str(row[3]), int(row[2]), float(row[4]), observed_at)]
+                    and _outbound_retry_due(str(row[3]), int(row[2]), float(row[4]), observed_at,
+                                            FILE_RETRY_MAX_SECONDS if row[5] else None)]
             if rows:
                 if before_quarantine is not None:
                     projected = []
@@ -588,6 +674,9 @@ def fail_exhausted_outbound(
                        WHERE client_route_id=? AND message_id=?""",
                     [(observed_at, row[0], row[1]) for row in rows],
                 )
+                db.executemany("""UPDATE outbound_messages SET status='paused',updated_at=?
+                    WHERE client_route_id=? AND file_group=?""",
+                    {(observed_at, row[0], row[5]) for row in rows if row[5]})
                 db.commit()
         finally:
             db.close()
@@ -596,6 +685,7 @@ def fail_exhausted_outbound(
             "client_route_id": _unroute(row[0]),
             "message_id": str(row[1]),
             "attempts": int(row[2]),
+            **({"file_group": row[5]} if row[5] else {}),
         }
         for row in rows
     ]
@@ -656,12 +746,17 @@ def acknowledge_verified_outbound(client_route_id: str, payload: dict, receipt_b
         db = _connect()
         try:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT receipt_proof FROM outbound_messages WHERE client_route_id=? AND message_id=?",
+            row = db.execute("SELECT receipt_proof,file_source<>'' FROM outbound_messages WHERE client_route_id=? AND message_id=?",
                              (_route(client_route_id), message_id)).fetchone()
             if not row or not row[0]:
                 return False
             proof = json.loads(_reveal(row[0], "receipt-proof"))
-            if proof != {"message_id": message_id, "binding": receipt_binding, "content_hash": digest}:
+            # A late receipt for a prior attempt of this identical file block is valid.
+            expected = {"message_id": message_id, "binding": receipt_binding, "content_hash": digest}
+            if row[1]:
+                if not isinstance(proof, list) or expected not in proof:
+                    return False
+            elif proof != expected:
                 return False
             if before_retire is not None:
                 before_retire(message_id)
@@ -756,7 +851,12 @@ def remove_task_result(record: dict) -> bool:
     return _task_results().hand_off(record)
 
 
-def _outbound_retry_due(status: str, attempts: int, updated_at: float, now: float) -> bool:
+def _outbound_retry_due(status: str, attempts: int, updated_at: float, now: float,
+                        file_grace: float | None = None) -> bool:
+    if file_grace is not None and (status == "published" or (status == "queued" and attempts > 0)):
+        # A physical receipt is not a verified application receipt.
+        delay = min(FILE_RETRY_MAX_SECONDS, max(5.0, file_grace) * 2 ** min(5, max(0, attempts - 1)))
+        return now >= updated_at + delay
     if status == "queued":
         return attempts <= 0 or now >= updated_at + outbound_retry_delay_seconds(attempts)
     return now >= updated_at + outbound_retry_delay_seconds(attempts)
@@ -771,6 +871,7 @@ def outbound_inflight_count(
     active_messages: set[tuple[str, str]] | None = None,
     awaiting_broker_only: bool = False,
     active_priorities: dict[tuple[str, str], int] | None = None,
+    file_grace: float | None = None,
 ) -> int:
     observed_at = time.time() if now is None else float(now)
     normalized_route_id = str(client_route_id or "").strip()
@@ -798,7 +899,7 @@ def outbound_inflight_count(
                 seen.add(key)
                 awaiting_receipt = not awaiting_broker_only or str(status) == "sending"
                 if matches(int(row_priority)) and (key in broker_owned or (awaiting_receipt and not _outbound_retry_due(
-                        str(status), int(attempts), float(updated_at), observed_at))):
+                        str(status), int(attempts), float(updated_at), observed_at, file_grace))):
                     count += 1
             # A peer receipt can delete the durable row before Paho receives PUBACK.
             # The physical packet still owns capacity; missing metadata uses the ordinary lane.
@@ -844,6 +945,7 @@ def pending_outbound(
     client_route_id: str = "",
     artifact_priority: int | None = None,
     artifact_limit: int = 0,
+    file_grace: float | None = None,
     active_messages: set[tuple[str, str]] | None = None,
 ) -> list[dict]:
     retry_limit = OUTBOUND_MAX_ATTEMPTS if max_attempts is None else max(1, int(max_attempts))
@@ -865,15 +967,16 @@ def pending_outbound(
             if normalized_route_id:
                 candidates = db.execute(
                     """SELECT client_route_id,message_id,attempts,updated_at,status,priority
-                       FROM outbound_messages
+                       ,file_group,created_at FROM outbound_messages
                        WHERE client_route_id=? AND status IN ('queued','sending','published')
-                       ORDER BY priority DESC, CASE attempts WHEN 0 THEN 0 ELSE 1 END, created_at""",
-                    (_route(normalized_route_id),),
+                       ORDER BY priority DESC, CASE WHEN priority=? AND ? THEN 0
+                           WHEN attempts=0 THEN 0 ELSE 1 END, created_at""",
+                    (_route(normalized_route_id), artifact_priority, file_grace is not None),
                 )
             else:
                 candidates = db.execute(
                     """SELECT client_route_id,message_id,attempts,updated_at,status,priority
-                       FROM outbound_messages
+                       ,file_group,created_at FROM outbound_messages
                        WHERE status IN ('queued','sending','published')
                        ORDER BY priority DESC, CASE attempts WHEN 0 THEN 0 ELSE 1 END, created_at"""
                 )
@@ -881,7 +984,8 @@ def pending_outbound(
             # Decrypting the whole backlog under the caller's publish lock stalls
             # unrelated routes, even when only a handful of packets can be sent.
             try:
-                for route, message, attempts, updated_at, status, priority in candidates:
+                file_rows = []
+                for route, message, attempts, updated_at, status, priority, group_key, created in candidates:
                     # A file backlog or its retry timer must not consume the
                     # candidate budget for a command on the same connection.
                     is_artifact = priority == artifact_priority
@@ -889,23 +993,35 @@ def pending_outbound(
                     capacity = artifact_limit if is_artifact else batch_limit
                     if is_artifact in blocked or (capacity is not None and len(lane) >= capacity):
                         continue
-                    if active_messages and (normalized_route_id or _unroute(route), message) in active_messages:
-                        continue
+                    owned = active_messages and (normalized_route_id or _unroute(route), message) in active_messages
                     due = int(attempts) < retry_limit and _outbound_retry_due(
                         str(status), int(attempts), float(updated_at), observed_at,
+                        file_grace if is_artifact else None,
                     )
+                    if is_artifact and normalized_route_id and group_key:
+                        busy = bool(owned) or (status in ("sending", "published") and not due)
+                        file_rows.append((group_key, (route, message), created, updated_at, attempts, busy, due and not owned))
+                        continue
+                    if owned:
+                        continue
                     if due:
                         lane.append((route, message))
-                    elif normalized_route_id and status == "queued":
+                    elif normalized_route_id and status == "queued" and not (is_artifact and file_grace is not None):
+                        # Direct file blocks are independently identified and can arrive out of order.
+                        # Keep ordered retries for commands and the existing MQTT fallback.
                         blocked.add(is_artifact)
                     if ((False in blocked or (batch_limit is not None and len(selected) >= batch_limit))
                             and (True in blocked or len(artifacts) >= artifact_limit)):
                         break
             finally:
                 candidates.close()
+            if file_rows:
+                from file_outbox import select_files
+                artifacts = (select_files(file_rows, artifact_limit, file_grace) + artifacts)[:artifact_limit]
             rows = [db.execute(
-                """SELECT client_route_id,message_id,topic,wire_payload,attempts,created_at,
-                          updated_at,status,priority,transport_traffic FROM outbound_messages
+                """SELECT client_route_id,message_id,topic,
+                          CASE WHEN status='queued' OR file_source='' THEN wire_payload END,attempts,created_at,
+                          updated_at,status,priority,transport_traffic,file_source<>'' FROM outbound_messages
                    WHERE client_route_id=? AND message_id=?""", key,
             ).fetchone() for key in selected + artifacts]
             db.commit()
@@ -916,7 +1032,8 @@ def pending_outbound(
             "client_route_id": _unroute(row[0]),
             "message_id": row[1],
             "topic": _reveal(row[2], "topic"),
-            "wire_payload": _reveal(row[3], "wire-payload"),
+            "wire_payload": _reveal(row[3], "wire-payload") if row[3] is not None else "",
+            "deferred_file": bool(row[10]),
             "attempts": row[4],
             "created_at": row[5],
             "updated_at": row[6],

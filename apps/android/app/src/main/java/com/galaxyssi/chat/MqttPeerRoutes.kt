@@ -477,6 +477,13 @@ internal class MqttPeerRoutes(
             { token.isComplete && token.exception == null })
     }
 
+    fun preferFragmentRouting(binding: Binding): Boolean {
+        val peer = synchronized(lock) { peers[binding.scope] } ?: return true
+        return peer.lock.withLock {
+            peer.binding != binding || transport.policy.preferFragmentRouting(binding.scope, authorizedPaths(peer), now())
+        }
+    }
+
     fun chunkBinding(topic: String): Binding? {
         val peer = synchronized(lock) { outgoing[topic] } ?: return null
         if (!ready(peer.binding.scope)) return null

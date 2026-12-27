@@ -31,6 +31,30 @@ class MultipathPolicyTests(unittest.TestCase):
                 traffic=Traffic.MESSAGE, content_hash=HASH, started=0.0):
         return self.policy.reserve(key, Attempt(peer, message, content_hash, path, 1, size, traffic, started))
 
+    def test_only_stalled_files_move_to_a_verified_backup(self):
+        self.policy.direct_generation = lambda peer: 7
+        self.policy.direct_files_stalled = lambda peer: True
+        backup = self.plan(Traffic.CHUNK)
+        self.assertEqual(len(backup), 1)
+        self.assertIn(backup[0].broker_id, BROKER_IDS)
+        self.assertEqual("tail", self.plan(Traffic.MESSAGE)[0].broker_id)
+        self.assertEqual("tail", self.plan(Traffic.CHUNK, authorized_paths={("tail", 7)})[0].broker_id)
+        self.assertEqual("tail", self.plan(Traffic.CHUNK, now=310)[0].broker_id)
+        self.policy.direct_files_stalled = lambda peer: False
+        self.assertEqual("tail", self.plan(Traffic.CHUNK)[0].broker_id)
+
+    def test_file_backup_requires_a_recent_confirmed_margin(self):
+        self.policy.direct_generation = lambda peer: 7
+        from mqtt_chunk_throughput import ChunkAttempt
+        for i in range(4):
+            for path, size in (("tail", 20000), ("emqx", 24000 if i < 3 else 80000)):
+                chunk = ChunkAttempt("file", "request", 2 * i + int(path == "emqx"), True)
+                self.policy.track_chunk("peer", chunk, path, 7 if path == "tail" else 1, size, 2 * i)
+            self.policy.confirm_chunk_state("peer", "file", "request", [2 * i, 2 * i + 1], 2 * i + 1)
+            self.assertEqual("tail" if i < 3 else "emqx",
+                             self.plan(Traffic.CHUNK, now=2 * i + 1)[0].broker_id)
+        self.assertEqual("tail", self.plan(Traffic.CHUNK, now=38)[0].broker_id)
+
     def test_reservation_reasons_distinguish_path_identity_and_capacity(self):
         attempt = Attempt("peer", "m", HASH, "emqx", 1, 100, Traffic.CONTROL, 0.0)
         reserve = self.policy.reserve_reason
@@ -46,6 +70,19 @@ class MultipathPolicyTests(unittest.TestCase):
             self.assertEqual("", reserve(str(index), replace(attempt, path=sorted(BROKER_IDS)[index % 3])))
         self.assertEqual("inflight_packet_limit", reserve("excess", attempt))
         self.assertEqual(self.policy.limits.inflight_packets, self.policy.diagnostics()["pending_attempts"])
+
+    def test_direct_file_lanes_do_not_spend_chat_or_broker_credit(self):
+        self.policy.direct_generation = lambda peer: 1
+        file = Attempt("peer", "m", HASH, "tail", 1, 699_300, Traffic.CHUNK, 0.0)
+        reserve = self.policy.reserve_reason
+        for index in range(4):
+            self.assertEqual("", reserve(str(index), replace(file, message_id=str(index))))
+        self.assertEqual("", reserve("chat", replace(file, traffic=Traffic.MESSAGE, wire_bytes=1600)))
+        self.assertEqual("", reserve("ack", replace(file, traffic=Traffic.RECEIPT, wire_bytes=500)))
+        mqtt = replace(file, path="emqx")
+        self.assertEqual("", reserve("mqtt1", mqtt))
+        self.assertEqual("", reserve("mqtt2", mqtt))
+        self.assertEqual("peer_byte_limit", reserve("mqtt3", mqtt))
 
     def test_reservation_reasons_preserve_byte_and_tracking_limits(self):
         attempt = Attempt("peer", "m", HASH, "emqx", 1, 1_048_576, Traffic.CONTROL, 0.0)

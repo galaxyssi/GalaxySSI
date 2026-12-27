@@ -1,9 +1,22 @@
 # Paired Codex conversation browser
 
-Android and Desktop 0.20.110 use the existing authenticated application envelope on the
+Android 0.20.113 and Desktop 0.20.116 use the existing authenticated application envelope on the
 paired Link. Requests (`codex_remote`) and responses (`codex_remote_event`) are
 transient. The computer, route, executor grant and pairing identity must still match
-at publish time. There is no new listening port, credential, or mobile-side model call.
+at publish time. There is no new listening port or mobile-side model call.
+
+Desktop-managed Codex processes use their own CODEX_HOME and CODEX_SQLITE_HOME
+under %LOCALAPPDATA%/GalaxySSI/codex-private. Sign in once with the official
+Codex CLI in that environment. Do not copy credentials or symlink the native profile.
+Only a native browser read, an explicit continuation of a native thread, or Dot
+uses the original profile. Never redirect a failed private operation to a native writer.
+The private history persists across Desktop restarts; the phone cannot choose
+the store via a request parameter. Ordinary chats and worker tasks do not belong
+in the paired project browser.
+
+The offline helpers in `apps/desktop/scripts/codex_history_migration.py` are
+never run at startup. Import and source removal are separate operations.
+Keep a verified recovery copy and leave any busy or unverified threads alone.
 
 * The browser generates a new 32-hex session_id per selected device and a fresh
   32-hex request_id per operation. Responses echo these fields, client_route_id
@@ -106,7 +119,9 @@ at publish time. There is no new listening port, credential, or mobile-side mode
   text snapshots with a monotonically increasing version and turn_id. done
   follows verified readback; page the saved turn for the entire answer.
 * create: only the explicit New chat composer can create a thread, on first submit.
-  Start it in a fresh Codex work folder. Events carry the new identity so all
+  Start it in a fresh GalaxySSI work folder in the private profile. Merge only
+  galaxyssi-remote-chat IDs into the browser snapshot, and read their state,
+  history and images from that same store. Events carry the new identity so all
   subsequent sends resume that thread. A failed send never falls back to create.
 * dot_status: retrieve only an integer unread count from the installed Windows
   Codex sidebar's accessibility label. Null means unavailable. No clicks, message
@@ -118,7 +133,7 @@ at publish time. There is no new listening port, credential, or mobile-side mode
   Dot view; do not open a browser or turn a failed read into a new chat.
   Only a tap on Dot or manual refresh sets activate=true. If Dot is not
   selected, this can navigate the running packaged Codex app to its fixed
-  codex://dots route and may mark messages read. Polling, pagination and
+  codex://dots route and may mark messages read. Polling, legacy pagination and
   replayed activation requests never navigate. The list cannot activate Dot.
   The native app virtualizes older messages; empty unrendered rows are not
   messages. Tables use role dotTable with an encoded grid of string cells.
@@ -127,6 +142,29 @@ at publish time. There is no new listening port, credential, or mobile-side mode
   before to page backwards within that snapshot. Reject stale cursors. A
   missing view is dot_closed, an unrecognized view is dot_unavailable, and
   neither result is an empty conversation. Legacy dot launch requests fail closed.
+  With a verified Windows Dot route the response also carries an opaque
+  dot_target scoped to this pairing. Echo it on refresh. Without this field
+  Android keeps the editor visible but disables Send. A prompt_hint request can refresh an empty mobile
+  composer even when the message revision is unchanged; the same native-text
+  and isolated vision rules as for project hints apply. Keep drafts local.
+  With page_size=30, a dot_window uses stable native row keys instead of
+  snapshot offsets. At the top, an explicit pull=true can request up to 30
+  older rows using a row: cursor, current revision and the original dot_target.
+  Only such a pull may scroll the native message panel to mount older rows.
+  Restore its position afterward. Reassemble zero-based part/parts packets
+  within the same request and revision before prepending once. Background
+  polls neither scroll nor activate Dot. A closed view clears stale hints,
+  never the input bar or the draft.
+* dot_send: only a deliberate Send to @dot with text and the last dot_target
+  can submit to the native Dot editor. An explicit pull or a Send with
+  reopen=true may reopen the fixed Dot URI if not already on a Dot route;
+  check the exact original target again before proceeding. Deduplicate request IDs
+  across transports and restarts. Revalidate the grant and destination before
+  editing and before the single invocation. Never follow a supplied URI, create a project
+  thread or override a desktop draft. received indicates admission only.
+  dot_sent returns a fresh snapshot after verifying the additional outgoing
+  user row; it does not imply a reply. Continue polling for replies. If the
+  invocation cannot be verified, report native_verify without replaying it.
 * error carries a fixed code, never a raw exception. Losing a response is not
   evidence the instruction failed. Refresh from history; never resend on timeout.
   Closing the UI does not cancel a submitted turn.

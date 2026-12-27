@@ -18,7 +18,11 @@ internal fun MainActivity.bindAgentFileCaptions(row: View, entry: AgentTranscrip
     var generation = 0
     var scheduled = false
     val working = mutableSetOf<String>()
+    var expiry: Runnable? = null
     fun render(data: JSONObject) {
+        expiry?.let { row.removeCallbacks(it) }
+        expiry = null
+        var refreshIn = Long.MAX_VALUE
         for (block in blocks) {
             val view = captions[block.id] ?: continue
             val key = AgentFileKey(chat, turn, block.id)
@@ -31,18 +35,20 @@ internal fun MainActivity.bindAgentFileCaptions(row: View, entry: AgentTranscrip
             val wire = item?.optString("wire").orEmpty()
             val hasRead = item?.optString("reading").orEmpty()
             val inFlight = wire == "uploading" || wire == "retrying"
-            val textId = when (wire) {
-                "stored" -> R.string.agent_file_stored
-                "uploading" -> R.string.agent_file_uploading
-                "failed" -> R.string.agent_file_failed
-                "closed" -> R.string.agent_file_closed
-                "retrying" -> R.string.agent_file_resuming
-                else -> when {
-                    stats?.done == true -> R.string.agent_file_stored
-                    stats?.failed == true -> R.string.agent_file_failed
-                    stats != null -> R.string.agent_file_uploading
-                    else -> R.string.agent_file_no_receipt
-                }
+            val active = stats?.takeIf { inFlight || wire.isEmpty() }
+            if (active != null && active.refreshInMs > 0) refreshIn = minOf(refreshIn, active.refreshInMs)
+            val textId = when {
+                active?.retrying == true -> R.string.agent_file_resuming
+                active?.waiting == true -> R.string.peer_file_waiting_ack
+                wire == "stored" -> R.string.agent_file_stored
+                wire == "uploading" -> R.string.agent_file_uploading
+                wire == "failed" -> R.string.agent_file_failed
+                wire == "closed" -> R.string.agent_file_closed
+                wire == "retrying" -> R.string.agent_file_resuming
+                stats?.done == true -> R.string.agent_file_stored
+                stats?.failed == true -> R.string.agent_file_failed
+                stats != null -> R.string.agent_file_uploading
+                else -> R.string.agent_file_no_receipt
             }
             val readId = when (hasRead) {
                 "recognized" -> R.string.agent_file_read
@@ -106,6 +112,10 @@ internal fun MainActivity.bindAgentFileCaptions(row: View, entry: AgentTranscrip
                 }
             }
         }
+        // No callback arrives during a stall. Expire only visible, active samples.
+        if (refreshIn != Long.MAX_VALUE && row.isAttachedToWindow) {
+            expiry = Runnable { if (row.isAttachedToWindow) render(data) }.also { row.postDelayed(it, refreshIn) }
+        }
     }
     fun refresh() {
         if (scheduled || !row.isAttachedToWindow) return
@@ -120,6 +130,10 @@ internal fun MainActivity.bindAgentFileCaptions(row: View, entry: AgentTranscrip
     var stop: (() -> Unit)? = null
     row.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
         override fun onViewAttachedToWindow(v: View) { stop = AgentFileReceipt.watch(chat, turn, ::refresh); refresh() }
-        override fun onViewDetachedFromWindow(v: View) { generation++; scheduled = false; stop?.invoke(); stop = null }
+        override fun onViewDetachedFromWindow(v: View) {
+            expiry?.let { row.removeCallbacks(it) }
+            expiry = null
+            generation++; scheduled = false; stop?.invoke(); stop = null
+        }
     })
 }
