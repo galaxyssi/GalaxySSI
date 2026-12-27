@@ -539,6 +539,25 @@ class RemoteTests(unittest.TestCase):
             self.call("dot_send", thread="@dot", text="stay here", dot_target=target, reopen=True)
         launch.assert_called_once()
 
+    @patch("remote_codex_dot.time.sleep")
+    @patch("remote_codex_dot._run")
+    def test_dot_send_waits_for_restored_panel_without_activating_or_sending_twice(self, run, sleep):
+        from remote_codex_dot import _OPEN_DOT, _target
+        calls = []
+        def window(op, *args, checkpoint, **kw):
+            checkpoint()
+            calls.append(op)
+            return "invoked"
+        self.client.composer = NativeComposer(window)
+        location = "/dots/owner~thread"
+        run.side_effect = [b"opened", b"closed", b"loading", b"[]", b'[{"role":"user","text":"once"}]']
+        with patch("remote_codex_dot.dot_location", side_effect=[None] + [location] * 12):
+            self.call("dot_send", thread="@dot", dot_target=_target(location, ("phone", "grant")),
+                      text="once", reopen=True)
+        self.assertEqual(calls, ["send"])
+        self.assertEqual(self.events[-1][0], "dot_sent")
+        self.assertEqual(sum(c.args[0] == _OPEN_DOT for c in run.call_args_list), 1)
+
     def test_dot_missing_receipt_is_uncertain_and_cannot_reclick(self):
         actions = []
         def window(op, *args, **kw):
@@ -634,6 +653,51 @@ class RemoteTests(unittest.TestCase):
         run.side_effect = [b"[]"]
         self.call("dot_history", thread="@dot", activate=True)
         run.assert_called_once_with(_MESSAGES)
+
+    @patch("remote_codex_dot.time.sleep")
+    @patch("remote_codex_dot._run")
+    def test_dot_cold_start_waits_for_rows_after_one_native_open(self, run, sleep):
+        from remote_codex_dot import _OPEN_DOT
+        self.client.composer = NativeComposer(lambda *args: self.fail("no send"))
+        run.side_effect = [b"closed", b"opened", b"closed", b"loading", b'{"rows":[]}']
+        with patch("remote_codex_dot.dot_location", side_effect=[None, "/dots/owner~thread"]):
+            self.call("dot_history", thread="@dot", activate=True, page_size=30)
+        self.assertEqual(sum(c.args[0] == _OPEN_DOT for c in run.call_args_list), 1)
+        self.assertEqual(sleep.call_count, 3)
+        self.assertTrue(self.events[-1][1]["dot_target"])
+        self.assertTrue(self.events[-1][1]["revision"])
+
+    @patch("remote_codex_dot.time.sleep")
+    @patch("remote_codex_dot._run")
+    def test_dot_loading_never_reactivates_or_retries_forever(self, run, sleep):
+        from remote_codex_dot import _OPEN_DOT
+        run.return_value = b"loading"
+        with self.assertRaisesRegex(ProjectStop, "dot_unavailable"):
+            self.call("dot_history", thread="@dot", activate=True)
+        self.assertNotIn(_OPEN_DOT, [c.args[0] for c in run.call_args_list])
+        self.assertLessEqual(run.call_count, 6)
+        run.reset_mock()
+        with self.assertRaisesRegex(ProjectStop, "dot_unavailable"):
+            self.call("dot_history", thread="@dot")
+        self.assertEqual(run.call_count, 1)
+
+    @patch("remote_codex_dot.time.sleep")
+    def test_late_dot_route_reads_again_before_binding_and_rejects_a_switch(self, sleep):
+        self.client.composer = NativeComposer(lambda *args: self.fail("no send"))
+        location = "/dots/owner~thread"
+        for end in (location, "/dots/owner~other", None):
+            offset = len(self.events)
+            with patch("remote_codex_dot.dot_location", side_effect=[None, None, None, location, end]), \
+                    patch("remote_codex_dot._read_messages", side_effect=[
+                        [("assistant", "unbound")], [("assistant", "bound")]]):
+                if end == location:
+                    self.call("dot_history", thread="@dot", activate=True)
+                    self.assertTrue(self.events[-1][1]["dot_target"])
+                    self.assertEqual([row["text"] for row in self.events[-1][1]["items"]], ["bound"])
+                else:
+                    with self.assertRaisesRegex(ProjectStop, "dot_closed"):
+                        self.call("dot_history", thread="@dot", activate=True)
+                    self.assertEqual(len(self.events), offset)
 
     @patch("remote_codex_dot._run")
     def test_dot_activation_requires_current_grant_after_check(self, run):

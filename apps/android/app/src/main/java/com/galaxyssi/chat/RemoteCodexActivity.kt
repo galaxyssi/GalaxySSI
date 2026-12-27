@@ -278,7 +278,10 @@ class RemoteCodexActivity : Activity() {
             background = box(R.color.text_primary, 24)
             setColorFilter(getColor(R.color.surface_bg))
         }
-        editor.doAfterTextChanged { updateSend() }
+        editor.doAfterTextChanged {
+            if (selected == DOT) timeline.editDot(it.toString())
+            updateSend()
+        }
         acceptHint = text(getString(R.string.remote_codex_use), 14, bold = true).apply {
             visibility = View.GONE
             gravity = android.view.Gravity.CENTER
@@ -514,6 +517,7 @@ class RemoteCodexActivity : Activity() {
                 }
                 if (reading == id) {
                     reading = ""
+                    if (thread == DOT) timeline.dotReadFailed()
                     scheduleHistoryRefresh(retry = true)
                 }
                 if (thread == selected) message(if (incomplete && thread.isEmpty())
@@ -682,11 +686,15 @@ class RemoteCodexActivity : Activity() {
     }
 
     private fun history(previous: Boolean = false, activateDot: Boolean = false) {
-        if (selected.isBlank() || selected == NEW || reading.isNotEmpty()) return
+        if (selected.isBlank() || selected == NEW) return
+        // Explicit refresh takes precedence over a passive read. Its old reply
+        // is ignored by request ID. Never open the native window twice.
+        if (reading.isNotEmpty() && !(selected == DOT && activateDot && !timeline.openingDot && !older)) return
         main.removeCallbacks(poll)
         older = previous
         if (selected == DOT && !dotAvailable) return message(R.string.remote_codex_dot_upgrade)
         if (selected == DOT && turns[DOT]?.pending == true) return
+        if (selected == DOT && activateDot) message(R.string.remote_codex_dot_opening)
         if (selected == DOT && previous) message(R.string.remote_codex_loading_older)
         val wantHint = foreground && editor.text.isEmpty() && turns[selected]?.pending != true
         reading = if (selected == DOT) request("dot_history", timeline.dotQuery(previous, activateDot, wantHint))
@@ -703,7 +711,7 @@ class RemoteCodexActivity : Activity() {
         }
         send.isEnabled = editor.text.isNotBlank() && turns[selected]?.pending != true && when (selected) {
             NEW -> sidebarReady
-            DOT -> timeline.canSendDot
+            DOT -> dotAvailable && !timeline.waitingToSendDot
             else -> timeline.revision.isNotEmpty() && chats[selected]?.optBoolean("archived") == false
         }
         send.alpha = if (send.isEnabled) 1f else .42f
@@ -716,6 +724,12 @@ class RemoteCodexActivity : Activity() {
         val id = when (selected) {
             NEW -> request("create", JSONObject().put("text", prompt), "")
             DOT -> {
+                if (!timeline.canSendDot) {
+                    timeline.awaitDot(prompt)
+                    updateSend()
+                    history(activateDot = true)
+                    return
+                }
                 val data = timeline.dotMessage(prompt) ?: return
                 // Only a post-submit snapshot may replace the optimistic message.
                 reading = ""
@@ -870,7 +884,8 @@ class RemoteCodexActivity : Activity() {
             var showError = true
             if (id == reading) {
                 reading = ""
-                if (event.optString("code") == "offline")
+                if (event.optString("code") == "offline" ||
+                    (selected == DOT && !older && !timeline.openingDot && event.optString("code") == "dot_closed"))
                     showError = timeline.readFailed()
                 if (selected == DOT) timeline.dotReadFailed()
                 if (selected == DOT || event.optString("code") in setOf("offline", "project_busy", "project_unavailable"))
@@ -881,8 +896,12 @@ class RemoteCodexActivity : Activity() {
                 loading = ""
                 incomplete = chats.isNotEmpty()
             }
-            if (showError && thread == selected) message(if (thread.isEmpty() && incomplete)
-                R.string.remote_codex_partial else error(event.optString("code")))
+            if (showError && thread == selected) message(when {
+                thread.isEmpty() && incomplete -> R.string.remote_codex_partial
+                thread == DOT && timeline.canSendDot && event.optString("code") == "dot_closed" ->
+                    R.string.remote_codex_dot_inactive
+                else -> error(event.optString("code"))
+            })
             updateSend()
             return
         }
@@ -920,19 +939,29 @@ class RemoteCodexActivity : Activity() {
             selected == DOT && thread == DOT && id == reading && op == "dot_history" -> {
                 val page = timeline.dotPage(event) ?: return
                 reading = ""
-                val first = timeline.revision.isEmpty()
+                val previousRevision = timeline.revision
+                val first = previousRevision.isEmpty()
+                val firstTarget = timeline.dotTarget.isEmpty()
                 val changed = timeline.mergeDot(page, older)
+                val requested = timeline.waitingToSendDot
+                val sendNow = timeline.finishDotOpen(editor.text.toString(), previousRevision)
                 if (timeline.dotTarget.isNotEmpty()) {
-                    if (first && editor.text.isEmpty()) {
+                    if (firstTarget && editor.text.isEmpty()) {
                         drafts.remove(DOT + timeline.dotTarget)?.let {
                             editor.setText(it)
                             editor.setSelection(it.length)
                         }
                     }
                 }
-                message(if (timeline.items.isEmpty()) R.string.remote_codex_dot_empty else 0)
+                message(when {
+                    !timeline.canSendDot -> R.string.remote_codex_dot_failed
+                    requested && !sendNow -> R.string.remote_codex_dot_review
+                    timeline.items.isEmpty() -> R.string.remote_codex_dot_empty
+                    else -> 0
+                })
                 updateSend()
                 if (changed) render(first, older)
+                if (sendNow && foreground) return submit()
                 scheduleHistoryRefresh()
             }
             selected != DOT && thread == selected && id == reading && op == "history" -> {
@@ -1055,7 +1084,11 @@ class RemoteCodexActivity : Activity() {
     override fun onPause() {
         foreground = false
         pendingOlder = false
-        if (selected == DOT) reading = ""
+        if (selected == DOT) {
+            reading = ""
+            timeline.dotReadFailed()
+            updateSend()
+        }
         main.removeCallbacks(statesPoll)
         main.removeCallbacks(poll)
         super.onPause()
