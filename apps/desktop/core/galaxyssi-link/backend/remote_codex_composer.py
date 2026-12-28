@@ -1,4 +1,4 @@
-"""Submit to the running Windows Codex owner, never to a second App Server writer."""
+"""Submit to a loaded Codex owner or the verified Windows editor, never both."""
 from __future__ import annotations
 
 import base64
@@ -68,26 +68,42 @@ function ct($type) { [Windows.Automation.PropertyCondition]::new($u::ControlType
 """
 
 _THREAD_EDITOR = r"""
+# MainWindowHandle can be the floating voice bar. Only the signed process's
+# unique app document owns the local route; window titles are presentation.
+function threadPage($windows) {
+    $pages = @(foreach ($win in $windows) {
+        if ($win.Current.ClassName -ne 'Chrome_WidgetWin_1') { continue }
+        foreach ($doc in $win.FindAll($d,(ct $t::Document))) {
+            if ($doc.Current.AutomationId -ne 'RootWebArea') { continue }
+            $url = $null
+            if ($doc.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$url) -and
+                    $url.Current.Value -ceq 'app://-/index.html') {
+                [pscustomobject]@{doc=$doc; handle=[IntPtr]$win.Current.NativeWindowHandle}
+            }
+        }
+    })
+    if ($pages.Count -ne 1 -or !$pages[0].handle -or $pages[0].doc.Current.IsOffscreen) { finish 'native_target' }
+    return $pages[0]
+}
 function hintPanel($e) {
     $panel = $w.GetParent($e)
     if ($panel.Current.ClassName -match '(^|\s)ComposerLayoutBody') { $panel = $w.GetParent($panel) }
-    if ($panel.Current.ClassName -match '(^|\s)contents(\s|$)') { return $panel }
+    if ($panel.Current.ClassName -match '(^|\s)contents(\s|$)' -and
+        $w.GetParent($panel).Current.ClassName -match '(^|\s)thread-scroll-container(\s|$)') { return $panel }
 }
 function currentEditor {
-    $root = $u::FromHandle($app.MainWindowHandle)
-    $docs = @($root.FindAll($d,(ct $t::Document)) | Where-Object {
-        $_.Current.AutomationId -eq 'RootWebArea' -and $_.Current.Name -ceq $req.title
+    $windows = $u::RootElement.FindAll([Windows.Automation.TreeScope]::Children,
+        [Windows.Automation.PropertyCondition]::new($u::ProcessIdProperty,$app.Id))
+    $page = threadPage $windows
+    if ($script:ownerHandle -and ($script:ownerHandle -ne $page.handle -or
+        ![Windows.Automation.Automation]::Compare($script:ownerDoc,$page.doc))) { finish 'native_target' }
+    $script:ownerHandle = $page.handle
+    $script:ownerDoc = $page.doc
+    $edits = @($page.doc.FindAll($d,(ct $t::Edit)) | Where-Object {
+        $_.Current.ClassName -match '^ProseMirror(\s|$)' -and $_.Current.IsEnabled -and
+        !$_.Current.IsOffscreen -and !$_.Current.IsPassword -and
+        (hintPanel $_) -and @(primary $_).Count -eq 1
     })
-    if ($docs.Count -ne 1) { finish 'native_target' }
-    $edits = @($docs[0].FindAll($d,(ct $t::Edit)) | Where-Object {
-        $_.Current.ClassName -match '^ProseMirror(\s|$)' -and $_.Current.IsEnabled
-    })
-    if ($req.op -in ('hint','send')) {
-        # The async question dialog also uses ProseMirror. Ignore its free-text field.
-        $edits = @($edits | Where-Object {
-            (hintPanel $_) -and @(primary $_).Count -eq 1
-        })
-    }
     if ($edits.Count -ne 1) { finish 'native_input' }
     return $edits[0]
 }
@@ -95,9 +111,10 @@ function currentEditor {
 
 # Dot is a separate editor inside thread-pane, not the project composer.
 _DOT_EDITOR = r"""
+$ownerHandle = $app.MainWindowHandle
 function hintPanel($e) { $w.GetParent($e) }
 function currentEditor {
-    $root = $u::FromHandle($app.MainWindowHandle)
+    $root = $u::FromHandle($ownerHandle)
     $edits = @($root.FindAll($d,(ct $t::Edit)) | Where-Object {
         $_.Current.ClassName -match '^ProseMirror(\s|$)' -and $_.Current.IsEnabled -and
         !$_.Current.IsOffscreen -and !$_.Current.IsPassword -and
@@ -124,7 +141,9 @@ function buttons($e) {
     $panel.FindAll($d,(ct $t::Button))
 }
 function primary($e) {
-    buttons $e | Where-Object { $_.Current.ClassName -match '\bsize-token-button-composer\b' }
+    buttons $e | Where-Object {
+        !$_.Current.IsOffscreen -and $_.Current.ClassName -match '(^|\s)(size-token-button-composer|bg-composer-primary)(\s|$)'
+    }
 }
 function normalized($s) { ([string]$s).Replace([string][char]13,'').TrimEnd([char]10) }
 function noAttachments($e) {
@@ -176,7 +195,7 @@ if ($req.op -eq 'hint') {
     emptyEditor $edit
     if ($hint.Length -gt 16000) { finish 'empty' }
     $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$hint))
-    [Console]::WriteLine("label:"+$app.MainWindowHandle.ToInt64()+":"+$b64)
+    [Console]::WriteLine("label:"+$ownerHandle.ToInt64()+":"+$b64)
     if ([Console]::ReadLine() -ne 'capture') { exit }
 }
 """
@@ -185,7 +204,7 @@ _SUBMIT = r"""
 if ($req.op -ne 'send') { finish 'native_input' }
 function idle($e) {
     foreach ($b in (primary $e)) {
-        if ($b.Current.Name -match '^(\u505c\u6b62|Stop)(\s.*)?$') { finish 'busy' }
+        if ($b.Current.Name -match '^(\u505c\u6b62|Stop(\s|$))') { finish 'busy' }
     }
     emptyEditor $e
 }
@@ -251,7 +270,7 @@ if (![Windows.Automation.Automation]::Compare($current,$u::FocusedElement)) {fin
 if ((normalized $pattern.Current.Value) -cne (normalized $data.goal)) {finish 'native_write'}
 $selection = @($current.GetCurrentPattern([Windows.Automation.TextPattern]::Pattern).GetSelection())
 if ($selection.Count -ne 1 -or $selection[0].GetText(-1) -cne $ch) {finish 'native_button'}
-if (![EditorInput]::ReplaceCharacter($app.MainWindowHandle,[char]$ch)) {finish 'native_button'}
+if (![EditorInput]::ReplaceCharacter($ownerHandle,[char]$ch)) {finish 'native_button'}
 Start-Sleep -Milliseconds 200
 }
 if (!(waitButton)) {
@@ -315,7 +334,7 @@ def _window(op, thread, title, *, validate=None, goal=None, checkpoint=None):
             return child.stdout.readline(701000 if op == "hint" else 90000).decode("ascii").strip()
 
         try:
-            state = exchange(json.dumps(dict(op=op, thread=thread, title=title)))
+            state = exchange(json.dumps(dict(op=op, thread=thread)))
             if op == "hint":
                 return _read_hint(state, exchange, validate, thread == "@dot")
             if op != "send" or state != "ready":
@@ -349,8 +368,9 @@ def _is_suggestion(text, dot=False):
 class NativeComposer:
     """Serialize window use only. Execution and readback stay per-thread."""
 
-    def __init__(self, window=_window):
+    def __init__(self, window=_window, *, listener=None):
         self.window = window
+        self.listener = listener
         self.lock = threading.Lock()
         self.hint_lock = threading.Lock()
         self.cached = OrderedDict()
@@ -369,7 +389,7 @@ class NativeComposer:
         key = owner, thread
         revision = head["revision"]
         route = thread if thread.startswith("/dots/") else "/local/" + thread
-        visible = not head["busy"] and title and _route(env) == route
+        visible = not head["busy"] and _route(env) == route
         with self.hint_lock:
             now = time.monotonic()
             self.visible[owner] = (thread, revision) if visible else None
@@ -452,10 +472,28 @@ class NativeComposer:
             return None
         thread = project.thread
         require(str(uuid.UUID(thread)) == thread, "native_target")
+        require(tip.get("id"), "native_target")
+        if self.listener:
+            authorize()
+            try:
+                receipt = self.listener(env, project, tip["id"], goal, authorize, stream.checkpoint)
+            except ProjectStop:
+                raise
+            except Exception as exc:
+                require(not stream.submitting, "native_verify")
+                logging.getLogger(__name__).info("Local Codex listener unavailable: %s", type(exc).__name__)
+                receipt = None
+            if receipt == "busy":
+                return None
+            if receipt is not None:
+                logging.getLogger(__name__).info("Codex submission via local listener; verifying original thread")
+                return {tip["id"]}, receipt
+            require(not stream.submitting, "native_verify")
+
         title = display_title(row)
         route = "/local/" + thread
         current = _route(env)
-        require(current and title and tip.get("id"), "native_target")
+        require(current, "native_target")
         if current != route:
             authorize()
             opened = self.window("navigate", thread, title)
@@ -468,6 +506,7 @@ class NativeComposer:
                 time.sleep(0.2)
 
         def validate():
+            require(_route(env) == route, "native_target")
             _, latest, state, _ = self._read(reader, project)
             authorize()
             require(latest.get("id") == tip["id"] and state not in ("running", "input", "approval")
@@ -482,7 +521,8 @@ class NativeComposer:
             logging.getLogger(__name__).info("Codex native submission stopped before invoke: %s", result)
             raise ProjectStop(result)
         require(result == "invoked", "native_verify" if stream.submitting else "native_input")
-        return {tip["id"]}
+        logging.getLogger(__name__).info("Codex submission via native editor; verifying original thread")
+        return {tip["id"]}, None
 
     def send(self, reader, project, goal, stream, authorize, started, queued):
         try:
@@ -490,12 +530,12 @@ class NativeComposer:
                 authorize()
                 with self.lock:
                     authorize()
-                    prior = self._submit(reader, project, goal, stream, authorize)
-                if prior is not None:
+                    submission = self._submit(reader, project, goal, stream, authorize)
+                if submission is not None:
                     break
                 queued("active")
                 time.sleep(1.5)
-            return self._observe(reader, project, goal, stream, authorize, started, prior)
+            return self._observe(reader, project, goal, stream, authorize, started, *submission)
         except ProjectStop as exc:
             if stream.submitting and not stream.turn and str(exc) not in ("native_input", "native_button", "native_write"):
                 raise ProjectStop("native_verify") from None
@@ -503,7 +543,7 @@ class NativeComposer:
         except Exception:
             raise ProjectStop("native_verify" if stream.submitting else "native_input") from None
 
-    def _observe(self, reader, project, goal, stream, authorize, started, prior):
+    def _observe(self, reader, project, goal, stream, authorize, started, prior, receipt):
         deadline = time.monotonic() + 35
         heartbeat = time.monotonic()
         while True:
@@ -516,16 +556,22 @@ class NativeComposer:
                 continue
             authorize()
             turn = latest.get("id")
-            if turn and turn not in prior:
+            if isinstance(turn, str) and turn.strip() and turn not in prior:
+                require(not stream.turn or turn == stream.turn, "native_verify")
                 users = [i for i in latest.get("items", []) if i.get("type") == "userMessage"]
                 if users:
                     content = users[0].get("content") or []
                     require(len(users) == len(content) == 1 and content[0].get("type") == "text"
                             and content[0].get("text") == goal, "native_verify")
+                    if receipt is not None:
+                        # If the RPC acknowledgement was lost, text alone proves nothing.
+                        if receipt.turn is not None:
+                            require(turn == receipt.turn, "native_verify")
+                        if receipt.turn is None or users[0].get("clientId") is not None:
+                            require(users[0].get("clientId") == receipt.client, "native_verify")
                     if not stream.turn:
                         stream.checkpoint(dict(turn=turn))
                         started()
-                    require(stream.turn == turn, "native_verify")
                     if status == "completed":
                         return saved_reply(row, turn, users[0].get("clientId"),
                                            hashlib.sha256(goal.encode()).hexdigest())

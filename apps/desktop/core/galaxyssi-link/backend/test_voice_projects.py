@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 import uuid
 
-from codex_voice_project import Project, ProjectServer, ProjectStop, continue_project, verified_reply
+from codex_voice_project import NativeThread, Project, ProjectServer, ProjectStop, continue_project, verified_reply
 from desktop_native_tools import (DesktopNativeToolRegistry, HOST_FILE_SEARCH, HOST_FILE_RETURN,
                                   TOOL_VERSION, VOICE_PROJECT, canonical_input_sha256)
 from voice_project_bindings import VoiceOwner, VoiceProjects
@@ -97,6 +97,13 @@ class TestVoiceProjects(unittest.TestCase):
         args = dict(route=self.owner.route, pairing=self.owner.pairing, conversation=self.chat, ticket=ticket,
                     proposal=self.proposal, goal=self.goal, active=lambda: True, started=lambda: None)
         return self.registry.execute(**{**args, **overrides})
+
+    def test_native_ticket_cannot_be_used_to_resume_or_start_a_server_turn(self):
+        target = NativeThread(self.server.thread["id"], self.server.thread["createdAt"])
+        ticket = self.registry.continuation_ticket(self.owner, self.proposal, self.goal, target)
+        with self.assertRaisesRegex(ProjectStop, "project_invalid"):
+            self.run_task(ticket)
+        self.assertFalse(self.server.log)
 
     def test_legacy_link_migration_retains_pin_and_document_scope(self):
         p = Project.identify(self.server.thread)

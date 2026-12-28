@@ -13,7 +13,7 @@ import threading
 import time
 import unicodedata
 
-from codex_voice_project import (Project, ProjectStop, continue_project, pending_reply, project_directory,
+from codex_voice_project import (NativeThread, Project, ProjectStop, continue_project, pending_reply, project_directory,
                                  project_server, require, saved_reply)
 
 
@@ -280,9 +280,12 @@ class VoiceProjects:
             return self._issue(peer, proposal, goal, row["id"], None)
 
     def continuation_ticket(self, peer, proposal, goal, project):
-        require(peer.chat and isinstance(project, Project), "project_stale")
-        identity = (peer.route, peer.pairing, peer.chat, project.thread, project.cwd,
-                    project.directory_id, project.created, project.previous_cwd)
+        require(peer.chat and isinstance(project, (Project, NativeThread)), "project_stale")
+        if isinstance(project, NativeThread):
+            identity = (peer.route, peer.pairing, peer.chat, "native", project.thread, project.created)
+        else:
+            identity = (peer.route, peer.pairing, peer.chat, project.thread, project.cwd,
+                        project.directory_id, project.created, project.previous_cwd)
         key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:32]
         with self.changed:
             return self._issue(peer, proposal, goal, key, project)
@@ -352,7 +355,11 @@ class VoiceProjects:
             project = grant[5]
             if remote_stream is not None:
                 require(project and project.thread == remote_stream.thread, "project_stale")
-            if project is not None:
+            # A native editor ticket can never become a resumable filesystem grant.
+            require((native_dispatch is not None) == isinstance(project, NativeThread), "project_invalid")
+            if isinstance(project, NativeThread):
+                require(remote_stream is not None and not private_chat, "project_invalid")
+            elif project is not None:
                 local_access = True
                 db.execute("""INSERT OR IGNORE INTO voice_receipt_targets
                            (id,pairing,thread,cwd,directory_id,created,previous_cwd) VALUES (?,?,?,?,?,?,?)""",

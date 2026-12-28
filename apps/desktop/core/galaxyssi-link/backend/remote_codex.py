@@ -13,12 +13,13 @@ import threading
 import time
 import uuid
 
-from codex_voice_project import Project, ProjectStop, continue_project, project_server, require
+from codex_voice_project import NativeThread, Project, ProjectStop, continue_project, project_server, require
 from codex_storage import mobile_chat_ids, private_home
 from remote_codex_sidebar import Sidebar
 from remote_codex_index import CatalogIndex, front_page, state_delta
 from remote_codex_native import native_turns, public_user_text
 from remote_codex_composer import NativeComposer
+from remote_codex_listener import submit_if_listening
 from remote_codex_dot import DotBadge, dot_history, dot_packets, send_dot
 from remote_codex_content import preview, thread_state, visible_states, work_summary
 from voice_project_bindings import VoiceOwner, projects, _label
@@ -445,9 +446,13 @@ class RemoteCodex:
         if op == "image":
             saved = sidebar.images.lookup(chat.thread, request.get("image"))
         reader = self.private_reader if chat.private_chat else self.reader
+        # Only the native editor owns this thread's execution environment. Its original
+        # cwd may no longer exist even while the conversation is open and usable.
+        native = (NativeThread(chat.thread, chat.created) if self.composer and not chat.private_chat
+                  and not chat.archived and op in ("history", "send") else None)
         with reader.open() as server:
             require(active(), "project_access_revoked")
-            row = chat.read(server)
+            row = native.metadata(server._request) if native else chat.read(server)
             if chat.private_chat:
                 require(row.get("originator") == "galaxyssi-remote-chat", "project_changed")
             if op == "history":
@@ -476,9 +481,8 @@ class RemoteCodex:
             self.composer.pause_hint((route, pairing))
         goal = request.get("text")
         require(isinstance(goal, str) and goal.strip() and len(goal) <= 16000, "project_invalid")
-        # Resume by native thread identity. A sidebar mapping must never override Codex's cwd.
         require(not request.get("branch_ref"), "project_stale")
-        project = Project.identify(row)
+        project = native or Project.identify(row)
         require(active(), "project_access_revoked")
         self.claim(route, pairing, rid)
         peer = VoiceOwner(route, pairing, hashlib.sha256(sid.encode()).hexdigest())
@@ -497,7 +501,7 @@ class RemoteCodex:
             answer = registry.execute(route=route, pairing=pairing, conversation=sid,
                 ticket=ticket, proposal=rid, goal=goal, active=active, started=lambda: emit("running", turn_id=stream.turn),
                 waiting=lambda _: emit("queued"), checkpoint=stream.checkpoint, remote_stream=stream,
-                native_dispatch=dispatch if self.composer and not chat.private_chat else None,
+                native_dispatch=dispatch if native else None,
                 private_chat=chat.private_chat)
         except ProjectStop:
             raise
@@ -554,4 +558,4 @@ class RemoteCodex:
                 stream.close()
 
 
-remote = RemoteCodex(NativeComposer() if os.name == "nt" else None)
+remote = RemoteCodex(NativeComposer(listener=submit_if_listening) if os.name == "nt" else None)

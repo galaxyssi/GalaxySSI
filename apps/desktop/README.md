@@ -2,6 +2,27 @@
 
 GalaxySSI Desktop is an Electron connector that pairs the mobile app with local agents, local models, custom CLI tools, and MCP wrappers.
 
+## Optional local Codex listener (Windows)
+
+Use the official Codex executable under the same Windows account and Codex home.
+Run this in PowerShell and leave it running:
+
+```powershell
+codex.exe app-server --listen unix://
+```
+
+In a second terminal, use `codex.exe resume --remote unix://` and select the
+existing thread. Do not reopen a thread that another process is actively writing.
+Starting a standalone listener does not attach it to a running Codex GUI.
+Stop the foreground listener with Ctrl+C when idle.
+
+For a paired phone's native thread, Desktop tries the default local control socket
+on each send. Only a matching, already loaded thread can receive a direct turn.
+No listener or no loaded match means the verified GUI editor is used. Busy threads
+queue. After submission, Desktop checks the original thread for a new matching user
+message; an uncertain acknowledgement never triggers a second send. Dot and
+GalaxySSI-private chats keep their own transports.
+
 ## Development
 
 ```bash
