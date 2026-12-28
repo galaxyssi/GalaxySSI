@@ -175,3 +175,22 @@ Keep a verified recovery copy and leave any busy or unverified threads alone.
 * error carries a fixed code, never a raw exception. Losing a response is not
   evidence the instruction failed. Refresh from history; never resend on timeout.
   Closing the UI does not cancel a submitted turn.
+
+## Voice in the current composer
+
+On a paired desktop executor, a voice offer may specify `composer_v1` as
+`thread`, `new`, or `dot`. The answer must echo that kind. Android retains
+the destination, including the Dot target when applicable. Recent user and
+assistant text supplies context, not authority to execute a task.
+
+Ordinary conversation stays in the call. An explicit execution request may
+produce `composer_submit` with a one-use `proposal_id` and an `utterance`.
+Android checks the target and matches the quote against a recent, unconsumed
+speech transcript. Only the phone transcript can enter the normal send path.
+The relay does not create a second thread writer or change the destination.
+
+Android returns `composer_progress` with the same proposal ID. `submitted`
+is not completion. `answered` carries quoted result text, `not_sent` means
+submission was declined, and `unknown` does not authorize a retry. Dot replies
+are matched after the new user row in subsequent snapshots. A follow-up can
+read the latest receipt without resending the task.

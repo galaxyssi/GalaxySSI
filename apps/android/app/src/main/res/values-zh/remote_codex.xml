@@ -1,4 +1,9 @@
 <resources>
+    <string name="remote_codex_voice">在当前会话中与 Codex 语音对话</string>
+    <string name="remote_codex_voice_connecting">正在连接 Desktop 语音…</string>
+    <string name="remote_codex_voice_upgrade">请更新 GalaxySSI Desktop 以在 Codex 会话中使用语音。</string>
+    <string name="remote_codex_voice_wait">正在等待当前会话就绪…</string>
+    <string name="remote_codex_voice_unmatched">未能核对本次语音指令，未发送。</string>
     <string name="remote_codex_search">搜索项目或会话</string>
     <string name="remote_codex_close_search">关闭搜索</string>
     <string name="remote_codex_refresh">刷新</string>
@@ -36,7 +41,10 @@
     <string name="remote_codex_uncertain">结果尚未核实，请先刷新历史，避免重复发送。</string>
     <string name="remote_codex_busy">电脑正忙，请稍后刷新。</string>
     <string name="remote_codex_limit">每次最多发送 16,000 个字符。</string>
-    <string name="remote_codex_changed">会话或工作目录已变化，请刷新列表。</string>
+    <string name="remote_codex_stale">会话列表已过期，请刷新列表后重新打开原会话。</string>
+    <string name="remote_codex_not_found">这台电脑的列表中没有原会话，请核对所选电脑。</string>
+    <string name="remote_codex_changed">无法核实原会话，请在电脑 Codex 中检查该会话。</string>
+    <string name="remote_codex_checkout">项目目录不可用或分支已变化，请在电脑上检查项目。</string>
     <string name="remote_codex_failed">无法读取 Codex，请检查 Desktop 后刷新。</string>
     <string name="remote_codex_timeout">电脑未响应，请检查连接和 Desktop 版本后刷新。</string>
     <string name="remote_codex_resume_upgrade">请更新 GalaxySSI Desktop 后再继续原会话。</string>

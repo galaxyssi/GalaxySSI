@@ -84,6 +84,21 @@ class RemoteCodexSidebarTest {
         assertFalse(first.getBoolean("unread"))
     }
 
+    @Test fun relocatedThreadUpdatesTheCachedGroupWithoutChangingIdentity() {
+        val row = chat("one", 1, "a").put("branch", "old")
+        val existing = linkedMapOf("one" to row)
+        assertFalse(RemoteCodexSidebar.update(row, JSONObject().put("thread", "one")))
+        assertEquals("old", row.getString("branch"))
+        val recent = JSONArray().put(chat("one", 2, "b"))
+        assertTrue(RemoteCodexSidebar.mergeRecent(existing, recent))
+        assertFalse(RemoteCodexSidebar.mergeRecent(existing, recent))
+        assertFalse(row.has("branch"))
+        assertEquals("Beta", row.getString("folder"))
+        val sidebar = RemoteCodexSidebar(existing.values, projects, "", false)
+        assertEquals(listOf("one"), sidebar.folders.getValue("b").ids())
+        assertTrue(sidebar.folders.getValue("a").isEmpty())
+    }
+
     @Test fun liveRecentPageAddsOncePreservesReadStateAndIgnoresArchives() {
         val current = chat("a", 1).put("state", "running").put("unread", true)
         val existing = linkedMapOf("a" to current)

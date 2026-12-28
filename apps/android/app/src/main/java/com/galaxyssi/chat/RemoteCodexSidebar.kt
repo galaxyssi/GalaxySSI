@@ -31,9 +31,14 @@ internal class RemoteCodexSidebar(
         fun update(chat: JSONObject, row: JSONObject): Boolean {
             if (row.optString("thread") != chat.optString("thread")) return false
             var changed = false
-            for (key in listOf("state", "unread", "title", "updated_at")) {
+            for (key in listOf("state", "unread", "title", "updated_at", "project_ref", "folder", "branch")) {
                 if (row.isNull(key) || row.opt(key) == chat.opt(key)) continue
                 chat.put(key, row.get(key))
+                changed = true
+            }
+            // A full catalog row can retire an old branch; state-only polls cannot.
+            if (row.has("project_ref") && row.has("folder") && row.isNull("branch") && chat.has("branch")) {
+                chat.remove("branch")
                 changed = true
             }
             return changed

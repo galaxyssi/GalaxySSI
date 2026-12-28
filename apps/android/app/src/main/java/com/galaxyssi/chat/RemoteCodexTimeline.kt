@@ -263,7 +263,10 @@ internal class RemoteCodexTimeline {
     }
 }
 
-internal class RemoteCodexTurn(val request: String, val prompt: String) {
+internal class RemoteCodexTurn(val request: String, val prompt: String, private val dotTarget: String = "") {
+    fun matchesEditor(thread: String, target: String) = thread != DOT || (dotTarget.isNotEmpty() && dotTarget == target)
+    fun draftKey(thread: String) = if (thread == DOT) DOT + dotTarget else thread
+
     var phase = "sent"
         private set
     var reply = ""
@@ -274,6 +277,8 @@ internal class RemoteCodexTurn(val request: String, val prompt: String) {
         private set
     var restoreDraft = false
         private set
+    fun unsentDraft(existing: CharSequence?): String? =
+        prompt.takeIf { restoreDraft && existing.isNullOrEmpty() }
     var failureCode: String? = null
         private set
     fun owns(item: CodexEntry) = turnId.isNotEmpty() && item.key.startsWith("$turnId:")
@@ -296,7 +301,7 @@ internal class RemoteCodexTurn(val request: String, val prompt: String) {
             "queued" -> if (phase !in setOf("sent", "received", "queued")) return false
             "error" -> {
                 failureCode = event.optString("code")
-                restoreDraft = turnId.isEmpty() && failureCode !in setOf(
+                restoreDraft = id.isEmpty() && turnId.isEmpty() && failureCode !in setOf(
                     "project_unconfirmed", "project_incomplete", "project_interrupted", "native_verify"
                 )
             }

@@ -6,6 +6,32 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RemoteCodexTimelineTest {
+    @Test fun lateDotFailureIsRestoredOnlyToTheSendingTarget() {
+        val target = "a".repeat(64)
+        val turn = RemoteCodexTurn("one", "draft", target)
+        assertTrue(turn.accept(JSONObject().put("request_id", "one").put("op", "error").put("code", "dot_closed")))
+        assertFalse(turn.matchesEditor(DOT, ""))
+        assertFalse(turn.matchesEditor(DOT, "b".repeat(64)))
+        assertTrue(turn.matchesEditor(DOT, target))
+        assertEquals(DOT + target, turn.draftKey(DOT))
+        assertEquals("draft", turn.unsentDraft(""))
+        assertNull(turn.unsentDraft("new message"))
+        assertEquals("thread", RemoteCodexTurn("two", "draft").draftKey("thread"))
+    }
+
+    @Test fun failedOriginalThreadSendRestoresOnlyAnEmptyDraftBeforeAcknowledgement() {
+        val prompt = "  \u63d0\u4ea4\u65b0\u7684PR\n"
+        fun failure() = JSONObject().put("request_id", "one").put("op", "error").put("code", "native_target")
+        val turn = RemoteCodexTurn("one", prompt)
+        assertTrue(turn.accept(failure()))
+        assertEquals(prompt, turn.unsentDraft(null))
+        assertEquals(prompt, turn.unsentDraft(""))
+        assertNull(turn.unsentDraft("newer text"))
+        val acknowledged = RemoteCodexTurn("one", prompt)
+        assertTrue(acknowledged.accept(failure().put("turn_id", "started")))
+        assertNull(acknowledged.unsentDraft(""))
+    }
+
     @Test fun draftOrPendingSendSkipsVisionAndFailedEditorKeepsPhoneText() {
         val timeline = RemoteCodexTimeline()
         assertFalse(timeline.query(false, wantHint = false).has("prompt_hint"))

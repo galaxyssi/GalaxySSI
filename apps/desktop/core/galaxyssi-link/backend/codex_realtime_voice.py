@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 
 from codex_app_server import CodexAppServer
 from codex_phone_policy import isolated_phone_config
+import remote_codex_voice as composer_voice
 from voice_project_router import PROJECT_PROMPT, PROJECT_TOOL, ProjectRouter
 from voice_agent_handoff import (TASK_TOOL, TASK_PROMPT, TASK_INSTRUCTIONS, ProposalStatus, VoiceAgentHandoff,
                                  CONTROL_TOOL, CONTROL_PROMPT, CONTROL_INSTRUCTIONS, CONTROL_RESULTS, control_tool, PRIOR_PROMPT,
@@ -138,6 +139,12 @@ class VoiceServer(CodexAppServer):
         method = message.get("method")
         params = message.get("params") or {}
         if "id" in message:
+            if (method == "item/tool/call" and getattr(self, "composer", None) and self.voice_thread
+                    and params.get("threadId") == self.voice_thread
+                    and params.get("tool") in (composer_voice.SEND["name"], composer_voice.RESULT["name"])):
+                event = "composer_submit" if params["tool"] == composer_voice.SEND["name"] else "composer_result"
+                self.signals.put((event, {"request": message["id"], "args": params.get("arguments")}))
+                return
             if (method == "item/tool/call" and params.get("tool") == RECALL_TOOL["name"]
                     and self.voice_thread and params.get("threadId") == self.voice_thread
                     and getattr(self, "dialogue", None) and params.get("arguments") == {}):
@@ -268,11 +275,12 @@ class VoiceServer(CodexAppServer):
 
     def negotiate(self, offer, cwd, *, meeting=False, display=False, tasks=False, history=None, controls=False,
                   questions=False, prior=False, usage=False, phone_results=False, prior_stop=False,
-                  reply_context=False, project_enabled=False, prefer_live=True):
+                  reply_context=False, project_enabled=False, prefer_live=True, composer=None):
         self.signals = queue.SimpleQueue()
         self.voice_thread = ""
         self.dialogue = [] if meeting else _validated_history(history)
-        self.display = display and not meeting
+        self.composer = composer if not meeting else None
+        self.display = display and not meeting and not self.composer
         self.tasks_enabled = tasks and self.display
         self.controls_enabled = controls and self.tasks_enabled
         self.reply_context = reply_context and self.controls_enabled
@@ -282,11 +290,16 @@ class VoiceServer(CodexAppServer):
         self._ensure_started()
         config = isolated_phone_config({})
         instructions = self.meeting_instructions
-        if not meeting:
+        if self.composer:
+            destination = "Dot" if self.composer == "dot" else "the selected Codex conversation"
+            instructions = f"You are the voice interface for {destination}." + composer_voice.RULES
+        elif not meeting:
             # Only the provider's hosted search, never general network or host access.
             config["web_search"] = "live"
             instructions = VOICE_INSTRUCTIONS
         tools = []
+        if self.composer:
+            tools.extend((composer_voice.SEND, composer_voice.RESULT))
         if self.display:
             tools.append(DISPLAY_TOOL)
             instructions += DISPLAY_INSTRUCTIONS
@@ -322,6 +335,8 @@ class VoiceServer(CodexAppServer):
         }, timeout=12)
         self.voice_thread = thread["thread"]["id"]
         options = {"clientManagedHandoffs": False, "prompt": VOICE_PROMPT, "voice": LIVE_VOICE_NAME}
+        if self.composer:
+            options["prompt"] = instructions
         if self.display:
             options["prompt"] += DISPLAY_PROMPT
         if self.tasks_enabled:
@@ -435,6 +450,7 @@ class Call:
     question: CallerQuestion | None = None
     question_slot: threading.Lock = field(default_factory=threading.Lock)
     meeting_keepalive: bool = False
+    composer: composer_voice.ComposerRelay | None = None
     last_pulse: int = 0
 
     def control_deadline(self):
@@ -892,6 +908,11 @@ class VoiceCalls:
 
         with self.lock:
             current = self.calls.get(route)
+            if op == "composer_progress":
+                if (current and current.composer and current.key == key and current.binding == binding
+                        and current.expires > now and not current.stopped.is_set()):
+                    current.composer.receive(payload)
+                return
             if op == "task_control_receipt":
                 token = payload.get("control_id")
                 state = payload.get("state")
@@ -920,6 +941,9 @@ class VoiceCalls:
             if op != "start":
                 return
             mode = payload.get("mode", "voice")
+            composer = payload.get("composer_v1")
+            if composer is not None and (mode != "voice" or composer not in ("thread", "dot", "new")):
+                return
             if mode not in ("voice", "meeting"):
                 return
             if (route, key) in self.retired or (current and current.key == key):
@@ -933,7 +957,8 @@ class VoiceCalls:
             else:
                 call = self.calls[route] = Call(key, binding, mode == "meeting",
                     meeting_keepalive=mode == "meeting" and payload.get("meeting_keepalive_v1") is True,
-                    display=mode == "voice" and payload.get("display_text") is True)
+                    composer=composer_voice.ComposerRelay(composer) if composer else None,
+                    display=not composer and mode == "voice" and payload.get("display_text") is True)
                 if call.display and payload.get("agent_tasks") is True:
                     call.controls = payload.get("task_control_v1") is True
                     call.handoff = VoiceAgentHandoff(payload.get("language") == "zh",
@@ -975,6 +1000,7 @@ class VoiceCalls:
 
                     def negotiate():
                         return server.negotiate(offer, cwd, meeting=call.meeting, display=call.display,
+                                     **({"composer": call.composer.kind} if call.composer else {}),
                                      **({"prefer_live": False} if using_default and not call.meeting else {}),
                                      tasks=bool(call.handoff), history=history, **({"controls": True} if call.controls else {}),
                                      **({"prior": True} if call.prior else {}),
@@ -1012,6 +1038,10 @@ class VoiceCalls:
                     relay_receipts = {}
                     delayed = False
                     while not call.stopped.is_set() and time.monotonic() < call.control_deadline():
+                        if call.composer:
+                            if not authorized():
+                                return
+                            call.composer.advance(server)
                         if call.meeting_keepalive:
                             overdue = time.monotonic() >= call.expires
                             if overdue and not delayed:
@@ -1068,6 +1098,9 @@ class VoiceCalls:
                         if call.stopped.is_set() or not authorized():
                             return
                         project_key = None
+                        if event in ("composer_submit", "composer_result") and call.composer and answered:
+                            call.composer.handle(server, event, params, emit)
+                            continue
                         if event == "recall" and not call.meeting and answered:
                             server.recall_receipt(params["request"])
                             continue
@@ -1091,6 +1124,8 @@ class VoiceCalls:
                         if event == "sdp" and not answered:
                             history = None
                             mode = {"mode": "meeting"} if call.meeting else {}
+                            if call.composer:
+                                mode["composer_v1"] = call.composer.kind
                             if call.meeting_keepalive:
                                 mode["meeting_keepalive_v1"] = True
                             if not call.meeting and type(restored) is int:
