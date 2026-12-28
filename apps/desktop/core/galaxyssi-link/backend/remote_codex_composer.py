@@ -5,6 +5,7 @@ import base64
 from collections import OrderedDict
 from contextlib import closing
 import ctypes
+from dataclasses import dataclass
 import hashlib
 import json
 import logging
@@ -19,7 +20,40 @@ import uuid
 from codex_voice_project import ProjectStop, require, saved_reply
 from remote_codex_content import thread_state
 from remote_codex_hint_vision import CAPTURE, PaintedSuggestions
+from remote_codex_listener import Submission
 from remote_codex_native import display_title, native_turns
+
+
+def _prompt_digest(text):
+    # Native editors can serialize a final paragraph break. Never rewrite the sent input.
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n")
+    return hashlib.sha256(normalized.encode()).digest()
+
+
+@dataclass(frozen=True)
+class NativeProof:
+    prior: str
+    digest: bytes
+    receipt: Submission | None
+
+    def matches(self, turn):
+        turn_id = turn.get("id")
+        if not isinstance(turn_id, str) or not turn_id.strip() or turn_id == self.prior:
+            return False
+        receipt = self.receipt
+        if receipt and receipt.turn is not None and turn_id != receipt.turn:
+            return False
+        users = [item for item in turn.get("items") or [] if item.get("type") == "userMessage"]
+        if len(users) != 1:
+            return False
+        client = users[0].get("clientId")
+        # A lost RPC acknowledgement requires the original client ID, even for identical text.
+        if receipt and (receipt.turn is None or client is not None) and client != receipt.client:
+            return False
+        content = users[0].get("content") or []
+        return (len(content) == 1 and content[0].get("type") == "text"
+                and isinstance(content[0].get("text"), str)
+                and _prompt_digest(content[0]["text"]) == self.digest)
 
 
 def _route(env):
@@ -145,7 +179,11 @@ function primary($e) {
         !$_.Current.IsOffscreen -and $_.Current.ClassName -match '(^|\s)(size-token-button-composer|bg-composer-primary)(\s|$)'
     }
 }
-function normalized($s) { ([string]$s).Replace([string][char]13,'').TrimEnd([char]10) }
+function normalized($s) {
+    $lf = [string][char]10
+    $cr = [string][char]13
+    ([string]$s).Replace($cr+$lf,$lf).Replace($cr,$lf).TrimEnd([char]10)
+}
 function noAttachments($e) {
     foreach ($btn in (buttons $e)) {
         if ($btn.Current.Name -match '^(Remove (attachment|image|file)|\u79fb\u9664(\u9644\u4ef6|\u56fe\u7247|\u6587\u4ef6))') {
@@ -466,7 +504,7 @@ class NativeComposer:
                 row = dict(row, turns=row["turns"][:-1] + [latest])
             return row, latest, state, server.env
 
-    def _submit(self, reader, project, goal, stream, authorize):
+    def _submit(self, reader, project, goal, stream, authorize, remember):
         row, tip, status, env = self._read(reader, project)
         if status in ("running", "input", "approval"):
             return None
@@ -487,7 +525,9 @@ class NativeComposer:
                 return None
             if receipt is not None:
                 logging.getLogger(__name__).info("Codex submission via local listener; verifying original thread")
-                return {tip["id"]}, receipt
+                proof = NativeProof(tip["id"], _prompt_digest(goal), receipt)
+                remember(proof)
+                return proof
             require(not stream.submitting, "native_verify")
 
         title = display_title(row)
@@ -512,9 +552,15 @@ class NativeComposer:
             require(latest.get("id") == tip["id"] and state not in ("running", "input", "approval")
                     and _route(env) == route, "native_target")
 
+        proof = NativeProof(tip["id"], _prompt_digest(goal), None)
+
+        def checkpoint():
+            # The click may succeed even if the window helper loses its acknowledgement.
+            stream.checkpoint({})
+            remember(proof)
+
         authorize()
-        result = self.window("send", thread, title, validate=validate, goal=goal,
-                             checkpoint=lambda: stream.checkpoint({}))
+        result = self.window("send", thread, title, validate=validate, goal=goal, checkpoint=checkpoint)
         if result == "busy" and not stream.submitting:
             return None
         if result in ("native_closed", "native_input", "native_draft", "native_target", "native_write", "native_button"):
@@ -522,20 +568,20 @@ class NativeComposer:
             raise ProjectStop(result)
         require(result == "invoked", "native_verify" if stream.submitting else "native_input")
         logging.getLogger(__name__).info("Codex submission via native editor; verifying original thread")
-        return {tip["id"]}, None
+        return proof
 
-    def send(self, reader, project, goal, stream, authorize, started, queued):
+    def send(self, reader, project, goal, stream, authorize, started, queued, remember):
         try:
             while True:
                 authorize()
                 with self.lock:
                     authorize()
-                    submission = self._submit(reader, project, goal, stream, authorize)
+                    submission = self._submit(reader, project, goal, stream, authorize, remember)
                 if submission is not None:
                     break
                 queued("active")
                 time.sleep(1.5)
-            return self._observe(reader, project, goal, stream, authorize, started, *submission)
+            return self._observe(reader, project, stream, authorize, started, submission)
         except ProjectStop as exc:
             if stream.submitting and not stream.turn and str(exc) not in ("native_input", "native_button", "native_write"):
                 raise ProjectStop("native_verify") from None
@@ -543,7 +589,8 @@ class NativeComposer:
         except Exception:
             raise ProjectStop("native_verify" if stream.submitting else "native_input") from None
 
-    def _observe(self, reader, project, goal, stream, authorize, started, prior, receipt):
+    def _observe(self, reader, project, stream, authorize, started, proof):
+        prior = {proof.prior}
         deadline = time.monotonic() + 35
         heartbeat = time.monotonic()
         while True:
@@ -560,21 +607,15 @@ class NativeComposer:
                 require(not stream.turn or turn == stream.turn, "native_verify")
                 users = [i for i in latest.get("items", []) if i.get("type") == "userMessage"]
                 if users:
-                    content = users[0].get("content") or []
-                    require(len(users) == len(content) == 1 and content[0].get("type") == "text"
-                            and content[0].get("text") == goal, "native_verify")
-                    if receipt is not None:
-                        # If the RPC acknowledgement was lost, text alone proves nothing.
-                        if receipt.turn is not None:
-                            require(turn == receipt.turn, "native_verify")
-                        if receipt.turn is None or users[0].get("clientId") is not None:
-                            require(users[0].get("clientId") == receipt.client, "native_verify")
+                    require(proof.matches(latest), "native_verify")
                     if not stream.turn:
                         stream.checkpoint(dict(turn=turn))
                         started()
                     if status == "completed":
+                        # Bind the final read to the exact stored bytes verified above.
+                        stored = users[0]["content"][0]["text"]
                         return saved_reply(row, turn, users[0].get("clientId"),
-                                           hashlib.sha256(goal.encode()).hexdigest())
+                                           hashlib.sha256(stored.encode()).hexdigest())
                     require(status not in ("failed", "interrupted"), "project_incomplete")
                     if status in ("input", "approval", "running"):
                         deadline = time.monotonic() + 35

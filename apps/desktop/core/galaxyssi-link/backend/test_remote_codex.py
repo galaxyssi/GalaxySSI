@@ -1270,6 +1270,99 @@ foreach ($case in @(@($voice),@($chat,$other))) {
         self.assertEqual(delivered, [prompt])
         self.assertFalse(set(self.fake.log) & {"thread/start", "thread/resume", "turn/start"})
 
+    def test_editor_newlines_match_without_rewriting_or_coalescing_repeated_sends(self):
+        writes = []
+
+        def window(op, thread, title, *, validate, goal, checkpoint):
+            validate()
+            checkpoint()
+            writes.append(goal)
+            stored = goal.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n") + "\n"
+            self.thread["turns"].append(dict(id=f"turn-{len(writes)}", status="completed", items=[
+                dict(type="userMessage", clientId=uuid.uuid4().hex, content=[dict(type="text", text=stored)]),
+                dict(type="agentMessage", text=f"reply-{len(writes)}")]))
+            return "invoked"
+
+        self.native_setup(window)
+        prompts = ["\u63d0\u4ea4\u65b0\u7684PR"] * 2 + ["  keep\r\n  indent\rnext\r\n\r\n"]
+        for number, prompt in enumerate(prompts, 1):
+            self.call("send", text=prompt, receipt=True)
+            self.assertEqual(self.events[-1], ("done", dict(text=f"reply-{number}", turn_id=f"turn-{number}")))
+        self.assertEqual(writes, prompts)
+
+    def test_late_native_history_receipt_checks_request_and_immediate_successor_only(self):
+        writes = []
+
+        def window(op, *args, **kw):
+            kw["checkpoint"]()
+            writes.append(kw["goal"])
+            return "invoked"
+
+        self.native_setup(window)
+        rid = uuid.uuid4().hex
+        with patch("remote_codex_composer.time.sleep", side_effect=TimeoutError), self.assertRaisesRegex(
+                ProjectStop, "native_verify"):
+            self.call("send", request_id=rid, text="repeat")
+
+        def paged(method, args, timeout):
+            if method != "thread/turns/list":
+                return self.rpc(method, args, timeout)
+            turns = self.thread["turns"][::-1]
+            start = int(args.get("cursor", 0))
+            stop = start + args["limit"]
+            return dict(data=turns[start:stop], nextCursor=str(stop) if stop < len(turns) else "")
+
+        self.fake._request = paged
+        self.call("history", page_size=30, verify_request=rid)
+        self.assertNotIn("verified_turn", self.events[-1][1])
+        for key in ("first", "second"):
+            self.thread["turns"].append(dict(id=key, status="completed", items=[
+                dict(type="userMessage", content=[dict(type="text", text="repeat\r\n")]),
+                dict(type="agentMessage", text="answer")]))
+        self.call("history", page_size=30, verify_request=uuid.uuid4().hex)
+        page = self.events[-1][1]
+        self.assertNotIn("verified_turn", page)
+        self.call("history", page_size=30, revision=page["revision"], head_rev=page["head_rev"], verify_request=rid)
+        self.assertEqual(self.events[-1], ("history", dict(unchanged=True, verified_request=rid, verified_turn="first")))
+        self.thread["turns"][1]["items"][0]["content"][0]["text"] = "repeat "
+        self.call("history", page_size=30, verify_request=rid)
+        self.assertNotIn("verified_turn", self.events[-1][1])
+        self.assertEqual(writes, ["repeat"])
+        self.assertNotIn("turn/start", self.fake.log)
+
+    def test_editor_lost_click_ack_is_read_only_and_scoped_to_the_sending_session(self):
+        writes = []
+
+        def window(op, *args, **kw):
+            kw["validate"]()
+            kw["checkpoint"]()
+            writes.append(kw["goal"])
+            self.thread["turns"].append(dict(id="delivered", status="completed", items=[
+                dict(type="userMessage", content=[dict(type="text", text="check\n")])]))
+            raise TimeoutError()
+
+        self.native_setup(window)
+        rid = uuid.uuid4().hex
+        with self.assertRaisesRegex(ProjectStop, "native_verify"):
+            self.call("send", request_id=rid, text="check")
+        with patch.object(self, "sid", uuid.uuid4().hex):
+            other_catalog = self.call("list", catalog="")
+            self.call("history", catalog=other_catalog, verify_request=rid)
+            self.assertNotIn("verified_turn", self.events[-1][1])
+        self.call("history", verify_request=rid)
+        self.assertEqual(self.events[-1][1]["verified_turn"], "delivered")
+        self.assertEqual(writes, ["check"])
+
+    def test_listener_lost_ack_cannot_be_recovered_by_same_text_with_wrong_client(self):
+        self.native_setup(lambda *a, **kw: self.fail("never open editor"))
+        self.attach_listener(lost=True, wrong_client=True)
+        rid = uuid.uuid4().hex
+        with self.assertRaisesRegex(ProjectStop, "native_verify"):
+            self.call("send", text="same text", request_id=rid)
+        self.call("history", verify_request=rid)
+        self.assertNotIn("verified_turn", self.events[-1][1])
+        self.assertEqual(self.fake.log.count("turn/start"), 1)
+
     def test_replayed_envelope_does_not_replace_live_progress_with_an_error(self):
         request = dict(op="send", session_id=self.sid, request_id=uuid.uuid4().hex,
                        catalog=self.catalog, thread=self.thread["id"], text="once")

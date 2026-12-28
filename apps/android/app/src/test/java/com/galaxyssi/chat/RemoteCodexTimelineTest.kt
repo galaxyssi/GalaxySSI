@@ -6,6 +6,60 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RemoteCodexTimelineTest {
+    @Test fun lateReceiptResolvesOnlyTheNewTurnEvenOnAnUnchangedPage() {
+        val view = RemoteCodexTimeline()
+        val prompt = "\u63d0\u4ea4\u65b0\u7684PR"
+        val turn = RemoteCodexTurn("request", prompt)
+        val history = page("old:u:0" to "$prompt\n", "new:u:0" to "$prompt\r\n", "next:a:0" to "later")
+        for (i in 0..1) history.getJSONArray("items").getJSONObject(i).put("role", "user")
+        view.merge(history, false)
+        assertTrue(turn.accept(JSONObject().put("op", "error").put("request_id", "request").put("code", "native_verify")))
+        assertNull(turn.unsentDraft(""))
+        val query = view.query(false, turn = turn)
+        assertEquals("request", query.getString("verify_request"))
+        assertFalse(query.has("text"))
+        assertFalse(view.query(true, turn = turn).has("verify_request"))
+        val result = JSONObject().put("unchanged", true)
+        assertFalse(turn.reconcile(result, view))
+        assertFalse(turn.reconcile(result.put("verified_request", "wrong").put("verified_turn", "old"), view))
+        assertFalse(turn.reconcile(result.put("verified_request", "request").put("verified_turn", "missing"), view))
+        assertFalse(turn.reconcile(result.put("verified_turn", "next"), view))
+        assertTrue(turn.reconcile(result.put("verified_turn", "new"), view))
+        assertFalse(turn.owns(view.items[0]))
+        assertTrue(turn.owns(view.items[1]))
+        assertEquals(2, view.items.count { it.role == "user" })
+    }
+
+    @Test fun historyCanReplaceBubbleBeforeRunningButCannotCompleteExecution() {
+        val turn = RemoteCodexTurn("request", "same")
+        val view = RemoteCodexTimeline()
+        val event = page("new:u:0" to "same\n").put("busy", true)
+            .put("verified_request", "request").put("verified_turn", "new")
+        event.getJSONArray("items").getJSONObject(0).put("role", "user")
+        view.merge(event, false)
+        assertFalse(turn.reconcile(event, view))
+        assertTrue(turn.pending)
+        assertTrue(turn.owns(view.items.single()))
+        assertFalse(view.query(false, turn = turn).has("verify_request"))
+        assertFalse(turn.accept(JSONObject().put("op", "running").put("request_id", "request").put("turn_id", "old")))
+        assertTrue(turn.accept(JSONObject().put("op", "unknown").put("request_id", "request")))
+        assertTrue(turn.reconcile(JSONObject().put("unchanged", true), view))
+        assertEquals("unknown", turn.phase)
+    }
+
+    @Test fun receiptCannotHideAnUnsentDraft() {
+        val turn = RemoteCodexTurn("request", "text")
+        val view = RemoteCodexTimeline()
+        val event = page("new:u:0" to "text").put("verified_request", "request").put("verified_turn", "new")
+        event.getJSONArray("items").getJSONObject(0).put("role", "user")
+        view.merge(event, false)
+        assertTrue(turn.accept(JSONObject().put("request_id", "request").put("op", "error").put("code", "offline")))
+        assertFalse(view.query(false, turn = turn).has("verify_request"))
+        assertFalse(turn.reconcile(event, view))
+        assertFalse(turn.owns(view.items.single()))
+        assertEquals("text", turn.unsentDraft(""))
+    }
+
     @Test fun lateDotFailureIsRestoredOnlyToTheSendingTarget() {
         val target = "a".repeat(64)
         val turn = RemoteCodexTurn("one", "draft", target)

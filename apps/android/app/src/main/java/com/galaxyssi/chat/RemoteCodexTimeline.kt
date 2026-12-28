@@ -74,9 +74,12 @@ internal class RemoteCodexTimeline {
         else put("revision", revision)
     }
 
-    fun query(older: Boolean, wantHint: Boolean = true) = position(older).put("page_size", 30).apply {
+    fun query(
+        older: Boolean, wantHint: Boolean = true, turn: RemoteCodexTurn? = null
+    ) = position(older).put("page_size", 30).apply {
         if (!older) {
             if (wantHint) put("prompt_hint", true)
+            if (turn != null && turn.needsProof) put("verify_request", turn.request)
             if (headRevision.isNotEmpty()) put("head_rev", headRevision)
         }
     }
@@ -283,6 +286,24 @@ internal class RemoteCodexTurn(val request: String, val prompt: String, private 
         private set
     fun owns(item: CodexEntry) = turnId.isNotEmpty() && item.key.startsWith("$turnId:")
     val pending get() = phase !in setOf("done", "error", "unknown")
+    val uncertain get() = phase == "unknown" || failureCode == "native_verify" || failureCode == "project_unconfirmed"
+    val needsProof get() = turnId.isEmpty() && (pending || uncertain)
+
+    // A successful read alone cannot clear a send error. Only a receipt for
+    // this request or a previously confirmed turn can own a history row.
+    fun reconcile(event: JSONObject, timeline: RemoteCodexTimeline): Boolean {
+        if (needsProof && event.optString("verified_request") == request) {
+            val id = event.opt("verified_turn") as? String
+            if (!id.isNullOrBlank() && ':' !in id && timeline.items.any { it.role == "user" && it.key.startsWith("$id:") })
+                turnId = id
+        }
+        return when {
+            uncertain -> timeline.items.any { owns(it) && it.role == "user" }
+            phase == "done" && !timeline.busy -> timeline.items.any { owns(it) && it.role == "assistant" }
+            else -> false
+        }
+    }
+
     fun accept(event: JSONObject): Boolean {
         val op = event.optString("op")
         if (event.optString("request_id") != request || phase in setOf("done", "error")) return false
