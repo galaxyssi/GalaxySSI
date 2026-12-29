@@ -60,6 +60,9 @@ internal object VoiceAnswerBlocks {
         AgentRichBlockType.TIMELINE, AgentRichBlockType.METRIC, AgentRichBlockType.NOTICE
     )
 
+    fun forEntry(entry: AgentTranscriptEntry, raw: List<AgentRichBlock> = AgentRichContentCodec.decode(entry.richOutputJson)) =
+        presentation(entry.text, readOnly(raw))
+
     fun readOnly(blocks: List<AgentRichBlock>): List<AgentRichBlock> = blocks
         .filter { it.type in supported }
         .map { it.copy(actions = emptyList(), fields = emptyList(), uri = "", dataB64 = "",

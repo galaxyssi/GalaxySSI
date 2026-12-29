@@ -7,6 +7,44 @@ import org.junit.Test
 class VoiceMessageContextTest {
     private val route = VoiceTaskRoute("desktop", "paired", "desktop", "contact", answerOnly = true)
 
+    @Test fun answersStayInArrivalOrderAndUseTheSameRichBlocksAsHistory() {
+        val context = VoiceMessageContext()
+        val transcript = MeetingTranscript()
+        val slots = MeetingTaskSlots(transcript)
+        val first = context.submitted(java.util.UUID.randomUUID().toString(), "Read it", listOf("photo.jpg"))
+        assertEquals(0, slots.put(first.turn, false))
+        assertTrue(transcript.append("Spoken meanwhile", 100, 200, "a", "You"))
+        val answer = AgentTranscriptEntry("id", AgentTranscriptRole.ASSISTANT, "81 + 29 = **110**", 3,
+            conversationId = "chat", turnId = first.turn)
+        val received = requireNotNull(MeetingAnswer("chat", first.turn).entry(listOf(answer), first))
+        val live = VoiceAnswerBlocks.forEntry(received)
+        assertTrue(live.isNotEmpty())
+        val history = VoiceDisplayHistory.rows(answer, "chat", 4).single().blocks
+        assertEquals(history.map { it.copy(id = "") }, live.map { it.copy(id = "") })
+        assertEquals(2, slots.put(first.turn, true))
+        assertTrue(transcript.append("Thanks", 300, 400, "b", "You"))
+        val next = context.submitted(route.newTurn(true), "More", emptyList())
+        assertEquals(4, slots.put(next.turn, false))
+        assertEquals(5, slots.put(next.turn, true))
+        assertEquals(2, slots.put(first.turn, true))
+        assertEquals(3, slots.captionPosition(1))
+        assertEquals(6, slots.size)
+        assertEquals(listOf("Spoken meanwhile", "Thanks"), transcript.lines.map { it.original })
+    }
+
+    @Test fun matchingReplyRetainsReadOnlyChartAndPlainAnswersStillHaveTheirOwnRow() {
+        val first = VoiceMessageContext().submitted(route.newTurn(true), "Plot it", emptyList())
+        val chart = AgentRichBlock("plot", AgentRichBlockType.CHART, columns = listOf("x", "y"),
+            rows = listOf(listOf("A", "1")), uri = "content://unavailable")
+        val answer = AgentTranscriptEntry("id", AgentTranscriptRole.ASSISTANT, "Count", 3,
+            conversationId = "chat", turnId = first.turn, richOutputJson = AgentRichContentCodec.encode(listOf(chart)))
+        val received = requireNotNull(MeetingAnswer("chat", first.turn).entry(listOf(answer), first))
+        val blocks = VoiceAnswerBlocks.forEntry(received)
+        assertEquals(chart.rows, blocks.single { it.type == AgentRichBlockType.CHART }.rows)
+        assertTrue(blocks.all { it.uri.isEmpty() && it.actions.isEmpty() })
+        assertTrue(VoiceAnswerBlocks.forEntry(received.copy(richOutputJson = "")).isEmpty())
+    }
+
     @Test fun aDocumentUsesOnlyExplicitInputEvenWhenMeetingExceedsVoiceSnapshotLimit() {
         val context = VoiceMessageContext()
         val longMeeting = listOf(MeetingTranscript.Line("00:01", "x".repeat(VoiceMessageContext.MAX_BYTES), 1L))
