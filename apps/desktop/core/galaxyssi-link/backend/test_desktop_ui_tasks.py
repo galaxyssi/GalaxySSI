@@ -52,6 +52,22 @@ def manager(tmp_path, monkeypatch):
     assert all(results), "Desktop test workers outlived their patched dependencies"
 
 
+def test_quota_question_uses_authenticated_local_read_not_a_model(monkeypatch, manager):
+    import codex_limits
+    monkeypatch.setenv("GALAXYSSI_DESKTOP_TASK_STREAM_TOKEN", "fixture")
+    monkeypatch.setattr(codex_limits, "desktop_snapshot", lambda: {"state": "empty"})
+    monkeypatch.setattr(main, "deliver_agent_sync", lambda *_a, **_kw: pytest.fail("unexpected model call"))
+    req = main.DesktopTaskStartReq(prompt="Codex quota?", agent_id="codex", response_language="en-US")
+    request = LoopbackRequest()
+    request.headers = {}
+    with pytest.raises(main.HTTPException) as error:
+        main.api_start_desktop_task(req, request)
+    assert error.value.status_code == 401
+    request.headers["x-galaxyssi-token"] = "fixture"
+    task = main.api_start_desktop_task(req, request)
+    assert "no quota windows" in wait_for_terminal(manager, task["task_id"]).result
+
+
 def test_desktop_task_runs_async_and_reuses_conversation_context(tmp_path, monkeypatch, manager):
     monkeypatch.setattr(
         main,

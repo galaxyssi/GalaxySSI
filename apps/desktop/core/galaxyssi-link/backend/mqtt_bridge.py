@@ -5356,7 +5356,14 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
     structured_connector_response = is_structured_connector_task_mode(connector_task_mode)
     active_conversation_task = None
     read_only_screen_analysis = payload.get("request_kind") == "screen_analysis"
-    if not (direct_voice or voice_schedule or pinned_model or member_request or read_only_screen_analysis) and payload.get("_recovered_task") is not True:
+    from codex_limits import quota_question, desktop_snapshot, format_quota
+    quota_owner = ""
+    if (agent_id in ("codex", "desktop") and wire_payload.get("scheme") == "signal" and msg_type == "text"
+            and full_desktop_executor and not has_attachments and not member_request and not structured_connector_response
+            and not (private_report or result_question or voice_schedule or read_only_screen_analysis)
+            and quota_question(current_user_request)):
+        quota_owner = _remote_codex_owner(paired_client)
+    if not (quota_owner or direct_voice or voice_schedule or pinned_model or member_request or read_only_screen_analysis) and payload.get("_recovered_task") is not True:
         active_conversation_task = agent_task_manager.active_for_conversation(
             backend_conversation_id,
             agent_id=agent_id,
@@ -6465,7 +6472,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
             or mobile_context.messages
         ),
     )
-    if (
+    if quota_owner or (
         not structured_connector_response
         and not pinned_model
         and clarification.mode == AgentClarificationMode.ASK_LOCALLY
@@ -6473,12 +6480,15 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
         and not voice_schedule
         and payload.get("_recovered_task") is not True
     ):
-        clarification_reply = clarification_question(
-            clarification.question.value,
-            response_language_tag(current_user_request, preferred_response_language),
-        )
-
-        def run_clarification(task) -> str:
+        def run_local_reply(task) -> str:
+            language = response_language_tag(current_user_request, preferred_response_language)
+            if quota_owner:
+                if _remote_codex_owner(_wire_client(wire_payload)) != quota_owner:
+                    raise PermissionError("The paired executor authorization changed.")
+                snapshot = desktop_snapshot()
+                if _remote_codex_owner(_wire_client(wire_payload)) != quota_owner:
+                    raise PermissionError("The paired executor authorization changed.")
+                return format_quota(snapshot, zh=language.startswith("zh"))
             agent_task_manager.add_event(
                 task.task_id,
                 "clarification",
@@ -6490,14 +6500,14 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                 },
                 on_event=publish_event,
             )
-            return clarification_reply
+            return clarification_question(clarification.question.value, language)
 
         created = agent_task_manager.create(
             agent_id=agent_id,
             contact_id=contact_id,
             source_message_id=source_message_id,
             prompt=content,
-            runner=run_clarification,
+            runner=run_local_reply,
             on_event=publish_event,
             on_result=publish_result,
             task_id=requested_task_id,
@@ -8422,16 +8432,16 @@ def _dispatch_application_payload(mqttc, paired_client, wire_payload, applicatio
             return bool(peer and not peer.get("revoked_at") and has_scope(peer, AGENT_CHAT)
                         and _receipt_binding_for_client(peer) == binding)
 
+        def quota_authorized():
+            peer = _wire_client(wire_payload)
+            return bool(peer and not peer.get("revoked") and not peer.get("revoked_at")
+                        and has_scope(peer, AGENT_CHAT) and has_scope(peer, DESKTOP_NATIVE_TOOLS)
+                        and _receipt_binding_for_client(peer) == binding)
+
         if authorized() and payload.get("op") == "limits":
             if not all(isinstance(payload.get(k), str) and re.fullmatch("[0-9a-f]{32}", payload[k])
                        for k in ("request_id", "session_id")):
                 return
-
-            def quota_authorized():
-                peer = _wire_client(wire_payload)
-                return bool(peer and not peer.get("revoked") and not peer.get("revoked_at")
-                            and has_scope(peer, AGENT_CHAT) and has_scope(peer, DESKTOP_NATIVE_TOOLS)
-                            and _receipt_binding_for_client(peer) == binding)
 
             if quota_authorized():
                 codex_voice_calls.request_limits(client_route_id, binding, payload,
@@ -8445,7 +8455,7 @@ def _dispatch_application_payload(mqttc, paired_client, wire_payload, applicatio
         if authorized():
             codex_voice_calls.receive(client_route_id, binding, payload, lambda event: authorized() and
                 _publish_phone_payload(mqttc, wire_payload, event, durable=False), authorized,
-                revise=_codex_voice_revision)
+                revise=_codex_voice_revision, quota_authorized=quota_authorized)
         return
 
     if _route_remote_whisper_payload(

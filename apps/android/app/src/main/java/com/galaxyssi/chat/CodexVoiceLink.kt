@@ -18,7 +18,8 @@ internal class CodexVoiceLink(
     private val language: String,
     private val onEvent: (JSONObject) -> Unit,
     private val projectChat: String? = null,
-    private val composer: String? = null
+    private val composer: String? = null,
+    private val privateChat: Boolean = false
 ) {
     private val id = UUID.randomUUID().toString().replace("-", "")
     private var offered = false
@@ -152,6 +153,7 @@ internal class CodexVoiceLink(
                 if (meeting && phone) data.put("meeting_keepalive_v1", true)
                 if (op == "start" && composer != null) {
                     data.put("composer_v1", composer)
+                    if (privateChat) data.put("private_chat", true)
                     history?.invoke()?.let { data.put("voice_history_v1", it) }
                 } else if (op == "start" && !meeting) {
                     data.put("display_text", true).put("agent_tasks", true).put("language", language)
@@ -244,9 +246,9 @@ internal class CodexVoiceLink(
             link.onEvent(payload)
         }
 
-        fun composer(target: PairedTarget, kind: String, onEvent: (JSONObject) -> Unit) =
+        fun composer(target: PairedTarget, kind: String, privateChat: Boolean, onEvent: (JSONObject) -> Unit) =
             CodexVoiceLink(target.desktop, target.route, target.contact, target.label,
-                target.fingerprint, "", onEvent, composer = kind)
+                target.fingerprint, "", onEvent, composer = kind, privateChat = privateChat)
 
         fun candidates(context: Context, conversation: String, allowProject: Boolean = false,
                        onEvent: (JSONObject) -> Unit): List<CodexVoiceLink> {

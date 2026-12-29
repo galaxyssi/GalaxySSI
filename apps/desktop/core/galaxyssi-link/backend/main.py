@@ -455,9 +455,8 @@ def api_agent_diagnostics():
 @app.get("/api/agents/codex/limits")
 def api_codex_limits(request: Request):
     require_desktop_api_token(request)
-    from codex_limits import quota_snapshot
-    from mqtt_bridge import codex_app_server
-    return quota_snapshot(codex_app_server)
+    from codex_limits import desktop_snapshot
+    return desktop_snapshot()
 
 class VoiceProjectRequest(BaseModel):
     operation: str = Field(max_length=12)
@@ -3371,6 +3370,11 @@ _configure_desktop_run_control()
 def api_start_desktop_task(req: DesktopTaskStartReq, request: Request):
     require_loopback(request)
     prompt = str(req.prompt or "").strip()
+    from codex_limits import quota_question, desktop_snapshot, format_quota
+    quota_lookup = (not req.attachments and req.agent_id.strip().lower() in
+                    {"", "auto", "desktop", "this-desktop", "codex"} and quota_question(prompt))
+    if quota_lookup:
+        require_desktop_api_token(request)
     if not prompt and not req.attachments:
         raise HTTPException(status_code=400, detail=api_error("desktop_task_empty"))
     if (prompt.lower().startswith("/goal") and not req.attachments and not req.retry_of
@@ -3426,6 +3430,8 @@ def api_start_desktop_task(req: DesktopTaskStartReq, request: Request):
     )
 
     def runner(task):
+        if quota_lookup:
+            return format_quota(desktop_snapshot(), zh=response_language_tag(prompt, response_language).startswith("zh"))
         if clarification_reply:
             agent_task_manager.add_event(
                 task.task_id,

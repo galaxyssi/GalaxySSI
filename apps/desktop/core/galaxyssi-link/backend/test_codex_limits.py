@@ -1,11 +1,50 @@
 import unittest
 from unittest.mock import Mock, patch
 
-from codex_limits import quota_snapshot, quota_windows
+from codex_limits import quota_snapshot, quota_windows, quota_question, format_quota
 from codex_realtime_voice import Call, VoiceCalls, VoiceServer
 
 
 class QuotaTests(unittest.TestCase):
+    def test_cold_desktop_uses_private_profile_only_and_never_substitutes_after_timeout(self):
+        from codex_limits import desktop_snapshot
+        with patch("mqtt_bridge.codex_app_server", None), patch("remote_codex.remote") as remote:
+            reader = remote.private_reader.open.return_value.__enter__.return_value
+            reader.read_rate_limits.return_value = {"rateLimits": {"primary": {"usedPercent": 23}}}
+            self.assertEqual(77, desktop_snapshot()["windows"][0]["remaining"])
+            remote.reader.open.assert_not_called()
+        with patch("mqtt_bridge.codex_app_server") as server, patch("remote_codex.remote") as remote:
+            server.read_rate_limits.side_effect = TimeoutError()
+            self.assertEqual({"state": "timeout"}, desktop_snapshot())
+            remote.private_reader.open.assert_not_called()
+            remote.reader.open.assert_not_called()
+
+    def test_only_standalone_requests(self):
+        for query in ("\u67e5\u4e00\u4e0b Codex \u7684\u4f7f\u7528\u989d\u5ea6", "Codex\u989d\u5ea6\u8fd8\u5269\u591a\u5c11\uff1f", "\u5e2e\u6211\u770b\u770b\u6211\u7684\u989d\u5ea6",
+                      "Codex \u914d\u989d\u4ec0\u4e48\u65f6\u5019\u91cd\u7f6e", "show my Codex usage", "how much codex quota is left?",
+                      "\u6211\u7684 Codex \u8fd8\u5269\u591a\u5c11\u989d\u5ea6", "Codex \u4f7f\u7528\u989d\u5ea6\u67e5\u8be2", "how much of my Codex quota is left?",
+                      "/usage", "/limits", "/quota"):
+            self.assertTrue(quota_question(query), query)
+        for task in ("\u4fee\u6539 Codex \u989d\u5ea6\u67e5\u8be2", "\u67e5\u672c\u6b21\u8bed\u97f3\u7528\u91cf", "\u67e5 API \u4f59\u989d", "\u67e5\u4fe1\u7528\u5361\u989d\u5ea6",
+                     "usage", "explain codex limits", "/usage" + "\nrm", "\u4fee\u590d\u989d\u5ea6\u67e5\u8be2",
+                     "how much of my API quota is left?", "\u6211\u7684\u4fe1\u7528\u5361\u8fd8\u5269\u591a\u5c11\u989d\u5ea6", None):
+            self.assertFalse(quota_question(task), task)
+
+    def test_bilingual_result_includes_only_live_periods_and_time(self):
+        server = Mock()
+        server.read_rate_limits.return_value = {"rateLimits": {
+            "primary": {"usedPercent": 19, "windowDurationMins": 10080, "resetsAt": 2100000000},
+            "secondary": {"usedPercent": 76, "windowDurationMins": 300, "resetsAt": 1},
+            "credits": {"balance": "secret"}}}
+        snapshot = quota_snapshot(server)
+        for zh, terms in ((True, ("7 \u5929", "\u5269\u4f59 81%", "\u5df2\u7528 19%", "\u67e5\u8be2\u65f6\u95f4", "\u5468\u671f\u5df2\u8fc7")),
+                          (False, ("7 d", "81% remaining", "19% used", "Checked", "expired"))):
+            report = format_quota(snapshot, zh=zh)
+            for term in terms:
+                self.assertIn(term, report)
+            self.assertNotIn("76%", report)
+            self.assertNotIn("secret", report)
+
     def test_bucket_view_wins_and_private_fields_never_escape(self):
         rows = quota_windows({
             "rateLimits": {"primary": {"usedPercent": 90}},

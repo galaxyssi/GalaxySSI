@@ -48,6 +48,20 @@ No other voice mode or task authorization gains extra time.
 | voice_history_v1 | Optional bounded context, never a command, attachment or permission. |
 | project_chat_v1 | Optional opaque scope for the originating chat on an eligible pairing, not a project selection. |
 
+## Spoken Codex allowance
+
+Authenticated Desktop voice and paired executor voice (including Codex
+composers) can expose the no-argument `galaxyssi_codex_limits` tool. It
+reads `account/rateLimits/read` for the current profile off the signalling
+loop. Only a formatted snapshot is returned to the requesting live thread
+for speech. A stopped or replaced call cannot consume a pending result.
+Never forward the raw RPC, credentials, credit balances or provider errors.
+Meetings have no such tool.
+
+The legacy phone `limits` request remains supported. When the voice tool
+is present, `voice_usage` still refers to the current call's duration and
+token statistics, not subscription quota. Neither lookup starts a task.
+
 ## Direct Codex execution
 
 For ordinary computer work, the phone submits the caller's self-contained

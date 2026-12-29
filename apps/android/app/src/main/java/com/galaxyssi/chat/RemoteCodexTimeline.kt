@@ -285,7 +285,7 @@ internal class RemoteCodexTurn(val request: String, val prompt: String, private 
     var failureCode: String? = null
         private set
     fun owns(item: CodexEntry) = turnId.isNotEmpty() && item.key.startsWith("$turnId:")
-    val pending get() = phase !in setOf("done", "error", "unknown")
+    val pending get() = phase !in setOf("done", "limits", "error", "unknown")
     val uncertain get() = phase == "unknown" || failureCode == "native_verify" || failureCode == "project_unconfirmed"
     val needsProof get() = turnId.isEmpty() && (pending || uncertain)
 
@@ -306,7 +306,7 @@ internal class RemoteCodexTurn(val request: String, val prompt: String, private 
 
     fun accept(event: JSONObject): Boolean {
         val op = event.optString("op")
-        if (event.optString("request_id") != request || phase in setOf("done", "error")) return false
+        if (event.optString("request_id") != request || phase in setOf("done", "limits", "error")) return false
         val id = event.optString("turn_id")
         if (id.isNotEmpty() && turnId.isNotEmpty() && turnId != id) return false
         when (op) {
@@ -316,7 +316,7 @@ internal class RemoteCodexTurn(val request: String, val prompt: String, private 
                 version = next
                 reply = event.optString("text")
             }
-            "done" -> reply = event.optString("text")
+            "done", "limits" -> reply = event.optString("text")
             "running" -> if (version > 0) return false
             "received" -> if (phase != "sent") return false
             "queued" -> if (phase !in setOf("sent", "received", "queued")) return false

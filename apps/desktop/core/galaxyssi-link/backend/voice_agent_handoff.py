@@ -207,7 +207,7 @@ PHONE_RESULT_PROMPT = (
 )
 
 
-def control_tool(prior, usage=False, phone_results=False, prior_stop=False):
+def control_tool(prior, usage=False, phone_results=False, prior_stop=False, *, direct_limits=False):
     if not prior and not usage and not phone_results:
         return CONTROL_TOOL
     schema = CONTROL_TOOL["inputSchema"]
@@ -219,7 +219,9 @@ def control_tool(prior, usage=False, phone_results=False, prior_stop=False):
         if prior_stop:
             names.extend(("previous_stop", "previous_stop_choice"))
     if usage:
-        names.extend(("codex_usage", "voice_usage"))
+        if not direct_limits:
+            names.append("codex_usage")
+        names.append("voice_usage")
     if phone_results:
         names.append("phone_result")
     return {**CONTROL_TOOL, "inputSchema": {**schema, "properties": {**properties,
