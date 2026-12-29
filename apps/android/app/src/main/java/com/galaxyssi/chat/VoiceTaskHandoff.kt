@@ -16,7 +16,8 @@ import org.json.JSONObject
 internal data class VoiceTaskRoute(val desktop: String, val route: String, val target: String, val contact: String,
                                   val answerOnly: Boolean = false, val fingerprint: String = "") {
     val direct get() = target == "desktop" && !answerOnly
-    fun newTurn() = when {
+    fun newTurn(privateMessage: Boolean = false) = when {
+        answerOnly && privateMessage -> MESSAGE
         answerOnly -> QUESTION
         direct -> DIRECT
         else -> PREFIX
@@ -69,7 +70,11 @@ internal data class VoiceTaskRoute(val desktop: String, val route: String, val t
             return AgentPendingDelivery(source, chat, turn, task, contact)
         }
         private const val QUESTION = "rtvoice-answer-"
+        private const val MESSAGE = "rtvoice-answer-message-"
+        fun isMessage(turn: String) = turn.startsWith(MESSAGE)
         fun isQuestion(turn: String) = turn.startsWith(QUESTION)
+        fun validQuestionInput(turn: String, count: Int) =
+            if (isMessage(turn)) count in 1..MAX_AGENT_ATTACHMENTS else isQuestion(turn) && count == 1
 
         fun owns(turn: String) = turn.startsWith(PREFIX)
 

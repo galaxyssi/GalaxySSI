@@ -440,6 +440,7 @@ class CodexAppServer:
         isolate_member: bool = False,
         member_recovery: bool = False,
         planner_evidence: str = "",
+        private_sources=None,
     ) -> CodexRun:
         if self._experiment_boundary is not None:
             policy = execution_policy or execution_policy_for(prompt)
@@ -495,6 +496,12 @@ class CodexAppServer:
         question = is_result_question(clean_conversation_id)
         if question and (not planner_evidence.strip() or local_images or restored_images):
             raise ValueError("A result question requires reviewed text only")
+        if private_sources is not None:
+            from private_voice_messages import Sources
+            if not question or not isinstance(private_sources, Sources) or not private_sources.evidence.startswith(planner_evidence):
+                raise ValueError("Private evidence requires a matching answer-only phone turn")
+            planner_evidence = private_sources.evidence
+            local_images = restored_images = private_sources.image_paths()
         run.host_config_guard = None if fast_chat or phone_planner or private_report else self._begin_host_config_guard(run)
         run.member_isolated = isolate_member is True and clean_conversation_id.startswith("client:")
         if run.member_isolated:

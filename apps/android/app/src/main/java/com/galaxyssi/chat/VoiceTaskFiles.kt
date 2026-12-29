@@ -11,7 +11,8 @@ import androidx.core.widget.doAfterTextChanged
 import java.util.UUID
 
 /** A reviewed display selection is one input, even if the list and sources came in many messages. */
-internal class VoiceWrittenInput(text: String) {
+internal class VoiceWrittenInput(text: String, composerSelection: List<AgentInputAttachment>? = null) {
+    val composerFiles = composerSelection?.toList()
     private val bytes = text.toByteArray(Charsets.UTF_8)
     val file = AgentInputAttachment(UUID.randomUUID().toString(), Uri.EMPTY,
         "voice-display.txt", "text/plain", bytes.size.toLong())

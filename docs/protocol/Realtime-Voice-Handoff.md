@@ -15,6 +15,29 @@ already admitted Agent turns. Meeting mode (`mode: meeting`) is separate:
 do not enable chat history, assistant output or delegation in that peer.
 In chat, an omitted optional capability does not confer consent.
 
+### Private in-call messages
+
+Desktop advertises `private_messages_v1` with result questions. A press of
+Send creates an answer-only `rtvoice-answer-message-<uuid>` turn outside the
+audio stream, not a voice delegation. Its inputs are the explicitly selected
+files and a final `voice-display.txt` snapshot of the current dialogue, prior
+private questions and answers, and the new question. The existing inline
+format covers one small snapshot; otherwise use verified, turn-scoped file
+transfers. Reject incomplete context instead of falling back to an executable
+task. Never attach the ordinary Agent draft. A private reply belongs to the
+original chat and the private panel, not captions, overlays, minutes or TTS.
+
+An opted-in live chat can publish `private_message` with question, reply,
+conversation and turn. The phone reoffers its recent messages on switching
+from captions to live chat. Match the call, peer binding and conversation
+digest. The voice model can request `galaxyssi_read_private_message` by
+reverse index, never by arbitrary path or chat ID. Return the quoted
+question/answer and available verified document and image evidence, without
+executing it. At most 16 messages are addressable per call. Source references
+are volatile (32 entries, one-hour lookup window); previously delivered
+answers remain in the owning Agent chat. A meeting's transcription peer
+never receives a speaking or tool grant.
+
 Only Android phone meetings offer `meeting_keepalive_v1: true` in `start`.
 If echoed in `answer`, the phone sends a positive, strictly increasing
 `pulse_v1` integer in each `alive` and expects `alive_ack` with that number

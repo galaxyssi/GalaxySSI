@@ -17,7 +17,7 @@ internal object VoiceConversationHistory {
 
     private fun AgentTranscriptEntry.allowed(id: String) =
         conversationId == id && sourceConversationId.isBlank() && collaborationJson.isBlank() &&
-            !VoiceTaskRoute.owns(turnId) && !this.id.startsWith("agent-stream-") &&
+            (!VoiceTaskRoute.owns(turnId) || VoiceTaskRoute.isMessage(turnId)) && !this.id.startsWith("agent-stream-") &&
             omitted.none { dedupeKey.startsWith(it) } && !AgentReplyWaitingIndicatorPolicy.isIndicator(this) &&
             !AgentVoiceTranscriptPolicy.isPending(this)
 
@@ -93,7 +93,8 @@ internal object VoiceConversationHistory {
     }
 
     fun recent(chat: AgentConversation, entries: List<AgentTranscriptEntry>,
-               earlierPages: Sequence<List<AgentTranscriptEntry>> = emptySequence()): List<Turn> {
+               earlierPages: Sequence<List<AgentTranscriptEntry>> = emptySequence(),
+               includeMessage: (String) -> Boolean = { false }): List<Turn> {
         if (!chat.allowed()) return emptyList()
         val result = mutableListOf<Turn>()
         val recap = Recap()
@@ -132,7 +133,7 @@ internal object VoiceConversationHistory {
             (System.nanoTime() - started < 2_000_000_000L).also { if (!it) allowSummary = false }
         }
         for (entry in (sequenceOf(entries) + pages).flatMap { it.asReversed() }) {
-            if (!entry.allowed(chat.id)) {
+            if (!entry.allowed(chat.id) || VoiceTaskRoute.isMessage(entry.turnId) && !includeMessage(entry.turnId)) {
                 // General Agent summaries can include task bodies. Rebuild from eligible dialogue
                 // instead of reintroducing an excluded reply through a mixed summary.
                 if (entry.conversationId == chat.id && entry.role != AgentTranscriptRole.PROCESS) allowSummary = false
@@ -158,7 +159,8 @@ internal object VoiceConversationHistory {
         return result.asReversed()
     }
 
-    fun snapshot(store: AgentTranscriptStore, conversation: String, current: () -> Boolean = { true }): JSONArray? {
+    fun snapshot(store: AgentTranscriptStore, conversation: String,
+                 includeMessage: (String) -> Boolean = { false }, current: () -> Boolean = { true }): JSONArray? {
         val chat = store.conversation(conversation) ?: return null
         if (chat.id != conversation || !chat.allowed()) return null
         val first = store.page(conversation)
@@ -169,7 +171,7 @@ internal object VoiceConversationHistory {
                 yield(page.entries)
                 before = page.nextBeforeSequence
             }
-        })
+        }, includeMessage)
         if (turns.isEmpty() || !current() ||
             store.conversation(conversation)?.let { it.id == conversation && it.allowed() } != true)
             return null

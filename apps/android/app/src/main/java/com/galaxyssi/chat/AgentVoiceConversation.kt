@@ -1165,11 +1165,13 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
 
     fun taskPhase(conversation: String, turn: String, phase: AgentPhase) {
         meeting?.assistant?.phase(conversation, turn, phase)
+        meeting?.messages?.phase(conversation, turn, phase)
         realtime?.takeIf { it.conversation == conversation }?.taskPhase(turn, phase)
     }
 
     fun onEntries(entries: List<AgentTranscriptEntry>) {
         meeting?.assistant?.entries(entries)
+        meeting?.messages?.entries(entries)
         realtime?.taskEntries(entries)
         updateReminders(entries.isEmpty())
         if (newsPlayback.playing) return

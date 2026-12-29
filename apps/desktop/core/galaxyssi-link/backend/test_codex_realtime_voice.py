@@ -120,6 +120,18 @@ class VoiceTests(unittest.TestCase):
         self.assertEqual("login", self.events.get(timeout=3)["reason"])
         self.factory.assert_called_once()
 
+    def test_private_tool_only_on_explicitly_enabled_voice_connection(self):
+        for meeting, enabled in ((True, True), (False, False), (False, True)):
+            server = VoiceServer("codex", {}, Mock())
+            server._ensure_started = Mock()
+            server._request = Mock(side_effect=[{"thread": {"id": "voice"}}, {}])
+            server.negotiate(OFFER, "isolated", meeting=meeting, display=True, tasks=True, controls=True,
+                             reply_context=True, private_enabled=enabled)
+            config, realtime = (call.args[1] for call in server._request.call_args_list)
+            registered = {tool["name"] for tool in config.get("dynamicTools", [])}
+            self.assertEqual(enabled and not meeting, "galaxyssi_read_private_message" in registered)
+            self.assertEqual(enabled and not meeting, "galaxyssi_read_private_message" in realtime["prompt"])
+
     def test_project_tool_is_negotiated_only_for_voice_not_meeting_or_legacy(self):
         for meeting, enabled in ((True, True), (False, False), (False, True)):
             server = VoiceServer("codex", {}, Mock())

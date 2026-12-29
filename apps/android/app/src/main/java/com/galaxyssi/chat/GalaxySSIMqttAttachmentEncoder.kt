@@ -14,12 +14,16 @@ internal object GalaxySSIMqttAttachmentEncoder {
     ): List<AgentPreparedOutboundAttachment> {
         val question = VoiceTaskRoute.isQuestion(scope.turnId)
         if (question) require(VoiceInlineInput.supportsQuestions(scope.clientRouteId))
+        val message = VoiceTaskRoute.isMessage(scope.turnId)
+        if (message) require(VoiceInlineInput.supportsMessages(scope.clientRouteId) &&
+            mode == PHONE_SUPERVISED_PROJECT_CONNECTOR_MODE && attachments.none { it.isHistoricalReference } &&
+            attachments.lastOrNull()?.displayName == "voice-display.txt")
         if (VoiceInlineInput.attach(payload, scope, attachments, mode, prompt, context.filesDir)) {
             onInline()
             return emptyList()
         }
         // An excerpt must travel with its question, never as an independent upload.
-        require(!question)
+        require(!question || message)
         val prepared = AgentOutboundAttachmentTransferStore.prepare(context, scope, attachments, mediaProfile)
         if (prepared.isNotEmpty()) payload.put("attachments", JSONArray(prepared.map(AgentPreparedOutboundAttachment::descriptor)))
         return prepared

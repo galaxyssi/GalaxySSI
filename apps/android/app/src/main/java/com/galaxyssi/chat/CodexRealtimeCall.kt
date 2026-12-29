@@ -294,7 +294,15 @@ internal class CodexRealtimeCall(
             val (history, owner) = if (chat) withContext(Dispatchers.IO) {
                 val job = coroutineContext[Job]
                 try {
-                    VoiceConversationHistory.snapshot(activity.agentTranscriptStore, conversation) {
+                    val checked = mutableMapOf<String, Boolean>()
+                    VoiceConversationHistory.snapshot(activity.agentTranscriptStore, conversation, includeMessage = { turn ->
+                        checked.getOrPut(turn) {
+                            checked.size < 16 && runCatching {
+                                VoiceMessageContext.samePeer(AgentTurnReceipt.fileRow(activity, conversation, turn),
+                                    target.desktop, target.route, target.contact, target.fingerprint)
+                            }.getOrDefault(false)
+                        }
+                    }) {
                         job?.isActive == true
                     } to activity.agentTranscriptStore.conversation(conversation)
                 } catch (failure: CancellationException) {

@@ -684,8 +684,9 @@ object GalaxySSIMqttClient {
         clientMessageId?.let { payload.put("client_message_id", it) }
         var outboundAttachments: List<AgentPreparedOutboundAttachment> = emptyList()
         val resultQuestion = VoiceTaskRoute.isQuestion(resolvedTurnId)
-        if (resultQuestion && (context == null || sourceAttachments.size != 1 || !usesPcConnectorTunnel(contactId)))
-            return disclosureFailed("A result question needs a single reviewed selection and its paired computer")
+        if (resultQuestion && (context == null || !VoiceTaskRoute.validQuestionInput(resolvedTurnId, sourceAttachments.size) ||
+                !usesPcConnectorTunnel(contactId)))
+            return disclosureFailed("A result question needs reviewed input and its paired computer")
         if (context != null) {
             val attachments = sourceAttachments
             val mediaProfile = AgentMediaNetworkDetector.detect(context)
@@ -2387,8 +2388,7 @@ object GalaxySSIMqttClient {
         }
         if (payload.optString("type") == "connector_status" && payload.optString("desktop_id") == sourceDesktopId) {
             DesktopToolCapabilityStore.updateStatus(context, link, payload)
-            VoiceInlineInput.status(link.routes.clientRouteId, payload.opt("voice_inline_v1") == true,
-                questions = payload.opt("result_questions_v1") == true)
+            VoiceInlineInput.connectorStatus(link.routes.clientRouteId, payload)
         }
         if (payload.optString("type") == "capability_manifest") {
             val origin = payload.optJSONObject("server")?.optString("id").orEmpty().ifBlank { payload.optString("desktop_id") }

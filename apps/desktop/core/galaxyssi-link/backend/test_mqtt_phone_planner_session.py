@@ -25,7 +25,9 @@ class MqttPhonePlannerSessionTests(unittest.TestCase):
         self.enterContext(patch.object(mqtt_bridge, "_codex_server", return_value=server))
         self.enqueue = self.enterContext(patch.object(mqtt_bridge, "_enqueue_task_event"))
         self.publish = self.enterContext(patch.object(mqtt_bridge, "_publish_or_queue_task_result"))
-        self.enterContext(patch.object(mqtt_bridge.threading, "Thread", _ImmediateThread))
+        # Only run bridge jobs inline. Windows subprocess pipes require real concurrent reader threads.
+        self.enterContext(patch.object(mqtt_bridge, "threading",
+            SimpleNamespace(**{**vars(mqtt_bridge.threading), "Thread": _ImmediateThread})))
         self.enterContext(patch("agent_gateway._find_codex_desktop_cli", return_value="codex"))
         self.enterContext(patch("task_workspace.task_workspace", return_value=Path(temporary)))
 
@@ -258,6 +260,45 @@ class MqttPhonePlannerSessionTests(unittest.TestCase):
             self.assertTrue(options["conversation_id"].startswith("phone-planner-v1:answer:"))
             self.assertIn("Only this line", options["planner_evidence"])
             self.assertNotIn("Only this line", args[1])
+            self.assertFalse(self.server.steers)
+
+    @patch.object(mqtt_bridge, "get_client", return_value={"paired": True})
+    @patch.object(mqtt_bridge, "has_full_executor", return_value=True)
+    @patch.object(mqtt_bridge, "_receipt_binding_for_client", return_value="binding")
+    def test_composer_uses_verified_chunked_files_and_never_steers(self, _binding, _grant, _client):
+        import input_attachment_transfer as transfer
+        from codex_realtime_voice import VoiceCalls
+        from private_voice_messages import PREFIX
+        turn = PREFIX + "a0000000-1111-2222-3333-444444444444"
+        case = self.inline_case(b'{"conversation":["Friday"]}', turn)
+        case["files"] = []
+        case.pop("voice_input_b64")
+        route = case["route"]
+        with (tempfile.TemporaryDirectory() as root, patch.object(transfer, "task_workspace", return_value=Path(root)),
+              patch.object(mqtt_bridge, "codex_voice_calls", VoiceCalls())):
+            for index, (name, mime, data) in enumerate([
+                    ("agenda.txt", "text/plain", b"Delivery on Friday"),
+                    ("picture.png", "image/png", b"synthetic-image"),
+                    ("voice-display.txt", "text/plain", b'{"conversation":["Friday"]}')]):
+                digest = hashlib.sha256(data).hexdigest()
+                ident = "chosen" if index == 2 else "part-" + str(index)
+                transfer_id = transfer.transfer_id_for(route, "conversation-1", "phone-step-1", turn, ident, digest)
+                manifest = dict(client_route_id=route, conversation_id="conversation-1", task_id="phone-step-1",
+                    turn_id=turn, contact_id="codex", client_message_id="message-1", transfer_id=transfer_id,
+                    attachment_id=ident, attachment_ordinal=index, name=name, mime_type=mime, sha256=digest,
+                    size_bytes=len(data), chunk_count=1, chunk_size_bytes=transfer.ATTACHMENT_CHUNK_BYTES)
+                receipt = transfer.ingest_verified_stream(manifest, [data], client_route_id=route)
+                case["files"].append(receipt.descriptor())
+            self.start_step(1, **case)
+            self.assertEqual(1, len(self.server.start_calls), self.manager.current.error)
+            args, options = self.server.start_calls[0]
+            sources = options["private_sources"]
+            self.assertTrue(options["conversation_id"].startswith("phone-planner-v1:answer:"))
+            self.assertIn("Delivery on Friday", sources.evidence)
+            self.assertIn("conversation", sources.evidence)
+            self.assertNotIn("Friday", args[1])
+            self.assertEqual(1, len(sources.image_paths()))
+            self.assertEqual([], options["image_paths"])
             self.assertFalse(self.server.steers)
 
     @patch.object(mqtt_bridge, "get_client", return_value={"paired": True})

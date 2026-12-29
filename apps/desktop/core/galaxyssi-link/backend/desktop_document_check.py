@@ -183,6 +183,18 @@ def _evidence(output, required, excluded):
 
 
 def inspect_text(ext, data, required, excluded, stopped):
+    return _parse(ext, data, required, excluded, stopped, extract=False)
+
+
+def private_document_text(ext, data, stopped):
+    """Separate read-only path for documents explicitly sent to the meeting assistant."""
+    result = _parse(ext, data, [], [], stopped, extract=True)
+    if not isinstance(result, str) or not result.strip():
+        raise ValueError("No complete text available for this document")
+    return result
+
+
+def _parse(ext, data, required, excluded, stopped, *, extract):
     if ext not in SUPPORTED:
         return {"status": "unsupported"}
     job = None
@@ -195,7 +207,10 @@ def inspect_text(ext, data, required, excluded, stopped):
         # The text reader does not need the Desktop agent's credentials or service settings.
         env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG")
                if key in os.environ}
-        child = subprocess.Popen([sys.executable, "-I", "-B", str(Path(__file__).resolve())], env=env,
+        command = [sys.executable, "-I", "-B", str(Path(__file__).resolve())]
+        if extract:
+            command.append("--private-document")
+        child = subprocess.Popen(command, env=env,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if job:
@@ -206,6 +221,10 @@ def inspect_text(ext, data, required, excluded, stopped):
             try:
                 output, _ = child.communicate(packet, timeout=0.25)
                 collected = True
+                if extract:
+                    if child.returncode or len(output) > 1024 * 1024:
+                        raise ValueError("Document could not be extracted")
+                    return json.loads(output)
                 if child.returncode or len(output) > 1024:
                     return {"status": "unreadable"}
                 return _evidence(output, required, excluded)
@@ -228,6 +247,16 @@ if __name__ == "__main__":
     try:
         extension, positive, negative = json.loads(sys.stdin.buffer.readline(16384))
         blob = sys.stdin.buffer.read(16 * 1024 * 1024 + 1)
-        print(json.dumps(_match(extension, blob, positive, negative)))
+        if sys.argv[1:] == ["--private-document"]:
+            if extension not in SUPPORTED or len(blob) > 16 * 1024 * 1024:
+                raise ValueError()
+            parts = []
+            for block in _units(extension, blob):
+                if len(parts) >= MAX_UNITS or not block or not block.strip():
+                    raise ValueError()
+                parts.append(block)
+            print(json.dumps(_bounded_text(parts)))
+        else:
+            print(json.dumps(_match(extension, blob, positive, negative)))
     except Exception:
         print('{"status":"unreadable"}')

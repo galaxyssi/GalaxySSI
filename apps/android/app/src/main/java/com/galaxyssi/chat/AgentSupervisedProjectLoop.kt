@@ -389,7 +389,7 @@ internal object AgentSupervisedProjectLoop {
         maximumCharacters: Int = MAX_PROMPT_CHARACTERS
     ): String {
         if (VoiceTaskRoute.isQuestion(request.executionTurnId))
-            return VoiceDesktopPlan.questionPrompt() + "\nUser goal:\n" + request.goal
+            return VoiceDesktopPlan.questionPrompt(VoiceTaskRoute.isMessage(request.executionTurnId)) + "\nUser goal:\n" + request.goal
         val progress = AgentPlanningTiming.measure("progress") {
             AgentSupervisedProjectProgressSnapshotCache.compile(request.executionHistory)
         }
