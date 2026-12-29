@@ -1995,7 +1995,8 @@ open class MainActivity : Activity(), GalaxySSIMqttClient.Listener {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQUEST_VOICE_MESSAGE_CAMERA || requestCode == REQUEST_VOICE_MESSAGE_FILES) {
+        if (requestCode == REQUEST_VOICE_MESSAGE_CAMERA || requestCode == REQUEST_VOICE_MESSAGE_FILES ||
+            requestCode == REQUEST_VOICE_MESSAGE_EDIT) {
             agentVoiceConversation?.meeting?.messages?.picked(requestCode, resultCode, data)
             return
         }

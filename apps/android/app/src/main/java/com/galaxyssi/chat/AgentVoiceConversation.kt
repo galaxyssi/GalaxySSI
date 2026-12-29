@@ -373,6 +373,7 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
             handleVoiceReturn(activity.intent)
             realtime?.returned()
         }
+        meeting?.messages?.onForeground(value)
     }
 
     fun handleVoiceReturn(intent: Intent?) {
