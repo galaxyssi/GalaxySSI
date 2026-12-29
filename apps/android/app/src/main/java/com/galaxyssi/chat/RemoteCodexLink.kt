@@ -53,7 +53,35 @@ internal class RemoteCodexLink(
         private val sender = Executors.newSingleThreadExecutor()
         private fun id() = UUID.randomUUID().toString().replace("-", "")
 
+        fun connectorStatus(context: Context, link: GalaxySSILinkProtocol.ServerLink, payload: JSONObject) {
+            if (link.fullDesktopExecutor && payload.opt("codex_notices_v1") == true) {
+                notifications(context, link.desktopId, link.routes.clientRouteId)
+            }
+        }
+
+        private fun notifications(context: Context, desktop: String, route: String, event: JSONObject? = null) {
+            val app = context.applicationContext
+            sender.execute {
+                runCatching {
+                    val target = CodexVoiceLink.pairedTargets(app, "").singleOrNull {
+                        it.fullExecutor && it.desktop == desktop && it.route == route
+                    } ?: return@execute
+                    val fields = JSONObject().put("type", "codex_remote").put("client_route_id", route)
+                    if (event == null) {
+                        fields.put("op", "watch").put("notify_preview_v1", true)
+                    } else {
+                        val ack = RemoteCodexNotices.receive(app, target, event) ?: return@execute
+                        fields.put("op", "notice_ack").put("event_id", ack)
+                    }
+                    GalaxySSIMqttClient.publishDesktopControlPayload(desktop, fields, durable = false,
+                        clientRouteId = route, transient = true)
+                }.onFailure { android.util.Log.w("GalaxySSICodex", "Notification deferred: " + it.javaClass.simpleName) }
+            }
+        }
+
         fun receive(context: Context, desktop: String, payload: JSONObject) {
+            if (payload.optString("op") == "notice")
+                return notifications(context, desktop, payload.optString("client_route_id"), payload)
             val link = sessions[payload.optString("session_id")] ?: return
             if (desktop == link.target.desktop && payload.optString("client_route_id") == link.target.route &&
                 link.paired(context)) link.deliver(payload)

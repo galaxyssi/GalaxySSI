@@ -91,4 +91,11 @@
     <string name="remote_codex_image_loading">加载图片中…</string>
     <string name="remote_codex_image">会话图片</string>
     <string name="remote_codex_image_retry">图片暂不可用 · 重试</string>
+    <string name="remote_codex_notifications">Codex 会话</string>
+    <string name="remote_codex_new_message">有新消息</string>
+    <string name="remote_codex_notice_task">任务：%1$s</string>
+    <string name="remote_codex_notice_result">结果：%1$s</string>
+    <string name="remote_codex_notice_question">问题：%1$s</string>
+    <string name="remote_codex_notice_approval">待审批：%1$s</string>
+    <string name="remote_codex_notice_dot_unread">Dot 有 %1$d 条未读消息</string>
 </resources>

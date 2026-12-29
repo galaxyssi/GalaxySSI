@@ -73,7 +73,7 @@ def _has_writer(home, thread):
     return False
 
 
-def _waiting_for_input(con, thread, turn):
+def _pending_questions(con, thread, turn):
     # Async questions can coexist with a running turn and no activeFlags.
     # Keep ordinary user text inside SQLite; only structured replies need parsing.
     pending = set()
@@ -117,8 +117,8 @@ def _waiting_for_input(con, thread, turn):
                     pending.discard((call, index))
     except sqlite3.Error:
         # Older installations may have the turn projection but no item index.
-        return False
-    return bool(pending)
+        return set()
+    return pending
 
 
 def native_turns(server, ids):
@@ -127,12 +127,115 @@ def native_turns(server, ids):
     path = env.get("CODEX_HOME") or (Path(profile) / ".codex" if profile else None)
     if not path:
         return {}
-    home = Path(path)
+    return _turns(Path(path), ids)
+
+
+def notice_turns(home, since):
+    """Only active writers and recently terminal turns, never a full replay of old replies."""
+    return _turns(home, None, since)
+
+
+def notice_excerpt(value, limit=480):
+    """Compact public text for the shade, without Markdown markup or link targets."""
+    if not isinstance(value, str):
+        return ""
+    text = value[:4096].strip()
+    if text.startswith("<"):
+        return ""
+    text = re.sub(r"(?ms)^\s*(?:\x60{3}|~~~).*?(?:^(?:\x60{3}|~~~)[^\n]*|\Z)", " ", text)
+    text = re.sub(r"!?\[([^\]\n]*)\]\([^)\n]*\)", r"\1", text)
+    text = re.sub(r"(?m)^[ \t]*(?:#{1,6}|[-*+>])\s+", "", text)
+    text = text.replace("**", "").replace("\x60", "")
+    text = " ".join("".join(c for c in text if c.isprintable() or c.isspace()).split())
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "\u2026"
+
+
+def notice_task(value):
+    """Keep the user's request, not attachment paths or the previous voice transcript."""
+    if not isinstance(value, str):
+        return ""
+    value = value.strip()
+    if value.startswith(("# Files mentioned by the user:", "# Files pasted by the user:")):
+        value = value.partition("## My request:")[2]
+    if value.startswith("<realtime_delegation>"):
+        request = re.match(r"<realtime_delegation>\s*<input>(.*?)</input>", value, re.S)
+        value = request[1] if request else ""
+    return notice_excerpt(value, 160)
+
+
+def notice_text(home, thread, turn, state, pending):
+    """Read only the specific turn which caused a notification, never the latest unrelated turn."""
+    result = {}
+    try:
+        db = home / "thread_history_1.sqlite"
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=0.1)) as con:
+            con.execute("PRAGMA query_only=ON")
+            args = (thread, turn)
+            prompts = con.execute("""
+                SELECT substr(json_extract(part.value,'$.text'),1,4096)
+                FROM thread_items t, json_each(t.item_json,'$.content') part
+                WHERE t.thread_id=? AND t.turn_id=? AND t.item_type='userMessage'
+                    AND json_extract(part.value,'$.type')='text'
+                ORDER BY t.rollout_ordinal, part.key
+            """, args)
+            for (value,) in prompts:
+                if task := notice_task(value):
+                    result["task"] = task
+                    break
+            detail = ""
+            if state == "completed":
+                # Only use an unphased public reply on older versions. Commentary,
+                # questions, reasoning and command results are not a final answer.
+                answer = con.execute("""
+                    SELECT substr(json_extract(item_json,'$.text'),1,4096)
+                    FROM thread_items WHERE thread_id=? AND turn_id=? AND item_type='agentMessage'
+                        AND coalesce(json_extract(item_json,'$.phase'),'') IN ('final_answer','finalAnswer','')
+                        AND coalesce(json_extract(item_json,'$.delivery'),'') != 'async'
+                        AND coalesce(json_array_length(item_json,'$.questions'),0)=0
+                        AND json_type(item_json,'$.text')='text'
+                    ORDER BY (coalesce(json_extract(item_json,'$.phase'),'')!='') DESC, rollout_ordinal DESC LIMIT 1
+                """, args).fetchone()
+                if answer:
+                    detail = answer[0]
+            elif state == "input":
+                questions = con.execute("""
+                    SELECT t.item_id, q.key, substr(coalesce(json_extract(q.value,'$.title'),
+                        json_extract(q.value,'$.question')),1,1024)
+                    FROM thread_items t, json_each(t.item_json,'$.questions') q
+                    WHERE t.thread_id=? AND t.turn_id=? AND t.item_type='agentMessage'
+                        AND json_extract(t.item_json,'$.delivery')='async'
+                    ORDER BY t.rollout_ordinal DESC, q.key
+                """, args)
+                detail = " ".join(text for item, index, text in questions
+                                  if (item, index) in pending and isinstance(text, str))
+            elif state == "approval":
+                approval = con.execute("""
+                    SELECT substr(json_extract(item_json,'$.justification'),1,1024)
+                    FROM thread_items WHERE thread_id=? AND turn_id=?
+                        AND item_type IN ('commandExecution','fileChange','approvalRequest')
+                        AND json_extract(item_json,'$.status') IN ('waitingOnApproval','pendingApproval')
+                    ORDER BY rollout_ordinal DESC LIMIT 1
+                """, args).fetchone()
+                if approval:
+                    detail = approval[0]
+            if excerpt := notice_excerpt(detail):
+                result["detail"] = excerpt
+    except (sqlite3.Error, ValueError, OSError):
+        # An older projection or a busy writer must not block the status itself.
+        pass
+    return result
+
+
+def _turns(home, ids, since=None):
     db = home / "thread_history_1.sqlite"
     result = {}
     try:
         with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=0.1)) as con:
             con.execute("PRAGMA query_only=ON")
+            if ids is None:
+                ids = [row[0] for row in con.execute(
+                    "SELECT DISTINCT thread_id FROM thread_turns WHERE completed_at >= ? OR "
+                    "(completed_at IS NULL AND status='inProgress')", (since,))]
             for thread in ids:
                 row = con.execute(
                     "SELECT turn_id,status,started_at,completed_at FROM thread_turns "
@@ -143,9 +246,13 @@ def native_turns(server, ids):
                 turn, status, started, finished = row
                 if status == "inProgress" and (finished is not None or not _has_writer(home, thread)):
                     continue
+                if since is not None and status != "inProgress" and (type(finished) is not int or finished < since):
+                    continue
                 result[thread] = dict(id=turn, status=status, startedAt=started, completedAt=finished)
-                if status == "inProgress" and _waiting_for_input(con, thread, turn):
+                if status == "inProgress" and (questions := _pending_questions(con, thread, turn)):
                     result[thread]["waitingOnUserInput"] = True
+                    if since is not None:
+                        result[thread]["pending"] = frozenset(questions)
     except (sqlite3.Error, ValueError, OSError):
         # Other app versions may have no projection, or a different schema.
         return {}

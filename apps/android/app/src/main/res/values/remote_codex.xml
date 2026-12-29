@@ -92,4 +92,11 @@
     <string name="remote_codex_image_loading">Loading image…</string>
     <string name="remote_codex_image">Conversation image</string>
     <string name="remote_codex_image_retry">Image unavailable · Retry</string>
+    <string name="remote_codex_notifications">Codex conversations</string>
+    <string name="remote_codex_new_message">New message</string>
+    <string name="remote_codex_notice_task">Task: %1$s</string>
+    <string name="remote_codex_notice_result">Result: %1$s</string>
+    <string name="remote_codex_notice_question">Question: %1$s</string>
+    <string name="remote_codex_notice_approval">Approval requested: %1$s</string>
+    <string name="remote_codex_notice_dot_unread">Dot · Unread: %1$d</string>
 </resources>

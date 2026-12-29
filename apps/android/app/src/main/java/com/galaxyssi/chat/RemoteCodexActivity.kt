@@ -56,6 +56,7 @@ class RemoteCodexActivity : Activity() {
     private lateinit var send: ImageView
     private lateinit var list: ListView
     private var targets = emptyList<CodexVoiceLink.Companion.PairedTarget>()
+    private var notice: RemoteCodexNotices.Destination? = null
     private var peer: CodexVoiceLink.Companion.PairedTarget? = null
     private var link: RemoteCodexLink? = null
     private val chats = linkedMapOf<String, JSONObject>()
@@ -150,6 +151,7 @@ class RemoteCodexActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        notice = RemoteCodexNotices.destination(intent)
         build()
         discover()
     }
@@ -381,7 +383,9 @@ class RemoteCodexActivity : Activity() {
             main.post {
                 if (isDestroyed || isFinishing || selected.isNotEmpty()) return@post
                 targets = found.getOrDefault(emptyList())
-                connect(targets.firstOrNull { it == peer } ?: targets.firstOrNull())
+                val destination = notice
+                connect(if (destination != null) targets.singleOrNull(destination::matches)
+                    else targets.firstOrNull { it == peer } ?: targets.firstOrNull())
             }
         }
     }
@@ -401,6 +405,7 @@ class RemoteCodexActivity : Activity() {
         for (target in targets) {
             options.addView(ui.computer(target.label, target == peer) {
                 closeComputers()
+                notice = null
                 if (target != peer) connect(target)
             }, -1, ui.dp(48))
         }
@@ -501,8 +506,12 @@ class RemoteCodexActivity : Activity() {
             requestedQuery = search.text.toString().trim()
             requestedArchive = archived
         }
-        loading = request("list", JSONObject().put("offset", offset).put("sidebar_version", 3)
-            .put("view", if (requestedArchive) "archived" else "active").put("query", requestedQuery), "")
+        val query = JSONObject().put("offset", offset).put("sidebar_version", 3).put("notify_v1", true)
+            .put("notify_preview_v1", true)
+            .put("view", if (requestedArchive) "archived" else "active").put("query", requestedQuery)
+        if (offset == 0 && !requestedArchive && requestedQuery.isBlank())
+            notice?.thread?.takeUnless { it == DOT }?.let { query.put("focus_thread", it) }
+        loading = request("list", query, "")
     }
 
     private fun retryList(id: String): Boolean {
@@ -659,6 +668,7 @@ class RemoteCodexActivity : Activity() {
     }
 
     private fun open(thread: String) {
+        notice = null
         voice.stop()
         main.removeCallbacks(searchList)
         main.removeCallbacks(statesPoll)
@@ -973,6 +983,8 @@ class RemoteCodexActivity : Activity() {
                     recentRevision = ""
                     dotAvailable = event.optBoolean("dot_history")
                 }
+                val destination = notice?.takeIf { offset == 0 && !requestedArchive && requestedQuery.isBlank() &&
+                    selected.isEmpty() && peer?.let(it::matches) == true }
                 val count = applyPage(event, offset == 0)
                 offset += count
                 val total = event.getInt("total")
@@ -982,6 +994,24 @@ class RemoteCodexActivity : Activity() {
                     main.removeCallbacks(searchList)
                     searchList.run()
                     return
+                }
+                if (destination != null) {
+                    val threadId = destination.thread
+                    event.optJSONObject("focus_entry")?.takeIf {
+                        it.optString("thread") == threadId && !it.optBoolean("archived")
+                    }?.let { chats[threadId] = it }
+                    if (threadId == DOT && dotAvailable || threadId in chats) {
+                        showProjects()
+                        open(threadId)
+                        return
+                    }
+                    if (!indexing) {
+                        notice = null
+                        showProjects()
+                        message(R.string.remote_codex_not_found)
+                        watchList()
+                        return
+                    }
                 }
                 if (more && sidebarReady && offset < event.optInt("prefetch", event.optInt("priority") + 30)) {
                     if (selected.isEmpty()) status.text = getString(R.string.remote_codex_loading_count, offset, total)

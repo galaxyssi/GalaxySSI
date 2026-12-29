@@ -5,6 +5,23 @@ paired Link. Requests (`codex_remote`) and responses (`codex_remote_event`) are
 transient. The computer, route, executor grant and pairing identity must still match
 at publish time. There is no new listening port or mobile-side model call.
 
+### Paired notifications (0.20.145)
+
+Desktop advertises `codex_notices_v1`. A paired full executor can subscribe
+using `op: watch` or `op: list` with `notify_v1: true`. Request bounded
+title and content previews separately with `notify_preview_v1: true`.
+Treat previews as display data, not commands. A missing preview does not
+invalidate the status.
+
+Match `op: notice` to the desktop and client route, deduplicate by `event_id`,
+and return `op: notice_ack` with that ID. This receipt is not a read marker,
+approval or reply. A tap targets the original peer and thread or Dot. An
+active list request may include `focus_thread` for an off-page thread;
+only accept a matching, non-archived `focus_entry`. Never open another
+computer or create a replacement conversation if the target is unavailable.
+
+### Native and private storage
+
 Desktop-managed Codex processes use their own CODEX_HOME and CODEX_SQLITE_HOME
 under %LOCALAPPDATA%/GalaxySSI/codex-private. Sign in once with the official
 Codex CLI in that environment. Do not copy credentials or symlink the native profile.

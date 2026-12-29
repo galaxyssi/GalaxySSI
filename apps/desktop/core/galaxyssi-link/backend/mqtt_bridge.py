@@ -8425,10 +8425,20 @@ def _dispatch_application_payload(mqttc, paired_client, wire_payload, applicatio
 
     if payload.get("type") == "codex_remote":
         from remote_codex import remote
+        from remote_codex_notices import notices
         owner = _remote_codex_owner(paired_client)
         stamp = application_envelope.get("sent_at")
         if (owner and payload.get("client_route_id") == client_route_id and payload.get("desktop_id") == desktop_id()
                 and type(stamp) is int and abs(time.time() * 1000 - stamp) <= 120_000):
+            op = payload.get("op")
+            if op == "notice_ack":
+                notices.ack(client_route_id, owner, payload.get("event_id"))
+                return
+            if op == "watch" or (op == "list" and payload.get("notify_v1") is True):
+                notices.watch(sys.modules[__name__], client_route_id, owner,
+                              previews=payload.get("notify_preview_v1") is True)
+                if op == "watch":
+                    return
             remote.receive(client_route_id, owner, payload,
                 lambda event: _publish_phone_payload(mqttc, wire_payload, event, durable=False, codex_recipient=owner),
                 lambda: _remote_codex_owner(_wire_client(wire_payload)) == owner)
@@ -10220,6 +10230,7 @@ def publish_connector_status(mqttc=None, reason: str = "status_update", client_r
         "voice_inline_v1": True,
         "result_questions_v1": True,
         "private_messages_v1": True,
+        "codex_notices_v1": True,
         "delivery_trace": _desktop_trace(_trace_event("desktop_connector_status", reason)),
         "time": time.time(),
     }
@@ -11163,6 +11174,8 @@ def start_background():
 
 
 def stop():
+    from remote_codex_notices import notices
+    notices.close()
     codex_voice_calls.stop()
     global client, running, codex_app_server, presence_thread, outbound_retry_thread, codex_warm_thread, transport_probe_thread, mqtt_worker_thread, mqtt_supervisor_thread
     global inbound_route_accepting
