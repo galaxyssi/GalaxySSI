@@ -39,15 +39,20 @@ internal object AgentVisualTurnPolicy {
         }.joinToString("\n")
     }
 
+    fun imageOnly(goal: String, attachments: List<AgentInputAttachment>): Boolean =
+        goal.isBlank() && attachments.isNotEmpty() && attachments.all { it.isImage && !it.isHistoricalReference }
+
     fun goalWithAttachmentEvidence(
         userGoal: String,
         attachments: List<AgentInputAttachment>,
         evidence: String
     ): String = buildString {
         val historicalOnly = attachments.all { it.isHistoricalReference }
-        append(userGoal).append("\n\n")
+        if (userGoal.isNotBlank()) append(userGoal).append("\n\n")
         append(if (historicalOnly) HISTORICAL_INPUT_HEADER else ATTACHED_INPUT_HEADER).append('\n')
         append(evidence)
+        // The attachment manifest is transport data. Do not turn it into a request.
+        if (imageOnly(userGoal, attachments)) return@buildString
         if (attachments.count { !it.isHistoricalReference } > 1) append('\n').append(READING_REPORT)
         instruction(attachments).takeIf(String::isNotBlank)?.let { append("\n\n").append(it) }
         if (!historicalOnly) {

@@ -1,5 +1,7 @@
 package com.galaxyssi.chat
 
+import android.content.Context
+import android.net.Uri
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -32,7 +34,7 @@ internal class MeetingAgentJournal(
     private var timer: Job? = null
     private val blockSize = 5
 
-    suspend fun history(before: Long?): VoiceDisplayHistory.Page = withContext(Dispatchers.IO) {
+    suspend fun history(before: Long?, context: Context): VoiceDisplayHistory.Page = withContext(Dispatchers.IO) {
         fun allowed() = VoiceDisplayHistory.allowed(store.conversation(conversationId), conversationId)
         val empty = VoiceDisplayHistory.Page(emptyList(), null)
         if (!allowed()) return@withContext empty
@@ -45,7 +47,14 @@ internal class MeetingAgentJournal(
                 if (!VoiceDisplayHistory.eligible(preview, conversationId, openedAt)) continue
                 val entry = if (preview.textChunkCount > 0 || preview.richOutputChunkCount > 0)
                     store.fullEntry(preview.id) ?: continue else preview
-                results += VoiceDisplayHistory.rows(entry, conversationId, openedAt)
+                results += VoiceDisplayHistory.rows(entry, conversationId, openedAt) { block ->
+                    runCatching {
+                        val uri = Uri.parse(block.uri)
+                        if (uri.scheme == "content" && LocalAttachmentUris.resolve(context, uri) != null) block.uri
+                        else AgentAttachmentWorkspaceStager.restore(context, conversationId, entry.turnId,
+                            listOf(block), requireExactId = true).singleOrNull()?.uri?.toString()
+                    }.getOrNull()
+                }
             }
             cursor = page.nextBeforeSequence
         } while (results.isEmpty() && cursor != null)

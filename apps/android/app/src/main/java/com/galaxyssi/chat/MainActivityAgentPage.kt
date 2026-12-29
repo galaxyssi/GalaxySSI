@@ -1578,7 +1578,8 @@ internal fun MainActivity.submitAgentGoal(
             renderAgentInputAttachments()
         }
     }
-    val baseGoal = goal.ifBlank { getString(R.string.agent_attachment_default_goal) }
+    val baseGoal = if (AgentVisualTurnPolicy.imageOnly(goal, attachments)) ""
+        else goal.ifBlank { getString(R.string.agent_attachment_default_goal) }
     agentTurnGoals[turnId] = displayGoal.ifBlank { attachmentLabel }.ifBlank { baseGoal }
     if (agentTurnGoals.size > 2_000) {
         agentTurnGoals.keys.take(400).forEach(agentTurnGoals::remove)
@@ -1590,7 +1591,11 @@ internal fun MainActivity.submitAgentGoal(
             allowsModelTeamTurn(conversation, goal, attachments.isNotEmpty(), requestedMembers.isNotEmpty() ||
                 explicitMembers.isNotEmpty() || CollaborationGroupStore.cached(conversation.id) != null)
     }
-    val richOutputJson = AgentRichContentCodec.encode((composerFiles ?: attachments).map(AgentInputAttachment::richBlock))
+    // Storage requires a nonempty text field. Keep its filename label separate from an actual caption.
+    val richOutputJson = AgentRichContentCodec.encode((composerFiles ?: attachments).map { file ->
+        val block = file.richBlock()
+        block.copy(metadata = block.metadata + ("input_caption" to displayGoal.isNotBlank().toString()))
+    })
     agentSubmissionExecutor.execute {
         val previous = if (delegation == AgentCodexDelegation.PREVIOUS && attachments.isEmpty()) {
             runCatching {
@@ -2090,7 +2095,8 @@ internal fun MainActivity.continueAgentGoalSubmission(
             runOnUiThread { refreshAgentTranscriptWindow(conversationId) }
             return@execute
         }
-        var executionGoal = if (clarification.mode == AgentClarificationMode.ASK_WITH_MODEL) {
+        var executionGoal = if (clarification.mode == AgentClarificationMode.ASK_WITH_MODEL &&
+            !AgentVisualTurnPolicy.imageOnly(originalGoal, turnAttachments)) {
             buildString {
                 append(getString(R.string.agent_attachment_default_goal))
                 if (turnAttachments.isNotEmpty()) {

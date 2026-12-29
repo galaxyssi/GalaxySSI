@@ -116,7 +116,9 @@ class PrivateMessages:
         if not call.private_enabled or not isinstance(message, dict):
             return
         chat, turn, question, reply = (message.get(k) for k in ("conversation", "turn", "question", "reply"))
-        if (not all(isinstance(s, str) for s in (chat, turn, question, reply)) or not question.strip()
+        attachment_only = message.get("attachment_only") is True and question == ""
+        if (not all(isinstance(s, str) for s in (chat, turn, question, reply))
+                or (not question.strip() and not attachment_only)
                 or not MESSAGE_ID.fullmatch(turn) or hashlib.sha256(chat.encode()).hexdigest() != call.project_chat
                 or len(question) + len(reply) > 128 * 1024):
             return
