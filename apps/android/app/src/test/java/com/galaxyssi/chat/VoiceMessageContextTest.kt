@@ -7,6 +7,54 @@ import org.junit.Test
 class VoiceMessageContextTest {
     private val route = VoiceTaskRoute("desktop", "paired", "desktop", "contact", answerOnly = true)
 
+    @Test fun aDocumentUsesOnlyExplicitInputEvenWhenMeetingExceedsVoiceSnapshotLimit() {
+        val context = VoiceMessageContext()
+        val longMeeting = listOf(MeetingTranscript.Line("00:01", "x".repeat(VoiceMessageContext.MAX_BYTES), 1L))
+        val question = "Compare the selected files"
+        assertNull(context.submission(route, longMeeting, question, hasAttachments = false))
+        val input = context.submission(route, longMeeting, question, hasAttachments = true)!!
+        assertEquals(question, input.goal)
+        assertNull(input.voiceRoute)
+        assertNull(input.snapshot)
+        val text = context.submission(route, emptyList(), question, hasAttachments = false)!!
+        assertEquals(route, text.voiceRoute)
+        assertEquals(question, JSONObject(text.snapshot!!).getString("question"))
+    }
+
+    @Test fun realAgentTurnAndVoiceReferenceCannotSubstituteForEachOther() {
+        val context = VoiceMessageContext()
+        val id = java.util.UUID.randomUUID().toString()
+        val sent = context.submitted(id, "Check it", listOf("photo.jpg", "table.csv"))
+        assertTrue(sent.agentAttachment)
+        assertFalse(VoiceTaskRoute.owns(sent.turn))
+        assertTrue(VoiceTaskRoute.isMessage(sent.reference))
+        assertEquals(id, sent.turn)
+        val answer = MeetingAnswer("chat", id)
+        val entry = AgentTranscriptEntry("id", AgentTranscriptRole.ASSISTANT, "110", 1L,
+            conversationId = "chat", turnId = id)
+        val wrong = listOf(entry.copy(turnId = sent.reference), entry.copy(conversationId = "other"),
+            entry.copy(id = "agent-stream-one"), entry.copy(dedupeKey = "approval:one"))
+        assertNull(answer.reply(wrong, sent))
+        assertNull(answer.reply(listOf(entry)))
+        assertNull(answer.reply(listOf(entry), context.submitted(route.newTurn(true), "Next", emptyList())))
+        sent.reply = requireNotNull(answer.reply(wrong + entry, sent))
+        assertEquals("110", context.recent().first().reply)
+        assertTrue(context.snapshot(emptyList(), "Why?")!!.contains("110"))
+    }
+
+    @Test fun attachmentDoesNotMasqueradeAsARejectedProjectCommand() {
+        val speech = VoiceProjectAdmission()
+        assertFalse(speech.unrelatedToAttachmentSpeech(null))
+        assertTrue(speech.unrelatedToAttachmentSpeech(100))
+        speech.reset(90)
+        speech.finish("Read the photo")
+        assertTrue(speech.unrelatedToAttachmentSpeech(100))
+        speech.reset(110)
+        assertFalse(speech.unrelatedToAttachmentSpeech(100))
+        speech.finish("Continue the project")
+        assertFalse(speech.unrelatedToAttachmentSpeech(120))
+    }
+
     @Test fun onlyTheBoundPeerCanRestorePrivateMessages() {
         val row = JSONObject().put("voice_input", true).put("voice_route", route.copy(fingerprint = "key").toJson())
         assertTrue(VoiceMessageContext.samePeer(row, "desktop", "paired", "contact", "key"))

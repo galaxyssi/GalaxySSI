@@ -71,6 +71,10 @@ internal data class VoiceTaskRoute(val desktop: String, val route: String, val t
         }
         private const val QUESTION = "rtvoice-answer-"
         private const val MESSAGE = "rtvoice-answer-message-"
+        fun messageReference(agentTurn: String): String {
+            require(UUID.fromString(agentTurn).toString() == agentTurn)
+            return MESSAGE + agentTurn
+        }
         fun isMessage(turn: String) = turn.startsWith(MESSAGE)
         fun isQuestion(turn: String) = turn.startsWith(QUESTION)
         fun validQuestionInput(turn: String, count: Int) =
@@ -1365,6 +1369,9 @@ internal class VoiceTaskHandoff(
     private fun rejectProposal(item: VoiceProposal, reason: Int) {
         link.taskStatus(item.token, "declined")
         reviewStates[item.token] = "not_approved"
+        // Keep the rejection, but do not attribute an unsolicited project proposal to a file send.
+        if (reason == R.string.voice_project_repeat &&
+            projectAdmission.unrelatedToAttachmentSpeech(meeting.messages.lastAgentAttachmentAt)) return
         if (available()) {
             val message = host.getString(reason)
             meeting.showTaskStatus(item.token, message, R.string.agent_status_blocked)

@@ -5,7 +5,20 @@ import org.json.JSONObject
 
 /** Only messages explicitly sent from this dialog are referenceable by its voice peer. */
 internal class VoiceMessageContext {
-    data class Message(val turn: String, val question: String, val files: List<String>, var reply: String = "")
+    data class Message(val turn: String, val question: String, val files: List<String>, var reply: String = "") {
+        val agentAttachment = files.isNotEmpty() && !VoiceTaskRoute.owns(turn)
+        // This is a reference for the live reader, never the ID of a second execution.
+        val reference = if (agentAttachment) VoiceTaskRoute.messageReference(turn) else turn
+    }
+
+    data class Submission(val goal: String, val voiceRoute: VoiceTaskRoute?, val snapshot: String?)
+
+    fun submission(route: VoiceTaskRoute, lines: List<MeetingTranscript.Line>, typed: String,
+                   hasAttachments: Boolean): Submission? {
+        if (hasAttachments) return Submission(typed, null, null)
+        return Submission(typed, route, snapshot(lines, typed) ?: return null)
+    }
+
     private val messages = mutableListOf<Message>()
     var firstLine = 0
         private set
@@ -16,8 +29,10 @@ internal class VoiceMessageContext {
     }
 
     fun submitted(turn: String, question: String, files: List<String>): Message {
-        check(VoiceTaskRoute.isMessage(turn))
-        return Message(turn, question, files.toList()).also { messages.add(it) }
+        val message = Message(turn, question, files.toList())
+        check(VoiceTaskRoute.isMessage(message.reference))
+        messages.add(message)
+        return message
     }
 
     fun recent() = messages.takeLast(16)
@@ -50,11 +65,7 @@ internal class VoiceMessageContext {
                 peer.has("peer_digest") && VoiceTaskRoute.samePeer(peer, fingerprint)
         }
 
-        fun supported(file: AgentInputAttachment): Boolean {
-            val ext = file.displayName.substringAfterLast('.', "").lowercase()
-            return !file.isHistoricalReference && file.sizeBytes in 1..MAX_AGENT_ATTACHMENT_BYTES &&
-                if (file.isImage) file.mimeType.lowercase() in setOf("image/png", "image/jpeg", "image/webp")
-                else ext in setOf("pdf", "docx", "xlsx", "pptx", "md", "csv", "txt")
-        }
+        fun supported(file: AgentInputAttachment) =
+            !file.isHistoricalReference && file.sizeBytes in 1..MAX_AGENT_ATTACHMENT_BYTES
     }
 }

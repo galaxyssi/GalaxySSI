@@ -456,6 +456,7 @@
     <string name="meeting_private_reply">Private · Agent</string>
     <string name="meeting_private_prompt">Analyze the selected attachments in the context of our conversation.</string>
     <string name="meeting_private_busy">Analyzing…</string>
+    <string name="meeting_private_update_desktop">Not sent. Connect to a Desktop with voice messages enabled (0.20.139 or later) and retry.</string>
     <string name="meeting_private_limit">This context is too large. Select a shorter section with the meeting assistant.</string>
     <string name="meeting_private_format">Choose an image, PDF, TXT, MD, CSV, DOCX, XLSX or PPTX file.</string>
     <string name="meeting_private_route">Audio output</string>

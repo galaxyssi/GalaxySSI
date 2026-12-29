@@ -78,10 +78,15 @@ internal class MeetingResults {
     fun clear() = answers.clear()
 }
 
-/** A pending question is not a voice command. Only the final answer for this exact turn can fill it. */
+/** Only an exact private question or a registered Agent attachment turn can fill this answer. */
 internal class MeetingAnswer(val conversation: String, val turn: String) {
-    fun reply(entries: List<AgentTranscriptEntry>): String? {
-        if (!VoiceTaskRoute.isQuestion(turn) || conversation.isBlank()) return null
+    fun reply(entries: List<AgentTranscriptEntry>, submitted: VoiceMessageContext.Message? = null): String? =
+        entry(entries, submitted)?.text?.trim()
+
+    fun entry(entries: List<AgentTranscriptEntry>, submitted: VoiceMessageContext.Message? = null): AgentTranscriptEntry? {
+        if (conversation.isBlank()) return null
+        if (submitted != null && submitted.turn != turn) return null
+        if (!VoiceTaskRoute.isQuestion(turn) && submitted?.agentAttachment != true) return null
         return entries.firstOrNull { entry ->
             entry.conversationId == conversation && entry.sourceConversationId.isBlank() &&
                 entry.turnId == turn && entry.role == AgentTranscriptRole.ASSISTANT &&
@@ -90,6 +95,6 @@ internal class MeetingAnswer(val conversation: String, val turn: String) {
                 !entry.dedupeKey.startsWith("approval:") && !entry.dedupeKey.startsWith("remote-approval:") &&
                 !AgentTranscriptLifecyclePolicy.isRecoverableFailureDedupeKey(entry.dedupeKey) &&
                 !AgentReplyWaitingIndicatorPolicy.isIndicator(entry) && AgentTurnReceipt.isReplyText(entry)
-        }?.text?.trim()?.takeIf { it.isNotBlank() }
+        }
     }
 }

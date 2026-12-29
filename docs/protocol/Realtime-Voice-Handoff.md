@@ -17,15 +17,19 @@ In chat, an omitted optional capability does not confer consent.
 
 ### Private in-call messages
 
-Desktop advertises `private_messages_v1` with result questions. A press of
-Send creates an answer-only `rtvoice-answer-message-<uuid>` turn outside the
-audio stream, not a voice delegation. Its inputs are the explicitly selected
-files and a final `voice-display.txt` snapshot of the current dialogue, prior
-private questions and answers, and the new question. The existing inline
-format covers one small snapshot; otherwise use verified, turn-scoped file
-transfers. Reject incomplete context instead of falling back to an executable
-task. Never attach the ordinary Agent draft. A private reply belongs to the
-original chat and the private panel, not captions, overlays, minutes or TTS.
+Desktop advertises `private_messages_v1` with result questions. A text-only
+send creates an answer-only `rtvoice-answer-message-<uuid>` turn outside the
+audio stream, not a voice delegation. Its `voice-display.txt` snapshot contains
+the current dialogue, prior private questions and answers, and the new question.
+Use the existing inline format for a small snapshot or a verified, turn-scoped
+transfer otherwise. Reject incomplete context instead of falling back to an
+executable task. Never attach the ordinary Agent draft.
+
+When files are selected, Android submits one ordinary Agent turn with the
+selected inputs, without the voice snapshot. Its UUID identifies the reply in
+the original chat. The live reader uses `rtvoice-answer-message-<uuid>` as
+a reference only, not another execution. The reply stays out of the spoken
+transcript, overlays and minutes.
 
 An opted-in live chat can publish `private_message` with question, reply,
 conversation and turn. The phone reoffers its recent messages on switching

@@ -35,6 +35,8 @@ internal class MeetingMessageComposer(
     val picking get() = picker != null
     private var admission: Job? = null
     private var pending: VoiceMessageContext.Message? = null
+    var lastAgentAttachmentAt: Long? = null
+        private set
     private var sentFiles: List<AgentInputAttachment> = emptyList()
     private var watcher: Job? = null
     private var expanded = false
@@ -402,23 +404,26 @@ internal class MeetingMessageComposer(
         if (!valid()) return notice(R.string.meeting_not_paired)
         val question = edit.text.toString().trim().ifBlank { host.getString(R.string.meeting_private_prompt) }
         val selected = files.toList()
-        val text = memory.snapshot(transcript.lines, question) ?: return notice(R.string.meeting_private_limit)
+        val submission = memory.submission(route, transcript.lines, question, selected.isNotEmpty())
+            ?: return notice(R.string.meeting_private_limit)
         val admitted = java.util.concurrent.atomic.AtomicBoolean()
         closeTray()
         hideKeyboard()
         val attempt = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                if (!VoiceInlineInput.supportsMessages(route.route)) {
+                if (submission.voiceRoute != null && !VoiceInlineInput.supportsMessages(route.route)) {
                     GalaxySSIMqttClient.requestDesktopTools(host.applicationContext, route.desktop)
                     withTimeoutOrNull(4500L) { while (!VoiceInlineInput.supportsMessages(route.route)) delay(150) }
                 }
-                if (!valid() || !VoiceInlineInput.supportsMessages(route.route)) {
-                    notice(R.string.meeting_not_paired)
+                if (!valid()) return@launch notice(R.string.meeting_not_paired)
+                if (submission.voiceRoute != null && !VoiceInlineInput.supportsMessages(route.route)) {
+                    notice(R.string.meeting_private_update_desktop)
                     return@launch
                 }
                 val job = coroutineContext[Job]!!
-                host.submitAgentGoal(pendingVoiceConversationId = owner, goalOverride = question,
-                    attachmentsOverride = selected, voiceRoute = route, voiceWritten = VoiceWrittenInput(text, selected),
+                host.submitAgentGoal(pendingVoiceConversationId = owner, goalOverride = submission.goal,
+                    attachmentsOverride = selected, voiceRoute = submission.voiceRoute,
+                    voiceWritten = submission.snapshot?.let { VoiceWrittenInput(it, selected) },
                     displayGoalOverride = question, isSubmissionCancelled = {
                         !admitted.get() && (!job.isActive || !valid())
                     }, onTurnCreated = { turn ->
@@ -426,6 +431,7 @@ internal class MeetingMessageComposer(
                         val message = memory.submitted(turn, question, selected.map { it.displayName })
                         pending = message
                         sentFiles = selected
+                        lastAgentAttachmentAt = if (message.agentAttachment) android.os.SystemClock.elapsedRealtime() else null
                         peer.privateMessage(owner, message)
                         edit.text.clear()
                         files.clear()
@@ -478,7 +484,7 @@ internal class MeetingMessageComposer(
             complete(host.getString(R.string.agent_status_failed), false)
             return
         }
-        MeetingAnswer(owner, item.turn).reply(relevant)?.let { complete(it, true) }
+        MeetingAnswer(owner, item.turn).reply(relevant, item)?.let { complete(it, true) }
     }
 
     fun phase(owner: String, turn: String, phase: AgentPhase) {
@@ -514,6 +520,7 @@ internal class MeetingMessageComposer(
 
     private fun clear() {
         watcher?.cancel()
+        lastAgentAttachmentAt = null
         pending = null
         sentFiles = emptyList()
         finishPicker()

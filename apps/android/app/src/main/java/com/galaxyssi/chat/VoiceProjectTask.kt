@@ -58,6 +58,16 @@ internal class VoiceProjectAdmission {
     val hasInput get() = spoken != null
     val awaitingFinal get() = final == null && !consumed
 
+    // A typed attachment is not spoken consent to resume a coding project.
+    fun unrelatedToAttachmentSpeech(submittedAt: Long?): Boolean {
+        if (submittedAt == null) return false
+        val at = spoken ?: return true
+        if (at > submittedAt) return false
+        val text = final ?: return false
+        return !coding(text) && !project.containsMatchIn(text) &&
+            !VoiceDelegationLexicon.projectWork.containsMatchIn(text) && !continuation.containsMatchIn(text)
+    }
+
     private val number = Regex("(?:[#＃]\\s*([0-9]+)|第?([一二三四五六七八九十]|[0-9]+)号)")
     private fun numbers(value: String) = number.findAll(value).map {
         val n = it.groupValues[1].ifEmpty { it.groupValues[2] }

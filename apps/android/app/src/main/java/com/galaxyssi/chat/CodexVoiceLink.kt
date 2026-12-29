@@ -53,9 +53,9 @@ internal class CodexVoiceLink(
     fun heartbeat() = send("alive")
 
     fun privateMessage(chat: String, message: VoiceMessageContext.Message) {
-        if (composer == null && VoiceTaskRoute.isMessage(message.turn)) {
+        if (composer == null && VoiceTaskRoute.isMessage(message.reference)) {
             send("private_message", privateMessage = JSONObject().put("conversation", chat)
-                .put("turn", message.turn).put("question", message.question).put("reply", message.reply))
+                .put("turn", message.reference).put("question", message.question).put("reply", message.reply))
         }
     }
 
