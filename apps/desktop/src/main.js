@@ -1867,9 +1867,11 @@ async function detectAgents() {
     // Fall back to local command probing below.
   }
 
-  const [codex, claude, ollama] = await Promise.all([
+  const [codex, claude, antigravity, grok, ollama] = await Promise.all([
     commandExists("codex", ["--version"]),
     commandExists("claude", ["--version"]),
+    commandExists("agy", ["--version"]),
+    commandExists("grok", ["--version"]),
     commandExists("ollama", ["--version"])
   ]);
 
@@ -1890,6 +1892,11 @@ async function detectAgents() {
       detail: claude.output || "Install Claude Code CLI or set a custom command later.",
       pairing: "Connector managed"
     },
+    ...[["antigravity", "Google Antigravity", antigravity], ["grok", "Grok Build", grok]]
+      .map(([id, name, probe]) => ({
+        id, name, kind: "local-cli", status: probe.ok ? "detected" : "missing",
+        detail: probe.output || name + " CLI not detected.", pairing: "Connector managed"
+      })),
     {
       id: "local-llm",
       name: "Local LLM",

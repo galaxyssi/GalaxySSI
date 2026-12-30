@@ -1330,6 +1330,7 @@ class DesktopSuperAgent:
             order = ("hermes", "openclaw", "codex", "local-llm", "claude")
         else:
             order = ("codex", "hermes", "local-llm", "openclaw", "claude")
+        order += ("antigravity", "grok", "gemini")
         return (
             [agent_id for agent_id in order if agent_id in healthy]
             + [agent_id for agent_id in order if agent_id in degraded and agent_id not in healthy]

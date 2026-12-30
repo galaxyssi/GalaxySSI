@@ -321,6 +321,32 @@ class ConnectorPresenceTest(unittest.TestCase):
 
         self.assertEqual(first, second)
 
+    def test_capacity_heartbeat_is_small_non_durable_and_does_not_hide_roster_changes(self):
+        sender = Mock(return_value=Mock(mid=1, rc=mqtt_bridge.mqtt.MQTT_ERR_SUCCESS))
+        pool = {"active": 2, "pending": 1, "max_workers": 2, "closed": False}
+        with (
+            patch.object(mqtt_bridge, "is_paired", return_value=True),
+            patch.object(mqtt_bridge, "desktop_id", return_value="desktop_a"),
+            patch.object(mqtt_bridge, "desktop_name", return_value="Lab"),
+            patch.object(mqtt_bridge, "get_signal_bundle", return_value={"identityKeySha256": "abc"}),
+            patch.object(mqtt_bridge, "mobile_connector_agents") as inventory,
+            patch.object(mqtt_bridge, "_target_clients", return_value=[{"client_route_id": "a"}]),
+            patch.object(mqtt_bridge.agent_task_manager.model_work_pool, "snapshot", return_value=pool),
+            patch.object(mqtt_bridge, "_record_connector_status_publish") as record,
+            patch.object(mqtt_bridge, "_publish_to_registered_client", sender),
+        ):
+            mqtt_bridge.publish_connector_status(Mock(), "capacity_heartbeat", client_route_id="a")
+            payload = sender.call_args.args[2]
+            self.assertEqual("desktop_a", payload["desktop_id"])
+            self.assertNotIn("connector_agents", payload)
+            self.assertFalse(sender.call_args.kwargs["durable"])
+            self.assertEqual(2, payload["desktop_capacity_v1"]["active"])
+            self.assertEqual(2, payload["desktop_capacity_v1"]["slots"])
+            pool["closed"] = True
+            self.assertEqual(0, mqtt_bridge._desktop_capacity()["slots"])
+            inventory.assert_not_called()
+            record.assert_not_called()
+
     def test_status_is_published_only_after_change_or_four_hour_refresh(self) -> None:
         route_id = "route-test"
         ready = [{"id": "desktop-test:codex", "status": "ready", "updated_at": 1}]
@@ -339,6 +365,8 @@ class ConnectorPresenceTest(unittest.TestCase):
         ):
             mqtt_bridge._record_connector_status_publish(route_id, ready, published_at=100.0)
             self.assertEqual([], mqtt_bridge._due_connector_status_publications(now=160.0))
+            self.assertEqual([(route_id, "capacity_heartbeat")],
+                             mqtt_bridge._due_connector_status_publications(now=160.0, include_heartbeats=True))
 
             agents = busy
             self.assertEqual(

@@ -8,6 +8,8 @@ const DEFAULT_AGENT_CONTACTS = [
   ["hermes", "Hermes", "local-cli"],
   ["claude", "Claude Code", "local-cli"],
   ["gemini", "Gemini CLI", "local-cli"],
+  ["antigravity", "Google Antigravity", "local-cli"],
+  ["grok", "Grok Build", "local-cli"],
   ["openclaw", "OpenClaw", "local-cli"],
   ["local-llm", "Local LLM", "local-model"]
 ].map(([id, name, kind]) => ({ id, name, kind, status: "checking", detail: "Checking" }));
@@ -16,6 +18,8 @@ const ACP_AGENT_NAMES = Object.freeze({
   codex: "Codex",
   claude: "Claude Code",
   gemini: "Gemini CLI",
+  antigravity: "Google Antigravity",
+  grok: "Grok Build",
   openclaw: "OpenClaw"
 });
 const OPENAI_CHAT_URL = "https://api.openai.com/v1/chat/completions";
@@ -470,7 +474,7 @@ function agentName(agentId) {
     return connection?.name || agentId.slice(4);
   }
   return state.agents.find((agent) => (agent.mobile_contact_id || agent.id) === agentId)?.name
-    || ({ desktop: "GalaxySSI Desktop", "self-evolution": t("Self-evolution"), codex: "Codex", hermes: "Hermes", claude: "Claude Code", openclaw: "OpenClaw", "local-llm": "Local LLM" })[agentId]
+    || ({ desktop: "GalaxySSI Desktop", "self-evolution": t("Self-evolution"), ...ACP_AGENT_NAMES, "local-llm": "Local LLM" })[agentId]
     || agentId;
 }
 
@@ -2188,10 +2192,10 @@ function renderAgentContacts() {
   }
   target.innerHTML = state.agents.map((agent) => {
     const id = agent.mobile_contact_id || agent.id;
-    const ready = ["ready", "detected"].includes(agent.status);
+    const ready = ["ready", "detected", "busy"].includes(agent.status);
     const checking = agent.status === "checking";
     const initials = String(agent.name || id).split(/\s+/).map((part) => part[0]).join("").slice(0, 2).toUpperCase();
-    const stateLabel = checking ? "Checking" : (ready ? "Ready" : "Setup");
+    const stateLabel = checking ? "Checking" : agent.status === "busy" ? "Busy" : (ready ? "Ready" : "Setup");
     return `<article class="agent-contact"><div class="agent-contact-icon">${escapeHtml(initials)}</div><div><strong>${escapeHtml(agent.name || id)}<span class="contact-state ${ready ? "" : "setup"}">${escapeHtml(t(stateLabel))}</span></strong><small>${escapeHtml(t(agent.detail || agent.note || agent.kind || ""))}</small></div><div class="contact-actions"><button data-use-agent="${escapeHtml(id)}">${escapeHtml(t("Use"))}</button><button class="primary" data-chat-agent="${escapeHtml(id)}">${escapeHtml(t("Chat"))}</button></div></article>`;
   }).join("");
 }
@@ -2420,6 +2424,8 @@ function fillAgentSettings() {
   fillCodexModelPicker();
   $("#cmdClaude").value = commands.claude || "";
   $("#cmdGemini").value = commands.gemini || "";
+  $("#cmdAntigravity").value = commands.antigravity || "";
+  $("#cmdGrok").value = commands.grok || "";
   $("#cmdOpenClaw").value = commands.openclaw || "";
   fillAcpRuntimeSettings(config.acp_runtime || {});
   fillLanguagePolicySettings(config);
@@ -2861,6 +2867,8 @@ async function saveAgentCommands() {
     codex: $("#cmdCodex").value.trim(),
     claude: $("#cmdClaude").value.trim(),
     gemini: $("#cmdGemini").value.trim(),
+    antigravity: $("#cmdAntigravity").value.trim(),
+    grok: $("#cmdGrok").value.trim(),
     openclaw: $("#cmdOpenClaw").value.trim()
   };
   state.agentConfig = await window.galaxyssi.saveAgentConfig(config);

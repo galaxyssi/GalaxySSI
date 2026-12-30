@@ -86,6 +86,8 @@ class TeamPinTests(unittest.TestCase):
         self.assertEqual("failed", server.on_event.call_args.args[1]["status"])
 
     def test_capability_only_on_codex_in_both_presence_formats(self):
+        self.enterContext(patch.object(bridge, "desktop_id", return_value="desktop_test"))
+        self.enterContext(patch.object(bridge, "desktop_name", return_value="Test PC"))
         self.enterContext(patch.object(bridge, "connector_diagnostics", return_value={"agents": [
             {"id": agent, "adapter": {"capabilities": ["conversation"]}} for agent in ("codex", "claude")]}))
         self.enterContext(patch.object(bridge, "get_signal_bundle", return_value={}))
