@@ -123,6 +123,10 @@ object AgentQualityAwareRoutingPolicy {
 
     private fun canonical(value: String): String {
         val id = value.trim().lowercase(Locale.ROOT)
+        val scoped = id.removePrefix("target:")
+        if (scoped.startsWith("desktop_") && ':' in scoped) {
+            return scoped.substringBefore(':') + ":" + MultiDesktopAgents.family(scoped)
+        }
         return when {
             id.contains(":codex") || id == "codex" -> "codex"
             id.contains(":claude") || id in setOf("claude", "claude-code") -> "claude-code"

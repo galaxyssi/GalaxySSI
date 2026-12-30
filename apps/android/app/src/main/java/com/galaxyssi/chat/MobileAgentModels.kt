@@ -111,7 +111,8 @@ data class AgentCallableTarget(
     val independentlyUpgradeable: Boolean = true,
     val desktopAccessProfile: String = "",
     val providerProfile: ProviderProfile? = null,
-    val invocationProfile: AgentInvocationProfile = AgentInvocationProfile()
+    val invocationProfile: AgentInvocationProfile = AgentInvocationProfile(),
+    val desktop: DesktopAgentEndpoint? = null
 )
 
 data class ScreenContext(

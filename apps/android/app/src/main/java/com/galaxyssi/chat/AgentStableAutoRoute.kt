@@ -3,19 +3,23 @@ package com.galaxyssi.chat
 import android.content.Context
 
 internal object AgentStableAutoRoutePolicy {
-    fun displayedTarget(targets: List<AgentCallableTarget>, rememberedId: String): AgentCallableTarget? =
-        targets.firstOrNull { it.id == rememberedId && it.kind != AgentConnectorKind.DEVICE }
-            ?: targets.firstOrNull {
+    fun displayedTarget(targets: List<AgentCallableTarget>, rememberedId: String): AgentCallableTarget? {
+        MultiDesktopAgents.preferred(targets, rememberedId)?.let { return it }
+        val remaining = MultiDesktopAgents.concrete(targets).filter { it.desktop == null }
+        return remaining.firstOrNull { it.id == rememberedId && it.kind != AgentConnectorKind.DEVICE &&
+            AgentConnectorRouteSelector.isDeliverable(it) }
+            ?: remaining.firstOrNull {
                 (it.id == "codex" || it.id.endsWith(":codex")) && AgentConnectorRouteSelector.isDeliverable(it)
             }
-            ?: AgentConnectorRouteSelector.select(targets, null)?.target
+            ?: AgentConnectorRouteSelector.select(remaining, null)?.target
+    }
 
     fun usablePrimary(candidate: AgentResourceCandidate?): AgentResourceCandidate? =
         candidate?.takeIf { it.score > -1_000 }
 
     // Never resurrect a candidate excluded by privacy, budget, health or capacity checks.
     fun select(targets: List<AgentCallableTarget>, decision: AgentRoutingDecision?): AgentConnectorRouteSelection? {
-        if (decision == null) return AgentConnectorRouteSelector.select(targets, null)
+        if (decision == null) return AgentConnectorRouteSelector.select(MultiDesktopAgents.autoTargets(targets), null)
         val ids = decision.orderedTargetIds.toSet()
         return AgentConnectorRouteSelector.select(targets.filter { it.id in ids }, decision)
     }

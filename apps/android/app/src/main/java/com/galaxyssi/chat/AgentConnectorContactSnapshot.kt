@@ -20,6 +20,11 @@ internal class AgentConnectorContactSnapshot private constructor(
             val id = contact.optString("id")
             val agentId = contact.optString("agent_id")
             val galaxyssiId = contact.galaxyssiId()
+            if (targetId.startsWith("desktop_") && ':' in targetId) {
+                if (id != targetId || contact.optString("desktop_id", targetId.substringBefore(':')) != targetId.substringBefore(':') ||
+                    (agentId.isNotBlank() && agentId != targetId.substringAfter(':'))) return@mapNotNull null
+                return@mapNotNull id
+            }
             if (id !in aliases && agentId !in aliases && galaxyssiId !in aliases) return@mapNotNull null
             id.ifBlank { galaxyssiId.ifBlank { agentId } }.takeIf(String::isNotBlank)
         }.distinct()

@@ -160,7 +160,17 @@ internal class AgentModelPickerPage(
         if (source == AgentModelPickerSource.LOCAL) {
             data.local.forEach { profile -> content.addView(localRow(data, profile), fullWidth()) }
         } else {
+            var previousDesktop = ""
             targets.forEach { target ->
+                target.desktop?.let { desktop ->
+                    if (previousDesktop != desktop.desktopId) {
+                        previousDesktop = desktop.desktopId
+                        content.addView(text(desktop.name, 13f, accent, bold = true).apply {
+                            tag = "agent-model-desktop:${desktop.desktopId}"
+                            setPadding(activity.dp(6), activity.dp(12), activity.dp(6), activity.dp(6))
+                        }, fullWidth())
+                    }
+                }
                 content.addView(divider(), fullWidth(activity.dp(1)))
                 content.addView(providerRow(data, target), fullWidth())
                 if (target.id == expandedTargetId) renderModels(data, target)
@@ -273,7 +283,14 @@ internal class AgentModelPickerPage(
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }, LinearLayout.LayoutParams(activity.dp(44), activity.dp(44)))
         addView(text(name, 14f, textColor, bold = true), weighted(8))
-        val location = if (cloud) activity.getString(R.string.agent_model_picker_direct) else computer
+        val location = when {
+            cloud -> activity.getString(R.string.agent_model_picker_direct)
+            target.desktop == null -> computer
+            target.status != AgentConnectorStatus.AVAILABLE -> activity.getString(R.string.status_disconnected)
+            target.desktop.machineLoad == 100 -> activity.getString(R.string.agent_desktop_full)
+            target.desktop.active > 0 -> activity.getString(R.string.agent_desktop_active, target.desktop.active)
+            else -> activity.getString(R.string.status_online)
+        }
         if (location.isNotBlank()) addView(text(location, 11.5f, muted).apply {
             maxWidth = activity.dp(115)
             gravity = Gravity.END

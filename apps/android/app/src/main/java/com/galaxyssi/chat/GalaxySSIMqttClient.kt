@@ -2386,10 +2386,9 @@ object GalaxySSIMqttClient {
                 Log.w(TAG, "Rejected Agent execution receipt: ${result.reason}")
             }
         }
-        if (payload.optString("type") == "connector_status" && payload.optString("desktop_id") == sourceDesktopId) {
-            DesktopToolCapabilityStore.updateStatus(context, link, payload)
-            VoiceInlineInput.connectorStatus(link.routes.clientRouteId, payload)
-            RemoteCodexLink.connectorStatus(context, link, payload)
+        if (DesktopConnectorPresence.consumed(context, link, payload)) {
+            GalaxySSILinkDeliveryStore.completeIncoming(context, payload)
+            return
         }
         if (payload.optString("type") == "capability_manifest") {
             val origin = payload.optJSONObject("server")?.optString("id").orEmpty().ifBlank { payload.optString("desktop_id") }
@@ -2497,7 +2496,7 @@ object GalaxySSIMqttClient {
             notifyMessageListeners(payload)
             return
         }
-        payload.optJSONArray("connector_agents")?.let { AppStore.updateConnectorAgentStatuses(context, it) }
+        DesktopConnectorPresence.updateRoster(context, link, payload)
         notifyMessageListeners(payload)
     }
 
@@ -2647,7 +2646,7 @@ object GalaxySSIMqttClient {
         schedulePoolStateRefresh(recover = true)
         setSecureReady(true)
         dispatchPendingMessages()
-        json.optJSONArray("connector_agents")?.let { AppStore.updateConnectorAgentStatuses(context, it) }
+        DesktopConnectorPresence.updateRoster(context, link, json)
         val stage = GalaxySSILinkDeliveryStore.stageLocalIncoming(context,
             "pair:" + GalaxySSILinkDeliveryStore.peerScope(link.routes), desktopId, json)
         if (!PairingConfirmationDeliveryPolicy.isFirstDelivery(stage)) return

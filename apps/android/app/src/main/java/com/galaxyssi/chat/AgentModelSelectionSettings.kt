@@ -135,20 +135,11 @@ object AgentModelSelectionPolicy {
         ?.let { preferredId -> targets.firstOrNull { it.id == preferredId } }
 
     fun selectableAgentTargets(targets: List<AgentCallableTarget>): List<AgentCallableTarget> {
-        val availableAgents = targets.filter { target ->
+        val availableAgents = MultiDesktopAgents.concrete(targets).filter { target ->
             target.kind == AgentConnectorKind.AGENT &&
                 AgentConnectorRouteSelector.isDeliverable(target)
         }
-        val concreteAgentIds = availableAgents
-            .asSequence()
-            .filter { ':' in it.id }
-            .map { it.id.substringAfterLast(':') }
-            .toSet()
-        return availableAgents
-            .filter { target ->
-                ':' in target.id || target.id.substringAfterLast(':') !in concreteAgentIds
-            }
-            .distinctBy(AgentCallableTarget::id)
+        return availableAgents.distinctBy(AgentCallableTarget::id)
     }
 }
 

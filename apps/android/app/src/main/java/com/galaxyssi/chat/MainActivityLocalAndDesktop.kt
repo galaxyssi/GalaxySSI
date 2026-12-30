@@ -985,21 +985,20 @@ internal fun MainActivity.showDeviceFeaturePage(returnToContacts: Boolean = fals
 }
 
 internal fun MainActivity.desktopControlDevices(): List<DesktopSecuritySummary> {
-    val fromContacts = desktopSecuritySummaries(activePcConnectorContacts()).associateBy { it.id }.toMutableMap()
-    GalaxySSILinkProtocol.allServerLinks(this).filter { it.paired }.forEach { link ->
-        fromContacts.putIfAbsent(
-            link.desktopId,
-            DesktopSecuritySummary(
+    val fromContacts = desktopSecuritySummaries(activePcConnectorContacts()).associateBy { it.id }
+    val links = GalaxySSILinkProtocol.allServerLinks(this).filter { it.paired }.associateBy { it.desktopId }
+    val labels = MultiDesktopAgents.labels(links.mapValues { (id, link) -> link.desktopName.ifBlank { id } })
+    return links.values.map { link ->
+        val previous = fromContacts[link.desktopId]?.takeIf { it.fingerprint.equals(link.desktopFingerprint, true) }
+        previous?.copy(name = labels.getValue(link.desktopId)) ?: DesktopSecuritySummary(
                 id = link.desktopId,
-                name = link.desktopName,
+                name = labels.getValue(link.desktopId),
                 fingerprint = link.desktopFingerprint,
                 agentCount = 0,
                 lastActivityAt = 0L,
                 agentIds = emptySet()
             )
-        )
-    }
-    return fromContacts.values.sortedBy { it.name.lowercase(Locale.ROOT) }
+    }.sortedBy { it.name.lowercase(Locale.ROOT) }
 }
 
 internal fun MainActivity.showDesktopControlPicker(openSingle: Boolean = true) {
@@ -1052,6 +1051,14 @@ internal fun MainActivity.showDesktopControlPicker(openSingle: Boolean = true) {
                 }
             })
         }
+        featureContent.addView(featureRow(
+            getString(R.string.security_scan), "", R.drawable.ic_device_node, ""
+        ).apply {
+            setOnClickListener {
+                scanMode = "security"
+                startSecurityScan()
+            }
+        })
     }
 }
 
