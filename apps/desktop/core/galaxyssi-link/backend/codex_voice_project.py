@@ -269,15 +269,17 @@ def idle_turns(row, *, loaded=False):
     return {t["id"] for t in turns}
 
 
-def _user(turn, message_id, *, require_id=False):
+def _user(turn, message_id, *, require_id=False, interactive=False):
     items = turn.get("items") or []
     users = [item for item in items if item.get("type") == "userMessage"]
-    require(len(users) == 1 and (users[0].get("clientId") == message_id or
+    require(users and (interactive or len(users) == 1) and (users[0].get("clientId") == message_id or
             not require_id and users[0].get("clientId") is None), "project_unconfirmed")
     content = users[0].get("content") or []
     require(len(content) == 1 and content[0].get("type") == "text" and isinstance(content[0].get("text"), str),
             "project_unconfirmed")
-    return content[0]["text"], items[items.index(users[0])+1:]
+    # Verify the original command, but never present an answer preceding the last steer.
+    last = max(i for i, item in enumerate(items) if item.get("type") == "userMessage")
+    return content[0]["text"], items[last + 1:]
 
 
 def _work_counts(items):
@@ -313,13 +315,13 @@ def _work_counts(items):
     return counts
 
 
-def saved_reply(row, turn_id, message_id, goal_hash, *, work=None):
+def saved_reply(row, turn_id, message_id, goal_hash, *, work=None, interactive=False):
     """An acknowledged, verified turn may no longer be the last turn on a later read."""
     matches = [t for t in row.get("turns", []) if t.get("id") == turn_id]
     require(len(matches) == 1, "project_unconfirmed")
     turn = matches[0]
     require(turn.get("status") == "completed", "project_incomplete")
-    text, following = _user(turn, message_id)
+    text, following = _user(turn, message_id, interactive=interactive)
     require(hashlib.sha256(text.encode()).hexdigest() == goal_hash, "project_unconfirmed")
     messages = [item.get("text") for item in following if item.get("type") == "agentMessage"
                 and item.get("phase") in (None, "final_answer")]
@@ -362,7 +364,7 @@ def pending_reply(row, pending, *, work=None):
     return turn_id, saved_reply(row, turn_id, client, pending["goal_sha256"], work=work), "completed"
 
 
-def verified_reply(row, prior, turn_id, message_id, goal, *, work=None):
+def verified_reply(row, prior, turn_id, message_id, goal, *, work=None, interactive=False):
     """Read back a new, matching user turn; never forward previous thread messages."""
     turns = row.get("turns", [])
     additions = [t for t in turns if t.get("id") not in prior]
@@ -372,7 +374,8 @@ def verified_reply(row, prior, turn_id, message_id, goal, *, work=None):
     turn = additions[0]
     if turn.get("status") == "inProgress":
         return None
-    return saved_reply(row, turn_id, message_id, hashlib.sha256(goal.encode()).hexdigest(), work=work)
+    return saved_reply(row, turn_id, message_id, hashlib.sha256(goal.encode()).hexdigest(),
+                       work=work, interactive=interactive)
 
 
 def _submit_once(request, project, prior, message_id, goal, authorize, read_back, *, local_access=False):
@@ -422,6 +425,8 @@ def continue_project(server, project, goal, authorize, started, *, verified=None
                      just_created=False):
     request = server._request
     browser = getattr(server, "remote_stream", None) is not None
+    if browser:
+        server.remote_stream.server = server
     inspect = project.read_tip if browser else project.read
     if not just_created:
         snapshot = inspect(request)
@@ -487,7 +492,7 @@ def continue_project(server, project, goal, authorize, started, *, verified=None
                     poll_at = time.monotonic() + timeouts
                     continue
                 timeouts = 0
-                answer = verified_reply(current, prior, turn_id, message_id, goal, work=work)
+                answer = verified_reply(current, prior, turn_id, message_id, goal, work=work, interactive=browser)
                 poll_at = time.monotonic() + 3
                 if answer is not None:
                     require(not server.denied.is_set(), "project_incomplete")

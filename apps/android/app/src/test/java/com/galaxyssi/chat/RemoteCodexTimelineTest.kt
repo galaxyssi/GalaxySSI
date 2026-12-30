@@ -6,6 +6,58 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RemoteCodexTimelineTest {
+    @Test fun followUpsKeepTheOriginalReceiptAndCanFinishOutOfOrder() {
+        val requests = RemoteCodexTurns()
+        val view = RemoteCodexTimeline()
+        val original = RemoteCodexTurn("first", "start")
+        requests.add("new", original)
+        assertEquals("first", requests.steering("new", view)!!.getString("parent_request"))
+        val early = RemoteCodexTurn("second", "more", followup = true)
+        requests.add("new", early)
+        requests.move("new", "chat")
+        assertEquals("chat", requests.threadFor("second"))
+        assertTrue(original.accept(JSONObject().put("request_id", "first").put("op", "running").put("turn_id", "t")))
+        assertEquals("t", requests.steering("chat", view)!!.getString("expected_turn"))
+        val later = RemoteCodexTurn("third", "extra", followup = true)
+        requests.add("chat", later)
+        val ack = JSONObject().put("op", "steered").put("turn_id", "t").put("request_id", "third")
+        assertFalse(early.accept(ack))
+        assertTrue(later.accept(ack))
+        assertFalse(later.accept(ack.put("op", "received")))
+        assertTrue(early.accept(JSONObject().put("request_id", "second").put("op", "error")
+            .put("code", "steer_stale")))
+        assertEquals("more", early.unsentDraft(""))
+        assertNull(early.unsentDraft("new draft"))
+        assertSame(original, requests["chat"])
+        assertTrue(original.pending)
+        assertFalse(later.pending)
+        assertFalse(later.owns(CodexEntry("t:1", "user", "start")))
+        assertTrue(later.owns(CodexEntry("t:3", "user", "extra\r\n")))
+        assertTrue(original.accept(JSONObject().put("request_id", "first").put("op", "done")
+            .put("turn_id", "t").put("text", "final")))
+        assertEquals("final", original.reply)
+    }
+
+    @Test fun busyHistoryAllowsSteeringButNeverReusesTheLastTurnForNewWorkOrDot() {
+        val requests = RemoteCodexTurns()
+        val view = RemoteCodexTimeline()
+        view.merge(page("t:a" to "working").put("busy", true).put("active_turn", "t"), false)
+        view.merge(page("prev:a" to "old").put("active_turn", "prev"), true)
+        assertEquals("t", requests.steering("chat", view)!!.getString("expected_turn"))
+        assertNull(requests.steering(DOT, view))
+        val first = RemoteCodexTurn("d1", "one", "target")
+        val second = RemoteCodexTurn("d2", "two", "target")
+        requests.add(DOT, first)
+        requests.add(DOT, second)
+        requests.remove(DOT, second)
+        assertSame(first, requests[DOT])
+        requests.add("chat", RemoteCodexTurn("new", "next"))
+        assertFalse(requests.steering("chat", view)!!.has("expected_turn"))
+        view.merge(page("t:a" to "done"), false)
+        requests.clear()
+        assertNull(requests.steering("chat", view))
+    }
+
     @Test fun quotaResponseIsLocalAndFinalWithoutCreatingATurn() {
         val turn = RemoteCodexTurn("request", "/usage")
         val reply = JSONObject().put("op", "limits").put("text", "81% remaining")

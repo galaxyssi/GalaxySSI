@@ -12,7 +12,7 @@ import threading
 import time
 import uuid
 
-from codex_voice_project import require
+from codex_voice_project import ProjectStop, require
 
 
 @dataclass(frozen=True)
@@ -103,12 +103,34 @@ def control_socket(cli, env):
                 worker.join(timeout=1)
 
 
-def submit_loaded(rpc, project, tip, goal, authorize, checkpoint):
+def steer_turn(request, thread, expected, goal, authorize):
+    """A steer only acknowledges input to this turn, never completion or a new turn."""
+    require(isinstance(expected, str) and expected.strip(), "steer_stale")
+    authorize()
+    try:
+        result = request("turn/steer", {"threadId": thread, "expectedTurnId": expected,
+                                        "input": [{"type": "text", "text": goal}]}, 12)
+    except Exception:
+        # The write may have reached Codex. Never click or start a turn as a fallback.
+        raise ProjectStop("native_verify") from None
+    require(isinstance(result, dict) and result.get("turnId") == expected, "native_verify")
+
+
+def submit_loaded(rpc, project, tip, goal, authorize, checkpoint, *, steer=False):
     thread = project.thread
     if not rpc.loaded(thread):
         return None
     row = project.read_tip(rpc.request)
     state = (row.get("status") or {}).get("type")
+    if steer:
+        require(state == "active" and row["turns"] and row["turns"][-1].get("id") == tip, "steer_stale")
+        flags = (row.get("status") or {}).get("activeFlags") or []
+        require(row.get("canAcceptDirectInput") is not False and "waitingOnApproval" not in flags
+                and "waitingOnUserInput" not in flags, "steer_unavailable")
+        authorize()
+        checkpoint({})
+        steer_turn(rpc.request, thread, tip, goal, authorize)
+        return "steered"
     if state == "active":
         return "busy"
     require(row.get("canAcceptDirectInput") is not False, "project_unavailable")
@@ -127,7 +149,7 @@ def submit_loaded(rpc, project, tip, goal, authorize, checkpoint):
     return Submission(client, turn)
 
 
-def submit_if_listening(env, project, tip, goal, authorize, checkpoint):
+def submit_if_listening(env, project, tip, goal, authorize, checkpoint, *, steer=False):
     if os.getenv("GALAXYSSI_TEST_MODE") or os.getenv("GALAXYSSI_TEST_ROOT"):
         return None
     home = Path(env.get("CODEX_HOME") or Path(env.get("USERPROFILE") or Path.home()) / ".codex")
@@ -138,4 +160,4 @@ def submit_if_listening(env, project, tip, goal, authorize, checkpoint):
     if not cli or Path(cli).name.lower() != "codex.exe":
         return None
     with control_socket(cli, env) as rpc:
-        return submit_loaded(rpc, project, tip, goal, authorize, checkpoint)
+        return submit_loaded(rpc, project, tip, goal, authorize, checkpoint, steer=steer)

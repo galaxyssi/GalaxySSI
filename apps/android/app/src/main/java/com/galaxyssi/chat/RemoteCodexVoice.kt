@@ -35,6 +35,7 @@ internal class RemoteCodexVoice(
     private val target: () -> RemoteVoiceTarget?,
     private val rows: () -> List<CodexEntry>,
     private val submit: (String) -> RemoteCodexTurn?,
+    private val changed: () -> Unit,
 ) {
     companion object { const val PERMISSION = 6385 }
 
@@ -56,8 +57,12 @@ internal class RemoteCodexVoice(
         ellipsize = android.text.TextUtils.TruncateAt.START
         setPadding(ui.dp(12), 0, 0, 0)
     }
+    val inCall get() = owner != null
     val button = ui.action(R.drawable.ic_voice_call_wave, R.string.remote_codex_voice) {
-        if (owner == null) start() else stop()
+        if (!inCall) start()
+    }.apply {
+        setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12))
+        setColorFilter(host.getColor(R.color.text_primary))
     }
     private val mic = ui.action(R.drawable.ic_voice_call_mic, R.string.meeting_mic_disable) {
         muted = !muted
@@ -74,6 +79,10 @@ internal class RemoteCodexVoice(
         addView(line, LinearLayout.LayoutParams(0, -2, 1f))
         addView(mic)
         addView(speaker)
+        addView(ui.action(R.drawable.ic_voice_call_end, R.string.voice_call_end) { stop() }.apply {
+            setColorFilter(host.getColor(R.color.surface_bg))
+            background = ui.box(R.color.composer_send_icon, 24)
+        })
     }
 
     private fun ImageView.glyph(icon: Int, label: Int) {
@@ -105,9 +114,7 @@ internal class RemoteCodexVoice(
             return toast(R.string.codex_voice_busy)
         owner = destination
         intent = RemoteVoiceIntent()
-        button.glyph(R.drawable.ic_voice_call_end, R.string.voice_call_end)
-        button.setColorFilter(host.getColor(R.color.surface_bg))
-        button.background = ui.box(R.color.composer_send_icon, 24)
+        changed()
         mic.visibility = View.GONE
         speaker.visibility = View.GONE
         strip.visibility = View.VISIBLE
@@ -273,6 +280,10 @@ internal class RemoteCodexVoice(
         if (turn !== active || owner != target()) return
         when (op) {
             "done" -> finishTurn(turn.reply)
+            "steered" -> {
+                link?.composerProgress(activeToken, "submitted")
+                active = null
+            }
             "error", "unknown" -> finishTurn("")
             "dot_sent" -> main.postDelayed({ if (turn === active) finishTurn("") }, 180000)
         }
@@ -313,9 +324,7 @@ internal class RemoteCodexVoice(
         }
         strip.visibility = View.GONE
         line.text = ""
-        button.glyph(R.drawable.ic_voice_call_wave, R.string.remote_codex_voice)
-        button.background = null
-        button.setColorFilter(host.getColor(R.color.text_primary))
+        changed()
         if (error != 0) toast(error)
     }
 }
