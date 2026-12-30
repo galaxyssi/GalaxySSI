@@ -24,7 +24,11 @@ internal class HealthOriginalPreview(
     private val ui = HealthCenterViews(activity)
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
-    private val image = ImageView(activity).apply { scaleType = ImageView.ScaleType.FIT_CENTER; contentDescription = original.name }
+    private val image = ImageView(activity).apply {
+        scaleType = ImageView.ScaleType.FIT_CENTER
+        contentDescription = original.name
+        setTag(R.id.skydiveRole, "visual")
+    }
     private val status = ui.text(activity.getString(R.string.health_import_preparing), 14f).apply { gravity = Gravity.CENTER; setTextColor(Color.LTGRAY) }
     private val count = ui.text("", 14f).apply { gravity = Gravity.CENTER; setTextColor(Color.WHITE) }
     private var bitmap: Bitmap? = null

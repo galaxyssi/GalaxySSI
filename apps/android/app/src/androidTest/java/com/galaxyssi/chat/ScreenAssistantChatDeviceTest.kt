@@ -5,9 +5,11 @@ import android.graphics.BitmapFactory
 import android.graphics.Rect
 import android.os.SystemClock
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.widget.FrameLayout
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -20,6 +22,75 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class ScreenAssistantChatDeviceTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
+
+    @Test fun skydiveOnlyFillsEmptyDraftsAndDoesNotExposeThem() = withChat { scenario, _ ->
+        val results = java.util.concurrent.LinkedBlockingQueue<org.json.JSONObject>()
+        lateinit var session: SkydiveSession
+        var serial = 0
+        fun run(action: String, page: org.json.JSONObject? = null, value: String = ""): org.json.JSONObject {
+            val command = org.json.JSONObject().put("action", action)
+            if (page != null) {
+                val targets = page.getJSONArray("targets")
+                val draft = (0 until targets.length()).map { targets.getJSONObject(it) }.single { it.getString("role") == "draft" }
+                command.put("target", draft.getString("id")).put("revision", page.getString("revision")).put("value", value)
+            }
+            scenario.onActivity {
+                val request = org.json.JSONObject().put("request_id", (++serial).toString().padStart(32, '0'))
+                    .put("issued_ms", System.currentTimeMillis()).put("command", command)
+                session.execute(request) { _, result -> results.add(result) }
+            }
+            return requireNotNull(results.poll(3, java.util.concurrent.TimeUnit.SECONDS))
+        }
+        scenario.onActivity { activity ->
+            session = SkydiveSession(activity) { fail("Unexpected stop") }
+            session.start()
+            session.connected()
+        }
+        try {
+            val draft = "skydive-fixture-unsubmitted"
+            val entered = run("input", run("observe"), draft)
+            assertEquals("text_entered_not_submitted", entered.optString("status"))
+            instrumentation.waitForIdleSync()
+            val snapshot = run("verify")
+            assertFalse(snapshot.toString().contains(draft))
+            assertEquals("existing_draft", run("input", snapshot, "replacement").optString("error"))
+            scenario.onActivity {
+                assertEquals(draft, it.agentGoalInput.text.toString())
+                assertTrue(it.pendingAgentReplyIndicators.isEmpty())
+            }
+        } finally {
+            scenario.onActivity { session.close() }
+        }
+    }
+
+    @Test fun skydiveDragDoesNotStopAndOnlyTheCurrentWindowOwnsTheSwitch() = withChat { scenario, _ ->
+        scenario.onActivity { activity ->
+            val root = activity.window.decorView as FrameLayout
+            var stops = 0
+            val floating = SkydiveFloat(activity) { stops++ }
+            try {
+                floating.attach(root, true)
+                val button = requireNotNull(root.findViewById<View>(R.id.skydiveFloat))
+                fun touch(action: Int, x: Float) {
+                    val event = MotionEvent.obtain(0, 0, action, x, 20f, 0)
+                    try { assertTrue(button.dispatchTouchEvent(event)) } finally { event.recycle() }
+                }
+                touch(MotionEvent.ACTION_DOWN, 20f)
+                touch(MotionEvent.ACTION_MOVE, -180f)
+                touch(MotionEvent.ACTION_UP, -180f)
+                assertEquals(0, stops)
+                val other = FrameLayout(activity)
+                floating.attach(other, true)
+                assertNull(root.findViewById<View>(R.id.skydiveFloat))
+                assertSame(button, other.findViewById<View>(R.id.skydiveFloat))
+                touch(MotionEvent.ACTION_DOWN, 20f)
+                touch(MotionEvent.ACTION_UP, 20f)
+                assertEquals(1, stops)
+            } finally {
+                floating.attach(null, false)
+            }
+        }
+    }
 
     @Test fun usesTheActualMainComposerAndTranscriptAdapter() = withChat { scenario, _ ->
         scenario.onActivity { activity ->
@@ -76,7 +147,7 @@ class ScreenAssistantChatDeviceTest {
             activity.onBackPressed()
             assertFalse(activity.agentActionTrayExpanded)
             assertEquals(View.GONE, activity.agentActionTray.visibility)
-            listOf(R.id.agentInsightBar, R.id.agentActionNewSession, R.id.agentActionSessions,
+            listOf(R.id.agentActionSkydive, R.id.agentActionNewSession, R.id.agentActionSessions,
                 R.id.agentActionCamera, R.id.agentActionAddFile).forEach {
                 assertTrue(activity.findViewById<View>(it).isShown)
             }

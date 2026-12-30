@@ -1,4 +1,29 @@
 <resources>
+    <string name="skydive" translatable="false">Skydive</string>
+    <string name="skydive_stop">Stop Skydive</string>
+    <string name="skydive_global">Use Skydive across apps?</string>
+    <string name="skydive_global_detail">While Skydive is active, the voice assistant can read the current app’s visible text through your paired Desktop and operate controls on request. Tap the floating button to stop.</string>
+    <string name="skydive_enable">Enable across apps</string>
+    <string name="skydive_local">Only in GalaxySSI</string>
+    <string name="skydive_service">Turn on the GalaxySSI accessibility service to use Skydive across apps.</string>
+    <string name="skydive_allow_once">Allow once</string>
+    <string name="skydive_pick_app">Which app should I open?</string>
+    <string name="skydive_confirm_action">%1$s · %2$s\n%3$s</string>
+    <string name="skydive_read_once">Share this with the voice assistant for this request?\n%1$s</string>
+    <string name="skydive_click">Tap</string>
+    <string name="skydive_long">Long press</string>
+    <string name="skydive_replace">Replace existing text</string>
+    <string name="skydive_unnamed">Unlabelled control</string>
+    <string name="skydive_contacts">Contacts</string>
+    <string name="skydive_sms">Recent SMS</string>
+    <string name="skydive_sample">Single sensor reading</string>
+    <string name="skydive_window">Share the current app window with the voice assistant once?</string>
+    <string name="skydive_busy">End the current voice session before switching modes.</string>
+    <string name="skydive_update">This computer does not support Skydive. Update GalaxySSI Desktop.</string>
+    <string name="skydive_share">Share this chart or image with the voice assistant for this request?</string>
+    <item name="agentActionSkydive" type="id" />
+    <item name="skydiveRole" type="id" />
+    <item name="skydiveFloat" type="id" />
     <string name="chat_shortcut_feed">Feed</string>
     <string name="chat_shortcut_new">New</string>
     <string name="chat_shortcut_sessions">Chats</string>

@@ -34,8 +34,8 @@ class AgentChatShortcutBar @JvmOverloads constructor(
         overScrollMode = OVER_SCROLL_NEVER
         isFillViewport = false
         addView(row, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-        addAction(R.id.agentInsightBar, R.string.chat_shortcut_feed,
-            R.string.attention_discoveries, R.drawable.ic_chat_shortcut_feed, R.id.agentInsightUnreadDot)
+        addAction(R.id.agentActionSkydive, R.string.skydive, R.string.skydive, R.drawable.skydive_idle)
+        showSkydive(false)
         addAction(R.id.agentActionNewSession, R.string.chat_shortcut_new,
             R.string.agent_session_new, R.drawable.ic_hub_compose)
         addAction(R.id.agentActionSessions, R.string.chat_shortcut_sessions,
@@ -50,6 +50,20 @@ class AgentChatShortcutBar @JvmOverloads constructor(
             R.string.chat_shortcut_health, R.drawable.ic_health_heart, iconColor = R.color.composer_send_icon)
         addAction(R.id.agentActionScan, R.string.chat_shortcut_scan,
             R.string.chat_shortcut_scan, R.drawable.ic_agent_scan)
+        addAction(R.id.agentInsightBar, R.string.chat_shortcut_feed,
+            R.string.attention_discoveries, R.drawable.ic_chat_shortcut_feed, R.id.agentInsightUnreadDot)
+    }
+
+    fun showSkydive(running: Boolean) {
+        val action = actions.first()
+        action.contentDescription = context.getString(if (running) R.string.skydive_stop else R.string.skydive)
+        action.tooltipText = action.contentDescription
+        action.isSelected = running
+        (contents.first().getChildAt(0) as ImageView).apply {
+            setImageResource(if (running) R.drawable.skydive_running else R.drawable.skydive_idle)
+            colorFilter = if (running) null else android.graphics.ColorMatrixColorFilter(
+                android.graphics.ColorMatrix().apply { setSaturation(0f) })
+        }
     }
 
     fun showFeedUnread(count: Int) {
@@ -127,7 +141,7 @@ class AgentChatShortcutBar @JvmOverloads constructor(
             setPaddingRelative(dp(4), dp(10), dp(if (dotId == null) 4 else 8), dp(10))
             addView(ImageView(context).apply {
                 setImageResource(icon)
-                if (icon != R.drawable.logo_codex_product)
+                if (icon != R.drawable.logo_codex_product && icon != R.drawable.skydive_idle)
                     imageTintList = ColorStateList.valueOf(context.getColor(iconColor))
             }, LinearLayout.LayoutParams(dp(16), dp(16)))
             addView(TextView(context).apply {

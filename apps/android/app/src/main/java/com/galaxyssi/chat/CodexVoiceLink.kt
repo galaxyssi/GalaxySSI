@@ -43,10 +43,11 @@ internal class CodexVoiceLink(
             mailIssue = notice.mail, progressId = receipt, directTurn = notice.directTurn)
     }
 
-    fun offer(sdp: String, meeting: Boolean = false, phone: Boolean = false, history: () -> JSONArray? = { null }): Boolean {
+    fun offer(sdp: String, meeting: Boolean = false, phone: Boolean = false, skydive: Boolean = false,
+              global: Boolean = false, history: () -> JSONArray? = { null }): Boolean {
         if (offered || !sdp.startsWith("v=0") || sdp.length > 32000 || !active.compareAndSet(null, this)) return false
         offered = true
-        send("start", sdp, meeting, history = history, phone = phone)
+        send("start", sdp, meeting, history = history, phone = phone, skydive = skydive, global = global)
         return true
     }
 
@@ -97,6 +98,8 @@ internal class CodexVoiceLink(
     fun limits(request: String) = send("limits", limitsRequest = request)
 
     fun displayed(token: String) = send("displayed", displayId = token)
+
+    fun skydiveResult(token: String, result: JSONObject) = send("skydive_result", screenReply = token to result)
 
     fun controlReceipt(id: String, state: String) = send("task_control_receipt", control = id to state)
 
@@ -150,7 +153,8 @@ internal class CodexVoiceLink(
                      limitsRequest: String? = null, mailIssue: VoiceMailReview.Issue? = null,
                      progressId: String? = null, directTurn: String? = null,
                      response: Pair<String, String>? = null, revision: Revision? = null, phone: Boolean = false,
-                     composerReply: String? = null, privateMessage: JSONObject? = null) {
+                     composerReply: String? = null, privateMessage: JSONObject? = null,
+                     skydive: Boolean = false, global: Boolean = false, screenReply: Pair<String, JSONObject>? = null) {
         sender.execute {
             if (op != "stop" && active.get() !== this) return@execute
             val sent = runCatching {
@@ -163,6 +167,10 @@ internal class CodexVoiceLink(
                     data.put("composer_v1", composer)
                     if (privateChat) data.put("private_chat", true)
                     history?.invoke()?.let { data.put("voice_history_v1", it) }
+                } else if (op == "start" && !meeting && skydive) {
+                    data.put("display_text", true).put("skydive_v1", true).put("language", language)
+                    if (global) data.put("skydive_phone_v1", true)
+                    runCatching { history?.invoke() }.getOrNull()?.let { data.put("voice_history_v1", it) }
                 } else if (op == "start" && !meeting) {
                     data.put("display_text", true).put("agent_tasks", true).put("language", language)
                     if (projectChat != null) data.put("project_chat_v1", projectChat).put("project_only_v2", true)
@@ -187,6 +195,10 @@ internal class CodexVoiceLink(
                 if (displayId != null) data.put("display_id", displayId)
                 if (limitsRequest != null) data.put("request_id", limitsRequest)
                 val paired = GalaxySSIMqttClient.applicationContext()?.let(::peer) ?: return@runCatching false
+                screenReply?.let { (token, result) ->
+                    if (active.get() !== this) return@execute
+                    data.put("request_id", token).put("result", result)
+                }
                 if (privateMessage != null) {
                     if (!paired.fullDesktopExecutor || active.get() !== this) return@execute
                     data.put("message", privateMessage)

@@ -442,6 +442,9 @@ class ControlCenterRenderer(
             alpha = if (spec.enabled) 1f else 0.48f
             isEnabled = spec.enabled
             isClickable = spec.enabled && spec.actionId.isNotBlank()
+            if (isClickable && spec.switchValue == null && spec.actionId.startsWith("route:")) {
+                setTag(R.id.skydiveRole, SkydiveSetting(spec.title.toString(), spec.actionId))
+            }
             isFocusable = isClickable
             if (isClickable) setOnClickListener { onAction(spec.actionId) }
             addView(iconView(spec.iconRes, spec.tone, 22, spec.preserveIconColor))

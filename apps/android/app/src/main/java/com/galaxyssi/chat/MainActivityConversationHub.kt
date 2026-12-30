@@ -110,6 +110,7 @@ internal fun MainActivity.showConversationHub(
     var firstFrameView: View? = null
     var firstFrameListener: ViewTreeObserver.OnDrawListener? = null
     val searchInput = EditText(this).apply {
+        setTag(R.id.skydiveRole, "search")
         hint = getString(R.string.conversation_hub_search_hint)
         setSingleLine(true)
         textSize = 14f
@@ -828,6 +829,7 @@ private fun MainActivity.conversationHubHeaderAction(
     onClick: () -> Unit
 ): View = ImageButton(this).apply {
     setImageResource(iconRes)
+    if (iconRes == R.drawable.ic_hub_search) setTag(R.id.skydiveRole, "open_search")
     imageTintList = ColorStateList.valueOf(getColorCompat(R.color.text_primary))
     contentDescription = description
     setBackgroundColor(Color.TRANSPARENT)
@@ -947,7 +949,11 @@ private fun MainActivity.conversationHubConversationRow(
             showConversationHubConversationActions(anchor, item, conversations, onItemsChanged, onRenamed)
             true
         }
-    )
+    ).apply {
+        val available = item.kind == ConversationHubItemKind.AGENT &&
+            conversations.any { it.id == item.id && it.status == AgentConversationStatus.ACTIVE && !it.privateMode && !it.trackingPaused }
+        setTag(R.id.skydiveRole, if (available) "open_chat" else "private")
+    }
 }
 
 private fun MainActivity.renderConversationHubContacts(

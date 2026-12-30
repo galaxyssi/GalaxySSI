@@ -182,6 +182,7 @@ class RemoteCodexActivity : Activity() {
         threadIndicator = row().apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
         header.addView(threadIndicator)
         searchButton = action(R.drawable.ic_hub_search, R.string.remote_codex_search, ::toggleSearch)
+        searchButton.setTag(R.id.skydiveRole, "open_search")
         header.addView(searchButton)
         header.addView(action(R.drawable.ic_composer_rotate, R.string.remote_codex_refresh) {
             if (selected.isNotEmpty()) history(activateDot = selected == DOT) else discover()
@@ -194,6 +195,7 @@ class RemoteCodexActivity : Activity() {
         }
         root.addView(computers, -1, -2)
         search = EditText(this@RemoteCodexActivity).apply {
+            setTag(R.id.skydiveRole, "search")
             hint = getString(R.string.remote_codex_search)
             textSize = 14f
             setSingleLine()
@@ -293,6 +295,7 @@ class RemoteCodexActivity : Activity() {
         composer = RemoteCodexComposer(this@RemoteCodexActivity, ui, voice, acceptHint)
         composer.visibility = View.GONE
         editor = composer.editor
+        editor.setTag(R.id.skydiveRole, "draft")
         send = composer.send
         send.setOnClickListener { submit() }
         dictation = RemoteCodexDictation(this@RemoteCodexActivity, composer, ::voiceTarget, { voice.inCall }) { result ->
@@ -596,7 +599,7 @@ class RemoteCodexActivity : Activity() {
                     ui.chat(name, time, activityState(thread), thread == last,
                         chat.optBoolean("unread"), nested) {
                         if (catalog.isNotEmpty()) open(thread) else message(R.string.remote_codex_wait)
-                    }.apply { tag = thread }
+                    }.apply { tag = thread; setTag(R.id.skydiveRole, "open_thread") }
                 }
             }
         }

@@ -23,12 +23,12 @@ import kotlin.math.roundToInt
 @RunWith(AndroidJUnit4::class)
 class AgentChatShortcutBarDeviceTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
-    private val primaryIds = listOf(R.id.agentInsightBar, R.id.agentActionNewSession, R.id.agentActionSessions,
+    private val primaryIds = listOf(R.id.agentActionSkydive, R.id.agentActionNewSession, R.id.agentActionSessions,
         R.id.agentActionCamera, R.id.agentActionAddFile)
-    private val hiddenIds = listOf(R.id.agentActionCodex, R.id.agentActionHealth, R.id.agentActionScan)
+    private val hiddenIds = listOf(R.id.agentActionCodex, R.id.agentActionHealth, R.id.agentActionScan, R.id.agentInsightBar)
     private val ids = primaryIds + hiddenIds
 
-    @Test fun eightInlineActionsStayAccessibleAcrossWidthsLocalesAndFontSizes() = onMain {
+    @Test fun nineInlineActionsStayAccessibleAcrossWidthsLocalesAndFontSizes() = onMain {
         for (language in listOf("zh-CN", "en", "ar")) for (font in listOf(1f, 1.5f, 2f)) {
             for (width in listOf(320, 360, 412, 800)) {
                 val context = context(language, font)
@@ -80,6 +80,28 @@ class AgentChatShortcutBarDeviceTest {
                 measure(bar, width)
                 assertEquals(positions, ids.map { bar.findViewById<View>(it).let { v -> v.left to v.width } })
             }
+        }
+    }
+
+    @Test fun skydiveKeepsLabelAndIconGeometryAcrossStates() = onMain {
+        val bar = AgentChatShortcutBar(context("zh-CN", 1f))
+        measure(bar, 412)
+        val button = bar.findViewById<ViewGroup>(R.id.agentActionSkydive)
+        val row = button.getChildAt(0) as LinearLayout
+        val icon = row.getChildAt(0) as android.widget.ImageView
+        val label = row.getChildAt(1) as TextView
+        val neighbor = bar.findViewById<ViewGroup>(R.id.agentActionNewSession).getChildAt(0) as LinearLayout
+        val width = button.width
+        for (active in listOf(false, true, false)) {
+            bar.showSkydive(active)
+            measure(bar, 412)
+            assertEquals(width, button.width)
+            assertEquals("Skydive", label.text.toString())
+            assertEquals(neighbor.getChildAt(0).width, icon.width)
+            assertEquals((neighbor.getChildAt(1) as TextView).textSize, label.textSize, 0f)
+            assertTrue(icon.right <= label.left)
+            assertEquals(active, button.isSelected)
+            assertEquals(active, icon.colorFilter == null)
         }
     }
 

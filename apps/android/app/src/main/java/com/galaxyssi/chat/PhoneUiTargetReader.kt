@@ -48,8 +48,15 @@ internal data class PhoneUiSnapshot(
 
 /** Never selects an accessibility overlay or the IME as the application being observed. */
 internal class PhoneUiTargetReader(private val service: GalaxySSIAccessibilityService) {
-    fun targetWindow(externalOnly: Boolean): AccessibilityWindowInfo? {
+    fun targetWindow(externalOnly: Boolean, focusedOnly: Boolean = false): AccessibilityWindowInfo? {
         val windows = service.windows
+        if (focusedOnly) {
+            // Never fall through to a background window behind GalaxySSI, the keyguard or a system dialog.
+            val focus = windows.singleOrNull { it.isFocused } ?: return null
+            val pkg = focus.root?.packageName?.toString() ?: return null
+            return focus.takeIf { it.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
+                pkg.isNotBlank() && pkg != service.packageName && PhoneUiObservationPolicy.canMutatePackage(pkg) }
+        }
         val candidates = windows.map { window ->
             PhoneUiWindowCandidate(window.id, window.root?.packageName?.toString().orEmpty(),
                 window.type == AccessibilityWindowInfo.TYPE_APPLICATION,
@@ -59,8 +66,8 @@ internal class PhoneUiTargetReader(private val service: GalaxySSIAccessibilitySe
         return windows.firstOrNull { it.id == id }
     }
 
-    fun snapshot(externalOnly: Boolean = true): PhoneUiSnapshot? {
-        val window = targetWindow(externalOnly) ?: return null
+    fun snapshot(externalOnly: Boolean = true, focusedOnly: Boolean = false): PhoneUiSnapshot? {
+        val window = targetWindow(externalOnly, focusedOnly) ?: return null
         val root = window.root ?: return null
         val nodes = mutableListOf<PhoneUiNode>()
         var visited = 0
@@ -86,6 +93,23 @@ internal class PhoneUiTargetReader(private val service: GalaxySSIAccessibilitySe
 
     fun act(windowId: Int, revision: String, path: String, operation: String, text: String): Map<String, Any?> {
         val before = snapshot() ?: error("No external application window is available")
+        val accepted = dispatch(before, windowId, revision, path, operation, text)
+        val deadline = SystemClock.elapsedRealtime() + 1_500L
+        var after: PhoneUiSnapshot? = before
+        while (accepted && SystemClock.elapsedRealtime() < deadline) {
+            SystemClock.sleep(80L)
+            after = snapshot()
+            if (after == null || after.revision != before.revision) break
+        }
+        return linkedMapOf("_frame" to after?.frame(),
+            "accepted" to accepted, "ui_changed" to (after?.revision != before.revision),
+            "business_success_verified" to false,
+            "observation" to after?.page(), "instruction" to "Verify the requested outcome from a fresh observation; acceptance alone is not task completion.")
+    }
+
+    internal fun dispatch(before: PhoneUiSnapshot, windowId: Int, revision: String, path: String,
+                          operation: String, text: String, focusedOnly: Boolean = false,
+                          active: () -> Boolean = { true }): Boolean {
         require(PhoneUiObservationPolicy.canMutatePackage(before.packageName)) {
             "System security and permission dialogs must be operated by the user"
         }
@@ -94,7 +118,7 @@ internal class PhoneUiTargetReader(private val service: GalaxySSIAccessibilitySe
         }
         val expected = before.nodes.singleOrNull { it.path == path } ?: error("The target node is unavailable")
         require(expected.enabled && !expected.password) { "The target is disabled or is a protected password field" }
-        val root = targetWindow(true)?.takeIf { it.id == windowId }?.root ?: error("Target window changed")
+        val root = targetWindow(true, focusedOnly)?.takeIf { it.id == windowId }?.root ?: error("Target window changed")
         var node = root
         val parts = path.split('/')
         require(parts.firstOrNull() == "0") { "Invalid node path" }
@@ -122,18 +146,7 @@ internal class PhoneUiTargetReader(private val service: GalaxySSIAccessibilitySe
         val args = if (operation == "set_text") Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         } else null
-        val accepted = node.performAction(action, args)
-        val deadline = SystemClock.elapsedRealtime() + 1_500L
-        var after: PhoneUiSnapshot? = before
-        while (accepted && SystemClock.elapsedRealtime() < deadline) {
-            SystemClock.sleep(80L)
-            after = snapshot()
-            if (after == null || after.revision != before.revision) break
-        }
-        return linkedMapOf("_frame" to after?.frame(),
-            "accepted" to accepted, "ui_changed" to (after?.revision != before.revision),
-            "business_success_verified" to false,
-            "observation" to after?.page(), "instruction" to "Verify the requested outcome from a fresh observation; acceptance alone is not task completion.")
+        return active() && node.performAction(action, args)
     }
 
     private fun describe(node: AccessibilityNodeInfo, path: String): PhoneUiNode {
