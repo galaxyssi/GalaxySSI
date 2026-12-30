@@ -84,6 +84,7 @@ class HealthDataFilesActivity : Activity() {
             addView(ui.text(getString(R.string.health_data_view_all), 14f, bold = true).apply {
                 minimumHeight = ui.dp(48); gravity = Gravity.CENTER_VERTICAL
                 setPadding(ui.dp(8), 0, 0, 0); setTextColor(getColor(R.color.health_data_link_text))
+                tag = "health-originals-entry"
                 isFocusable = true; setOnClickListener { library() }
             })
         }, 16)

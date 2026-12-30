@@ -74,6 +74,7 @@ internal class MeetingCaptionsDialog(
     private var volumeKey = KeyEvent.KEYCODE_UNKNOWN
     var minimized = false
         private set
+    private var directMode = false
     private var disposed = false
     val ownerConversation get() = journal?.conversationId
     private var resumeWithNewPeer = false
@@ -411,9 +412,17 @@ internal class MeetingCaptionsDialog(
         render()
     }
 
-    fun open(initial: MeetingScene) {
+    fun open(initial: MeetingScene, direct: Boolean = false) {
         if (isShowing) return
+        directMode = direct
         scene = initial
+        if (direct) {
+            check(chat)
+            // Keep call lifecycle and journal, but never attach a transient full-screen window.
+            minimized = true
+            startCall()
+            return
+        }
         render()
         show()
         if (chat) loadHistory()
@@ -495,7 +504,10 @@ internal class MeetingCaptionsDialog(
         volume.step(key == KeyEvent.KEYCODE_VOLUME_UP)
         volumeKey = key
         applyVolume()
-        if (minimized && event.repeatCount == 0) Toast.makeText(host, direction.text, Toast.LENGTH_SHORT).show()
+        if (minimized && event.repeatCount == 0) {
+            if (directMode) host.agentVoiceConversation?.skydiveStatus(direction.text)
+            else Toast.makeText(host, direction.text, Toast.LENGTH_SHORT).show()
+        }
         return true
     }
 

@@ -15,6 +15,36 @@ already admitted Agent turns. Meeting mode (`mode: meeting`) is separate:
 do not enable chat history, assistant output or delegation in that peer.
 In chat, an omitted optional capability does not confer consent.
 
+### Skydive pointer and live screen
+
+In a Skydive chat, Android offers `skydive_v1` and `skydive_pointer_v1`.
+Cross-app tools require `skydive_phone_v1`. Only offer `skydive_video_v1` with
+a send-only H.264 video section. Check the answer for the matching capability
+and a receive-only video section before requesting Android screen sharing.
+Negotiation alone never authorizes capture. WebRTC carries the live screen to
+the realtime model, not to the backing agent. The phone can continue with
+voice when video is unavailable.
+
+Desktop sends a transient `skydive` event with `request_id`, `issued_ms` and
+`command`. Android returns `skydive_result` with the same request ID and a
+`result`. Use the current observation's single-use `revision` and target ID for
+each gesture. For an aligned `observe` of `window`, `marked_ids` identifies the
+labels drawn on the returned image. Use the control ID or its `centers_1000`
+coordinates relative to that window, never the label's position.
+
+An accepted gesture is not proof of its effect. Desktop can refresh the
+observation and retry that read once during a transition. Preserve the original
+outcome alongside the new observation. `action_feedback` reports dispatch as
+`not_dispatched`, `dispatched` or `unknown`. Only the model can select another
+action with a new call ID. Never replay a mutation on timeout or treat
+silence as approval.
+
+On transport loss, Android detaches the old frame queue. The same call may
+reattach to the existing projection for up to 30 seconds while reconnecting
+to the same paired destination. Never reuse the consent token to create a
+second display. Stopping sharing, locking the phone or ending the call ends
+the projection.
+
 ### Private in-call messages
 
 Desktop advertises `private_messages_v1` with result questions. A text-only

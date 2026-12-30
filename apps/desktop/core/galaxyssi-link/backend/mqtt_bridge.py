@@ -9710,7 +9710,7 @@ def _publish_to_registered_client(
         wire_payload = json.dumps(encrypted, ensure_ascii=False)
         if not durable:
             from mqtt_query_delivery import transient_traffic
-            traffic = transient_traffic(payload.get("type"))
+            traffic = transient_traffic(payload.get("type"), payload.get("op"))
             heartbeat = payload.get("type") == "codex_voice_event" and payload.get("op") == "alive_ack"
             if heartbeat:
                 traffic = "control"

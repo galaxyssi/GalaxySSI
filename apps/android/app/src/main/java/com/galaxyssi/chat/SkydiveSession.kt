@@ -39,15 +39,43 @@ internal class SkydiveSession(
     @Volatile private var foreground: Activity? = null
     @Volatile private var live = false
     @Volatile private var externalReady = false
-    private val prompt = SkydivePrompt({ foreground }, stop)
+    val prompt = SkydivePrompt()
+    private val preferences = host.getSharedPreferences("galaxyssi_voice_conversation", 0)
+    private var externalAllowed = preferences.getBoolean("skydive_global_v1", false)
+    private var localOnly = false
+
+    private suspend fun authorizeExternal(): Boolean {
+        if (!available() || localOnly) return false
+        if (externalAllowed) return true
+        val allowed = prompt.confirm(host, host.getString(R.string.skydive_global_detail), SkydiveNotice.ACCESS)
+        if (!allowed || !available()) {
+            localOnly = !allowed
+            return false
+        }
+        externalAllowed = true
+        preferences.edit().putBoolean("skydive_global_v1", true).apply()
+        return true
+    }
     private val device = SkydiveDevice(host.applicationContext, prompt)
-    private val phone = SkydivePhone(host, prompt, ::available)
+    private val pointer = SkydivePointer(host)
+    private val phone = SkydivePhone(host, prompt, pointer, ::sessionActive, ::available)
     private var last: SkydiveScreen.Snapshot? = null
     val inApp get() = (foreground != null || externalReady) && job.isActive
 
     private fun unlocked() = host.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false &&
         host.getSystemService(android.os.PowerManager::class.java)?.isInteractive == true
-    private fun available() = global && live && inApp && unlocked() && GalaxySSIAccessibilityService.isActive()
+    private fun sessionActive() = global && live && job.isActive && unlocked() && GalaxySSIAccessibilityService.isActive()
+    private fun available() = sessionActive() && inApp
+    private fun controlsReady() = if (foreground == null) externalReady && pointer.visible
+        else foreground?.hasWindowFocus() == true && pointer.visible
+
+    fun canShareScreen(): Boolean {
+        if (!live || !inApp || !unlocked() || prompt.active) return false
+        if (foreground != null) return current() != null
+        if (!global || !externalReady || localOnly) return false
+        val service = GalaxySSIAccessibilityService.targetService() ?: return false
+        return PhoneUiTargetReader(service).targetWindow(true, focusedOnly = true) != null
+    }
 
     // Dialog windows (conversation hub, report preview) can change without an Activity transition.
     private val syncWindow = object : Runnable {
@@ -57,11 +85,13 @@ internal class SkydiveSession(
             val activity = foreground
             if (activity != null) {
                 externalReady = false
-                val window = prompt.window ?: SkydiveScreen.dialog(activity)?.window ?: activity.window
+                val window = SkydiveScreen.dialog(activity)?.window ?: activity.window
                 floating.attach(window.decorView as? FrameLayout, live)
+                if (unlocked()) pointer.attach(window.decorView) else pointer.clear()
             } else {
                 val service = GalaxySSIAccessibilityService.targetService()
                 if (!global || !unlocked() || service == null) {
+                    pointer.clear()
                     if (externalReady) {
                         phone.reset()
                         prompt.dismiss()
@@ -71,7 +101,10 @@ internal class SkydiveSession(
                     externalReady = false
                     floating.attach(null, false)
                     if (!global) return
-                } else externalReady = runCatching { floating.global(service, live) }.getOrDefault(false)
+                } else {
+                    externalReady = runCatching { floating.global(service, live, this) }.getOrDefault(false)
+                    if (externalReady) pointer.global(service) else pointer.clear()
+                }
             }
             host.handler.postDelayed(this, 250)
         }
@@ -101,6 +134,7 @@ internal class SkydiveSession(
     fun close() {
         disconnected()
         job.cancel()
+        pointer.clear()
         host.handler.removeCallbacks(syncWindow)
         host.application.unregisterActivityLifecycleCallbacks(this)
         floating.attach(null, false)
@@ -119,6 +153,7 @@ internal class SkydiveSession(
 
     override fun onActivityPaused(activity: Activity) {
         if (activity !== foreground) return
+        pointer.clear()
         foreground = null
         prompt.dismiss()
         last = null
@@ -144,6 +179,7 @@ internal class SkydiveSession(
 
     fun execute(message: JSONObject, reply: (String, JSONObject) -> Unit) {
         if (!live || !job.isActive) return
+        val started = android.os.SystemClock.elapsedRealtime()
         val id = message.optString("request_id")
         val cmd = message.optJSONObject("command") ?: return
         val action = cmd.optString("action")
@@ -162,30 +198,49 @@ internal class SkydiveSession(
             val result = try {
                 val value = cmd.optString("value")
                 when {
+                    global && !SkydiveHandoff.await(::sessionActive, ::controlsReady) ->
+                        errorResult(if (sessionActive()) "window_not_ready" else "inactive")
                     global && action in setOf("device", "ask") -> {
                         last = null
                         phone.reset()
                         if (!available()) errorResult("inactive")
+                        else if (action == "device" && !authorizeExternal()) errorResult("not_authorized")
                         else if (action == "device") device.query(target, value, ::available)
                         else clarify(value, cmd)
                     }
-                    global && foreground == null -> phone.run(action, target, value, false, ::encodeBitmap)
+                    global && foreground == null -> if (authorizeExternal() && foreground == null)
+                        phone.run(action, target, value, false, ::encodeBitmap) else errorResult("not_authorized")
                     else -> perform(action, target, value, inspect)
                 }
+            } catch (e: SkydivePrompt.TimedOut) {
+                errorResult("confirmation_timeout").put("dispatched", false)
+                    .put("needs_access", e.notice == SkydiveNotice.ACCESS)
+            } catch (_: SkydivePrompt.Unavailable) {
+                errorResult("notification_unavailable").put("dispatched", false)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 errorResult("operation_unverified")
             }
-            if (result.optString("status") == "observed" && !result.has("revision")) {
-                result.put("revision", gate.complete())
-            } else if (!result.has("revision")) {
+            val receipt = when {
+                !global || available() -> result
+                !sessionActive() -> errorResult("inactive")
+                // If focus changed while dispatching, don't pass targets from the old window.
+                else -> errorResult("transition_unverified")
+            }
+            if (receipt.optBoolean("ok") && !receipt.has("revision") &&
+                (receipt.has("targets") || receipt.optString("status") in setOf("shared_once", "pointed"))) {
+                receipt.put("revision", gate.complete())
+            } else if (!receipt.has("revision")) {
                 last = null
                 gate.invalidate()
             }
             if (live && job.isActive) {
-                android.util.Log.i("GalaxySSIVoice", "Skydive action=${action.take(12)} ok=${result.optBoolean("ok")}")
-                reply(id, if (global && !available()) errorResult("inactive") else result)
+                val outcome = receipt.optString("error", receipt.optString("status"))
+                    .takeIf { it.matches(Regex("[a-z_]{1,64}")) }.orEmpty()
+                android.util.Log.i("GalaxySSIVoice", "Skydive action=${action.take(12)} ok=${receipt.optBoolean("ok")} " +
+                    "outcome=$outcome issued_age_ms=$age")
+                reply(id, receipt.put("phone_elapsed_ms", android.os.SystemClock.elapsedRealtime() - started))
             }
         }
     }
@@ -195,48 +250,90 @@ internal class SkydiveSession(
         val before = page.snapshot()
         if ((action == "observe" && !inspect) || action == "verify") return report(before, "observed")
         if (before != last) return errorResult("page_changed_observe_again")
-        if (global && action == "navigate" && target !in page.routes)
+        if (global && action == "navigate" && target !in page.routes) {
+            if (!authorizeExternal()) return errorResult("not_authorized")
+            if (!page.window.decorView.hasWindowFocus()) delay(100)
+            if (current()?.snapshot() != before) return errorResult("page_changed")
             return phone.run(action, target, value, true, ::encodeBitmap)
+        }
+        if (action == "navigate") {
+            if (target !in page.routes) return errorResult("destination_unavailable")
+            val control = page.routeControl(target) ?: return errorResult("destination_unavailable")
+            if (!control.isShown || !control.isEnabled || !control.hasOnClickListeners())
+                return errorResult("destination_unavailable")
+            // A shortcut can be laid out offscreen. Reveal it before resolving its actual tap point.
+            if (control.skydiveBounds()?.width != control.width) {
+                control.requestRectangleOnScreen(Rect(0, 0, control.width, control.height), true)
+                delay(48)
+            }
+            val ready = current()?.takeIf { it.content === page.content && it.routeControl(target) === control }
+                ?.snapshot() ?: return errorResult("page_changed")
+            val bounds = control.skydiveBounds() ?: return errorResult("invisible")
+            val tap = SkydiveGesture.control("click", "", bounds) ?: return errorResult("invisible")
+            if (!pointer.moveTo(bounds.center) || current()?.snapshot() != ready || control.skydiveBounds() != bounds)
+                return errorResult("page_changed_observe_again")
+            pointer.show(tap)
+            if (!tap.dispatchInView(control) { current()?.content === before.root && control.isShown && control.isEnabled })
+                return errorResult("interrupted_or_unhandled")
+            return verifyChange(ready)
+        }
         val item = before.targets[target]
         if (inspect) {
             if (item?.role != "visual") return errorResult("visual_unavailable")
-            if (!prompt.confirm(host, host.getString(R.string.skydive_share))) return errorResult("not_shared")
-            delay(150)
-            if (page.snapshot() != last || current()?.content !== page.content) return errorResult("page_changed")
+            if (!unlocked() || prompt.active || !pointer.visible) return errorResult("inactive")
             val data = encodeVisual(item.view) ?: return errorResult("visual_unavailable")
-            if (current()?.content !== page.content || page.snapshot() != last) return errorResult("page_changed")
+            if (!unlocked() || current()?.content !== page.content || page.snapshot() != last) return errorResult("page_changed")
             return report(before, "shared_once").put("jpeg", data)
         }
-        val handled = when (action) {
-            "navigate" -> page.navigate(target)
-            "back" -> page.back()
-            "scroll" -> item?.role == "scroll" && scroll(item.view, value)
-            "highlight" -> item != null && highlight(item.view)
-            "click", "select" -> item != null && item.role in setOf("open", "open_search", "open_chat",
-                "open_thread", "option") && item.view.performClick()
-            "input" -> {
-                val editor = item?.view as? EditText ?: return errorResult("not_editable")
-                if (item.role !in setOf("draft", "search") || value.isBlank() || value.length > 2000)
-                    return errorResult("invalid_input")
-                if (item.role == "draft" && !editor.text.isNullOrEmpty()) return errorResult("existing_draft")
-                editor.setText(value)
-                editor.setSelection(editor.length())
-                editor.text.toString() == value
+        if (item != null && (action in SkydiveGesture.actions || action in setOf("click", "select", "long_click", "scroll"))) {
+            val area = item.view.skydiveBounds() ?: return errorResult("invisible")
+            val allowed = when (action) {
+                "move" -> true
+                "click", "select" -> item.role in setOf("open", "open_search", "open_chat", "open_thread", "option", "back")
+                "long_click" -> item.role == "visual" && item.view.isLongClickable
+                "scroll" -> item.role == "scroll"
+                "drag" -> item.role == "visual"
+                else -> item.role in setOf("visual", "scroll")
             }
-            else -> false
+            if (!allowed) return errorResult("unsupported_control")
+            val motion = (if (action in SkydiveGesture.actions) SkydiveGesture.parse(action, value, area)
+                else SkydiveGesture.control(action, value, area)) ?: return errorResult("invalid_gesture")
+            if (!pointer.moveTo(motion.paths.first().start) || current()?.snapshot() != before ||
+                item.view.skydiveBounds() != area) return errorResult("page_changed_observe_again")
+            if (action == "move") return report(before, "pointed")
+            pointer.show(motion)
+            if (!motion.dispatchInView(item.view) { current()?.content === before.root && item.view.isShown })
+                return errorResult("interrupted_or_unhandled")
+            return verifyChange(before)
         }
-        if (!handled) return errorResult("unavailable_or_requires_manual_action")
-        if (action == "highlight") return report(before, "highlighted")
+        if (action == "highlight" && item != null) {
+            val area = item.view.skydiveBounds() ?: return errorResult("invisible")
+            if (!pointer.moveTo(area.center) || current()?.snapshot() != before || item.view.skydiveBounds() != area)
+                return errorResult("page_changed_observe_again")
+            return if (highlight(item.view)) report(before, "highlighted") else errorResult("invisible")
+        }
+        if (action != "input") return errorResult("unavailable_or_requires_manual_action")
+        val editor = item?.view as? EditText ?: return errorResult("not_editable")
+        if (item.role !in setOf("draft", "search") || value.isBlank() || value.length > 2000)
+            return errorResult("invalid_input")
+        if (item.role == "draft" && !editor.text.isNullOrEmpty()) return errorResult("existing_draft")
+        editor.setText(value)
+        editor.setSelection(editor.length())
+        if (editor.text.toString() != value) return errorResult("input_unverified")
+        return verifyChange(before, editor, value)
+    }
+
+    private suspend fun verifyChange(before: SkydiveScreen.Snapshot, editor: EditText? = null, value: String = ""): JSONObject {
         // Never replay an attempted operation. Poll for a changed, focused screen instead.
-        repeat(8) {
-            delay(120)
+        val stable = SkydiveHandoff.Stability(before)
+        repeat(9) {
+            delay(if (it == 0) 40 else if (it < 3) 70 else 115)
             val after = current()?.snapshot()
-            if (after != null && (action == "input" || after != before)) {
-                if (action == "navigate" && after.page != target) return@repeat
-                if (action == "input" && (after.root !== before.root || item?.view?.isShown != true ||
-                        (item?.view as? EditText)?.text?.toString() != value))
+            if (stable.sample(after, acceptUnchanged = editor != null) && after != null) {
+                if (editor != null && (after.root !== before.root || !editor.isShown || editor.text.toString() != value))
                     return errorResult("input_unverified")
-                return report(after, if (action == "input") "text_entered_not_submitted" else "screen_changed")
+                return report(after, if (editor != null) "text_entered_not_submitted" else "screen_changed")
+                    .put("settled", true)
             }
         }
         return errorResult("attempted_but_unverified_observe_again")
@@ -245,22 +342,6 @@ internal class SkydiveSession(
     private fun report(snapshot: SkydiveScreen.Snapshot, status: String): JSONObject {
         last = snapshot
         return snapshot.report(gate.complete()).put("ok", true).put("status", status)
-    }
-
-    private fun scroll(view: View, direction: String): Boolean {
-        val vertical = direction == "up" || direction == "down"
-        val sign = when (direction) {
-            "up", "left" -> -1
-            "down", "right" -> 1
-            else -> return false
-        }
-        if (vertical && view.canScrollVertically(sign)) {
-            val delta = sign * view.height * 3 / 4
-            if (view is android.widget.AbsListView) view.scrollListBy(delta) else view.scrollBy(0, delta)
-        } else if (!vertical && view.canScrollHorizontally(sign)) {
-            view.scrollBy(sign * view.width * 3 / 4, 0)
-        } else return false
-        return true
     }
 
     private fun highlight(view: View): Boolean {
@@ -276,14 +357,14 @@ internal class SkydiveSession(
         return true
     }
 
-    private suspend fun clarify(question: String, command: JSONObject): JSONObject {
+    private fun clarify(question: String, command: JSONObject): JSONObject {
         val options = command.optJSONArray("options") ?: return errorResult("choices_required")
         val choices = (0 until options.length()).map { options.getString(it).trim() }
         if (question.isBlank() || question.length > 240 || choices.size !in 2..5 ||
             choices.distinct().size != choices.size || choices.any { it.isBlank() || it.length > 100 })
             return errorResult("invalid_choices")
-        val selection = prompt.choose(question, choices) ?: return errorResult("cancelled")
-        return JSONObject().put("ok", true).put("status", "preference_only").put("choice", choices[selection])
+        return JSONObject().put("ok", true).put("status", "clarify_by_voice")
+            .put("question", question).put("options", options)
     }
 
     private suspend fun encodeBitmap(source: Bitmap): String? = withContext(Dispatchers.Default) {

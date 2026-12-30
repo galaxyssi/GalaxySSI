@@ -101,7 +101,7 @@ async function serveVoice(page) {
   await page.route("**/*", route => {
     const { origin, pathname } = new URL(route.request().url());
     if (origin !== base) return route.abort();
-    if (["/call", "/meeting", "/speakerphone"].includes(pathname)) return route.fulfill({
+    if (["/call", "/meeting", "/speakerphone", "/skydive"].includes(pathname)) return route.fulfill({
       path: path.join(root, "res/raw/codex_realtime.html"), contentType: "text/html",
     });
     if (!pathname.startsWith("/voice_aec/")) return route.abort();
@@ -109,6 +109,144 @@ async function serveVoice(page) {
       contentType:pathname.endsWith(".wasm") ? "application/wasm" : "text/javascript"});
   });
 }
+
+test("Skydive sends only approved changing H264 canvas frames and stops independently of voice", async t => {
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROMIUM_EXECUTABLE || undefined,
+    args:["--autoplay-policy=no-user-gesture-required", "--mute-audio"]
+  });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(12000);
+  await serveVoice(page);
+  await page.addInitScript(() => {
+    window.events = [];
+    window.GalaxyVoice = {event:(name, value) => events.push([name, value])};
+    navigator.mediaDevices.getUserMedia = async opts => {
+      if (opts.video) throw Error("Camera access is not expected");
+      return context.createMediaStreamDestination().stream;
+    };
+    const fetchOther = window.fetch.bind(window);
+    window.fetch = async (url, ...args) => {
+      if (!String(url).startsWith("/skydive-frame/")) return fetchOther(url, ...args);
+      const source = document.createElement("canvas");
+      source.width = 360; source.height = 640;
+      const g = source.getContext("2d");
+      g.fillStyle = window.color;
+      g.fillRect(0, 0, 360, 640);
+      return new Response(await new Promise(resolve => source.toBlob(resolve, "image/jpeg")));
+    };
+  });
+  await page.goto("https://codex-voice.galaxyssi.invalid/skydive");
+  await page.waitForFunction(() => events.some(([name]) => name === "offer") && pc.iceGatheringState === "complete");
+  const offer = await page.evaluate(() => pc.localDescription.sdp);
+  assert.match(offer, /m=video /);
+  assert.match(offer, /H264\/90000/);
+  assert.doesNotMatch(offer, /VP[89]\/90000/);
+  await page.evaluate(async () => {
+    window.receiver = new RTCPeerConnection();
+    window.preview = document.createElement("video");
+    preview.autoplay = preview.muted = preview.playsInline = true;
+    document.body.appendChild(preview);
+    receiver.ontrack = e => {
+      if (e.track.kind === "video") preview.srcObject = new MediaStream([e.track]);
+    };
+    await receiver.setRemoteDescription(pc.localDescription);
+    await receiver.setLocalDescription(await receiver.createAnswer());
+  });
+  await page.waitForFunction(() => receiver.iceGatheringState === "complete");
+  await page.evaluate(() => voiceAnswer(receiver.localDescription.sdp));
+  await page.waitForFunction(() => events.some(([name]) => name === "connected"));
+  assert.equal(await page.evaluate(() => screenSender.track), null);
+  for (const [color, index] of [["red", 0], ["blue", 2]]) {
+    if (index === 2) {
+      await page.waitForFunction(() => events.some(([name]) => name === "screen_sending"));
+      assert.ok(await page.evaluate(() => {
+        window.originalAudio = sender.track;
+        window.originalVideo = screenTrack;
+        originalVideo.dispatchEvent(new Event("ended"));
+        return screenRecovering && !screenTrack && !screenCanvas && originalVideo.readyState === "ended";
+      }));
+    }
+    const received = await page.evaluate(async ({color, index}) => {
+      window.color = color;
+      const pixel = document.createElement("canvas").getContext("2d", {willReadFrequently:true});
+      for (let i = 1; i <= 20; i++) {
+        await skydiveFrame(i + index * 20);
+        await new Promise(resolve => setTimeout(resolve, 160));
+        if (preview.readyState < 2) continue;
+        pixel.drawImage(preview, 0, 0, 1, 1);
+        const rgb = pixel.getImageData(0, 0, 1, 1).data;
+        if (rgb[index] > 190 && rgb[2-index] < 65) return true;
+      }
+      return false;
+    }, {color, index});
+    assert.ok(received, "Remote peer must decode " + color);
+  }
+  await page.waitForFunction(() => events.filter(([name]) => name === "screen_sending").length === 2);
+  assert.ok(await page.evaluate(() => screenSender.track !== originalVideo && sender.track === originalAudio &&
+    !screenRecovering && events.filter(([name]) => name === "offer").length === 1));
+  // Freeze the observed encoder counters, not the peer. Idle content must not be counted as a stall.
+  assert.ok(await page.evaluate(async () => {
+    const video = screenTrack;
+    const getStats = screenSender.getStats.bind(screenSender);
+    const frozen = await getStats();
+    screenSender.getStats = async () => frozen;
+    clearInterval(screenProbe);
+    const interval = window.setInterval;
+    let tick;
+    try {
+      window.setInterval = callback => { tick = callback; };
+      checkScreenSender(video, new Map());
+    } finally { window.setInterval = interval; }
+    await tick();
+    for (let i = 0; i < 8; ++i) await tick();
+    if (screenTrack !== video) return false;
+    for (let i = 0; i < 6; ++i) {
+      window.color = i % 2 === 0 ? "green" : "blue";
+      await skydiveFrame(70 + i);
+      await tick();
+    }
+    if (screenTrack || !screenRecovering || video.readyState !== "ended") return false;
+    screenSender.getStats = getStats;
+    window.color = "green";
+    await skydiveFrame(77);
+    return screenSender.track === screenTrack && screenTrack.readyState === "live" &&
+      sender.track === originalAudio && !events.some(([name]) => name === "screen_failed");
+  }));
+  await page.waitForFunction(() => !screenRecovering && screenSender.track && !screenClosed);
+  await page.evaluate(() => stopSkydiveVideo());
+  await page.waitForFunction(() => !screenSender.track);
+  assert.ok(await page.evaluate(async () => {
+    await skydiveFrame(99);
+    return !screenSender.track && !ended && sender.track.readyState === "live" && pc.connectionState === "connected";
+  }));
+});
+
+test("ordinary calls and Skydive without H264 never negotiate screen media", async t => {
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROMIUM_EXECUTABLE || undefined,
+    args: ["--autoplay-policy=no-user-gesture-required", "--mute-audio"]
+  });
+  t.after(() => browser.close());
+  for (const path of ["call", "meeting", "skydive"]) {
+    const page = await browser.newPage();
+    await serveVoice(page);
+    await page.addInitScript(() => {
+      window.events = [];
+      window.GalaxyVoice = {event:(name, value) => events.push([name, value])};
+      navigator.mediaDevices.getUserMedia = async () =>
+        (context || new AudioContext()).createMediaStreamDestination().stream;
+      if (location.pathname === "/skydive") RTCRtpSender.getCapabilities = () => ({codecs:[]});
+    });
+    await page.goto("https://codex-voice.galaxyssi.invalid/" + path);
+    await page.waitForFunction(() => events.some(([name]) => name === "offer"), null, {timeout:10000});
+    const offer = await page.evaluate(() => pc.localDescription.sdp);
+    assert.match(offer, /m=audio /);
+    assert.doesNotMatch(offer, /m=video /);
+    await page.close();
+  }
+});
 
 test("speakerphone meetings stream native PCM without a second mic and flush on pause and stop", async t => {
   const browser = await chromium.launch({
@@ -950,7 +1088,7 @@ test("a corrupt offline AEC never opens a raw chat microphone or issues an offer
   assert.ok(await page.evaluate(() => pc.connectionState === "closed" && !sender));
 });
 
-test("result audio waits for silence, uses chat gain and can be interrupted or replayed", async t => {
+async function createReadoutPage(t, scene) {
   const browser = await chromium.launch({
     executablePath: process.env.CHROMIUM_EXECUTABLE || undefined,
     args: ["--autoplay-policy=no-user-gesture-required", "--mute-audio"],
@@ -972,8 +1110,36 @@ test("result audio waits for silence, uses chat gain and can be interrupted or r
     window.GalaxyVoice = { event: (name, id) => events.push([name, id]) };
     navigator.mediaDevices.getUserMedia = async () => context.createMediaStreamDestination().stream;
   });
-  await page.goto("https://codex-voice.galaxyssi.invalid/call");
+  await page.goto("https://codex-voice.galaxyssi.invalid/" + scene);
   await page.waitForFunction(() => events.some(([event]) => event === "offer"));
+  return page;
+}
+
+test("Skydive notice plays once, respects mute and stops when its prompt closes", async t => {
+  const page = await createReadoutPage(t, "skydive");
+  await page.evaluate(async () => {
+    muteVoice(false, false, 25);
+    const id = "a".repeat(32);
+    await Promise.all([readResult(id), readResult(id)]);
+  });
+  await page.waitForFunction(() => events.some(([name]) => name === "readout_done"));
+  await page.evaluate(async () => {
+    muteVoice(false, true);
+    await readResult("b".repeat(32));
+    muteVoice(false, false, 25);
+    await readResult("c".repeat(32));
+  });
+  await page.waitForFunction(() => !!resultAudio?.source);
+  await page.evaluate(() => endResult("interrupted", "c".repeat(32)));
+  assert.ok(await page.evaluate(() => !resultAudio && !ended && sender.track.enabled));
+  assert.deepEqual(await page.evaluate(() => events.filter(([name]) => name.startsWith("readout_"))), [
+    ["readout_done", "a".repeat(32)], ["readout_interrupted", "b".repeat(32)],
+    ["readout_interrupted", "c".repeat(32)],
+  ]);
+});
+
+test("result audio waits for silence, uses chat gain and can be interrupted or replayed", async t => {
+  const page = await createReadoutPage(t, "call");
   await page.evaluate(async () => {
     window.speech = state => receive({data:JSON.stringify({type:"input_audio_buffer.speech_" + state})});
     window.measure = context.createAnalyser();

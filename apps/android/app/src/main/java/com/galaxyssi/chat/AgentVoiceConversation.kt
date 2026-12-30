@@ -54,6 +54,7 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
     private var pendingPermission = false
     private var pendingCodex: String? = null
     private var pendingSkydive = false
+    private var clearSkydiveStatus: Runnable? = null
     private var skydive: SkydiveSession? = null
     private var realtime: CodexRealtimeCall? = null
     internal var meeting: MeetingCaptionsDialog? = null
@@ -431,9 +432,23 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
         if (requested == activity.agentTranscriptStore.activeConversation().id) startCodex()
     }
 
+    /** Use the existing empty composer for transient status, without replacing text or a newer hint. */
+    internal fun skydiveStatus(text: CharSequence) {
+        clearSkydiveStatus?.let { activity.handler.removeCallbacks(it); it.run() }
+        if (activity.isDestroyed || !activity.isAgentGoalInputInitialized()) return
+        val editor = activity.agentGoalInput
+        if (!editor.text.isNullOrEmpty()) return
+        val previous = editor.hint
+        editor.hint = text
+        clearSkydiveStatus = Runnable {
+            if (editor.hint == text) editor.hint = previous
+            clearSkydiveStatus = null
+        }.also { activity.handler.postDelayed(it, 4_000L) }
+    }
+
     private fun restoreChat(): Boolean {
         if (skydive != null) {
-            Toast.makeText(activity, R.string.skydive_busy, Toast.LENGTH_SHORT).show()
+            skydiveStatus(activity.getText(R.string.skydive_busy))
             return true
         }
         val dialog = meeting?.takeIf { it.canRunInBackground || it.minimized } ?: return false
@@ -455,28 +470,15 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
         }
         if (!foreground || !hasAgentSurface() || pendingSkydive) return
         if (meeting != null || realtime != null || pendingCodex != null || session.active || CodexVoiceLink.inUse) {
-            Toast.makeText(activity, R.string.skydive_busy, Toast.LENGTH_SHORT).show()
+            skydiveStatus(activity.getText(R.string.skydive_busy))
             return
         }
         if (!activity.ensureRecordPermission()) {
             pendingSkydive = true
             return
         }
-        val settings = activity.getSharedPreferences("galaxyssi_voice_conversation", 0)
-        val available = GalaxySSIAccessibilityService.isActive()
-        if (available && settings.getBoolean("skydive_global_v1", false)) {
-            openVoice(assist = true, global = true)
-            return
-        }
-        android.app.AlertDialog.Builder(activity).setTitle(R.string.skydive_global)
-            .setMessage(if (available) R.string.skydive_global_detail else R.string.skydive_service)
-            .setNegativeButton(R.string.skydive_local) { _, _ -> openVoice(assist = true) }
-            .setPositiveButton(R.string.skydive_enable) { _, _ ->
-                if (available && GalaxySSIAccessibilityService.isActive()) {
-                    settings.edit().putBoolean("skydive_global_v1", true).apply()
-                    openVoice(assist = true, global = true)
-                } else ScreenAssistantConnection.openSystemSettings(activity)
-            }.show()
+        // Global access is checked at the first external request, not when starting the microphone.
+        openVoice(assist = true, global = GalaxySSIAccessibilityService.isActive())
     }
 
     private fun openVoice(assist: Boolean = false, global: Boolean = false) {
@@ -514,7 +516,7 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
         meeting = dialog
         if (assist) skydive = SkydiveSession(activity, global) { dialog.dismiss() }
         refreshWake()
-        dialog.open(scene)
+        dialog.open(scene, direct = assist)
         if (assist && meeting === dialog) {
             if (realtime != null && dialog.minimize()) skydive?.start()
             else dialog.dismiss()
@@ -523,7 +525,8 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
 
     private fun startCodex() {
         val dialog = meeting ?: return
-        if (!foreground || !hasAgentSurface() || realtime != null || session.active || !dialog.isShowing) return
+        if (!foreground || !hasAgentSurface() || realtime != null || session.active ||
+            (!dialog.isShowing && !(skydive != null && dialog.minimized))) return
         val conversation = activity.agentTranscriptStore.activeConversation().id
         if (dialog.conversationChanged(conversation)) return
         dialog.connecting()
@@ -544,7 +547,8 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
         }
         if (!audioReady) {
             dialog.disconnected(R.string.voice_call_audio_route_unavailable)
-            Toast.makeText(activity, R.string.voice_call_audio_route_unavailable, Toast.LENGTH_LONG).show()
+            if (skydive != null) skydiveStatus(activity.getText(R.string.voice_call_audio_route_unavailable))
+            else Toast.makeText(activity, R.string.voice_call_audio_route_unavailable, Toast.LENGTH_LONG).show()
             refreshWake()
             return
         }
@@ -592,7 +596,7 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
             pendingSkydive = false
             if (granted) {
                 if (foreground) toggleSkydive() else pendingSkydive = true
-            } else Toast.makeText(activity, R.string.voice_call_permission, Toast.LENGTH_SHORT).show()
+            } else skydiveStatus(activity.getText(R.string.voice_call_permission))
             return true
         }
         if (pendingCodex != null) {
@@ -693,6 +697,9 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
         screenCaptureJob = job
         job.start()
     }
+
+    fun onSkydiveVideoPermission(request: Int, result: Int, data: Intent?): Boolean =
+        realtime?.videoPermission(request, result, data) == true
 
     fun onScreenCapturePermission(resultCode: Int, data: Intent?) {
         val token = screenPermissionGeneration ?: return

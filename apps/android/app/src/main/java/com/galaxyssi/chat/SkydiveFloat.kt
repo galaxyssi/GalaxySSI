@@ -42,7 +42,7 @@ internal class SkydiveFloat(private val host: MainActivity, stop: () -> Unit) {
     private var globalRight = 0
     private var globalBottom = 0
 
-    fun global(service: GalaxySSIAccessibilityService, connected: Boolean): Boolean {
+    fun global(service: GalaxySSIAccessibilityService, connected: Boolean, onAttached: Runnable): Boolean {
         if (owner !== service || bubble?.isAttachedToWindow != true) {
             attach(null, false)
             val root = FrameLayout(service)
@@ -54,6 +54,10 @@ internal class SkydiveFloat(private val host: MainActivity, stop: () -> Unit) {
             moveGlobal(service, null, null, initial = true)
             try {
                 requireNotNull(service.getSystemService(WindowManager::class.java)).addView(root, window)
+                // addView returns before the first traversal. Don't wait for the next 250 ms poll.
+                if (!root.isAttachedToWindow) root.post {
+                    if (bubble === root && root.isAttachedToWindow) onAttached.run()
+                }
             } catch (_: RuntimeException) {
                 attach(null, false)
                 return false

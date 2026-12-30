@@ -30,6 +30,7 @@ internal class VoiceResultSpeech(
     private val host: MainActivity,
     private val meeting: MeetingCaptionsDialog,
     private val peer: WebView,
+    private val noticeOnly: Boolean = false,
     private val permitted: () -> Boolean
 ) : VoiceTaskReadout {
     private val offered = mutableSetOf<String>()
@@ -70,14 +71,22 @@ internal class VoiceResultSpeech(
     }
     private val root = requireNotNull(meeting.window).decorView
 
-    init { root.viewTreeObserver.addOnWindowFocusChangeListener(focus) }
+    init { if (!noticeOnly) root.viewTreeObserver.addOnWindowFocusChangeListener(focus) }
 
-    private fun eligible() = !closed && meeting.chat && meeting.isShowing && root.hasWindowFocus() &&
+    private fun visible() = noticeOnly || meeting.isShowing && root.hasWindowFocus()
+
+    private fun eligible() = !closed && meeting.chat && visible() &&
         !meeting.repliesMuted && meeting.replyGain > 0 && permitted()
+
+    fun announce(notice: SkydiveNotice) {
+        if (!noticeOnly || !eligible()) return
+        pending.add(listOf(host.getString(notice.stringId)), urgent = true)
+        next()
+    }
 
     private fun interruption(): VoiceMailReview.Decision = when {
         closed || !meeting.chat || host.isFinishing || host.isDestroyed -> VoiceMailReview.Decision.CALL_CHANGED
-        !meeting.isShowing || !root.hasWindowFocus() -> VoiceMailReview.Decision.NOT_VISIBLE
+        !visible() -> VoiceMailReview.Decision.NOT_VISIBLE
         meeting.repliesMuted || meeting.replyGain <= 0 -> VoiceMailReview.Decision.OUTPUT_OFF
         meeting.microphoneOff || meeting.restoringMicrophone -> VoiceMailReview.Decision.MIC_OFF
         else -> VoiceMailReview.Decision.UNAVAILABLE
@@ -85,7 +94,7 @@ internal class VoiceResultSpeech(
 
     override fun offer(token: String, body: String, replay: Boolean, review: VoiceTurnQuestion?,
                        stillAllowed: () -> Boolean): Boolean {
-        if (closed || body.isBlank() || !replay && token in offered) return false
+        if (noticeOnly || closed || body.isBlank() || !replay && token in offered) return false
         if (!eligible() || !stillAllowed()) {
             if (replay) Toast.makeText(host, R.string.voice_readout_unavailable, Toast.LENGTH_SHORT).show()
             return false
@@ -103,7 +112,7 @@ internal class VoiceResultSpeech(
     }
 
     override fun codexReply(token: String, body: String, replay: Boolean): Boolean {
-        if (closed || body.isBlank()) return false
+        if (noticeOnly || closed || body.isBlank()) return false
         if (!eligible()) {
             pending.skipAutomatic(token)
             if (replay) Toast.makeText(host, R.string.voice_readout_unavailable, Toast.LENGTH_SHORT).show()
@@ -325,7 +334,7 @@ internal class VoiceResultSpeech(
         runCatching { source?.close() }
         source = null
         pending.finishSegment(completed = false)
-        if (review == null && stage != "superseded")
+        if (!noticeOnly && review == null && stage != "superseded")
             Toast.makeText(host, R.string.voice_readout_unavailable, Toast.LENGTH_SHORT).show()
         // A missing voice for one language must not discard unrelated jobs or recursively retry synthesis.
         if (!pending.empty) host.handler.post { if (!closed) next() }
@@ -340,7 +349,7 @@ internal class VoiceResultSpeech(
         ready = false
         engine?.shutdown()
         engine = null
-        if (notify) Toast.makeText(host, R.string.voice_readout_unavailable, Toast.LENGTH_SHORT).show()
+        if (notify && !noticeOnly) Toast.makeText(host, R.string.voice_readout_unavailable, Toast.LENGTH_SHORT).show()
     }
 
     fun stop(reason: VoiceMailReview.Decision = interruption()) {
@@ -372,7 +381,7 @@ internal class VoiceResultSpeech(
 
     fun close() {
         closed = true
-        if (root.viewTreeObserver.isAlive) root.viewTreeObserver.removeOnWindowFocusChangeListener(focus)
+        if (!noticeOnly && root.viewTreeObserver.isAlive) root.viewTreeObserver.removeOnWindowFocusChangeListener(focus)
         stop()
         engine?.shutdown()
         engine = null
