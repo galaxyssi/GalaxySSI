@@ -51,6 +51,7 @@ object AgentAndroidSystemNativeTools {
     const val WIFI_SCAN_RESULTS = "galaxyssi.android.wifi.scan_results"
     const val WIFI_SCAN_START = "galaxyssi.android.wifi.scan.start"
     const val WIFI_PANEL_OPEN = "galaxyssi.android.wifi.panel.open"
+    const val QUICK_SETTINGS_OPEN = "galaxyssi.android.quick_settings.open"
     const val WIFI_HOTSPOT_PANEL_OPEN = "galaxyssi.android.wifi.hotspot.panel.open"
     const val AUDIO_STATUS = "galaxyssi.android.audio.status"
     const val AUDIO_VOLUME_SET = "galaxyssi.android.audio.volume.set"
@@ -83,7 +84,7 @@ object AgentAndroidSystemNativeTools {
         SMS_LIST, SMS_SEND, SMS_COMPOSE_HANDOFF,
         CONTACTS_SEARCH, CONTACTS_UPSERT, CONTACTS_DELETE,
         CALENDARS_LIST, CALENDAR_EVENTS_QUERY, CALENDAR_EVENT_UPSERT, CALENDAR_EVENT_DELETE,
-        WIFI_STATUS, WIFI_SCAN_RESULTS, WIFI_SCAN_START, WIFI_PANEL_OPEN, WIFI_HOTSPOT_PANEL_OPEN,
+        WIFI_STATUS, WIFI_SCAN_RESULTS, WIFI_SCAN_START, WIFI_PANEL_OPEN, WIFI_HOTSPOT_PANEL_OPEN, QUICK_SETTINGS_OPEN,
         AUDIO_STATUS, AUDIO_VOLUME_SET, AUDIO_MUTE_SET,
         DOWNLOAD_ENQUEUE, DOWNLOAD_QUERY, DOWNLOAD_REMOVE,
         BIOMETRIC_STATUS, BIOMETRIC_ENROLLMENT_OPEN,
@@ -186,6 +187,13 @@ object AgentAndroidSystemNativeTools {
                 @Suppress("DEPRECATION")
                 val accepted = app.getSystemService(WifiManager::class.java).startScan()
                 success(mapOf("accepted" to accepted, "may_be_throttled" to !accepted), "Wi-Fi scan requested")
+            },
+            writeTool(app, QUICK_SETTINGS_OPEN, "Open Quick Settings",
+                "Requests the Android Quick Settings panel. Does not read notifications or toggle any tile.",
+                AgentNativeToolRisk.MEDIUM, setOf("quick_settings.open"), emptyList(), emptyInput()) {
+                if (GalaxySSIAccessibilityService.openQuickSettings())
+                    success(mapOf("request_accepted" to true, "state_verified" to false), "Panel requested, visibility unverified")
+                else failure("quick_settings_unavailable", "Requires an unlocked phone and connected accessibility service")
             },
             writeTool(app, WIFI_PANEL_OPEN, "Open Internet panel", "Opens the Android Internet connectivity panel.",
                 AgentNativeToolRisk.MEDIUM, setOf("wifi.settings_handoff"), emptyList(), emptyInput()) {

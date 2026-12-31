@@ -29,6 +29,114 @@ import org.junit.runner.RunWith
 class ScreenAssistantChatDeviceTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
 
+    @Test fun offlineVisualClickOnExternalCanvas() = runVisualCanvas(layered = false)
+
+    @Test fun offlineVisualClickOverDynamicPanel() = runVisualCanvas(layered = true)
+
+    private fun runVisualCanvas(layered: Boolean) {
+        val ui = instrumentation.getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+        val pkg = instrumentation.context.packageName
+        val context = instrumentation.targetContext
+        check(context.getSharedPreferences("galaxyssi_voice_conversation", 0)
+            .getBoolean("skydive_global_v1", false)) { "Requires existing cross-app consent" }
+        // Instrumentation restarts the target process. Some OEMs require the user
+        // to reconnect the existing service while this test is waiting.
+        val bindTimeout = InstrumentationRegistry.getArguments().getString("skydiveBindMs")
+            ?.toLongOrNull()?.coerceIn(30_000L, 180_000L) ?: 30_000L
+        val deadline = SystemClock.elapsedRealtime() + bindTimeout
+        android.util.Log.i("SkydiveFixture", "Waiting for accessibility binding")
+        while (!GalaxySSIAccessibilityService.isActive() && SystemClock.elapsedRealtime() < deadline)
+            SystemClock.sleep(100)
+        check(GalaxySSIAccessibilityService.isActive()) { "Existing accessibility service not bound" }
+        android.util.Log.i("SkydiveFixture", "Bound, starting isolated canvas; video=false layered=$layered")
+        // The floating chat task is excluded from recents and can be trimmed as soon
+        // as Settings returns from rebinding. Keep the real Skydive host instead.
+        SystemClock.sleep(2500)
+        val hostIntent = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        ActivityScenario.launch<MainActivity>(hostIntent).use { scenario ->
+            instrumentation.waitForIdleSync()
+            lateinit var session: SkydiveSession
+            scenario.onActivity {
+                session = SkydiveSession(it, global = true) { fail("Unexpected stop") }
+                session.start()
+                session.connected()
+                session.windowTaps = true
+                it.startActivity(Intent().setClassName(pkg, PhoneUiFixtureActivity::class.java.name)
+                    .putExtra("visual_button", true)
+                    .putExtra("layered", layered)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+            }
+            var serial = 0
+            fun command(action: String, target: String = "", revision: String = "", value: String = "",
+                        requestId: Int = ++serial): org.json.JSONObject {
+                check(ui.rootInActiveWindow?.packageName?.toString() == pkg) { "Fixture lost focus" }
+                val result = java.util.concurrent.ArrayBlockingQueue<org.json.JSONObject>(1)
+                val cmd = org.json.JSONObject().put("action", action).put("target", target)
+                    .put("revision", revision).put("value", value)
+                val request = org.json.JSONObject().put("request_id", requestId.toString().padStart(32, '0'))
+                    .put("issued_ms", System.currentTimeMillis()).put("command", cmd)
+                instrumentation.runOnMainSync { session.execute(request, video = null) { _, data -> result.add(data) } }
+                return checkNotNull(result.poll(15, java.util.concurrent.TimeUnit.SECONDS)) { "No result: $action" }
+            }
+            try {
+                val until = SystemClock.elapsedRealtime() + 8_000
+                while (ui.rootInActiveWindow?.packageName?.toString() != pkg && SystemClock.elapsedRealtime() < until)
+                    SystemClock.sleep(100)
+                SystemClock.sleep(1200)
+                for (step in 1..3) {
+                    val view = command("observe")
+                    assertEquals(pkg, view.optString("page"))
+                    assertTrue("Missing window capability", view.optBoolean("visual_click"))
+                    val nodes = view.getJSONArray("targets")
+                    val button = (0 until nodes.length()).map(nodes::getJSONObject)
+                        .single { it.optBoolean("click") && it.optString("label").isBlank() }.getString("id")
+                    fun visible(result: org.json.JSONObject): List<String> {
+                        val items = result.getJSONArray("visible")
+                        return (0 until items.length()).map { items.getString(it) }
+                    }
+                    val tick = if (layered) visible(view).single { it.startsWith("Tick ") } else ""
+                    var source = if (step == 2) command("observe", "window", view.getString("revision")) else view
+                    val point = if (step == 2) source.getJSONObject("centers_1000").getString(button) else ""
+                    if (step == 2 && layered) {
+                        SystemClock.sleep(310)
+                        source = command("move", "window", source.getString("revision"), point)
+                        assertEquals("pointed", source.optString("status"))
+                        SystemClock.sleep(310)
+                    }
+                    val revision = source.getString("revision")
+                    val target = when (step) { 1 -> button; 2 -> "window"; else -> "visual" }
+                    val value = when (step) {
+                        2 -> point
+                        3 -> "打开示例"
+                        else -> ""
+                    }
+                    val clicked = command("click", target, revision, value)
+                    val info = "Step $step: ${clicked.optString("error")} ${clicked.optString("reason")}"
+                    assertTrue(info, clicked.optBoolean("dispatched"))
+                    assertEquals(info, "visual", clicked.optString("method"))
+                    assertEquals(info, "changed", clicked.optString("target_pixels"))
+                    assertEquals("duplicate_or_invalid", command("click", target, revision, value, serial).optString("error"))
+                    assertEquals("observe_again", command("click", target, revision, value).optString("error"))
+                    SystemClock.sleep(400)
+                    val verified = command("verify")
+                    assertEquals(pkg, verified.optString("page"))
+                    val result = visible(verified)
+                    assertTrue(info, "Fixture count $step" in result)
+                    if (layered) {
+                        assertTrue("Background received a click", "Background count 0" in result)
+                        assertNotEquals(tick, result.single { it.startsWith("Tick ") })
+                    }
+                    android.util.Log.i("SkydiveFixture", "target=$target pixels=changed count=$step duplicate=rejected stale=rejected" +
+                        if (layered) " background=0 ticker=changed" else "")
+                }
+            } finally {
+                instrumentation.runOnMainSync { session.close() }
+                if (ui.rootInActiveWindow?.packageName?.toString() == pkg)
+                    ui.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+            }
+        }
+    }
+
     @Test fun pointerPersistsAfterClickAndDetachesWhenStopped() = withChat { scenario, _ ->
         lateinit var pointer: SkydivePointer
         lateinit var root: View

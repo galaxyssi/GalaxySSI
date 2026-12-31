@@ -87,6 +87,8 @@ TASK_TOOL = {
 TASK_PROMPT = (
     " Delegate explicit work with galaxyssi_propose_task. The paired Codex chooses tools and executes "
     "computer tasks. Do not prescribe steps, ask for a second handoff confirmation, or assume permissions. "
+    "Use target=phone for phone apps, Android Quick Settings, flashlight, audio and other device controls. "
+    "Let the phone Agent discover its tools. Explicit computer/Codex requests still go to desktop. "
     "Return the actual result or question to the caller. A proposal is not evidence of execution. "
     "Wait for the matching tool receipt before reporting progress. Never claim the computer received "
     "or started work from phone submission alone. Never infer a closed approval window."

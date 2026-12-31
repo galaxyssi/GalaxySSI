@@ -15,8 +15,9 @@ internal object SkydivePhonePolicy {
         node.viewId.substringAfterLast('/').lowercase() in backIds
 
     private val secret = Regex("(?i)(?:验证码|校验码|密码|口令|动态码|安全码|助记词|一次性代码|passcode|password|verification code|one.time (?:pin|code)|\\b(?:otp|cvv|pin)\\b)")
-    private val important = Regex("(?i)(?:拨打|呼叫|打电话|发送|拨号|通话|确认|同意|授权|订阅|提交|移除|清除|卸载|购买|发布|转发|分享|红包|\\b(?:call|dial|install|allow|approve|confirm|subscribe|share|forward|post|erase|clear|uninstall)\\b)")
-    private val pay = Regex("(?i)(支付|付款|转账|pay now|confirm payment|transfer funds)")
+    // Keep Skydive's foreground button policy separate from non-interactive agent tools.
+    private val destructive = Regex("(?i)(?:删除|移除|清除|清空|卸载|抹掉|\\b(?:delete|remove|erase|clear|uninstall|wipe)\\b)")
+    private val pay = Regex("(?i)(?:支付|付款|转账|购买|下单|红包|\\b(?:pay|payment|purchase|transfer|buy)\\b|^checkout$)")
     enum class ClickHint { NONE, BACK, NAMED, UNKNOWN, IMPORTANT, PROTECTED }
 
     // Keep only a classification; do not forward hidden tooltip or action text to the model.
@@ -25,8 +26,7 @@ internal object SkydivePhonePolicy {
         return when {
             hints.isEmpty() -> ClickHint.NONE
             hints.any { protectedText(it) || pay.containsMatchIn(it) } -> ClickHint.PROTECTED
-            hints.any { important.containsMatchIn(it) || PhoneUiMutationRisk.requiresConfirmation("click", it, "") } ->
-                ClickHint.IMPORTANT
+            hints.any { destructive.containsMatchIn(it) } -> ClickHint.IMPORTANT
             hints.all(::isBackName) -> ClickHint.BACK
             hints.all { it.equals(hints.first(), ignoreCase = true) } &&
                 hints.first().lowercase() !in setOf("tap", "click", "button", "点击", "轻触", "按钮") ->
@@ -41,7 +41,8 @@ internal object SkydivePhonePolicy {
         return if (protectedText(text)) "" else text.take(240)
     }
     fun protectedPage(frame: PhoneUiSnapshot) = !PhoneUiObservationPolicy.canMutatePackage(frame.packageName) ||
-        frame.nodes.any { it.password || protectedText(it.text) || protectedText(it.description) }
+        frame.nodes.any { it.password || protectedText(it.text) || protectedText(it.description) ||
+            it.editorHint.isNotEmpty() && protectedText(it.editorHint) }
     fun label(frame: PhoneUiSnapshot, node: PhoneUiNode, navigation: Boolean = true): String {
         val title = visible(node)
         if (title.isNotEmpty() || node.editable || node.password) return title
@@ -64,14 +65,18 @@ internal object SkydivePhonePolicy {
         }
     }
     enum class Decision { PROCEED, REOBSERVE, CONFIRM, MANUAL }
+    fun ordinaryLabel(text: String) = text.isNotBlank() && !protectedText(text) &&
+        !pay.containsMatchIn(text) && !destructive.containsMatchIn(text)
+
     fun decide(operation: String, label: String, node: PhoneUiNode): Decision {
-        val hint = label + " " + node.viewId.substringAfterLast('/').replace('_', ' ')
-        if (node.password || protectedText(hint) || pay.containsMatchIn(hint)) return Decision.MANUAL
-        if (operation == "set_text") return if (node.text.isNotBlank()) Decision.CONFIRM else Decision.PROCEED
+        val controlId = node.viewId.substringAfterLast('/').replace('_', ' ')
+        val hint = "$label $controlId"
+        if (node.password || protectedText(hint) || pay.containsMatchIn(label.trim()) ||
+            pay.containsMatchIn(controlId)) return Decision.MANUAL
+        if (operation == "set_text") return if (node.text.isNotEmpty() || node.textTruncated)
+            Decision.CONFIRM else Decision.PROCEED
         if (operation.startsWith("scroll_")) return Decision.PROCEED
-        if (node.checked != null || important.containsMatchIn(hint) ||
-            PhoneUiMutationRisk.requiresConfirmation(operation, hint, node.description))
-            return Decision.CONFIRM
+        if (destructive.containsMatchIn(hint)) return Decision.CONFIRM
         if (label.isBlank()) return Decision.REOBSERVE
         return Decision.PROCEED
     }
@@ -123,6 +128,11 @@ internal object SkydivePhonePolicy {
         if (buttons.size > 1) {
             if (tap && !frame.truncated && sameNavigation(buttons, titles))
                 return Review(Decision.PROCEED, "nested_navigation")
+            if (tap && !frame.truncated && buttons.all { it.clickable && it.checked == null } &&
+                buttons.map { it.bounds }.distinct().size == 1 && titles.values.distinct().size == 1 &&
+                buttons.sortedBy { it.path.length }.zipWithNext().all { (outer, inner) ->
+                    inner.path.startsWith(outer.path + "/")
+                }) return Review(Decision.PROCEED, "nested_control", titles.values.first())
             return Review(Decision.REOBSERVE, "overlap")
         }
         val title = titles.getValue(buttons.single().path)

@@ -717,31 +717,43 @@ function recoverScreenTrack(track) {
 }
 async function screenCounters() {
     const counts = new Map();
+    counts.rtt = -1;
     for (const row of (await screenSender.getStats()).values()) {
         if (row.type === "outbound-rtp" && row.kind === "video" && row.bytesSent > 0)
             counts.set(row.id, row.framesEncoded || 0);
+        if (row.type === "candidate-pair" && row.nominated && row.state === "succeeded" &&
+            Number.isFinite(row.currentRoundTripTime)) counts.rtt = Math.round(row.currentRoundTripTime * 1000);
+        if (row.type === "remote-inbound-rtp" && row.kind === "video" &&
+            Number.isFinite(row.roundTripTime)) counts.rtt = Math.round(row.roundTripTime * 1000);
     }
     return counts;
 }
 function checkScreenSender(track, encoded) {
     let attempts = 0, checked = 0;
+    let lastSample = performance.now();
     let reported = false, probing = false;
     screenProbe = setInterval(async () => {
         if (screenClosed || ended || probing || track !== screenTrack ||
-            pc.connectionState !== "connected" || (reported && checked === screenDraws)) return;
+            pc.connectionState !== "connected") return;
         probing = true;
         try {
             const counts = await screenCounters();
             if (screenClosed || ended || track !== screenTrack) return;
-            const progress = Array.from(counts).some(([id, count]) => count > (encoded.get(id) || 0));
+            const delta = Array.from(counts).reduce((sum, [id, count]) =>
+                sum + Math.max(0, count - (encoded.get(id) || 0)), 0);
+            const now = performance.now();
+            const fps = Math.round(10000 * delta / Math.max(1, now - lastSample));
+            lastSample = now;
             encoded = counts;
+            const idle = reported && checked === screenDraws;
             checked = screenDraws;
-            if (progress) {
+            if (delta > 0) {
                 attempts = 0;
                 screenRecovering = false;
                 if (!reported) send("screen_sending");
                 reported = true;
-            } else if (++attempts >= 6) recoverScreenTrack(track);
+            } else if (!idle && ++attempts >= 6) return recoverScreenTrack(track);
+            if (reported) send("screen_metrics", fps + "," + counts.rtt);
         } catch {
             if (++attempts >= 6) recoverScreenTrack(track);
         } finally { probing = false; }
@@ -765,7 +777,7 @@ async function skydiveFrame(seq) {
             // A replacement may send one keyframe and then stay static for minutes.
             const baseline = screenRecovering ? await screenCounters() : new Map();
             if (ended || screenClosed) return;
-            const track = screenCanvas.captureStream(5).getVideoTracks()[0];
+            const track = screenCanvas.captureStream(15).getVideoTracks()[0];
             screenTrack = track;
             track.contentHint = "detail";
             track.onended = () => recoverScreenTrack(track);
@@ -776,6 +788,7 @@ async function skydiveFrame(seq) {
         screenCanvas.getContext("2d", {alpha:false}).drawImage(image, 0, 0);
         screenDraws++;
         screenTrack.requestFrame?.();
+        send("screen_drawn", String(seq));
     } catch { screenFailure(); }
     finally {
         image?.close();

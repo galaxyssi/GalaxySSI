@@ -376,6 +376,13 @@ class AgentHardwareNativeToolsTest {
         assertEquals("example", platform.lastAppQuery)
         assertEquals(2, apps.output["result_count"])
         assertEquals(true, apps.output["truncated"])
+        assertEquals(2, apps.output["next_offset"])
+        val next = registry.invoke(AgentHardwareNativeTools.INSTALLED_APPS_LIST,
+            mapOf("query" to "example", "limit" to 2, "offset" to 2),
+            context(consents = setOf(AgentHardwareNativeTools.INSTALLED_APPS_CONSENT)))
+        assertTrue(next.toJson(), next.isSuccess)
+        assertEquals(1, next.output["result_count"])
+        assertFalse(next.output.containsKey("next_offset"))
         assertEquals("query_visible_only", apps.output["visibility_scope"])
         assertEquals(false, apps.output["complete_device_census"])
         assertTrue(detail.toJson(), detail.isSuccess)

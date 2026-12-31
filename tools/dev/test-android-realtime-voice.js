@@ -161,6 +161,10 @@ test("Skydive sends only approved changing H264 canvas frames and stops independ
   for (const [color, index] of [["red", 0], ["blue", 2]]) {
     if (index === 2) {
       await page.waitForFunction(() => events.some(([name]) => name === "screen_sending"));
+      await page.waitForFunction(() => events.some(([name, value]) =>
+        name === "screen_metrics" && Number(value.split(",")[0]) > 0));
+      assert.ok(await page.evaluate(() => events.some(([name]) => name === "screen_drawn")));
+      assert.equal(await page.evaluate(() => screenTrack.getSettings().frameRate), 15);
       assert.ok(await page.evaluate(() => {
         window.originalAudio = sender.track;
         window.originalVideo = screenTrack;
@@ -186,6 +190,29 @@ test("Skydive sends only approved changing H264 canvas frames and stops independ
   await page.waitForFunction(() => events.filter(([name]) => name === "screen_sending").length === 2);
   assert.ok(await page.evaluate(() => screenSender.track !== originalVideo && sender.track === originalAudio &&
     !screenRecovering && events.filter(([name]) => name === "offer").length === 1));
+  const burst = await page.evaluate(async () => {
+    const frames = async (peer, type, key) => {
+      const reports = Array.from((await peer.getStats()).values());
+      return reports.find(row => row.type === type && row.kind === "video")?.[key] || 0;
+    };
+    const sent = () => frames(pc, "outbound-rtp", "framesEncoded");
+    const received = () => frames(receiver, "inbound-rtp", "framesDecoded");
+    const encoded = await sent(), decoded = await received();
+    const start = performance.now();
+    for (let i = 0; i < 36; ++i) {
+      window.color = "hsl(" + i * 29 + ", 90%, 48%)";
+      await skydiveFrame(100 + i);
+      await new Promise(resolve => setTimeout(resolve, Math.max(0, start + (i + 1) * 67 - performance.now())));
+    }
+    const seconds = (performance.now() - start) / 1000;
+    const delta = (await sent()) - encoded;
+    await new Promise(resolve => setTimeout(resolve, 250));
+    const delivered = (await received()) - decoded;
+    return {encoded:delta, decoded:delivered, encodeFps:+(delta/seconds).toFixed(1),
+      decodeFps:+(delivered/seconds).toFixed(1)};
+  });
+  t.diagnostic("Synthetic local H264 burst: " + JSON.stringify(burst));
+  assert.ok(burst.encoded > 1 && burst.decoded > 1, "Changing video must keep reaching the receiver");
   // Freeze the observed encoder counters, not the peer. Idle content must not be counted as a stall.
   assert.ok(await page.evaluate(async () => {
     const video = screenTrack;

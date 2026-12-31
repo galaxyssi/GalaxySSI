@@ -14,11 +14,11 @@ internal object SkydiveHandoff {
         }
     }
 
-    suspend fun await(active: () -> Boolean, ready: () -> Boolean,
+    suspend fun await(active: () -> Boolean, ready: suspend () -> Boolean,
                       pause: suspend (Long) -> Unit = { delay(it) }): Boolean {
         for (attempt in 0..32) {
             if (!active()) return false
-            if (ready()) return true
+            if (ready()) return active()
             if (attempt < 32) pause(if (attempt < 8) 25L else 75L)
         }
         return false

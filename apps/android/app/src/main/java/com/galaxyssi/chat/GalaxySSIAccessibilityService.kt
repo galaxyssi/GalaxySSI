@@ -13,6 +13,12 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class GalaxySSIAccessibilityService : AccessibilityService() {
     private var lastVisualCaptureRequestAt = 0L
@@ -21,11 +27,17 @@ class GalaxySSIAccessibilityService : AccessibilityService() {
     internal fun copyWechatArticleLink() = articleLink.start()
     internal fun saveWechatArticle() = articleLink.start(saveArticle = true)
     private val targetReader by lazy { PhoneUiTargetReader(this) }
+    internal val skydiveReads = AccessibilityReadLane(1_700L)
+    internal val videoReads = AccessibilityReadLane(240L)
+    internal val skydiveFocusReads = AccessibilityReadLane(280L)
+    private var sampler: Job? = null
+    @Volatile private var samples = AccessibilitySamples()
+    internal val windowGeneration get() = samples.generation
 
-    internal fun targetRoot(): AccessibilityNodeInfo? {
+    internal fun targetRoot(budget: AccessibilityReadBudget? = null): AccessibilityNodeInfo? {
         val externalOnly = ScreenAssistantChatActivity.isOpen() ||
             !AppForegroundTracker.isForeground() || PhoneAssistantTaskControl.hasActiveTask()
-        return if (externalOnly) targetReader.targetWindow(true)?.root else rootInActiveWindow
+        return if (externalOnly) targetReader.targetWindow(true, budget = budget)?.root else rootInActiveWindow
     }
 
     internal fun captureWithoutAssistant(capture: () -> Unit) {
@@ -38,13 +50,32 @@ class GalaxySSIAccessibilityService : AccessibilityService() {
         if (event?.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) return
         val packageName = event?.packageName?.toString().orEmpty()
         screenAssistant?.onTargetInteraction(packageName, event?.eventType ?: 0)
-        if (event?.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) return
+        val scroll = event?.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED
+        // Only copy scalars: Android recycles the event after this callback.
+        samples.offer(event?.windowId ?: -1, packageName, event?.className?.toString().orEmpty(),
+            !scroll && needsPassiveRead(packageName))
+        if (scroll) return
         screenAssistant?.onForegroundPackage(packageName)
-        val root = targetRoot() ?: return
-        val className = event?.className?.toString().orEmpty()
-        val snapshot = AccessibilityTreeReader.snapshot(root, root.packageName?.toString().orEmpty(), className)
+    }
+
+    private fun needsPassiveRead(pkg: String) = !CodexVoiceLink.skydiveActive ||
+        pkg == AgentTimerObservation.PACKAGE || AgentScreenCaptureService.isActive()
+
+    private fun readScreen(title: String): AccessibilityScreenSnapshot? {
+        check(Looper.myLooper() != Looper.getMainLooper())
+        val budget = AccessibilityReadBudget(childSlots = AccessibilityTreeReader.MAX_NODES - 1)
+        val root = targetRoot(budget) ?: return null
+        budget.check()
+        return AccessibilityTreeReader.snapshot(root, root.packageName?.toString().orEmpty(), title, budget)
+    }
+
+    private fun publishScreen(request: AccessibilitySamples.Request, snapshot: AccessibilityScreenSnapshot) {
+        if (activeService !== this || !needsPassiveRead(request.pkg)) return
+        val packageName = request.pkg.ifBlank { snapshot.packageName }
+        if (request.pkg.isBlank()) screenAssistant?.onForegroundPackage(packageName)
         ScreenPerceptionState.update(snapshot)
-        if (packageName == AgentTimerObservation.PACKAGE) VoiceTimerAlerts.screen(applicationContext, snapshot)
+        if (packageName == AgentTimerObservation.PACKAGE && snapshot.packageName == packageName)
+            VoiceTimerAlerts.screen(applicationContext, snapshot)
         val now = System.currentTimeMillis()
         if (packageName != applicationContext.packageName &&
             AgentScreenCaptureService.isActive() &&
@@ -59,19 +90,25 @@ class GalaxySSIAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         activeService = this
         screenAssistant?.close()
-        screenAssistant = ScreenAssistantOverlay(this).also {
-            it.onForegroundPackage(rootInActiveWindow?.packageName?.toString().orEmpty())
-            it.retryPending()
+        screenAssistant = ScreenAssistantOverlay(this).also { it.retryPending() }
+        sampler?.cancel()
+        val queue = AccessibilitySamples()
+        samples = queue
+        sampler = CoroutineScope(Dispatchers.Main.immediate).launch {
+            queue.consume({ request ->
+                try {
+                    withContext(Dispatchers.IO) {
+                        if (needsPassiveRead(request.pkg)) readScreen(request.title) else null
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: RuntimeException) {
+                    // A remote window can disappear or stall. Stay ready for the next event.
+                    null
+                }
+            }, ::publishScreen)
         }
-        targetRoot()?.let { root ->
-            ScreenPerceptionState.update(
-                AccessibilityTreeReader.snapshot(
-                    root = root,
-                    packageName = root.packageName?.toString().orEmpty(),
-                    className = root.className?.toString().orEmpty()
-                )
-            )
-        }
+        queue.offer(-1, "", "", true)
         ScreenAssistantConnection.changed()
     }
 
@@ -81,6 +118,8 @@ class GalaxySSIAccessibilityService : AccessibilityService() {
     }
 
     private fun disconnectAssistant() {
+        sampler?.cancel()
+        sampler = null
         if (activeService === this) {
             activeService = null
             ScreenAssistantConnection.changed()
@@ -98,12 +137,13 @@ class GalaxySSIAccessibilityService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     private fun captureScreen(defaultApp: String, defaultTitle: String): ScreenContext? {
-        val root = targetRoot() ?: return null
-        val snapshot = AccessibilityTreeReader.snapshot(
-            root = root,
-            packageName = root.packageName?.toString().orEmpty(),
-            className = root.className?.toString().orEmpty()
-        )
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            samples.offer(-1, "", "", needsPassiveRead(""))
+            return null
+        }
+        val generation = windowGeneration
+        val snapshot = try { readScreen("") } catch (_: AccessibilityReadTimeout) { null } ?: return null
+        if (activeService !== this || generation != windowGeneration) return null
         ScreenPerceptionState.update(snapshot)
         return ScreenPerceptionState.current(defaultApp, defaultTitle)
     }
@@ -187,7 +227,7 @@ class GalaxySSIAccessibilityService : AccessibilityService() {
         return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
 
-    internal fun dispatchSkydive(gesture: SkydiveGesture, active: () -> Boolean): Boolean {
+    internal fun dispatchSkydive(gesture: SkydiveGesture, active: () -> Boolean): SkydiveDispatch {
         check(Looper.myLooper() != Looper.getMainLooper())
         val builder = GestureDescription.Builder()
         // A stationary first stroke is continued without a finger-up, unlike two separate gestures.
@@ -196,10 +236,12 @@ class GalaxySSIAccessibilityService : AccessibilityService() {
             val start = gesture.paths.single().start
             held = GestureDescription.StrokeDescription(Path().apply { moveTo(start.x, start.y) },
                 0, gesture.hold, true)
-            if (!active() || !completedGesture(GestureDescription.Builder().addStroke(held).build())) return false
+            if (!active()) return SkydiveDispatch.NOT_SENT
+            val result = gestureResult(GestureDescription.Builder().addStroke(held).build())
+            if (result != SkydiveDispatch.COMPLETED) return result
         }
         val proceed = active()
-        if (!proceed && held == null) return false
+        if (!proceed && held == null) return SkydiveDispatch.NOT_SENT
         for (track in gesture.paths) {
             val path = Path().apply {
                 moveTo(track.start.x, track.start.y)
@@ -208,10 +250,15 @@ class GalaxySSIAccessibilityService : AccessibilityService() {
             builder.addStroke(held?.continueStroke(path, 0, if (proceed) gesture.duration else 1L, false)
                 ?: GestureDescription.StrokeDescription(path, 0, gesture.duration))
         }
-        return completedGesture(builder.build()) && proceed
+        val result = gestureResult(builder.build())
+        if (!proceed || held != null && result == SkydiveDispatch.NOT_SENT) return SkydiveDispatch.CANCELLED
+        return result
     }
 
-    private fun completedGesture(gesture: GestureDescription, onCompleted: () -> Boolean = { true }): Boolean {
+    private fun completedGesture(gesture: GestureDescription, onCompleted: () -> Boolean = { true }): Boolean =
+        gestureResult(gesture, onCompleted) == SkydiveDispatch.COMPLETED
+
+    private fun gestureResult(gesture: GestureDescription, onCompleted: () -> Boolean = { true }): SkydiveDispatch {
         val completion = CountDownLatch(1)
         var completed = false
         val accepted = dispatchGesture(gesture, object : GestureResultCallback() {
@@ -221,10 +268,11 @@ class GalaxySSIAccessibilityService : AccessibilityService() {
             }
             override fun onCancelled(gestureDescription: GestureDescription) { completion.countDown() }
         }, Handler(Looper.getMainLooper()))
-        if (!accepted) return false
+        if (!accepted) return SkydiveDispatch.NOT_SENT
         // Legacy foreground commands must not wait on the callback's own looper.
-        if (Looper.myLooper() == Looper.getMainLooper()) return accepted
-        return completion.await(3, TimeUnit.SECONDS) && completed
+        if (Looper.myLooper() == Looper.getMainLooper()) return SkydiveDispatch.COMPLETED
+        if (!completion.await(3, TimeUnit.SECONDS)) return SkydiveDispatch.TIMED_OUT
+        return if (completed) SkydiveDispatch.COMPLETED else SkydiveDispatch.CANCELLED
     }
 
     private fun findNodeByBounds(node: AccessibilityNodeInfo?, targetBounds: Rect): AccessibilityNodeInfo? {
@@ -284,6 +332,13 @@ class GalaxySSIAccessibilityService : AccessibilityService() {
 
         fun performGlobalRecents(): Boolean = activeService?.performGlobalAction(GLOBAL_ACTION_RECENTS) == true
 
+        internal fun openQuickSettings(): Boolean {
+            val service = activeService ?: return false
+            if (service.getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked != false ||
+                service.getSystemService(android.os.PowerManager::class.java)?.isInteractive != true) return false
+            return service.performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+        }
+
         fun performGlobalLockScreen(): Boolean =
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
                 activeService?.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN) == true
@@ -314,7 +369,7 @@ class GalaxySSIAccessibilityService : AccessibilityService() {
 }
 
 private object AccessibilityTreeReader {
-    private const val MAX_NODES = 220
+    const val MAX_NODES = 220
     private const val MAX_TEXT_ITEMS = 80
     private const val MAX_ELEMENT_ITEMS = 50
     private const val MAX_FLAG_ITEMS = 12
@@ -335,17 +390,21 @@ private object AccessibilityTreeReader {
     fun snapshot(
         root: AccessibilityNodeInfo,
         packageName: String,
-        className: String
+        className: String,
+        budget: AccessibilityReadBudget
     ): AccessibilityScreenSnapshot {
         val collector = TreeCollector(
+            budget = budget,
             packageName = packageName.ifBlank { root.packageName?.toString().orEmpty() },
             className = className.ifBlank { root.className?.toString().orEmpty() }
         )
         collector.collect(root)
+        budget.check()
         return collector.toSnapshot()
     }
 
     private class TreeCollector(
+        private val budget: AccessibilityReadBudget,
         private val packageName: String,
         private val className: String
     ) {
@@ -360,7 +419,8 @@ private object AccessibilityTreeReader {
         private var selectedText = ""
         private var focusedInputField: ScreenElement? = null
 
-        fun collect(node: AccessibilityNodeInfo?) {
+        fun collect(node: AccessibilityNodeInfo?, depth: Int = 0) {
+            budget.check()
             if (node == null || visitedNodes >= MAX_NODES) return
             visitedNodes += 1
             val nodePackage = node.packageName?.toString().orEmpty()
@@ -397,8 +457,10 @@ private object AccessibilityTreeReader {
             }
             if (node.isScrollable) addLimited(scrollableRegions, element, MAX_ELEMENT_ITEMS)
 
+            if (depth >= 64) return
             for (index in 0 until node.childCount) {
-                collect(node.getChild(index))
+                if (visitedNodes >= MAX_NODES || budget.claimChildren(1) == 0) break
+                collect(node.getChild(index), depth + 1)
             }
         }
 

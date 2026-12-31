@@ -23,7 +23,7 @@ internal enum class SkydiveNotice(val stringId: Int) {
     DATA(R.string.skydive_notice_data)
 }
 
-/** A silent, one-use request in the notification shade. No window can steal the pointer's focus. */
+/** Private, local notifications only. Do not cover the foreground app with a review window. */
 internal class SkydivePrompt {
     class TimedOut(val notice: SkydiveNotice) : Exception()
     class Unavailable : Exception()
@@ -35,8 +35,9 @@ internal class SkydivePrompt {
 
     suspend fun confirm(context: Context, detail: String, notice: SkydiveNotice = SkydiveNotice.DATA): Boolean {
         val app = context.applicationContext
+        if (active) throw Unavailable()
         val manager = app.getSystemService(NotificationManager::class.java) ?: throw Unavailable()
-        if (active || !manager.areNotificationsEnabled()) throw Unavailable()
+        if (!manager.areNotificationsEnabled()) throw Unavailable()
         manager.createNotificationChannel(NotificationChannel(CHANNEL,
             app.getString(R.string.skydive_approval_channel), NotificationManager.IMPORTANCE_LOW))
         if (manager.getNotificationChannel(CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE)

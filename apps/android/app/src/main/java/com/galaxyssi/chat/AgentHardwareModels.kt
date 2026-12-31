@@ -103,7 +103,9 @@ data class AgentSensorSample(
 data class AgentFlashlightRequestResult(
     val requestedEnabled: Boolean,
     val requestAccepted: Boolean,
-    val stateVerified: Boolean = false
+    val stateVerified: Boolean = false,
+    val observedEnabled: Boolean? = null,
+    val observedAt: Long? = null
 )
 
 data class AgentBluetoothStatusSnapshot(

@@ -45,16 +45,22 @@ internal class CodexRealtimeCall(
         SkydiveVideo(activity) { !ended && connected && videoAccepted && session.canShareScreen() }
     }
     private var videoAccepted = false
-    private val videoTimeout = Runnable { retryAudioOnly() }
+    private val videoRecovery = SkydiveVideoRecovery()
+    private var retryVideo = false
+    private val videoTimeout = Runnable { recoverVideo("timeout") }
 
     fun videoPermission(code: Int, result: Int, data: android.content.Intent?): Boolean =
         video?.permission(code, result, data) == true
 
-    private fun retryAudioOnly() {
+    private fun recoverVideo(cause: String) {
         if (ended || connected || !tryVideo) return
-        video?.close()
-        tryVideo = false
-        RealtimeVoiceService.skydiveVideoStatus(activity, R.string.skydive_video_fallback)
+        retryVideo = videoRecovery.retry(cause)
+        android.util.Log.i("GalaxySSIVoice", "Skydive negotiation: cause=$cause retry_video=$retryVideo")
+        if (!retryVideo) {
+            video?.close()
+            tryVideo = false
+            RealtimeVoiceService.skydiveVideoStatus(activity, R.string.skydive_video_fallback)
+        }
         finish(R.string.codex_voice_failed, transportLost = true)
     }
     private var lookup: Job? = null
@@ -398,10 +404,16 @@ internal class CodexRealtimeCall(
                     }
                     "offer" -> offer(view, value)
                     "screen_consumed" -> value.toLongOrNull()?.let { video?.consumed(it) }
-                    "screen_recovering" -> if (videoAccepted && connected)
+                    "screen_drawn" -> value.toLongOrNull()?.let { screen?.live?.rendered(it) }
+                    "screen_metrics" -> video?.metrics(value)
+                    "screen_recovering" -> if (videoAccepted && connected) {
+                        video?.sending(false)
                         android.util.Log.i("GalaxySSIVoice", "Skydive screen: replacing stalled outbound track")
-                    "screen_sending" -> if (videoAccepted && connected)
+                    }
+                    "screen_sending" -> if (videoAccepted && connected) {
+                        video?.sending(true)
                         android.util.Log.i("GalaxySSIVoice", "Skydive screen: outbound frames verified")
+                    }
                     "screen_failed" -> video?.close(notify = true)
                     "connected" -> if (!connected) {
                         connected = true
@@ -415,6 +427,7 @@ internal class CodexRealtimeCall(
                         if (ownsService) RealtimeVoiceService.markConnected(conversation)
                         activity.handler.removeCallbacks(timeout)
                         if (phone) link?.startMeetingHeartbeat()
+                        else if (skydive != null) link?.startSkydiveHeartbeat()
                         else activity.handler.postDelayed(heartbeat, 15_000)
                         meeting.connected(link, historyStatus)
                         // A first failed connection is not consent to keep retrying in the background.
@@ -451,7 +464,7 @@ internal class CodexRealtimeCall(
                     "written" -> if (connected && !muted && chat) meeting.displayText(value)
                     "failed" -> {
                         if (tryVideo && !connected && !(video?.resumable == true &&
-                                value in setOf("peer_lost", "channel_closed"))) return@post retryAudioOnly()
+                                value in setOf("peer_lost", "channel_closed"))) return@post recoverVideo("peer_failed")
                         val cause = when (value) {
                             "event_error", "channel_closed", "peer_lost", "caption_stalled" -> value
                             else -> "media"
@@ -474,10 +487,16 @@ internal class CodexRealtimeCall(
                     return
                 }
                 val current = link ?: return
-                if (connected && chat && !meeting.microphoneOff && !meeting.restoringMicrophone)
-                    skydive?.execute(message) { token, result ->
-                        if (!ended && connected && link === current) current.skydiveResult(token, result)
+                if (connected && chat && !meeting.microphoneOff && !meeting.restoringMicrophone) {
+                    val queue = video?.frames
+                    queue?.live?.boost(SystemClock.elapsedRealtime())
+                    skydive?.execute(message, video) { token, result ->
+                        if (!ended && connected && link === current) {
+                            if (video?.contextEnabled == true) result.put("screen_stats", video.stats())
+                            current.skydiveResult(token, result) { queue != null && video?.sharing(queue) == true }
+                        }
                     }
+                }
             }
             "limits", "limits_denied" -> if (connected) meeting.receiveLimits(message)
             "task_proposal" -> if (connected && chat) handoff?.offer(message)
@@ -496,12 +515,20 @@ internal class CodexRealtimeCall(
             "answer" -> {
                 if (skydive != null && message.opt("skydive_v1") != true) return finish(R.string.skydive_update)
                 if (skydive?.global == true && message.opt("skydive_phone_v1") != true) return finish(R.string.skydive_update)
+                skydive?.systemControls = skydive?.global == true && message.opt("skydive_controls_v1") == true
                 if (!chat && message.optString("mode") != "meeting")
                     return finish(R.string.meeting_update_desktop)
                 val answer = message.optString("sdp")
                 if (answer.length > 64000 || !answer.startsWith("v=0")) return finish(R.string.codex_voice_failed)
                 videoAccepted = tryVideo && message.opt("skydive_video_v1") == true &&
                     answer.lineSequence().any { it.startsWith("m=video ") && !it.startsWith("m=video 0 ") }
+                video?.contextEnabled = videoAccepted && message.opt("skydive_context_v1") == true
+                skydive?.visualTaps = skydive?.global == true && video?.contextEnabled == true &&
+                    message.opt("skydive_visual_tap_v1") == true
+                skydive?.windowTaps = skydive?.global == true && android.os.Build.VERSION.SDK_INT >= 34 &&
+                    message.opt("skydive_window_tap_v1") == true
+                if (skydive != null) android.util.Log.i("GalaxySSIVoice",
+                    "Skydive negotiated: video=$videoAccepted window_tap=${skydive.windowTaps}")
                 if (chat) {
                     val accepted = message.optInt("history_items_v1", -1)
                     if (historyStatus == R.string.voice_history_unverified && accepted == historyItems)
@@ -513,14 +540,15 @@ internal class CodexRealtimeCall(
                 peer?.evaluateJavascript(initial + "voiceAnswer(" + JSONObject.quote(answer) + ")", null)
             }
             "closed" -> {
-                if (tryVideo && !connected && video?.resumable != true) return retryAudioOnly()
+                if (tryVideo && !connected && video?.resumable != true) return recoverVideo("closed")
                 android.util.Log.i("GalaxySSIVoice", "Call ended: desktop_closed")
                 finish(R.string.codex_voice_closed)
             }
             "error" -> {
                 android.util.Log.i("GalaxySSIVoice", "Call ended: desktop_error")
                 val reason = message.optString("reason")
-                if (tryVideo && !connected && reason !in setOf("offline", "busy", "login")) return retryAudioOnly()
+                if (tryVideo && !connected && reason !in setOf("offline", "busy", "login"))
+                    return recoverVideo(if (reason == "unsupported") "unsupported" else "unavailable")
                 finish(when (reason) {
                     "busy" -> R.string.codex_voice_busy
                     "offline" -> R.string.codex_voice_offline
@@ -585,9 +613,10 @@ internal class CodexRealtimeCall(
 
     private fun releasePeer(reconnecting: Boolean = false) {
         activity.handler.removeCallbacks(videoTimeout)
-        if (reconnecting && video?.resumable == true) video.detach() else video?.close()
+        if (reconnecting && video != null && (video.resumable || retryVideo)) video.detach() else video?.close()
         videoAccepted = false
-        tryVideo = reconnecting && video?.resumable == true
+        tryVideo = reconnecting && (retryVideo || video?.resumable == true)
+        retryVideo = false
         skydive?.prompt?.announce = null
         skydive?.disconnected()
         connected = false

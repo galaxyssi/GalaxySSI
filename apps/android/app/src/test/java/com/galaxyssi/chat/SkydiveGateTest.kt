@@ -174,8 +174,10 @@ class SkydiveGateTest {
         assertEquals("missing_label", review(nav, truncated = true).reason)
         assertEquals("missing_label", review(icon.copy(viewId = "example:id/callback")).reason)
         assertEquals("missing_label", review(icon.copy(viewId = "example:id/back_to_checkout")).reason)
+        assertEquals("protected", review(icon.copy(viewId = "example:id/checkout")).reason)
+        assertEquals("protected", review(icon.copy(text = "Checkout")).reason)
         assertEquals("disabled", review(nav.copy(enabled = false)).reason)
-        assertEquals("sensitive", review(nav.copy(checked = false)).reason)
+        assertEquals("missing_label", review(nav.copy(checked = false)).reason)
         assertEquals(SkydivePhonePolicy.Decision.MANUAL, review(nav.copy(password = true)).decision)
     }
 
@@ -185,7 +187,8 @@ class SkydiveGateTest {
         assertEquals("Back", review(hinted(null, "向上导航")).title)
         assertEquals("Back", review(hinted("Go back", "返回")).title)
         assertEquals("conflicting_hints", review(hinted("Back", "Preview").copy(viewId = "id/back")).reason)
-        assertEquals("sensitive", review(hinted("Back", "提交").copy(viewId = "id/back")).reason)
+        assertEquals("conflicting_hints", review(hinted("Back", "提交").copy(viewId = "id/back")).reason)
+        assertEquals("sensitive", review(hinted("Back", "删除").copy(viewId = "id/back")).reason)
         assertEquals("protected", review(hinted("返回", "Pay now")).reason)
         assertEquals("sensitive", review(hinted("Back", null).copy(viewId = "id/delete_button")).reason)
     }
@@ -199,7 +202,7 @@ class SkydiveGateTest {
         assertEquals("overlap", review(outer, child, action = "long_click").reason)
         assertEquals("overlap", review(outer, child.copy(path = "0/20")).reason)
         assertEquals("overlap", review(outer, child.copy(description = "Details")).reason)
-        assertEquals("sensitive", review(outer, child.copy(description = "发送")).reason)
+        assertEquals("overlap", review(outer, child.copy(description = "发送")).reason)
         assertEquals("protected", review(outer, child.copy(description = "付款")).reason)
         assertEquals("missing_label", review(outer, child.copy(description = "")).reason)
     }
@@ -228,6 +231,21 @@ class SkydiveGateTest {
         assertEquals(SkydivePhonePolicy.Decision.REOBSERVE, resolve(named, named.copy(path = "0/4")).decision)
         assertEquals(SkydivePhonePolicy.Decision.REOBSERVE,
             resolve(icon.copy(clickHint = SkydivePhonePolicy.clickHint("Click", null))).decision)
+    }
+
+    @Test fun foregroundButtonTextAndActionHintsUseTheSamePolicy() {
+        val policy = SkydivePhonePolicy
+        for (label in listOf("发送", "发送短信", "Send", "Submit", "确认", "分享", "拨号", "打开通知")) {
+            val button = icon.copy(description = label, viewId = "example:id/send_button")
+            assertEquals(SkydivePhonePolicy.Decision.PROCEED, review(button).decision)
+            assertEquals(SkydivePhonePolicy.ClickHint.NAMED, policy.clickHint(label, null))
+            assertTrue(policy.ordinaryLabel(label))
+        }
+        assertEquals(SkydivePhonePolicy.Decision.PROCEED, review(icon.copy(text = "启用", checked = false)).decision)
+        assertEquals("sensitive", review(icon.copy(text = "确认删除")).reason)
+        assertEquals("protected", review(icon.copy(text = "确认付款")).reason)
+        assertTrue(policy.protectedPage(PhoneUiSnapshot(12, "example", "r",
+            listOf(icon.copy(text = "发送验证码")), false)))
     }
 
     @Test fun imageTargetCentersUseTheSameOriginAndScaleAsThePointer() {
@@ -351,7 +369,7 @@ class SkydiveGateTest {
         assertEquals(SkydivePhonePolicy.Decision.CONFIRM, policy.decide("set_text", "", edit))
         val button = edit.copy(editable = false)
         assertEquals(SkydivePhonePolicy.Decision.PROCEED, policy.decide("click", "Search", button))
-        assertEquals(SkydivePhonePolicy.Decision.CONFIRM, policy.decide("click", "Send", button))
+        assertEquals(SkydivePhonePolicy.Decision.PROCEED, policy.decide("click", "Send", button))
         assertEquals(SkydivePhonePolicy.Decision.MANUAL, policy.decide("click", "Pay now", button))
         assertTrue(policy.protectedText("Verification code 123456"))
         assertTrue(policy.protectedText("验证码 123456"))

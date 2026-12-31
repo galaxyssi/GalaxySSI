@@ -9,7 +9,8 @@ class AgentAndroidSystemNativeToolsTest {
     fun catalogUsesUniqueStableNamespacedIds() {
         val ids = AgentAndroidSystemNativeTools.toolIds
 
-        assertEquals(32, ids.size)
+        assertEquals(33, ids.size)
+        assertTrue(AgentAndroidSystemNativeTools.QUICK_SETTINGS_OPEN in ids)
         assertTrue(ids.all { it.startsWith("galaxyssi.android.") })
         assertTrue(ids.none { it.contains(' ') })
     }

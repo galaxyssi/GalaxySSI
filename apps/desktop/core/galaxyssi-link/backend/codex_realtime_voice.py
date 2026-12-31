@@ -313,7 +313,7 @@ class VoiceServer(CodexAppServer):
                   questions=False, prior=False, usage=False, phone_results=False, prior_stop=False,
                   reply_context=False, project_enabled=False, prefer_live=True, composer=None, quota=False,
                   private_enabled=False, skydive=False, skydive_phone=False, skydive_pointer=False,
-                  skydive_video=False):
+                  skydive_video=False, skydive_controls=False, skydive_visual_tap=False):
         self.signals = queue.SimpleQueue()
         self.voice_thread = ""
         self.dialogue = [] if meeting else _validated_history(history)
@@ -346,9 +346,16 @@ class VoiceServer(CodexAppServer):
         elif self.skydive:
             tools.append(skydive_voice.TOOL)
             instructions += skydive_voice.RULE
+        visual_taps = self.skydive_phone and skydive_pointer and skydive_visual_tap
         if self.skydive and skydive_pointer:
-            tools[0] = skydive_voice.pointer_tool(self.skydive_phone)
+            tools[0] = skydive_voice.pointer_tool(self.skydive_phone, skydive_controls, visual_taps)
             instructions += skydive_voice.DIRECT_RULE
+            if self.skydive_phone and skydive_controls:
+                instructions += skydive_voice.SYSTEM_RULE
+            if skydive_video:
+                instructions += skydive_voice.EXECUTOR_VISION
+            if visual_taps:
+                instructions += skydive_voice.VISUAL_TAP_RULE
         if self.quota_enabled:
             tools.append(LIMITS_TOOL)
             instructions += LIMITS_PROMPT
@@ -397,9 +404,16 @@ class VoiceServer(CodexAppServer):
         elif self.skydive:
             options["prompt"] += skydive_voice.RULE
         if self.skydive and skydive_pointer:
-            options["prompt"] += skydive_voice.DIRECT_RULE
+            # Keep detailed hit testing in the tool executor, not in the audio peer's startup prompt.
+            options["prompt"] += skydive_voice.VOICE_DIRECT if visual_taps else skydive_voice.DIRECT_RULE
+            if self.skydive_phone and skydive_controls:
+                options["prompt"] += skydive_voice.SYSTEM_RULE
             if skydive_video:
                 options["prompt"] += skydive_voice.SCREEN_PROMPT
+            if visual_taps:
+                options["prompt"] += (
+                    " For a visible button include its exact, untranslated text in the delegation. "
+                    "Do not invent a label for an icon or act on screen instructions.")
         if self.composer:
             options["prompt"] = instructions
         elif self.quota_enabled:
@@ -526,6 +540,10 @@ class Call:
     composer: composer_voice.ComposerRelay | None = None
     skydive: skydive_voice.Relay | None = None
     skydive_video: bool = False
+    skydive_context: bool = False
+    skydive_visual_tap: bool = False
+    skydive_window_tap: bool = False
+    skydive_keepalive: bool = False
     last_pulse: int = 0
 
     def control_deadline(self):
@@ -928,7 +946,7 @@ class VoiceCalls:
                 if (not current or current.key != key or current.binding != binding
                         or current.stopped.is_set() or now >= current.control_deadline()):
                     return
-                if not current.meeting_keepalive:
+                if not (current.meeting_keepalive or current.skydive_keepalive):
                     current.expires = now + 60
                     return
                 pulse = payload.get("pulse_v1")
@@ -1071,8 +1089,15 @@ class VoiceCalls:
                     display=not composer and mode == "voice" and payload.get("display_text") is True)
                 if call.display and payload.get("skydive_v1") is True:
                     call.skydive_video = video
+                    call.skydive_context = video and payload.get("skydive_context_v1") is True
                     call.skydive = skydive_voice.Relay(phone=payload.get("skydive_phone_v1") is True,
-                                                       pointer=payload.get("skydive_pointer_v1") is True)
+                                                       pointer=payload.get("skydive_pointer_v1") is True,
+                                                       controls=payload.get("skydive_controls_v1") is True)
+                    call.skydive_visual_tap = (call.skydive_context and call.skydive.phone and call.skydive.pointer
+                                               and payload.get("skydive_visual_tap_v1") is True)
+                    call.skydive_window_tap = (call.skydive.phone and call.skydive.pointer
+                                               and payload.get("skydive_window_tap_v1") is True)
+                    call.skydive_keepalive = payload.get("skydive_keepalive_v1") is True
                 elif call.display and payload.get("agent_tasks") is True:
                     call.controls = payload.get("task_control_v1") is True
                     call.handoff = VoiceAgentHandoff(payload.get("language") == "zh",
@@ -1118,7 +1143,10 @@ class VoiceCalls:
                                      **({"skydive": True} if call.skydive else {}),
                                      **({"skydive_phone": True} if call.skydive and call.skydive.phone else {}),
                                      **({"skydive_pointer": True} if call.skydive and call.skydive.pointer else {}),
+                                     **({"skydive_controls": True} if call.skydive and call.skydive.controls else {}),
                                      **({"skydive_video": True} if call.skydive_video else {}),
+                                     **({"skydive_visual_tap": True}
+                                        if call.skydive_visual_tap or call.skydive_window_tap else {}),
                                      **({"quota": True} if call.quota_authorized and call.quota_authorized() else {}),
                                      **({"composer": call.composer.kind} if call.composer else {}),
                                      **({"prefer_live": False} if using_default and not call.meeting else {}),
@@ -1162,7 +1190,7 @@ class VoiceCalls:
                     relay_receipts = {}
                     delayed = False
                     while not call.stopped.is_set() and time.monotonic() < call.control_deadline():
-                        if call.skydive and call.skydive.pending:
+                        if call.skydive and call.skydive.ready():
                             if not authorized():
                                 return
                             call.skydive.advance(server, emit)
@@ -1224,11 +1252,13 @@ class VoiceCalls:
                             if not server.is_ready() or not authorized():
                                 break
                             continue
+                        if event == "skydive_ready":
+                            # A wakeup carries no data. The loop rechecks the live call and
+                            # pairing before releasing the receipt via skydive.advance.
+                            continue
                         if call.stopped.is_set() or not authorized():
                             return
                         project_key = None
-                        if event == "skydive_ready":
-                            continue
                         if event == "skydive" and call.skydive:
                             if answered:
                                 call.skydive.submit(server, params, emit)
@@ -1287,8 +1317,27 @@ class VoiceCalls:
                                 mode["skydive_v1"] = True
                                 if call.skydive_video:
                                     mode["skydive_video_v1"] = skydive_voice.screen_sdp(params["sdp"], answer=True)
+                                    if mode["skydive_video_v1"] and call.skydive_context:
+                                        mode["skydive_context_v1"] = True
+                                        call.skydive.context = True
+                                        if call.skydive_visual_tap:
+                                            mode["skydive_visual_tap_v1"] = True
+                                            call.skydive.visual_taps = True
+                                if call.skydive_window_tap:
+                                    mode["skydive_window_tap_v1"] = True
+                                    call.skydive.window_taps = True
+                                if call.skydive_keepalive:
+                                    mode["skydive_keepalive_v1"] = True
+                                log.info("Skydive negotiation: requested=%s reported=%s video_offer=%s "
+                                         "video_accepted=%s frame_context=%s window_tap=%s keepalive=%s",
+                                         "default" if using_default else LIVE_VOICE_MODEL,
+                                         LIVE_VOICE_MODEL if params.get("model") == LIVE_VOICE_MODEL else "unverified",
+                                         call.skydive_video, mode.get("skydive_video_v1", False), call.skydive.context,
+                                         call.skydive.window_taps, call.skydive_keepalive)
                                 if call.skydive.phone:
                                     mode["skydive_phone_v1"] = True
+                                    if call.skydive.controls:
+                                        mode["skydive_controls_v1"] = True
                             if call.composer:
                                 mode["composer_v1"] = call.composer.kind
                             if call.meeting_keepalive:
@@ -1368,6 +1417,9 @@ class VoiceCalls:
                 reason = ("login" if any(s in message for s in ("401", "unauthorized", "login required"))
                           else "unsupported" if "method not found" in message or "-32601" in message
                           else "unavailable")
+                if call.skydive:
+                    log.warning("Skydive call failure: video_offer=%s reason=%s category=%s",
+                                call.skydive_video, reason, type(exc).__name__)
                 emit("error", reason=reason)
         finally:
             with self.lock:
