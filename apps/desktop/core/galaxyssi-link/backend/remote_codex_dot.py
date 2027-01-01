@@ -680,7 +680,12 @@ def send_dot(composer, owner, target, goal, active, *, reopen=False):
         previous = users(_read_messages(False, validate, reopen))
         validate()
         try:
-            result = composer.window("send", "@dot", "Dot", validate=validate, goal=goal, checkpoint=checkpoint)
+            def same_target():
+                location = dot_location()
+                return bool(location and _target(location, owner) == target)
+
+            result = composer.window("send", "@dot", "Dot", validate=validate, goal=goal, checkpoint=checkpoint,
+                                     draft=(composer.drafts, ("dot", target), same_target))
             if not invoked:
                 if result in ("native_input", "native_write", "native_button", "native_target",
                               "native_draft", "native_closed", "dot_closed"):

@@ -11,7 +11,7 @@
     <string name="remote_codex_desktop">选择电脑</string>
     <string name="remote_codex_older">查看更早的消息</string>
     <string name="remote_codex_loading_older">正在加载更早的消息…</string>
-    <string name="remote_codex_hint">和 Codex 一起工作</string>
+    <string name="remote_codex_hint">输入消息或按住说话...</string>
     <string name="remote_codex_unsent">这条指令未发出，请核对草稿后再发送。</string>
     <string name="remote_codex_accept_hint">采用 Codex 建议</string>
     <string name="remote_codex_use">采纳</string>
@@ -29,6 +29,9 @@
     <string name="remote_codex_archived_label">已归档</string>
     <string name="remote_codex_untitled">未命名对话</string>
     <string name="remote_codex_queued">原会话正忙，已排队，空闲后自动发送</string>
+    <string name="remote_codex_steered">已追加到当前任务</string>
+    <string name="remote_codex_steer_stale">当前任务已结束或切换，追问未发送，也未排队</string>
+    <string name="remote_codex_steer_unavailable">Codex 暂时无法即时追加，追问未排队</string>
     <string name="remote_codex_native_closed">请打开电脑上的 Codex。指令尚未发送。</string>
     <string name="remote_codex_native_target">无法核对原会话，请在电脑 Codex 打开目标会话后重试。</string>
     <string name="remote_codex_native_draft">电脑输入框已有草稿，已保留，未发送新指令。</string>
@@ -76,7 +79,6 @@
     <string name="remote_codex_recents">最近</string>
     <string name="remote_codex_less">收起</string>
     <string name="remote_codex_all">显示全部（%1$d）</string>
-    <string name="remote_codex_new_hint">给 Codex 发送消息…</string>
     <string name="remote_codex_partial">仅加载了部分会话，请刷新重试。</string>
     <string name="remote_codex_next">加载更多会话</string>
     <string name="remote_codex_approval">等待审批</string>

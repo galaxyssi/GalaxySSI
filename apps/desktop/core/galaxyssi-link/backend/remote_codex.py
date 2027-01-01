@@ -20,7 +20,7 @@ from remote_codex_sidebar import Sidebar
 from remote_codex_index import CatalogIndex, front_page, state_delta
 from remote_codex_native import native_turns, public_user_text
 from remote_codex_composer import NativeComposer
-from remote_codex_listener import submit_if_listening
+from remote_codex_listener import steer_turn, submit_if_listening
 from remote_codex_dot import DotBadge, dot_history, dot_packets, send_dot
 from remote_codex_content import preview, thread_state, visible_states, work_summary
 from voice_project_bindings import VoiceOwner, projects, _label
@@ -121,6 +121,8 @@ def history(server, chat, request, *, images=None, row=None, head_info=None, pro
             page["busy"] = (bool(latest and latest.get("status") == "inProgress") or
                             page["state"] in ("running", "input", "approval"))
             if paged and head:
+                if page["busy"] and latest:
+                    page["active_turn"] = latest.get("id")
                 token = (page["state"], page["busy"], (latest or {}).get("id"), rows)
                 page["head_rev"] = hashlib.sha256(json.dumps(token, sort_keys=True).encode()).hexdigest()
                 if head_info is not None:
@@ -167,11 +169,16 @@ class ReplyStream:
         self.version = 0
         self.closed = False
         self.submitting = False
+        self.server = None
+        self.ready = threading.Event()
+        self.steering = threading.Lock()
 
     def checkpoint(self, record):
         with self.lock:
             self.submitting = True
             self.turn = record.get("turn")
+            if self.turn:
+                self.ready.set()
 
     def delta(self, params):
         with self.lock:
@@ -199,6 +206,8 @@ class ReplyStream:
     def close(self):
         with self.lock:
             self.closed = True
+            self.ready.set()
+            self.server = None
             if self.timer:
                 self.timer.cancel()
 
@@ -254,6 +263,9 @@ class RemoteCodex:
         self.delivering = set()
         self.read_slots = threading.BoundedSemaphore(4)
         self.write_slots = threading.BoundedSemaphore(6)
+        self.steer_slots = threading.BoundedSemaphore(6)
+        self.streams = {}
+        self.changed = threading.Condition(self.lock)
 
     def _include_private_chats(self, rows, sidebar, active):
         # Do not publish internal runs from the same store, even on older servers
@@ -294,9 +306,11 @@ class RemoteCodex:
                 publish(dict(type="codex_remote_event", session_id=sid, request_id=rid,
                              thread=thread, op=op, client_route_id=route, **fields))
 
-        write = request.get("op") in ("send", "create", "dot_send")
+        write = request.get("op") in ("send", "create", "dot_send", "steer")
         identity = (route, pairing, rid)
         slots = self.write_slots if write else self.read_slots
+        if request.get("op") == "steer":
+            slots = self.steer_slots
         with self.lock:
             if write and (identity in self.delivering or
                           time.monotonic() - self.sent.get(identity, float("-inf")) < 300):
@@ -319,6 +333,7 @@ class RemoteCodex:
                 if write:
                     with self.lock:
                         self.delivering.discard(identity)
+                        self.changed.notify_all()
                 slots.release()
 
         threading.Thread(target=work, daemon=True, name="remote-codex").start()
@@ -400,15 +415,15 @@ class RemoteCodex:
             return
         # A local receipt, not a turn: never type the question into the native
         # composer, resume a thread or create a new conversation for it.
-        if (op in ("send", "create", "dot_send") and request.get("quota_v1") is True
+        if (op in ("send", "create", "dot_send", "steer") and request.get("quota_v1") is True
                 and quota_question(request.get("text"))):
             require(not request.get("branch_ref"), "project_invalid")
-            if op == "send":
+            if op in ("send", "steer") and request.get("thread"):
                 selected = next((c for c in rows if c.thread == request.get("thread")), None)
                 require(selected and not selected.archived, "project_not_found")
                 private = selected.private_chat
             else:
-                private = op == "create"
+                private = op in ("create", "steer")
                 require(request.get("thread", "") == ("" if private else "@dot"), "project_invalid")
             self.claim(route, pairing, rid)
             result = read_snapshot(self.private_reader if private else self.reader)
@@ -464,7 +479,7 @@ class RemoteCodex:
             require(not request.get("thread") and not request.get("branch_ref"), "project_invalid")
             self.claim(route, pairing, rid)
             require(active(), "project_access_revoked")
-            self.create(rows, sidebar, request.get("text"), emit, active)
+            self.create(rows, sidebar, request.get("text"), emit, active, owner, rid)
             return
         if op == "states":
             ids = request.get("threads")
@@ -494,6 +509,8 @@ class RemoteCodex:
             require(active(), "project_access_revoked")
             emit("states", **data)
             return
+        if op == "steer":
+            return self.steer(owner, catalog, rows, request, emit, active)
         chat = next((c for c in rows if c.thread == request.get("thread")), None)
         require(chat, "project_not_found")
         require(op in ("history", "send", "image"), "project_invalid")
@@ -545,6 +562,20 @@ class RemoteCodex:
         require(isinstance(goal, str) and goal.strip() and len(goal) <= 16000, "project_invalid")
         require(not request.get("branch_ref"), "project_stale")
         project = native or Project.identify(row)
+        if request.get("interactive") is True:
+            # A native turn may have started after the phone's last idle snapshot.
+            with self.lock:
+                running = next((s for (key, _), s in self.streams.items()
+                                if key[:2] == owner[:2] and s.thread == chat.thread and s.turn), None)
+            target = running.turn if running else None
+            if not running and native:
+                _, tip, state, _ = self.composer._read(reader, project)
+                require(state not in ("approval", "input"), "steer_unavailable")
+                if state == "running":
+                    target = tip.get("id")
+                    require(target, "steer_stale")
+            if target:
+                return self.steer(owner, catalog, rows, dict(request, expected_turn=target), emit, active)
         require(active(), "project_access_revoked")
         self.claim(route, pairing, rid)
         peer = VoiceOwner(route, pairing, hashlib.sha256(sid.encode()).hexdigest())
@@ -555,6 +586,7 @@ class RemoteCodex:
         if request.get("receipt") is True:
             emit("received")
         stream = ReplyStream(chat, emit)
+        self.track(owner, rid, stream)
 
         def remember(proof):
             # A read-only receipt, never a capability to retry a write. Keep no prompt or reply.
@@ -569,7 +601,7 @@ class RemoteCodex:
         try:
             answer = registry.execute(route=route, pairing=pairing, conversation=sid,
                 ticket=ticket, proposal=rid, goal=goal, active=active, started=lambda: emit("running", turn_id=stream.turn),
-                waiting=lambda _: emit("queued"), checkpoint=stream.checkpoint, remote_stream=stream,
+                waiting=lambda _: self.waiting(request, emit), checkpoint=stream.checkpoint, remote_stream=stream,
                 native_dispatch=dispatch if native else None,
                 private_chat=chat.private_chat)
         except ProjectStop:
@@ -579,8 +611,77 @@ class RemoteCodex:
                 raise ProjectStop("project_preflight") from None
             raise
         finally:
-            stream.close()
+            self.untrack(owner, rid, stream)
         emit("done", text=answer[-3500:], turn_id=stream.turn)
+
+    @staticmethod
+    def waiting(request, emit):
+        if request.get("interactive") is True:
+            raise ProjectStop("steer_unavailable")
+        emit("queued")
+
+    def track(self, owner, rid, stream):
+        with self.changed:
+            self.streams[owner, rid] = stream
+            self.changed.notify_all()
+
+    def untrack(self, owner, rid, stream):
+        stream.close()
+        with self.changed:
+            self.streams.pop((owner, rid), None)
+            self.changed.notify_all()
+
+    def steer(self, owner, catalog, rows, request, emit, active):
+        """Deliver to the running writer, outside the FIFO held by its original task."""
+        route, pairing, _ = owner
+        rid, goal = request["request_id"], request.get("text")
+        thread = request.get("thread", "")
+        parent = request.get("parent_request", "")
+        expected = request.get("expected_turn", "")
+        require(isinstance(goal, str) and goal.strip() and len(goal) <= 16000
+                and not request.get("branch_ref") and isinstance(expected, str)
+                and isinstance(parent, str) and parent != rid, "project_invalid")
+
+        def authorize():
+            require(active(), "project_access_revoked")
+            with self.lock:
+                require(self.catalogs.get(owner, (None,))[0] == catalog, "project_stale")
+
+        authorize()
+        self.claim(route, pairing, rid)
+        require(projects().claim_remote(route, pairing, rid), "project_unconfirmed")
+        emit("received")
+        if parent:
+            # An immediate follow-up can overtake the first writer's preflight.
+            with self.changed:
+                key = (owner, parent)
+                self.changed.wait_for(lambda: key in self.streams or
+                                      (route, pairing, parent) not in self.delivering, timeout=12)
+                stream = self.streams.get(key)
+            require(stream and (not thread or thread == stream.thread), "steer_stale")
+            require(stream.ready.wait(32), "steer_unavailable")
+            require(not stream.closed and stream.turn and (not expected or expected == stream.turn), "steer_stale")
+            thread, expected = stream.thread, stream.turn
+        else:
+            require(thread and expected, "steer_stale")
+            with self.lock:
+                stream = next((s for (key, _), s in self.streams.items() if key[:2] == owner[:2]
+                               and s.thread == thread and s.turn == expected), None)
+        chat = next((c for c in rows if c.thread == thread), None)
+        require(chat and not chat.archived, "project_not_found")
+        authorize()
+        if stream is not None:
+            require(not stream.closed and stream.turn == expected, "steer_stale")
+        if stream and stream.server is not None:
+            with stream.steering:
+                server = stream.server
+                require(server and not stream.closed and stream.turn == expected, "steer_stale")
+                steer_turn(server._request, thread, expected, goal, authorize)
+        else:
+            require(self.composer and not chat.private_chat, "steer_unavailable")
+            self.composer.steer(self.reader, NativeThread(thread, chat.created), expected, goal, authorize)
+        authorize()
+        emit("steered", turn_id=expected)
 
     def claim(self, route, pairing, rid):
         with self.lock:
@@ -590,7 +691,7 @@ class RemoteCodex:
             require(key not in self.sent, "project_unconfirmed")
             self.sent[key] = now
 
-    def create(self, rows, sidebar, goal, emit, active):
+    def create(self, rows, sidebar, goal, emit, active, owner, rid):
         require(isinstance(goal, str) and goal.strip() and len(goal) <= 16000, "project_invalid")
 
         def authorize():
@@ -617,6 +718,7 @@ class RemoteCodex:
                 emit(op, created=entry, **fields)
 
             stream = server.remote_stream = ReplyStream(chat, publish)
+            self.track(owner, rid, stream)
             try:
                 publish("created")
                 answer = continue_project(server, project, goal, authorize,
@@ -624,7 +726,7 @@ class RemoteCodex:
                     checkpoint=lambda _, __, turn: stream.checkpoint(dict(turn=turn)), just_created=True)
                 publish("done", text=answer[-3500:], turn_id=stream.turn)
             finally:
-                stream.close()
+                self.untrack(owner, rid, stream)
 
 
 remote = RemoteCodex(NativeComposer(listener=submit_if_listening) if os.name == "nt" else None)

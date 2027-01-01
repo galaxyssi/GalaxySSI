@@ -36,7 +36,7 @@ class NativeProof:
     digest: bytes
     receipt: Submission | None
 
-    def matches(self, turn):
+    def matches(self, turn, *, verified_turn=None):
         turn_id = turn.get("id")
         if not isinstance(turn_id, str) or not turn_id.strip() or turn_id == self.prior:
             return False
@@ -44,7 +44,7 @@ class NativeProof:
         if receipt and receipt.turn is not None and turn_id != receipt.turn:
             return False
         users = [item for item in turn.get("items") or [] if item.get("type") == "userMessage"]
-        if len(users) != 1:
+        if not users or (len(users) > 1 and turn_id != verified_turn and not (receipt and receipt.turn == turn_id)):
             return False
         client = users[0].get("clientId")
         # A lost RPC acknowledgement requires the original client ID, even for identical text.
@@ -136,7 +136,7 @@ function currentEditor {
     $edits = @($page.doc.FindAll($d,(ct $t::Edit)) | Where-Object {
         $_.Current.ClassName -match '^ProseMirror(\s|$)' -and $_.Current.IsEnabled -and
         !$_.Current.IsOffscreen -and !$_.Current.IsPassword -and
-        (hintPanel $_) -and @(primary $_).Count -eq 1
+        (hintPanel $_) -and (@(primary $_).Count -eq 1 -or (($req.op -eq 'steer' -or $clicked) -and @(primary $_).Count -eq 2))
     })
     if ($edits.Count -ne 1) { finish 'native_input' }
     return $edits[0]
@@ -153,7 +153,7 @@ function currentEditor {
         $_.Current.ClassName -match '^ProseMirror(\s|$)' -and $_.Current.IsEnabled -and
         !$_.Current.IsOffscreen -and !$_.Current.IsPassword -and
         $w.GetParent((hintPanel $_)).Current.ClassName -match '^thread-pane(\s|$)' -and
-        @(primary $_).Count -eq 1
+        (@(primary $_).Count -eq 1 -or ($req.op -eq 'send' -and @(primary $_).Count -eq 2))
     })
     if ($edits.Count -ne 1) { finish 'dot_closed' }
     return $edits[0]
@@ -239,31 +239,49 @@ if ($req.op -eq 'hint') {
 """
 
 _SUBMIT = r"""
-if ($req.op -ne 'send') { finish 'native_input' }
+$steering = $req.op -eq 'steer'
+if (!$steering -and $req.op -ne 'send') { finish 'native_input' }
+function draftText($e) {
+    noAttachments $e
+    $v = valueOf $e
+    if ($v.Current.IsReadOnly) { finish 'native_input' }
+    $s = [string]$v.Current.Value
+    if ($req.thread -eq '@dot' -and (dotPlaceholder $e (normalized $s))) { return '' }
+    if ($s.Length -gt 16000) { finish 'native_draft' }
+    return $s
+}
 function idle($e) {
     foreach ($b in (primary $e)) {
-        if ($b.Current.Name -match '^(\u505c\u6b62|Stop(\s|$))') { finish 'busy' }
+        if (!$steering -and $req.thread -ne '@dot' -and $b.Current.Name -match '^(\u505c\u6b62|Stop(\s|$))') { finish 'busy' }
     }
-    emptyEditor $e
+}
+function submitAction($e) {
+    $send = '^(Send( message| prompt)?|Submit|\u53d1\u9001(\u6d88\u606f|\u63d0\u793a\u8bcd)?|\u63d0\u4ea4)(\s*\(.*\))?$'
+    $now = '^(Steer( now| conversation| turn)?|Send now|\u5f15\u5bfc(\u5bf9\u8bdd)?|\u7acb\u5373\u5f15\u5bfc|\u7acb\u5373\u53d1\u9001|\u8c03\u6574\u65b9\u5411|\u7acb\u5373\u8ffd\u52a0)(\s*\(.*\))?$'
+    $buttons = @(primary $e | Where-Object {
+        $_.Current.IsEnabled -and ((!$steering -and $_.Current.Name -match $send) -or
+            (($steering -or $req.thread -eq '@dot') -and $_.Current.Name -match $now))
+    })
+    if ($buttons.Count -eq 1) { return $buttons[0] }
 }
 idle $edit
-[Console]::WriteLine('ready')
+$saved = draftText $edit
+if ($saved.Length) {
+    [Console]::WriteLine('draft:'+ [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($saved)))
+} else { [Console]::WriteLine('ready') }
 $data = readLineJson
 if (!$data.goal) { finish 'native_input' }
 $current = currentEditor
 if (![Windows.Automation.Automation]::Compare($edit,$current)) { finish 'native_target' }
 idle $current
 $pattern = valueOf $current
-try { $pattern.SetValue([string]$data.goal) } catch { finish 'native_write' }
+if (![string]::Equals($saved,(draftText $current))) { finish 'draft_changed' }
 function sendButton {
     $e = currentEditor
     if (![Windows.Automation.Automation]::Compare($edit,$e)) { finish 'native_target' }
     if ((normalized (valueOf $e).Current.Value) -cne (normalized $data.goal)) { finish 'native_write' }
     noAttachments $e
-    $buttons = @(primary $e | Where-Object {
-        $_.Current.IsEnabled -and $_.Current.Name -match '^(Send( message| prompt)?|Submit|\u53d1\u9001(\u6d88\u606f|\u63d0\u793a\u8bcd)?|\u63d0\u4ea4)(\s*\(.*\))?$'
-    })
-    if ($buttons.Count -eq 1) { return $buttons[0] }
+    submitAction $e
 }
 function waitButton {
     for ($i=0; $i -lt 12; $i++) {
@@ -311,22 +329,68 @@ if ($selection.Count -ne 1 -or $selection[0].GetText(-1) -cne $ch) {finish 'nati
 if (![EditorInput]::ReplaceCharacter($ownerHandle,[char]$ch)) {finish 'native_button'}
 Start-Sleep -Milliseconds 200
 }
+function finish($result) { $script:outcome = $result; throw 'stop' }
+$outcome = 'native_write'
+$clicked = $false
+try {
+if ($saved.Length) {
+    $pattern.SetValue('')
+    # A stale enabled button could still submit the original ProseMirror state.
+    for ($i=0; $i -lt 12; $i++) {
+        Start-Sleep -Milliseconds 75
+        if (!(submitAction $current)) { break }
+    }
+    if ($i -eq 12) { finish 'native_draft' }
+    if (![Windows.Automation.Automation]::Compare($edit,(currentEditor))) { finish 'native_target' }
+    if (normalized (draftText $current)) { finish 'native_draft' }
+}
+$pattern.SetValue([string]$data.goal)
 if (!(waitButton)) {
     $buttons = @(primary $current)
+    if ($steering -and ($buttons.Count -ne 1 -or $buttons[0].Current.IsEnabled)) {
+        finish 'native_button'
+    }
     if ($buttons.Count -ne 1 -or $buttons[0].Current.IsEnabled) { finish 'native_button' }
     [Console]::WriteLine('staged')
-    if ([Console]::ReadLine() -ne 'notify') { exit }
+    if ([Console]::ReadLine() -ne 'notify') { finish 'native_target' }
     if (!(sendButton)) {
         try { notifyEditor } catch { finish 'native_button' }
         if (!(waitButton)) { finish 'native_button' }
     }
 }
 [Console]::WriteLine('filled')
-if ([Console]::ReadLine() -ne 'go') { exit }
+if ([Console]::ReadLine() -ne 'go') { finish 'native_target' }
 $button = sendButton
 if (!$button) { finish 'native_button' }
+$clicked = $true
+$outcome = 'native_verify'
 $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-finish 'invoked'
+$outcome = 'invoked'
+} catch {}
+$result = $outcome
+if ($data.restore -or !$clicked) {
+    try {
+        for ($i=0; $i -lt 25; $i++) {
+            if (![Windows.Automation.Automation]::Compare($edit,(currentEditor))) { break }
+            $now = draftText $edit
+            if (!$clicked -or !(normalized $now)) { break }
+            if ((normalized $now) -cne (normalized $data.goal)) { break }
+            Start-Sleep -Milliseconds 80
+        }
+        [Console]::WriteLine('restore')
+        $answer = [Console]::ReadLine()
+        if ($answer -and [Windows.Automation.Automation]::Compare($edit,(currentEditor))) {
+            $v = normalized (draftText $edit)
+            if (!$v -or (!$clicked -and $v -ceq (normalized $data.goal))) {
+                $original = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($answer.Substring(1)))
+                $pattern.SetValue($original)
+                Start-Sleep -Milliseconds 100
+                if ((normalized (draftText $edit)) -ceq (normalized $original)) { $result = 'restored:'+$result }
+            }
+        }
+    } catch {}
+}
+[Console]::WriteLine($result)
 """
 
 
@@ -353,7 +417,60 @@ def _read_hint(state, exchange, validate, dot=False):
     return "frame:" + handle + ":" + result[6:]
 
 
-def _window(op, thread, title, *, validate=None, goal=None, checkpoint=None):
+def _write_editor(state, exchange, validate, goal, checkpoint, draft):
+    """Keep native drafts on the private pipe, never in requests, hints, logs or clipboard."""
+    if state != "ready" and not state.startswith("draft:"):
+        return state
+    cache, key, same_target = draft
+    validate()
+    pending = cache.get(key, [])
+    if state.startswith("draft:"):
+        value = state[6:]
+        require(value, "native_draft")
+        # A newer draft takes priority. An earlier displaced one stays local
+        # until this particular editor is free, without blocking another send.
+        if not pending or pending[-1] != value:
+            pending = [*pending, value]
+
+    def finish(reply):
+        if reply == "restore":
+            # Neither a changed turn nor an ambiguous acknowledgement permits
+            # replay. Only put text back into the same native conversation.
+            reply = exchange(":" + (pending[-1] if pending else "") if same_target() else "")
+            if reply.startswith("restored:"):
+                if len(pending) > 1:
+                    cache[key] = pending[:-1]
+                else:
+                    cache.pop(key, None)
+                return reply.removeprefix("restored:")
+        return reply
+
+    previous = cache.get(key)
+    if pending:
+        cache[key] = pending
+    state = exchange(json.dumps(dict(goal=goal, restore=bool(pending))))
+    if state == "draft_changed":
+        if previous:
+            cache[key] = previous
+        else:
+            cache.pop(key, None)
+        return "native_draft"
+    for step, action in (("staged", "notify"), ("filled", "go")):
+        if state != step:
+            continue
+        try:
+            validate()
+            if action == "go":
+                checkpoint()
+        except Exception:
+            # Allow rollback before the parent tears down the UI helper.
+            finish(exchange("cancel"))
+            raise
+        state = exchange(action)
+    return finish(state)
+
+
+def _window(op, thread, title, *, validate=None, goal=None, checkpoint=None, draft=None):
     require(not os.getenv("GALAXYSSI_TEST_MODE") and not os.getenv("GALAXYSSI_TEST_ROOT"), "native_closed")
     cmd = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     # Read probes never load the editor write/submit code.
@@ -362,7 +479,7 @@ def _window(op, thread, title, *, validate=None, goal=None, checkpoint=None):
     with subprocess.Popen([str(cmd), "-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand", encoded],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                           creationflags=subprocess.CREATE_NO_WINDOW) as child:
-        timer = threading.Timer(60 if op == "send" else 25, child.kill)
+        timer = threading.Timer(60 if op in ("send", "steer") else 25, child.kill)
         timer.daemon = True
         timer.start()
 
@@ -375,18 +492,9 @@ def _window(op, thread, title, *, validate=None, goal=None, checkpoint=None):
             state = exchange(json.dumps(dict(op=op, thread=thread)))
             if op == "hint":
                 return _read_hint(state, exchange, validate, thread == "@dot")
-            if op != "send" or state != "ready":
+            if op not in ("send", "steer"):
                 return state
-            validate()
-            state = exchange(json.dumps(dict(goal=goal)))
-            if state == "staged":
-                validate()
-                state = exchange("notify")
-            if state != "filled":
-                return state
-            validate()
-            checkpoint()
-            return exchange("go")
+            return _write_editor(state, exchange, validate, goal, checkpoint, draft)
         finally:
             timer.cancel()
             if child.poll() is None:
@@ -408,6 +516,7 @@ class NativeComposer:
 
     def __init__(self, window=_window, *, listener=None):
         self.window = window
+        self.drafts = {}  # Only while a draft is displaced; protected by the editor lock.
         self.listener = listener
         self.lock = threading.Lock()
         self.hint_lock = threading.Lock()
@@ -504,6 +613,95 @@ class NativeComposer:
                 row = dict(row, turns=row["turns"][:-1] + [latest])
             return row, latest, state, server.env
 
+    def _open_thread(self, env, thread, title, authorize):
+        require(str(uuid.UUID(thread)) == thread, "native_target")
+        route = "/local/" + thread
+        current = _route(env)
+        require(current, "native_target")
+        if current != route:
+            authorize()
+            opened = self.window("navigate", thread, title)
+            require(opened != "native_closed", "native_closed")
+            require(opened == "opened", "native_target")
+            deadline = time.monotonic() + 8
+            while _route(env) != route:
+                authorize()
+                require(time.monotonic() < deadline, "native_target")
+                time.sleep(0.2)
+        return route
+
+    def steer(self, reader, project, expected, goal, authorize):
+        """Use only the owner of the active turn. No new writer, Enter key or queue fallback."""
+        with self.lock:
+            authorize()
+            row, tip, status, env = self._read(reader, project, {expected})
+            require(tip.get("id") == expected, "steer_stale")
+            require(status not in ("approval", "input"), "steer_unavailable")
+            invoked = False
+
+            def checkpoint(_=None):
+                nonlocal invoked
+                authorize()
+                invoked = True
+
+            if self.listener:
+                try:
+                    receipt = self.listener(env, project, expected, goal, authorize, checkpoint, steer=True)
+                except ProjectStop:
+                    raise
+                except Exception:
+                    require(not invoked, "native_verify")
+                    receipt = None
+                if receipt == "steered":
+                    return
+                require(not invoked and receipt is None, "native_verify")
+
+            thread = project.thread
+            require(status == "running", "steer_stale")
+            route = self._open_thread(env, thread, display_title(row), authorize)
+
+            def validate():
+                authorize()
+                require(_route(env) == route, "native_target")
+                _, latest, state, _ = self._read(reader, project)
+                require(latest.get("id") == expected and state == "running", "steer_stale")
+                authorize()
+                require(_route(env) == route, "native_target")
+
+            def users(turn):
+                return [item for item in turn.get("items", []) if item.get("type") == "userMessage"]
+
+            before = users(tip)
+            validate()
+            try:
+                result = self.window("steer", thread, display_title(row), goal=goal,
+                                     validate=validate, checkpoint=checkpoint,
+                                     draft=(self.drafts, route, lambda: _route(env) == route))
+                if not invoked:
+                    raise ProjectStop(result if result in ("native_draft", "native_closed", "native_target")
+                                      else "steer_unavailable")
+                require(result == "invoked", "native_verify")
+                for attempt in range(12):
+                    if attempt:
+                        time.sleep(0.35)
+                    authorize()
+                    _, latest, _, _ = self._read(reader, project, {expected})
+                    require(latest.get("id") == expected, "native_verify")
+                    current = users(latest)
+                    if len(current) > len(before):
+                        require(current[:len(before)] == before, "native_verify")
+                        content = current[len(before)].get("content") or []
+                        require(len(content) == 1 and content[0].get("type") == "text"
+                                and _prompt_digest(content[0]["text"]) == _prompt_digest(goal), "native_verify")
+                        return
+                raise ProjectStop("native_verify")
+            except Exception as exc:
+                if invoked:
+                    raise ProjectStop("native_verify") from None
+                if isinstance(exc, ProjectStop):
+                    raise
+                raise ProjectStop("steer_unavailable") from None
+
     def _submit(self, reader, project, goal, stream, authorize, remember):
         row, tip, status, env = self._read(reader, project)
         if status in ("running", "input", "approval"):
@@ -531,19 +729,7 @@ class NativeComposer:
             require(not stream.submitting, "native_verify")
 
         title = display_title(row)
-        route = "/local/" + thread
-        current = _route(env)
-        require(current, "native_target")
-        if current != route:
-            authorize()
-            opened = self.window("navigate", thread, title)
-            require(opened != "native_closed", "native_closed")
-            require(opened == "opened", "native_target")
-            deadline = time.monotonic() + 8
-            while _route(env) != route:
-                authorize()
-                require(time.monotonic() < deadline, "native_target")
-                time.sleep(0.2)
+        route = self._open_thread(env, thread, title, authorize)
 
         def validate():
             require(_route(env) == route, "native_target")
@@ -560,7 +746,8 @@ class NativeComposer:
             remember(proof)
 
         authorize()
-        result = self.window("send", thread, title, validate=validate, goal=goal, checkpoint=checkpoint)
+        result = self.window("send", thread, title, validate=validate, goal=goal, checkpoint=checkpoint,
+                             draft=(self.drafts, route, lambda: _route(env) == route))
         if result == "busy" and not stream.submitting:
             return None
         if result in ("native_closed", "native_input", "native_draft", "native_target", "native_write", "native_button"):
@@ -607,7 +794,7 @@ class NativeComposer:
                 require(not stream.turn or turn == stream.turn, "native_verify")
                 users = [i for i in latest.get("items", []) if i.get("type") == "userMessage"]
                 if users:
-                    require(proof.matches(latest), "native_verify")
+                    require(proof.matches(latest, verified_turn=stream.turn), "native_verify")
                     if not stream.turn:
                         stream.checkpoint(dict(turn=turn))
                         started()
@@ -615,7 +802,7 @@ class NativeComposer:
                         # Bind the final read to the exact stored bytes verified above.
                         stored = users[0]["content"][0]["text"]
                         return saved_reply(row, turn, users[0].get("clientId"),
-                                           hashlib.sha256(stored.encode()).hexdigest())
+                                           hashlib.sha256(stored.encode()).hexdigest(), interactive=True)
                     require(status not in ("failed", "interrupted"), "project_incomplete")
                     if status in ("input", "approval", "running"):
                         deadline = time.monotonic() + 35

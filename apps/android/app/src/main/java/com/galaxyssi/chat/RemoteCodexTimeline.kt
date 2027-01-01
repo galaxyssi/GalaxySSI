@@ -66,6 +66,8 @@ internal class RemoteCodexTimeline {
     val hasOlder get() = cursor.isNotEmpty() || before.isNotEmpty()
     var busy = false
         private set
+    var activeTurn = ""
+        private set
     var state = ""
         private set
 
@@ -250,6 +252,7 @@ internal class RemoteCodexTimeline {
             revision = event.getString("revision")
             headRevision = event.optString("head_rev")
             busy = event.optBoolean("busy")
+            activeTurn = if (busy) event.optString("active_turn") else ""
             state = event.optString("state")
         }
         // Keep previously fetched history only when the new page has a common anchor.
@@ -266,7 +269,47 @@ internal class RemoteCodexTimeline {
     }
 }
 
-internal class RemoteCodexTurn(val request: String, val prompt: String, private val dotTarget: String = "") {
+/** Keep the ongoing answer and each independent send receipt, including across NEW -> thread. */
+internal class RemoteCodexTurns {
+    private val requests = linkedMapOf<String, MutableList<RemoteCodexTurn>>()
+    fun all(thread: String): List<RemoteCodexTurn> = requests[thread].orEmpty()
+    fun parent(thread: String) = all(thread).firstOrNull { it.pending && !it.followup }
+    operator fun get(thread: String) = parent(thread) ?: all(thread).firstOrNull { it.pending }
+        ?: all(thread).lastOrNull()
+    operator fun contains(thread: String) = thread in requests
+    fun threadFor(id: String) = requests.entries.firstOrNull { (_, list) -> list.any { it.request == id } }?.key
+    fun add(thread: String, turn: RemoteCodexTurn) {
+        val list = requests.getOrPut(thread) { mutableListOf() }
+        list.removeAll { !it.pending && !it.uncertain && it.phase != "steered" }
+        list.add(turn)
+    }
+    fun move(from: String, to: String) {
+        requests.remove(from)?.let { requests.getOrPut(to) { mutableListOf() }.addAll(it) }
+    }
+    fun remove(thread: String, turn: RemoteCodexTurn) {
+        requests[thread]?.also {
+            it.remove(turn)
+            if (it.isEmpty()) requests.remove(thread)
+        }
+    }
+    fun clear() = requests.clear()
+
+    fun steering(thread: String, timeline: RemoteCodexTimeline): JSONObject? {
+        if (thread == DOT) return null
+        val parent = parent(thread)
+        if (parent == null && !timeline.busy) return null
+        return JSONObject().apply {
+            if (parent != null) put("parent_request", parent.request)
+            // A previous history page can still describe the preceding turn.
+            val expected = parent?.turnId ?: timeline.activeTurn
+            if (expected.isNotEmpty()) put("expected_turn", expected)
+        }
+    }
+}
+
+internal class RemoteCodexTurn(
+    val request: String, val prompt: String, private val dotTarget: String = "", val followup: Boolean = false
+) {
     fun matchesEditor(thread: String, target: String) = thread != DOT || (dotTarget.isNotEmpty() && dotTarget == target)
     fun draftKey(thread: String) = if (thread == DOT) DOT + dotTarget else thread
 
@@ -275,7 +318,8 @@ internal class RemoteCodexTurn(val request: String, val prompt: String, private 
     var reply = ""
         private set
     private var version = 0
-    private var turnId = ""
+    var turnId = ""
+        private set
     var progress = 0L
         private set
     var restoreDraft = false
@@ -284,10 +328,12 @@ internal class RemoteCodexTurn(val request: String, val prompt: String, private 
         prompt.takeIf { restoreDraft && existing.isNullOrEmpty() }
     var failureCode: String? = null
         private set
-    fun owns(item: CodexEntry) = turnId.isNotEmpty() && item.key.startsWith("$turnId:")
-    val pending get() = phase !in setOf("done", "limits", "error", "unknown")
+    fun owns(item: CodexEntry) = turnId.isNotEmpty() && item.key.startsWith("$turnId:") &&
+        (!followup || item.role == "user" && item.text.replace("\r\n", "\n").trimEnd() ==
+            prompt.replace("\r\n", "\n").trimEnd())
+    val pending get() = phase !in setOf("done", "limits", "error", "unknown", "steered")
     val uncertain get() = phase == "unknown" || failureCode == "native_verify" || failureCode == "project_unconfirmed"
-    val needsProof get() = turnId.isEmpty() && (pending || uncertain)
+    val needsProof get() = !followup && turnId.isEmpty() && (pending || uncertain)
 
     // A successful read alone cannot clear a send error. Only a receipt for
     // this request or a previously confirmed turn can own a history row.
@@ -298,7 +344,7 @@ internal class RemoteCodexTurn(val request: String, val prompt: String, private 
                 turnId = id
         }
         return when {
-            uncertain -> timeline.items.any { owns(it) && it.role == "user" }
+            uncertain || phase == "steered" -> timeline.items.any { owns(it) && it.role == "user" }
             phase == "done" && !timeline.busy -> timeline.items.any { owns(it) && it.role == "assistant" }
             else -> false
         }
@@ -306,10 +352,11 @@ internal class RemoteCodexTurn(val request: String, val prompt: String, private 
 
     fun accept(event: JSONObject): Boolean {
         val op = event.optString("op")
-        if (event.optString("request_id") != request || phase in setOf("done", "limits", "error")) return false
+        if (event.optString("request_id") != request || phase in setOf("done", "limits", "error", "steered")) return false
         val id = event.optString("turn_id")
         if (id.isNotEmpty() && turnId.isNotEmpty() && turnId != id) return false
         when (op) {
+            "steered" -> if (id.isBlank()) return false
             "stream" -> {
                 val next = event.optInt("version")
                 if (next <= version) return false

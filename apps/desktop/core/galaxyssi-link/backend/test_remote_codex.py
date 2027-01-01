@@ -26,6 +26,129 @@ from test_voice_projects import ProjectFixture
 from voice_project_bindings import VoiceProjects
 
 
+class DraftTests(unittest.TestCase):
+    def test_cancel_rolls_back_before_releasing_the_helper(self):
+        from remote_codex_composer import _write_editor
+        cache, sent = {}, []
+        def exchange(line):
+            sent.append(line)
+            return ["filled", "restore", "restored:native_target"][len(sent) - 1]
+        def reject():
+            raise ProjectStop("project_stale")
+        with self.assertRaisesRegex(ProjectStop, "project_stale"):
+            _write_editor("draft:YWJj", exchange, lambda: None, "phone", reject, (cache, "one", lambda: True))
+        self.assertEqual(sent[1:], ["cancel", ":YWJj"])
+        self.assertEqual(json.loads(sent[0]), dict(goal="phone", restore=True))
+        self.assertFalse(cache)
+
+    def test_route_change_never_moves_draft_to_another_conversation(self):
+        from remote_codex_composer import _write_editor
+        cache = {}
+        def write(key, live):
+            lines = []
+            def exchange(line):
+                lines.append(line)
+                return ["filled", "restore", "restored:invoked" if line else "invoked"][len(lines)-1]
+            self.assertEqual(_write_editor("ready" if live else "draft:YWJj", exchange, lambda: None,
+                                          "new", lambda: None, (cache, key, lambda: live)), "invoked")
+            return lines
+        self.assertEqual(write("one", False)[-1], "")
+        self.assertEqual(cache, {"one": ["YWJj"]})
+        self.assertEqual(write("another", True)[-1], ":")
+        self.assertEqual(write("one", True)[-1], ":YWJj")
+        self.assertFalse(cache)
+
+    def test_new_draft_neither_blocks_another_send_nor_overwrites_a_displaced_draft(self):
+        from remote_codex_composer import _write_editor
+        cache = {"chat": ["b2xk"]}
+        calls = []
+        def exchange(line):
+            calls.append(line)
+            return ["filled", "restore", "restored:invoked"][len(calls)-1]
+        args = (lambda: None, "another", lambda: None, (cache, "chat", lambda: True))
+        self.assertEqual(_write_editor("draft:bmV3", exchange, *args), "invoked")
+        self.assertEqual(calls[1:], ["go", ":bmV3"])
+        self.assertEqual(cache, {"chat": ["b2xk"]})
+        self.assertEqual(_write_editor("draft:bmV3", lambda _: "draft_changed", *args), "native_draft")
+        self.assertEqual(cache, {"chat": ["b2xk"]})
+
+    @unittest.skipUnless(os.name == "nt", "Windows editor")
+    def test_windows_draft_transaction(self):
+        # Run the production PowerShell transaction against an in-memory editor.
+        # No UI enumeration, real keystrokes, clipboard or model calls.
+        from remote_codex_composer import _SUBMIT, _EDITOR_COMMON, _write_editor
+        harness = r"""
+$ErrorActionPreference = 'Stop'
+function readLineJson { [Console]::ReadLine() | ConvertFrom-Json }
+$req = readLineJson
+$edit = [pscustomobject]@{Current=@{IsReadOnly=$false;Value=$req.text}}
+$edit | Add-Member ScriptMethod SetValue { param($s) $this.Current.Value = $s }
+$edit | Add-Member ScriptMethod GetCurrentPattern { param($type) return $this }
+$edit | Add-Member ScriptMethod Invoke {
+    $script:sent += @($this.Current.Value)
+    $this.Current.Value = $req.after
+}
+$sent=@()
+function report {
+    $snapshot = @{sent=$script:sent; final=$edit.Current.Value} | ConvertTo-Json -Compress
+    [Console]::WriteLine([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($snapshot)))
+}
+function finish($result) { [Console]::WriteLine($result); report; exit }
+function currentEditor { return $edit }
+function valueOf($e) { return $e }
+function dotPlaceholder($e,$s) { return $false }
+function buttons($e) { if ($req.attachment) { @{Current=@{Name='Remove file'}} } }
+function primary($e) {
+    if ($e.Current.Value -or $req.stale) {
+        $e.Current.IsEnabled=$true
+        $e.Current.Name=if ($req.op -eq 'steer') {'Steer'} else {'Send'}
+        return $e
+    }
+}
+""" + _EDITOR_COMMON[_EDITOR_COMMON.index("function normalized"): _EDITOR_COMMON.index("function emptyEditor")]
+        script = harness + _SUBMIT.replace("[Windows.Automation.Automation]::Compare", "[object]::ReferenceEquals"
+            ).replace("[Windows.Automation.InvokePattern]::Pattern", "'invoke'") + "\nreport"
+        shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        command = base64.b64encode(script.encode("utf-16le")).decode()
+        original = "  \u7535\u8111\u8349\u7a3f\r\nline two  "
+        phone = "phone\n\u8ffd\u95ee"
+        for op, thread, flags, status in (
+                ("send", "thread", {}, "invoked"), ("steer", "thread", {}, "invoked"),
+                ("send", "@dot", {}, "invoked"), ("send", "thread", dict(after="new typing"), "invoked"),
+                ("send", "thread", dict(attachment=True), "native_draft"),
+                ("send", "thread", dict(stale=True), "native_draft")):
+            with self.subTest(op=op, thread=thread, flags=flags), subprocess.Popen(
+                    [str(shell), "-NoProfile", "-NonInteractive", "-EncodedCommand", command],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    creationflags=subprocess.CREATE_NO_WINDOW) as process:
+                timer = threading.Timer(20, process.kill)
+                timer.start()
+                try:
+                    def exchange(line):
+                        process.stdin.write(line.encode("ascii") + b"\n")
+                        process.stdin.flush()
+                        return process.stdout.readline().decode("ascii").strip()
+                    cache = {}
+                    state = exchange(json.dumps(dict(op=op, thread=thread, text=original, **flags)))
+                    result = _write_editor(state, exchange, lambda: None, phone, lambda: None,
+                                           (cache, thread, lambda: True))
+                    snapshot = process.stdout.readline()
+                    process.wait(timeout=5)
+                    self.assertEqual(process.returncode, 0, process.stderr.read())
+                    self.assertEqual(result, status)
+                    observation = json.loads(base64.b64decode(snapshot))
+                    self.assertEqual(observation["sent"], [phone] if status == "invoked" else [])
+                    self.assertEqual(observation["final"], flags.get("after", original))
+                    if flags.get("after"):
+                        self.assertEqual(base64.b64decode(cache[thread][-1]).decode(), original)
+                    else:
+                        self.assertFalse(cache)
+                finally:
+                    timer.cancel()
+                    if process.poll() is None:
+                        process.kill()
+
+
 class RemoteTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -475,7 +598,7 @@ class RemoteTests(unittest.TestCase):
     def test_dot_send_only_acknowledges_a_new_native_user_row_and_never_replays(self):
         messages = [("user", "repeat"), ("assistant", "ok")]
         submits = []
-        def window(op, target, title, *, goal, validate, checkpoint):
+        def window(op, target, title, *, goal, validate, checkpoint, draft):
             validate()
             checkpoint()
             submits.append((op, target, goal))
@@ -494,6 +617,19 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual(submits, [("send", "@dot", "repeat")])
         self.assertNotIn("thread/start", self.fake.log)
         self.assertNotIn("turn/start", self.fake.log)
+
+    def test_dot_can_send_again_before_assistant_answers(self):
+        messages = []
+        def window(op, target, title, *, goal, validate, checkpoint, draft):
+            validate()
+            checkpoint()
+            messages.append(("user", goal))
+            return "invoked"
+        _, target = self.dot_editor(window, messages)
+        for text in ("first", "also", "also"):
+            self.call("dot_send", thread="@dot", text=text, dot_target=target)
+            self.assertEqual(self.events[-1][0], "dot_sent")
+        self.assertEqual(messages, [("user", "first"), ("user", "also"), ("user", "also")])
 
     def test_dot_rechecks_destination_grant_and_draft_before_invoke(self):
         calls = []
@@ -1188,6 +1324,38 @@ foreach ($case in @(@($voice),@($chat,$other))) {
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), b"checked")
 
+    @unittest.skipUnless(os.name == "nt", "Windows native composer")
+    def test_live_input_selector_only_accepts_explicit_steering_not_queue_or_stop(self):
+        from remote_codex_composer import _SCRIPT, _DOT_SCRIPT, _SUBMIT
+        for base in (_SCRIPT, _DOT_SCRIPT):
+            self.assertLess(len(base64.b64encode((base + _SUBMIT).encode("utf-16le"))), 32000)
+        selector = _SUBMIT[_SUBMIT.index("function submitAction"): _SUBMIT.index("idle $edit")]
+        script = selector + r"""
+$ErrorActionPreference = 'Stop'
+function primary($labels) {
+    foreach ($label in $labels) {
+        [pscustomobject]@{Current=@{IsEnabled=($label -ne 'Steer now');Name=$label}}
+    }
+}
+$steering = $true
+$req = @{thread='chat'}
+if (submitAction @('Queue','Stop','Send','Steer now')) { throw 'unsafe action' }
+if (submitAction @('Steer','Send now')) { throw 'ambiguous' }
+if ((submitAction @('Stop','Steer (Enter)')).Current.Name -ne 'Steer (Enter)') { throw 'missing steer' }
+$now = -join ([char[]](0x7acb,0x5373,0x53d1,0x9001))
+if ((submitAction @('Queue',$now)).Current.Name -ne $now) { throw 'missing localized steer' }
+$steering = $false
+if ((submitAction @('Send','Queue')).Current.Name -ne 'Send') { throw 'ordinary send' }
+$req.thread = '@dot'
+if ((submitAction @('Stop','Send now')).Current.Name -ne 'Send now') { throw 'Dot send' }
+[Console]::WriteLine('checked')
+"""
+        shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        result = subprocess.run([str(shell), "-NoProfile", "-NonInteractive", "-Command", script],
+                                capture_output=True, timeout=20, creationflags=subprocess.CREATE_NO_WINDOW)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), b"checked")
+
     def test_native_untitled_thread_requires_new_turn_not_previous_matching_text(self):
         calls = []
         self.thread.update(name="", preview="")
@@ -1221,6 +1389,192 @@ foreach ($case in @(@($voice),@($chat,$other))) {
 
         rpc = SimpleNamespace(request=request, loaded=lambda thread: loaded and thread == self.thread["id"])
         self.client.composer.listener = lambda env, *args: submit_loaded(rpc, *args)
+
+    def test_live_followups_reach_same_writer_before_first_answer_and_do_not_replay(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        started = threading.Event()
+        original = uuid.uuid4().hex
+        calls = []
+        def rpc(method, params, timeout):
+            if method == "turn/start":
+                self.fake.log.append(method)
+                self.thread["turns"].append(dict(id="working", status="inProgress", items=[
+                    dict(type="userMessage", clientId=params["clientUserMessageId"], content=params["input"]),
+                    dict(type="agentMessage", text="before steer")]))
+                return dict(turn=self.thread["turns"][-1])
+            if method == "turn/steer":
+                calls.append(params)
+                self.thread["turns"][-1]["items"].append(dict(type="userMessage", content=params["input"]))
+                return dict(turnId="working")
+            return self.rpc(method, params, timeout)
+
+        original_emit = self.emit
+        def receive(op, **fields):
+            original_emit(op, **fields)
+            if op == "running":
+                started.set()
+
+        self.fake.is_ready = lambda: True
+        self.fake._request = rpc
+        self.emit = receive
+        # Keep the original worker occupied throughout both follow-ups.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(self.call, "send", request_id=original, text="first", interactive=True)
+            try:
+                self.assertTrue(started.wait(5))
+                repeated = uuid.uuid4().hex
+                self.call("steer", request_id=repeated, parent_request=original, text="second\nline")
+                self.call("steer", parent_request=original, expected_turn="working", text="third")
+                with self.assertRaisesRegex(ProjectStop, "project_unconfirmed"):
+                    self.call("steer", request_id=repeated, parent_request=original, text="second\nline")
+                with self.assertRaisesRegex(ProjectStop, "steer_stale"):
+                    self.call("steer", parent_request=original, expected_turn="wrong", text="not sent")
+                with self.assertRaisesRegex(ProjectStop, "steer_stale"):
+                    self.call("steer", parent_request=original, thread=self.other["id"], text="other thread")
+                self.assertFalse(result.done())
+                self.assertEqual(calls, [dict(threadId=self.thread["id"], expectedTurnId="working",
+                                               input=[dict(type="text", text=t)]) for t in ("second\nline", "third")])
+                self.assertEqual([row for op, row in self.events if op == "steered"], [dict(turn_id="working")] * 2)
+                self.assertFalse({"queued", "done"} & {op for op, _ in self.events})
+            finally:
+                self.thread["turns"][-1]["status"] = "completed"
+                self.thread["turns"][-1]["items"].append(dict(type="agentMessage", text="after both"))
+                self.fake.finished.set()
+            result.result(timeout=5)
+        self.assertEqual(self.events[-1], ("done", dict(turn_id="working", text="after both")))
+        self.assertEqual(self.fake.log.count("turn/start"), 1)
+        self.assertFalse(self.client.streams)
+        with self.assertRaisesRegex(ProjectStop, "steer_stale"):
+            self.call("steer", parent_request=original, text="no longer active")
+
+    def test_create_can_accept_a_followup_before_mobile_knows_the_thread(self):
+        new = ProjectFixture(Path(self.thread["cwd"]))
+        new.local_access = True
+        new.env = self.fake.env
+        parent = uuid.uuid4().hex
+        calls = []
+        def create(method, args, timeout):
+            if method == "thread/start":
+                new.thread.update(cwd=args["cwd"], turns=[], originator="galaxyssi-remote-chat")
+                return dict(thread=new.thread)
+            if method == "thread/name/set":
+                return {}
+            if method == "thread/turns/list":
+                return dict(data=new.thread["turns"][::-1][:args["limit"]])
+            if method == "turn/start":
+                new.thread["turns"].append(dict(id="new-turn", status="inProgress", items=[
+                    dict(type="userMessage", clientId=args["clientUserMessageId"], content=args["input"])]))
+                return dict(turn=new.thread["turns"][0])
+            if method == "turn/steer":
+                calls.append(args)
+                turn = new.thread["turns"][0]
+                turn["items"].extend([dict(type="userMessage", content=args["input"]),
+                                      dict(type="agentMessage", text="both")])
+                turn["status"] = "completed"
+                new.finished.set()
+                return dict(turnId="new-turn")
+            return ProjectFixture._request(new, method, args, timeout)
+        def emit(op, **fields):
+            self.events.append((op, fields))
+            if op == "running":
+                self.call("steer", thread="", parent_request=parent, text="more")
+        new._request = create
+        self.emit = emit
+        with patch("remote_codex.project_server", return_value=nullcontext(new)) as spawn:
+            self.call("create", request_id=parent, thread="", text="initial")
+        spawn.assert_called_once()
+        self.assertEqual(calls, [dict(threadId=new.thread["id"], expectedTurnId="new-turn",
+                                      input=[dict(type="text", text="more")])])
+        self.assertEqual(self.events[-1][1]["text"], "both")
+
+    def test_busy_history_exposes_only_current_turn_for_steering(self):
+        self.thread["turns"][0].update(status="inProgress")
+        def read(method, args, timeout):
+            if method == "thread/turns/list":
+                return dict(data=self.thread["turns"])
+            return self.rpc(method, args, timeout)
+        self.fake._request = read
+        self.call("history", page_size=30)
+        self.assertEqual(self.events[-1][1]["active_turn"], "original")
+        self.thread["turns"][0].update(status="completed")
+        self.call("history", page_size=30)
+        self.assertNotIn("active_turn", self.events[-1][1])
+
+    def test_loaded_native_turn_accepts_steer_without_window_or_new_turn(self):
+        from types import SimpleNamespace
+        self.native_setup(lambda *a, **kw: self.fail("must not use the editor"))
+        self.thread["turns"][0].update(status="inProgress")
+        self.thread["status"] = dict(type="active")
+        calls = []
+        def request(method, args, timeout):
+            if method == "turn/steer":
+                calls.append(args)
+                return dict(turnId=args["expectedTurnId"])
+            return self.rpc(method, args, timeout)
+        rpc = SimpleNamespace(request=request, loaded=lambda tid: tid == self.thread["id"])
+        self.client.composer.listener = lambda env, *a, **kw: submit_loaded(rpc, *a, **kw)
+        self.call("steer", expected_turn="original", text="adjust")
+        self.assertEqual(self.events[-1], ("steered", dict(turn_id="original")))
+        self.call("send", text="stale idle snapshot", interactive=True)
+        self.assertEqual(self.events[-1], ("steered", dict(turn_id="original")))
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("turn/start", self.fake.log)
+        self.assertNotIn("thread/resume", self.fake.log)
+        self.thread["status"] = dict(type="idle")
+        self.thread["turns"][0].update(status="completed")
+        with self.assertRaisesRegex(ProjectStop, "steer_stale"):
+            self.call("steer", expected_turn="original", text="too late")
+        self.assertEqual(len(calls), 2)
+
+    def test_native_steer_must_add_a_new_matching_user_row_to_the_same_turn(self):
+        calls = []
+        def window(op, thread, title, *, goal, validate, checkpoint, draft):
+            calls.append(op)
+            validate()
+            checkpoint()
+            if len(calls) == 1:
+                self.thread["turns"][0]["items"].append(dict(type="userMessage", id="new",
+                    content=[dict(type="text", text=goal + "\r\n")]))
+            return "invoked"
+        self.native_setup(window)
+        self.thread["turns"][0]["status"] = "inProgress"
+        self.thread["status"] = dict(type="active")
+        self.call("steer", text="same", expected_turn="original")
+        self.assertEqual(self.events[-1], ("steered", dict(turn_id="original")))
+        with patch("remote_codex_composer.time.sleep"), self.assertRaisesRegex(ProjectStop, "native_verify"):
+            self.call("steer", text="same", expected_turn="original")
+        self.assertEqual(calls, ["steer", "steer"])
+
+    def test_steer_lost_ack_or_mismatched_ack_cannot_fall_back_to_another_writer(self):
+        from remote_codex_listener import steer_turn
+        self.native_setup(lambda *a, **kw: self.fail("ambiguous write must not click"))
+        self.thread["turns"][0]["status"] = "inProgress"
+        self.thread["status"] = dict(type="active")
+        def listener(env, project, expected, goal, authorize, checkpoint, **kw):
+            checkpoint({})
+            raise TimeoutError()
+        self.client.composer.listener = listener
+        with self.assertRaisesRegex(ProjectStop, "native_verify"):
+            self.call("steer", text="once", expected_turn="original")
+        with self.assertRaisesRegex(ProjectStop, "native_verify"):
+            steer_turn(lambda *a: dict(turnId="other"), self.thread["id"], "original", "once", lambda: None)
+        self.assertFalse({"queued", "steered", "done"} & {op for op, _ in self.events})
+
+    def test_interactive_proof_does_not_reuse_pre_steer_answer(self):
+        import hashlib
+        from codex_voice_project import saved_reply
+        args = self.thread, "original", "c", hashlib.sha256(b"first").hexdigest()
+        items = self.thread["turns"][0]["items"] = [
+            dict(type="userMessage", clientId="c", content=[dict(type="text", text="first")]),
+            dict(type="agentMessage", text="obsolete"),
+            dict(type="userMessage", content=[dict(type="text", text="also")])]
+        with self.assertRaisesRegex(ProjectStop, "project_unconfirmed"):
+            saved_reply(*args)
+        with self.assertRaisesRegex(ProjectStop, "project_incomplete"):
+            saved_reply(*args, interactive=True)
+        items.append(dict(type="agentMessage", text="updated"))
+        self.assertEqual(saved_reply(*args, interactive=True), "updated")
 
     def test_native_loaded_listener_sends_without_active_window_and_verifies_reply(self):
         self.native_setup(lambda *a, **kw: self.fail("must not use the editor"))
@@ -1287,7 +1641,7 @@ foreach ($case in @(@($voice),@($chat,$other))) {
         prompt = "exact mobile\ninstruction"
         delivered = []
 
-        def window(op, thread, title, *, validate, goal, checkpoint):
+        def window(op, thread, title, *, validate, goal, checkpoint, draft):
             self.assertEqual((op, thread, title), ("send", self.thread["id"], "Project"))
             validate()
             validate()
@@ -1312,7 +1666,7 @@ foreach ($case in @(@($voice),@($chat,$other))) {
     def test_editor_newlines_match_without_rewriting_or_coalescing_repeated_sends(self):
         writes = []
 
-        def window(op, thread, title, *, validate, goal, checkpoint):
+        def window(op, thread, title, *, validate, goal, checkpoint, draft):
             validate()
             checkpoint()
             writes.append(goal)
@@ -1802,7 +2156,7 @@ foreach ($case in @(@($voice),@($chat,$other))) {
         self.assertNotIn(str(old), str(row))
         submitted = []
 
-        def window(op, thread, title, *, validate, goal, checkpoint):
+        def window(op, thread, title, *, validate, goal, checkpoint, draft):
             self.assertEqual((op, thread), ("send", self.thread["id"]))
             validate()
             if self.thread["cwd"] == str(old):

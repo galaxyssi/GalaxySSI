@@ -12,7 +12,7 @@
     <string name="remote_codex_desktop">Select computer</string>
     <string name="remote_codex_older">Load earlier messages</string>
     <string name="remote_codex_loading_older">Loading earlier messages…</string>
-    <string name="remote_codex_hint">Work with Codex</string>
+    <string name="remote_codex_hint">@string/agent_goal_hint</string>
     <string name="remote_codex_unsent">This message was not sent. Check your draft before resending.</string>
     <string name="remote_codex_accept_hint">Use Codex suggestion</string>
     <string name="remote_codex_use">Use</string>
@@ -30,6 +30,9 @@
     <string name="remote_codex_archived_label">Archived</string>
     <string name="remote_codex_untitled">Untitled chat</string>
     <string name="remote_codex_queued">Queued until this Codex conversation is idle</string>
+    <string name="remote_codex_steered">Added to the current Codex turn</string>
+    <string name="remote_codex_steer_stale">The turn changed or ended. Follow-up not sent or queued.</string>
+    <string name="remote_codex_steer_unavailable">Codex cannot take a live follow-up right now. Nothing was queued.</string>
     <string name="remote_codex_native_closed">Open Codex on the computer. The instruction was not sent.</string>
     <string name="remote_codex_native_target">Could not verify the original conversation. Open it in Codex and try again.</string>
     <string name="remote_codex_native_draft">The existing computer draft was preserved. Nothing was sent.</string>
@@ -77,7 +80,6 @@
     <string name="remote_codex_recents">Recents</string>
     <string name="remote_codex_less">Show less</string>
     <string name="remote_codex_all">Show all (%1$d)</string>
-    <string name="remote_codex_new_hint">Message Codex…</string>
     <string name="remote_codex_partial">Part of the list could not load. Refresh to retry.</string>
     <string name="remote_codex_next">Load more conversations</string>
     <string name="remote_codex_approval">Waiting for approval</string>
