@@ -359,7 +359,7 @@ internal class MeetingMessageComposer(
         fun valid() = available() && link === peer && peer.paired(host) &&
             host.agentTranscriptStore.activeConversation().let { it.id == owner && VoicePriorTask.allowed(it) }
         if (!valid()) return notice(R.string.meeting_not_paired)
-        val question = edit.text.toString().trim().ifBlank { host.getString(R.string.meeting_private_prompt) }
+        val question = edit.text.toString().trim()
         val selected = files.toList()
         val submission = memory.submission(route, transcript.lines, question, selected.isNotEmpty())
             ?: return notice(R.string.meeting_private_limit)

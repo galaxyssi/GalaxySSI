@@ -278,10 +278,7 @@ internal fun MainActivity.agentUserTranscriptRow(entry: AgentTranscriptEntry): V
         }
     }
     if (captions.isNotEmpty()) bindAgentFileCaptions(this, entry, blocks, captions)
-    val attachmentOnlyLabel = blocks.isNotEmpty() && (
-        entry.text == "[${blocks.firstOrNull()?.title.orEmpty()}]" ||
-            entry.text == getString(R.string.agent_attachment_count, blocks.size)
-        )
+    val attachmentOnlyLabel = VoiceInputHistory.caption(entry.text, blocks.filter(VoiceInputHistory::isInput)).isEmpty()
     if (AgentVoiceTranscriptPolicy.isPending(entry)) {
         addView(
             AgentVoiceTranscriptionPendingView(this@agentUserTranscriptRow),

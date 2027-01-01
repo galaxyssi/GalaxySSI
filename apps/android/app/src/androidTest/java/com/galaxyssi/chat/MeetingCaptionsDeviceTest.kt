@@ -26,6 +26,50 @@ internal fun android.app.Instrumentation.awaitVoiceFocus(target: () -> android.a
 }
 
 class MeetingCaptionsDeviceTest {
+    @Test fun reopeningAnImageOnlyTurnUsesTheVerifiedCopyWhenTheComposerFileIsGone() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val store = AgentTranscriptStore(context, "voice-image-" + java.util.UUID.randomUUID())
+        val id = store.createConversation(privateMode = false).id
+        val turn = java.util.UUID.randomUUID().toString()
+        val source = java.io.File.createTempFile("history", ".png",
+            java.io.File(context.filesDir, "composer-attachments-v1").apply { mkdirs() })
+        try {
+            val bitmap = android.graphics.Bitmap.createBitmap(20, 15, android.graphics.Bitmap.Config.ARGB_8888)
+            source.outputStream().use { assertTrue(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)) }
+            bitmap.recycle()
+            val photo = AgentInputAttachment("uploaded", LocalAttachmentUris.forFile(context, source),
+                "test.png", "image/png", source.length())
+            val files = listOf(photo)
+            val evidence = AgentUntrustedEvidenceBoundary.wrapText("attachment_manifest", turn, "test.png")
+            assertTrue(AgentVisualTurnPolicy.imageOnly("", files))
+            val goal = AgentVisualTurnPolicy.goalWithAttachmentEvidence("", files, evidence)
+            assertEquals(AgentVisualTurnPolicy.ATTACHED_INPUT_HEADER + "\n" + evidence, goal)
+            assertEquals("", AgentUntrustedEvidenceBoundary.trustedInstructionPrefix(goal))
+            assertFalse(AgentVisualTurnPolicy.imageOnly("Describe", files))
+            assertEquals(1, AgentAttachmentWorkspaceStager.stage(context, id, turn, files).size)
+            assertTrue(store.append(AgentTranscriptRole.USER, "请结合当前对话，分析我选择的附件。",
+                timestampMillis = System.currentTimeMillis() - 5000, conversationId = id, turnId = turn,
+                richOutputJson = AgentRichContentCodec.encode(listOf(photo.richBlock()))))
+            fun reopen(): AgentRichBlock {
+                val journal = MeetingAgentJournal(store, id, "History") {}
+                val row = kotlinx.coroutines.runBlocking { journal.history(null, context) }.rows.single()
+                assertTrue(row.text.isEmpty() && journal.transcript.lines.isEmpty())
+                return row.blocks.single()
+            }
+            assertEquals(photo.uri.toString(), reopen().uri)
+            assertTrue(source.delete())
+            val copy = reopen()
+            assertEquals(AgentRichBlockType.IMAGE, copy.type)
+            assertNotEquals(photo.uri.toString(), copy.uri)
+            context.contentResolver.openInputStream(android.net.Uri.parse(copy.uri)).use {
+                assertEquals(20, requireNotNull(android.graphics.BitmapFactory.decodeStream(it)).width)
+            }
+        } finally {
+            source.delete()
+            store.deleteConversation(id)
+        }
+    }
+
     @Test fun displayHistoryLoadsFullPagesAndKeepsLiveRowsOutOfThePast() {
         val inst = InstrumentationRegistry.getInstrumentation()
         val store = AgentTranscriptStore(inst.targetContext, "history-" + java.util.UUID.randomUUID())
@@ -46,8 +90,8 @@ class MeetingCaptionsDeviceTest {
             store.upsert(AgentTranscriptRole.ASSISTANT, "Trend", "chart", now + 25, id,
                 richOutputJson = AgentRichContentCodec.encode(listOf(chart)))
             val journal = MeetingAgentJournal(store, id, "History") {}
-            val recent = kotlinx.coroutines.runBlocking { journal.history(null) }
-            val older = kotlinx.coroutines.runBlocking { journal.history(requireNotNull(recent.before)) }
+            val recent = kotlinx.coroutines.runBlocking { journal.history(null, host.applicationContext) }
+            val older = kotlinx.coroutines.runBlocking { journal.history(requireNotNull(recent.before), host.applicationContext) }
             assertEquals(listOf("Question 0", "Question 1"), older.rows.map { it.text })
             assertNull(older.before)
             assertEquals(full, recent.rows[21].text)

@@ -37,6 +37,20 @@ class PrivateVoiceTests(unittest.TestCase):
         self.call.private_enabled = False
         self.assertIsNone(self.manager.private.read("phone", self.call, {}))
 
+    def test_attachment_only_preserves_empty_caption_and_reply_in_the_same_call(self):
+        def deliver(marker, reply="", chat="chat"):
+            self.manager.receive("phone", "key", {"op": "private_message", "session_id": self.call.key,
+                "message": {"conversation": chat, "turn": self.turn, "question": "",
+                            "attachment_only": marker, "reply": reply}}, self.fail, lambda: True)
+        deliver(False)
+        deliver("true")
+        deliver(True, chat="other")
+        self.assertFalse(self.call.private_messages)
+        deliver(True)
+        deliver(True, "110")
+        self.assertEqual({"question": "", "answer": "110", "status": "answered"},
+                         self.call.private_messages[self.turn])
+
     def test_only_bound_sources_and_no_changed_image(self):
         with tempfile.TemporaryDirectory() as root:
             file = Path(root) / "test.png"

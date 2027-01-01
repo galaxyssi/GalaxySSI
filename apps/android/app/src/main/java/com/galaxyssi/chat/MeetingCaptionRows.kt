@@ -266,7 +266,7 @@ internal class MeetingCaptionRows(private val host: MainActivity, private val tr
         header.isClickable = task?.open != null
         header.minimumHeight = if (header.isClickable) host.dp(44) else 0
         holder.files.removeAllViews()
-        val userInput = task?.userInputs != null
+        val userInput = task?.userInputs != null || old?.speaker == VoiceDisplayHistory.Speaker.USER
         val blocks = when {
             old != null -> old.blocks
             task?.userInputs != null -> task.userInputs

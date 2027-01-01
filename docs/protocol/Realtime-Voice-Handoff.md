@@ -31,6 +31,10 @@ the original chat. The live reader uses `rtvoice-answer-message-<uuid>` as
 a reference only, not another execution. The reply stays out of the spoken
 transcript, overlays and minutes.
 
+For attachment-only messages (0.20.146), `private_message` explicitly carries
+`attachment_only: true` and `question: ""`. Otherwise require a nonblank
+question. Do not synthesize a caption or treat the flag as a task grant.
+
 An opted-in live chat can publish `private_message` with question, reply,
 conversation and turn. The phone reoffers its recent messages on switching
 from captions to live chat. Match the call, peer binding and conversation

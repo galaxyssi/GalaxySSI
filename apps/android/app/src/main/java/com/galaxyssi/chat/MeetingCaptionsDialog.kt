@@ -426,7 +426,7 @@ internal class MeetingCaptionsDialog(
         val before = historyBefore
         historyPage = scope.launch {
             val page = try {
-                source.history(before)
+                source.history(before, host.applicationContext)
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (failure: Exception) {

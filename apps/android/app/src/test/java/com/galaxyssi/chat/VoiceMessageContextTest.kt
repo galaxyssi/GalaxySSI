@@ -45,6 +45,23 @@ class VoiceMessageContextTest {
         assertTrue(VoiceAnswerBlocks.forEntry(received.copy(richOutputJson = "")).isEmpty())
     }
 
+    @Test fun photoWithoutTextStaysCaptionlessInBothAgentAndVoiceMemory() {
+        val context = VoiceMessageContext()
+        val input = context.submission(route, emptyList(), "", hasAttachments = true)!!
+        assertEquals("", input.goal)
+        assertNull(input.voiceRoute)
+        assertNull(input.snapshot)
+        val sent = context.submitted(java.util.UUID.randomUUID().toString(), input.goal, listOf("photo.jpg"))
+        assertTrue(sent.attachmentOnly)
+        sent.reply = "110"
+        assertEquals("", context.recent().single().question)
+        val previous = JSONObject(context.snapshot(emptyList(), "Why?")!!)
+            .getJSONArray("previous_messages").getJSONObject(0)
+        assertEquals("", previous.getString("question"))
+        assertEquals("110", previous.getString("answer"))
+        assertFalse(context.submitted(java.util.UUID.randomUUID().toString(), "Count", listOf("image.png")).attachmentOnly)
+    }
+
     @Test fun aDocumentUsesOnlyExplicitInputEvenWhenMeetingExceedsVoiceSnapshotLimit() {
         val context = VoiceMessageContext()
         val longMeeting = listOf(MeetingTranscript.Line("00:01", "x".repeat(VoiceMessageContext.MAX_BYTES), 1L))

@@ -21,7 +21,8 @@ internal object VoiceDisplayHistory {
             !AgentReplyWaitingIndicatorPolicy.isIndicator(entry) && !AgentVoiceTranscriptPolicy.isPending(entry) &&
             (entry.role != AgentTranscriptRole.PROCESS || entry.dedupeKey.startsWith("meeting-caption:chat:"))
 
-    fun rows(entry: AgentTranscriptEntry, id: String, opened: Long): List<Row> {
+    fun rows(entry: AgentTranscriptEntry, id: String, opened: Long,
+             localUri: (AgentRichBlock) -> String? = { null }): List<Row> {
         if (!eligible(entry, id, opened)) return emptyList()
         if (entry.isMeetingCaption) {
             if (!entry.dedupeKey.startsWith("meeting-caption:chat:")) return emptyList()
@@ -43,10 +44,42 @@ internal object VoiceDisplayHistory {
         }
         val raw = AgentRichContentCodec.decode(entry.richOutputJson)
         if (raw.any { it.type == AgentRichBlockType.APPROVAL }) return emptyList()
-        val blocks = if (who == Speaker.USER) emptyList() else
-            VoiceAnswerBlocks.presentation(entry.text, VoiceAnswerBlocks.readOnly(raw))
+        if (who == Speaker.USER) {
+            val inputs = raw.filter(VoiceInputHistory::isInput)
+            val text = VoiceInputHistory.caption(entry.text, inputs)
+            val blocks = inputs.map { input ->
+                val uri = localUri(input)
+                // Never replay actions, inline data or arbitrary URIs from history.
+                if (uri.isNullOrBlank()) AgentRichBlock(input.id, AgentRichBlockType.TEXT, text = input.title)
+                else AgentRichBlock(input.id, input.type, title = input.title, uri = uri, mimeType = input.mimeType,
+                    fallbackText = input.title, metadata = mapOf("source" to "user_attachment"))
+            }
+            if (text.isBlank() && blocks.isEmpty()) return emptyList()
+            return listOf(Row(who, entry.timestampMillis, text, blocks))
+        }
+        val blocks = VoiceAnswerBlocks.forEntry(entry, raw)
         if (entry.text.isBlank() && blocks.isEmpty()) return emptyList()
         return listOf(Row(who, entry.timestampMillis, entry.text, blocks))
+    }
+}
+
+internal object VoiceInputHistory {
+    fun isInput(block: AgentRichBlock): Boolean = block.metadata["source"] == "user_attachment" &&
+        (block.type == AgentRichBlockType.IMAGE || block.type == AgentRichBlockType.FILE)
+
+    fun caption(text: String, inputs: List<AgentRichBlock>): String {
+        if (inputs.isEmpty()) return text
+        when (inputs.first().metadata["input_caption"]) {
+            "true" -> return text
+            "false" -> return ""
+        }
+        // Older clients saved the localized placeholder as if the user had typed it.
+        return when (text) {
+            "[${inputs.first().title}]", "${inputs.size} 个附件", "${inputs.size} attachments",
+            "请结合当前对话，分析我选择的附件。",
+            "Analyze the selected attachments in the context of our conversation." -> ""
+            else -> text
+        }
     }
 }
 

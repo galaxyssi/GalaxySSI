@@ -7,6 +7,7 @@ import org.json.JSONObject
 internal class VoiceMessageContext {
     data class Message(val turn: String, val question: String, val files: List<String>, var reply: String = "") {
         val agentAttachment = files.isNotEmpty() && !VoiceTaskRoute.owns(turn)
+        val attachmentOnly get() = agentAttachment && question.isEmpty()
         // This is a reference for the live reader, never the ID of a second execution.
         val reference = if (agentAttachment) VoiceTaskRoute.messageReference(turn) else turn
     }
@@ -15,6 +16,7 @@ internal class VoiceMessageContext {
 
     fun submission(route: VoiceTaskRoute, lines: List<MeetingTranscript.Line>, typed: String,
                    hasAttachments: Boolean): Submission? {
+        // A captionless upload is intentional. Never invent a question for the live reader.
         if (hasAttachments) return Submission(typed, null, null)
         return Submission(typed, route, snapshot(lines, typed) ?: return null)
     }

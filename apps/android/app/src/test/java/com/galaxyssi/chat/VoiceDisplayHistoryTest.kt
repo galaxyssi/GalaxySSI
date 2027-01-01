@@ -10,6 +10,50 @@ class VoiceDisplayHistoryTest {
     private val table = "| Day | Count |\n| --- | --- |\n| Mon | 15 |"
     private fun rows(entry: AgentTranscriptEntry) = VoiceDisplayHistory.rows(entry, chat.id, 10)
 
+    private val photo = AgentRichBlock("photo", AgentRichBlockType.IMAGE, title = "camera.jpg",
+        uri = "content://local/picture", mimeType = "image/jpeg",
+        metadata = mapOf("source" to "user_attachment"),
+        actions = listOf(AgentRichAction("action", "Send", "send")))
+
+    private fun uploaded(text: String, vararg inputs: AgentRichBlock) = answer.copy(role = AgentTranscriptRole.USER,
+        turnId = "turn", text = text, richOutputJson = AgentRichContentCodec.encode(inputs.toList()))
+
+    @Test fun oldImagePlaceholderIsHiddenAndLocalImageIsRestoredAsReadOnly() {
+        for (text in listOf("[camera.jpg]", "请结合当前对话，分析我选择的附件。",
+                "Analyze the selected attachments in the context of our conversation.", "")) {
+            val row = VoiceDisplayHistory.rows(uploaded(text, photo), chat.id, 10) { it.uri }.single()
+            assertEquals(VoiceDisplayHistory.Speaker.USER, row.speaker)
+            assertEquals("", row.text)
+            val block = row.blocks.single()
+            assertEquals(photo.uri, block.uri)
+            assertEquals(AgentRichBlockType.IMAGE, block.type)
+            assertTrue(block.actions.isEmpty() && block.dataB64.isEmpty())
+        }
+    }
+
+    @Test fun preservesRealCaptionsAndOrderEvenWhenCaptionMatchesTheOldPlaceholder() {
+        val first = photo.copy(metadata = photo.metadata + ("input_caption" to "true"))
+        val second = first.copy(id = "second", uri = "content://local/two", title = "two.jpg")
+        for (text in listOf("Compare these", "请结合当前对话，分析我选择的附件。", "[camera.jpg]")) {
+            val row = VoiceDisplayHistory.rows(uploaded(text, first, second), chat.id, 10) { it.uri }.single()
+            assertEquals(text, row.text)
+            assertEquals(listOf("photo", "second"), row.blocks.map { it.id })
+        }
+        val silent = first.copy(metadata = photo.metadata + ("input_caption" to "false"))
+        assertEquals("", rows(uploaded("local storage label", silent)).single().text)
+    }
+
+    @Test fun cannotOpenUnverifiedUrlsOrRestoreAnotherChatsMedia() {
+        val remote = photo.copy(uri = "https://invalid.example/image")
+        val entry = uploaded("Caption", remote)
+        val row = rows(entry).single()
+        assertEquals("Caption", row.text)
+        assertTrue(row.blocks.all { it.uri.isBlank() && it.actions.isEmpty() })
+        assertTrue(VoiceDisplayHistory.rows(entry, "another", 10) { error("Not this chat") }.isEmpty())
+        val unknown = uploaded("Caption", remote.copy(metadata = emptyMap()))
+        assertTrue(VoiceDisplayHistory.rows(unknown, chat.id, 10) { error("Not a user attachment") }.single().blocks.isEmpty())
+    }
+
     @Test fun filtersOtherChatsLiveBlocksAndPendingActions() {
         assertTrue(VoiceDisplayHistory.allowed(chat, chat.id))
         for (other in listOf(chat.copy(id = "other"), chat.copy(privateMode = true),

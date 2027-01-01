@@ -55,7 +55,8 @@ internal class CodexVoiceLink(
     fun privateMessage(chat: String, message: VoiceMessageContext.Message) {
         if (composer == null && VoiceTaskRoute.isMessage(message.reference)) {
             send("private_message", privateMessage = JSONObject().put("conversation", chat)
-                .put("turn", message.reference).put("question", message.question).put("reply", message.reply))
+                .put("turn", message.reference).put("question", message.question).put("reply", message.reply)
+                .apply { if (message.attachmentOnly) put("attachment_only", true) })
         }
     }
 
