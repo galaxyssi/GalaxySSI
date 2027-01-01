@@ -72,6 +72,43 @@ class MeetingCaptionsDeviceTest {
                 rows.clearHistory()
                 assertEquals(0, rows.captionPosition(0))
                 assertEquals(2, rows.itemCount)
+
+                // A private attachment stays on the timeline, not in the transcript used for minutes.
+                val file = AgentInputAttachment("pdf", android.net.Uri.parse("content://example/report.pdf"),
+                    "report.pdf", "application/pdf", 256)
+                val target = rows.request("private", "00:01", "Summarize", listOf(file.richBlock()))
+                assertEquals(2, target)
+                assertTrue(journal.transcript.append("After", 200, 300, "2", "You"))
+                assertEquals(3, rows.captionPosition(1))
+                rows.onBindViewHolder(holder, target)
+                assertEquals("Summarize", holder.main.text.toString())
+                assertEquals(View.VISIBLE, holder.main.visibility)
+                assertTrue(holder.files.childCount > 0)
+                assertTrue(holder.time.text.startsWith(host.getString(R.string.meeting_you)))
+                rows.onBindViewHolder(holder, 3)
+                assertEquals(0, holder.files.childCount)
+                val answer = AgentTranscriptEntry("answer", AgentTranscriptRole.ASSISTANT, "81 + 29 = **110**",
+                    now + 30, conversationId = id, turnId = "private")
+                assertNull(rows.result("private", "00:03", answer.copy(turnId = "other"), 0))
+                assertEquals(4, rows.result("private", "00:03", answer, 0))
+                assertNull(rows.result("private", "00:04", answer, 0))
+                assertEquals(5, rows.request("next", "00:05", "Next question", emptyList()))
+                assertEquals(6, rows.result("next", "00:06", answer.copy(text = "Second", turnId = "next"), 0))
+                rows.onBindViewHolder(holder, 6)
+                assertEquals("Second", holder.main.text.toString())
+                rows.onBindViewHolder(holder, 4)
+                assertTrue(holder.time.text.startsWith(host.getString(R.string.app_name)))
+                assertFalse((holder.time.parent as View).isClickable)
+                assertTrue(holder.files.tree().filterIsInstance<TextView>().any { "81 + 29 = 110" in it.text })
+                rows.onBindViewHolder(holder, target)
+                assertFalse(holder.time.text.contains(host.getString(R.string.meeting_private_busy)))
+                assertTrue(holder.files.childCount > 0)
+                assertEquals(7, rows.request("failed", "00:07", "Try", emptyList()))
+                assertNull(rows.result("failed", "00:08", null, R.string.agent_status_failed))
+                rows.onBindViewHolder(holder, 7)
+                assertTrue(holder.time.text.contains(host.getString(R.string.agent_status_failed)))
+                assertEquals(8, rows.itemCount)
+                assertEquals(listOf("New question", "After"), journal.transcript.lines.map { it.original })
             }
         } finally {
             inst.runOnMainSync { host.finish() }

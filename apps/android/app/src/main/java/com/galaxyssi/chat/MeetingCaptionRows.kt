@@ -45,9 +45,10 @@ internal class MeetingCaptionRows(private val host: MainActivity, private val tr
 
     // Tasks already have Agent entries. Keep them out of the journal, translation and export inputs.
     private data class Task(val token: String, val desktopReply: Boolean, val line: MeetingTranscript.Line,
-                            val files: List<AgentRichBlock>, val replay: (() -> Unit)?, val stop: (() -> Unit)?,
-                            val visuals: List<AgentRichBlock>,
-                            val open: () -> Unit)
+                            val files: List<AgentRichBlock> = emptyList(), val replay: (() -> Unit)? = null,
+                            val stop: (() -> Unit)? = null, val visuals: List<AgentRichBlock> = emptyList(),
+                            val open: (() -> Unit)? = null, val userInputs: List<AgentRichBlock>? = null,
+                            val status: Int = 0, val answerBlocks: List<AgentRichBlock>? = null)
     // Slot indices never include history. Prepending a page cannot move a reply to a different task.
     private val history = mutableListOf<VoiceDisplayHistory.Row>()
     val historyCount get() = history.size
@@ -92,6 +93,22 @@ internal class MeetingCaptionRows(private val host: MainActivity, private val tr
         return !last.written && captionPosition(transcript.lines.lastIndex) == itemCount - 1
     }
 
+    fun request(turn: String, time: String, text: String, inputs: List<AgentRichBlock>): Int {
+        val line = MeetingTranscript.Line(time, text, 0L, host.getString(R.string.meeting_you), written = true)
+        return put(Task(turn, false, line, userInputs = inputs, status = R.string.meeting_private_busy))
+    }
+
+    fun result(turn: String, time: String, answer: AgentTranscriptEntry?, failure: Int): Int? {
+        val start = slots.position(turn) ?: return null
+        val request = tasks[start]?.takeIf { it.userInputs != null } ?: return null
+        if (request.status != R.string.meeting_private_busy || answer != null && answer.turnId != turn) return null
+        tasks[start] = request.copy(status = failure)
+        notifyItemChanged(historyCount + start)
+        if (answer == null) return null
+        val line = MeetingTranscript.Line(time, answer.text.trim(), 0L, host.getString(R.string.app_name), written = true)
+        return put(Task(turn, false, line, answerBlocks = VoiceAnswerBlocks.forEntry(answer)))
+    }
+
     fun task(token: String, heading: String, text: String, files: List<AgentRichBlock>,
              replay: (() -> Unit)? = null, stop: (() -> Unit)? = null, desktopReply: Boolean = false,
              visuals: List<AgentRichBlock> = emptyList(),
@@ -105,11 +122,15 @@ internal class MeetingCaptionRows(private val host: MainActivity, private val tr
                 notifyItemChanged(historyCount + start)
             }
         }
-        val slot = slots.put(token, desktopReply)
-        val position = historyCount + slot
         val speaker = if (desktopReply) "Codex" else host.getString(R.string.app_name)
         val line = MeetingTranscript.Line(heading, text, 0L, speaker, written = true)
-        val previous = tasks.put(slot, Task(token, desktopReply, line, files, replay, stop, visuals, open))
+        return put(Task(token, desktopReply, line, files, replay, stop, visuals, open))
+    }
+
+    private fun put(task: Task): Int {
+        val slot = slots.put(task.token, task.desktopReply || task.answerBlocks != null)
+        val position = historyCount + slot
+        val previous = tasks.put(slot, task)
         if (previous == null) {
             if (position > 0) notifyItemChanged(position - 1)
             notifyItemInserted(position)
@@ -241,19 +262,23 @@ internal class MeetingCaptionRows(private val host: MainActivity, private val tr
         }
         val caption = old?.let(::historicalLine) ?: task?.line ?: transcript.lines[slots.captionIndex(slot)]
         val header = holder.time.parent as View
-        header.setOnClickListener(task?.let { row -> View.OnClickListener { row.open() } })
-        header.isClickable = task != null
-        header.minimumHeight = if (task != null) host.dp(44) else 0
+        header.setOnClickListener(task?.open?.let { open -> View.OnClickListener { open() } })
+        header.isClickable = task?.open != null
+        header.minimumHeight = if (header.isClickable) host.dp(44) else 0
         holder.files.removeAllViews()
+        val userInput = task?.userInputs != null
         val blocks = when {
             old != null -> old.blocks
+            task?.userInputs != null -> task.userInputs
+            task?.answerBlocks != null -> task.answerBlocks
             !caption.written -> emptyList()
             task == null || task.desktopReply || task.replay != null || task.visuals.isNotEmpty() ->
                 VoiceAnswerBlocks.presentation(caption.original, task?.visuals.orEmpty())
             else -> emptyList()
         }
         if (blocks.isNotEmpty()) {
-            val entry = AgentTranscriptEntry("voice:$position", AgentTranscriptRole.ASSISTANT,
+            val role = if (userInput) AgentTranscriptRole.USER else AgentTranscriptRole.ASSISTANT
+            val entry = AgentTranscriptEntry("voice:$position", role,
                 caption.original, old?.timestamp ?: 0L)
             holder.files.addView(artifacts.create(entry, blocks), LinearLayout.LayoutParams(-1, -2))
         }
@@ -282,7 +307,8 @@ internal class MeetingCaptionRows(private val host: MainActivity, private val tr
             }
         }
         holder.time.text = when {
-            speaker.isNotEmpty() -> SpannableString(caption.heading).apply {
+            speaker.isNotEmpty() -> SpannableString(caption.heading +
+                (task?.status?.takeIf { it != 0 }?.let { " · " + host.getString(it) } ?: "")).apply {
                 setSpan(StyleSpan(Typeface.BOLD), 0, speaker.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 setSpan(ForegroundColorSpan(if (reply) accent else ink), 0, speaker.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
@@ -294,7 +320,7 @@ internal class MeetingCaptionRows(private val host: MainActivity, private val tr
         holder.main.setTypeface(Typeface.DEFAULT, if (recent && !caption.written) Typeface.BOLD else Typeface.NORMAL)
         holder.main.setTextIsSelectable(caption.written)
         holder.main.setLineSpacing(if (caption.written) host.dp(4).toFloat() else 0f, 1.1f)
-        if (blocks.isEmpty()) bindText(holder, caption, recent)
+        if (blocks.isEmpty() || userInput) bindText(holder, caption, recent)
         else {
             holder.sub.visibility = View.GONE
             holder.main.visibility = View.GONE

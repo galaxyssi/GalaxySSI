@@ -169,7 +169,7 @@ internal class MeetingCaptionsDialog(
     private val hint = label(13, muted)
     private val primary = label(16, surface, true)
     private val microphone = ImageButton(host)
-    val messages = MeetingMessageComposer(host, scope, ownerConversation, transcript) {
+    val messages = MeetingMessageComposer(host, scope, ownerConversation, transcript, ::showRequest, ::showResult) {
         !closing && !disposed && !minimized && isShowing && !reconnecting &&
             state in setOf(State.LIVE, State.PAUSED) && !resumeWithNewPeer && !host.runtimePlaintextCleared
     }
@@ -388,7 +388,7 @@ internal class MeetingCaptionsDialog(
                 }
             }
         }
-        root.addView(messages.details, -1, -2)
+        root.addView(messages.previews, -1, -2)
         root.addView(row().apply {
             setPadding(0, dp(8), 0, 0)
             addView(messages.inputBar, flex())
@@ -829,6 +829,19 @@ internal class MeetingCaptionsDialog(
             }
         }
         if (empty.visibility == View.VISIBLE) render()
+        if (position == rows.itemCount - 1) follow()
+    }
+
+    private fun showRequest(turn: String, question: String, files: List<AgentInputAttachment>) {
+        if (closing || disposed) return
+        val position = rows.request(turn, elapsed.text.toString(), question, files.map { it.richBlock() })
+        if (empty.visibility == View.VISIBLE) render()
+        if (position == rows.itemCount - 1) follow()
+    }
+
+    private fun showResult(turn: String, answer: AgentTranscriptEntry?, failure: Int) {
+        if (closing || disposed || host.runtimePlaintextCleared) return
+        val position = rows.result(turn, elapsed.text.toString(), answer, failure)
         if (position == rows.itemCount - 1) follow()
     }
 

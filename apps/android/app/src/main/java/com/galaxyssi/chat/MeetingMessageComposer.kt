@@ -24,6 +24,8 @@ internal class MeetingMessageComposer(
     private val scope: CoroutineScope,
     private val chat: String?,
     private val transcript: MeetingTranscript,
+    private val showRequest: (String, String, List<AgentInputAttachment>) -> Unit,
+    private val showResult: (String, AgentTranscriptEntry?, Int) -> Unit,
     private val available: () -> Boolean
 ) {
     private val memory = VoiceMessageContext()
@@ -39,7 +41,6 @@ internal class MeetingMessageComposer(
         private set
     private var sentFiles: List<AgentInputAttachment> = emptyList()
     private var watcher: Job? = null
-    private var expanded = false
     private var active = false
     private val accent = host.getColor(R.color.agent_model_picker_accent)
     private val ink = host.getColor(R.color.text_primary)
@@ -106,43 +107,10 @@ internal class MeetingMessageComposer(
         addView(routeButton, LinearLayout.LayoutParams(0, dp(46), 1f))
     }
     private val fileRow = row()
-    private val previews = HorizontalScrollView(host).apply {
+    val previews = HorizontalScrollView(host).apply {
         addView(fileRow)
         visibility = View.GONE
         isHorizontalScrollBarEnabled = false
-    }
-    private val body = TextView(host).apply {
-        textSize = 15f
-        setTextColor(ink)
-        setTextIsSelectable(true)
-        setPadding(dp(10), 0, dp(10), dp(8))
-    }
-    private val scroll = object : ScrollView(host) {
-        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            val limit = minOf(dp(190), rootView.height.takeIf { it > 0 }?.div(4) ?: dp(150))
-            super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST))
-        }
-    }.apply { addView(body) }
-    private val heading = TextView(host).apply {
-        tooltipText = host.getString(R.string.meeting_private_details)
-        setTextColor(accent)
-        textSize = 13f
-        minHeight = dp(36)
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(10), 0, dp(10), 0)
-        setOnClickListener { expand(!expanded) }
-    }
-    private val panel = LinearLayout(host).apply {
-        orientation = LinearLayout.VERTICAL
-        background = rounded((accent and 0xffffff) or 0x12000000, 8)
-        visibility = View.GONE
-        addView(heading, -1, -2)
-        addView(scroll, -1, -2)
-    }
-    val details = LinearLayout(host).apply {
-        orientation = LinearLayout.VERTICAL
-        addView(panel, -1, -2)
-        addView(previews, -1, -2)
     }
     init {
         edit.doAfterTextChanged { update() }
@@ -159,17 +127,6 @@ internal class MeetingMessageComposer(
         tray.visibility = View.GONE
         update()
         return true
-    }
-
-    private fun expand(open: Boolean) {
-        expanded = open
-        scroll.visibility = if (open) View.VISIBLE else View.GONE
-        heading.text = host.getString(if (pending != null) R.string.meeting_private_busy else R.string.meeting_private_reply)
-        val arrow = host.getDrawable(if (open) R.drawable.ic_agent_progress_close else R.drawable.ic_chevron_down)?.mutate()?.apply {
-            setTint(accent)
-            setBounds(0, 0, dp(18), dp(18))
-        }
-        heading.setCompoundDrawablesRelative(null, null, arrow, null)
     }
 
     fun show(visible: Boolean, voice: Boolean) {
@@ -433,12 +390,10 @@ internal class MeetingMessageComposer(
                         sentFiles = selected
                         lastAgentAttachmentAt = if (message.agentAttachment) android.os.SystemClock.elapsedRealtime() else null
                         peer.privateMessage(owner, message)
+                        showRequest(turn, question, selected)
                         edit.text.clear()
                         files.clear()
                         renderFiles()
-                        panel.visibility = View.VISIBLE
-                        body.text = question
-                        expand(false)
                         watch(owner, message)
                         job.cancel()
                     })
@@ -481,10 +436,10 @@ internal class MeetingMessageComposer(
         val relevant = rows.filter { it.turnId == item.turn && it.conversationId == owner }
         if (!full && relevant.any { it.role == AgentTranscriptRole.ASSISTANT && it.textChunkCount > 0 }) return
         if (relevant.any { it.dedupeKey.startsWith("delivery-failed:") }) {
-            complete(host.getString(R.string.agent_status_failed), false)
+            complete(null, R.string.agent_status_failed)
             return
         }
-        MeetingAnswer(owner, item.turn).reply(relevant, item)?.let { complete(it, true) }
+        MeetingAnswer(owner, item.turn).entry(relevant, item)?.let { complete(it, 0) }
     }
 
     fun phase(owner: String, turn: String, phase: AgentPhase) {
@@ -495,15 +450,16 @@ internal class MeetingMessageComposer(
             AgentPhase.BLOCKED -> R.string.agent_status_blocked
             else -> return
         }
-        complete(host.getString(reason), false)
+        complete(null, reason)
     }
 
-    private fun complete(text: String, success: Boolean) {
+    private fun complete(answer: AgentTranscriptEntry?, failure: Int) {
         val item = pending ?: return
         watcher?.cancel()
         pending = null
-        if (success && chat != null) {
-            item.reply = text
+        showResult(item.turn, answer, failure)
+        if (answer != null && chat != null) {
+            item.reply = answer.text.trim()
             link?.privateMessage(chat, item)
         } else if (!hasDraft() && !picking) {
             edit.setText(item.question)
@@ -512,9 +468,6 @@ internal class MeetingMessageComposer(
             renderFiles()
         }
         sentFiles = emptyList()
-        body.text = item.question + "\n\n" + text
-        scroll.scrollTo(0, 0)
-        expand(true)
         update()
     }
 
@@ -527,8 +480,6 @@ internal class MeetingMessageComposer(
         files.clear()
         edit.text.clear()
         renderFiles()
-        body.text = ""
-        panel.visibility = View.GONE
     }
 
     fun dispose() {
