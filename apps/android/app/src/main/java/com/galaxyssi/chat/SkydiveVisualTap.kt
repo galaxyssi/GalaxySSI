@@ -15,6 +15,39 @@ internal object SkydiveVisualTap {
     private fun actionable(node: PhoneUiNode) =
         node.clickable || node.longClickable || node.editable || node.checked != null
 
+    // An icon has no OCR line. Only consider an image-addressed point inside a single
+    // actual button; keep the click at the nominated point, never the nearest icon.
+    fun iconPatch(view: PhoneUiSnapshot, window: Area, point: SkydiveGesture.Point, lines: List<Line>): Area? {
+        if (!eligible(view) || !window.contains(point)) return null
+        val hits = view.nodes.filter { SkydiveScene.bounds(it, window)?.contains(point) == true }
+        val icon = hits.singleOrNull(::actionable) ?: return null
+        if (!icon.enabled || !icon.clickable || !icon.offersClick || icon.editable || icon.checked != null ||
+            icon.className.substringAfterLast('.') !in setOf("ImageButton", "Button", "ImageView") ||
+            hits.any { !it.enabled || it.textTruncated } ||
+            SkydivePhonePolicy.review(view, hits, "click").reason != "missing_label") return null
+        val area = SkydiveScene.bounds(icon, window) ?: return null
+        if (maxOf(area.width, area.height) > minOf(window.width, window.height) / 3 ||
+            lines.any { it.box.left < area.right && it.box.right > area.left &&
+                it.box.top < area.bottom && it.box.bottom > area.top }) return null
+        val x = point.x.toInt()
+        val y = point.y.toInt()
+        val radius = minOf(x - area.left, area.right - x - 1, y - area.top, area.bottom - y - 1)
+        if (radius < 6) return null
+        return Area(x - radius, y - radius, x + radius + 1, y + radius + 1)
+    }
+
+    fun hasContrast(pixels: IntArray): Boolean {
+        var low = 255
+        var high = 0
+        for (pixel in pixels) {
+            val brightness = ((pixel shr 16 and 255) * 3 + (pixel shr 8 and 255) * 6 + (pixel and 255)) / 10
+            low = minOf(low, brightness)
+            high = maxOf(high, brightness)
+            if (high - low >= 32) return true
+        }
+        return false
+    }
+
     // Android drawingOrder is relative to siblings, not a global z-index. Compare
     // the first divergent branches, never the leaf indices or traversal order.
     private fun foreground(view: PhoneUiSnapshot, hits: List<PhoneUiNode>): List<PhoneUiNode>? {

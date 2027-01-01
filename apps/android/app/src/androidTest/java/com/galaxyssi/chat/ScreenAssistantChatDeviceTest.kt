@@ -33,7 +33,9 @@ class ScreenAssistantChatDeviceTest {
 
     @Test fun offlineVisualClickOverDynamicPanel() = runVisualCanvas(layered = true)
 
-    private fun runVisualCanvas(layered: Boolean) {
+    @Test fun offlineTwoFingerZoomWithoutClickableControls() = runVisualCanvas(layered = false, zoom = true)
+
+    private fun runVisualCanvas(layered: Boolean, zoom: Boolean = false) {
         val ui = instrumentation.getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
         val pkg = instrumentation.context.packageName
         val context = instrumentation.targetContext
@@ -62,6 +64,7 @@ class ScreenAssistantChatDeviceTest {
                 session.connected()
                 session.windowTaps = true
                 it.startActivity(Intent().setClassName(pkg, PhoneUiFixtureActivity::class.java.name)
+                    .putExtra("pinch_surface", zoom)
                     .putExtra("visual_button", true)
                     .putExtra("layered", layered)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
@@ -83,6 +86,24 @@ class ScreenAssistantChatDeviceTest {
                 while (ui.rootInActiveWindow?.packageName?.toString() != pkg && SystemClock.elapsedRealtime() < until)
                     SystemClock.sleep(100)
                 SystemClock.sleep(1200)
+                if (zoom) {
+                    for ((index, radii) in listOf("100,350", "350,100").withIndex()) {
+                        val view = command("observe")
+                        val source = command("observe", "window", view.getString("revision"))
+                        assertTrue(source.optBoolean("pointer_window"))
+                        assertTrue(source.getJSONArray("surface_gestures").toString().contains("pinch"))
+                        val revision = source.getString("revision")
+                        val value = "500,500,$radii"
+                        val result = command("pinch", "window", revision, value)
+                        assertEquals("gesture_completed", result.optString("reason"))
+                        assertEquals("duplicate_or_invalid",
+                            command("pinch", "window", revision, value, serial).optString("error"))
+                        val expected = if (index == 0) "Zoom in 1" else "Zoom out 2"
+                        val lines = command("verify").getJSONArray("visible")
+                        assertTrue((0 until lines.length()).any { lines.getString(it) == expected })
+                    }
+                    return@use
+                }
                 for (step in 1..3) {
                     val view = command("observe")
                     assertEquals(pkg, view.optString("page"))
@@ -272,8 +293,9 @@ class ScreenAssistantChatDeviceTest {
             val command = org.json.JSONObject().put("action", action)
             if (page != null) {
                 val targets = page.getJSONArray("targets")
-                val draft = (0 until targets.length()).map { targets.getJSONObject(it) }.single { it.getString("role") == "draft" }
-                command.put("target", draft.getString("id")).put("revision", page.getString("revision")).put("value", value)
+                val role = if (action == "click") "send" else "draft"
+                val target = (0 until targets.length()).map { targets.getJSONObject(it) }.single { it.getString("role") == role }
+                command.put("target", target.getString("id")).put("revision", page.getString("revision")).put("value", value)
             }
             scenario.onActivity {
                 val request = org.json.JSONObject().put("request_id", (++serial).toString().padStart(32, '0'))
@@ -295,10 +317,23 @@ class ScreenAssistantChatDeviceTest {
             val snapshot = run("verify")
             assertFalse(snapshot.toString().contains(draft))
             assertEquals("existing_draft", run("input", snapshot, "replacement").optString("error"))
+            val ready = run("observe")
+            var clicks = 0
             scenario.onActivity {
                 assertEquals(draft, it.agentGoalInput.text.toString())
                 assertTrue(it.pendingAgentReplyIndicators.isEmpty())
+                // A synthetic listener replaces the sender. Never contact a real backend.
+                it.agentSubmitButton.setOnClickListener { _ ->
+                    clicks++
+                    it.skydiveComposer.accepted()
+                }
+                it.agentGoalInput.setText("revised fixture")
             }
+            assertFalse(run("click", ready).optBoolean("ok"))
+            val fresh = run("observe")
+            assertEquals("submitted_verify_outcome", run("click", fresh).optString("status"))
+            assertFalse(run("click", fresh).optBoolean("ok"))
+            scenario.onActivity { assertEquals(1, clicks) }
         } finally {
             scenario.onActivity { session.close() }
         }

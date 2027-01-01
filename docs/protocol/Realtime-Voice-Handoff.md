@@ -112,11 +112,29 @@ It is not an action lease. Never repeat a mutation to recover a lost read.
 Resolve a target ID against the observation that issued it, not the index in
 a later control list. An unrelated label change may be ignored for an
 identified control if its owner, window, geometry, ancestry, row, state and
-touch targets still agree. Exact frame matching still applies to raw image
-coordinates and after sensitive confirmations. Editable targets can carry
+touch targets still agree. A window point on one identified button can survive
+unrelated updates if the original local tiles, hit chain and list row match.
+An image-only button must be under the nominated point, uniquely actionable,
+visually distinct and rechecked against the original window and a fresh patch.
+An OCR miss may resolve to a unique, exact Android button name from both reads,
+but only when the visual attempt explicitly reported no dispatch. Editable targets can carry
 `has_draft` and a system hint as their label, never the draft body. An
 unchanged requested value returns `text_already_present_not_submitted`
 without typing again. Neither this nor `text_entered_not_submitted` is a send.
+
+After an explicit send request, click the latest GalaxySSI composer target
+with `role: send` once. Android binds it locally to the conversation, editor
+generation and attachments. A changed binding requires a new decision.
+`submitted_verify_outcome` acknowledges local submission only, not delivery
+or completion. Check the conversation before considering any further action.
+
+An aligned window observation may advertise `surface_gestures: ["pinch", "swipe"]`.
+Use `target: window` and its revision even on a canvas with no button.
+Pinch values are `cx,cy,startRadius,endRadius` on the 0..1000 scale; radii
+use the shorter side. Both fingers must fit and the touch corridors must still
+match at dispatch. Check the resulting view, not just gesture completion.
+If a normally complete scan stalls, the phone can resume the same focused
+window once before dispatch. This retries the read only.
 
 An Android pre-dispatch miss can include a fresh read under
 `result.observation`. This does not change the outer `ok: false`, `error`

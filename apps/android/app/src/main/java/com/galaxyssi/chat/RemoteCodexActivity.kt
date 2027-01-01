@@ -49,6 +49,7 @@ class RemoteCodexActivity : Activity() {
     private lateinit var editor: EditText
     private lateinit var acceptHint: TextView
     private lateinit var composer: RemoteCodexComposer
+    internal val skydiveComposer = SkydiveComposer()
     private lateinit var dictation: RemoteCodexDictation
     private lateinit var picker: View
     private lateinit var computers: ScrollView
@@ -306,6 +307,7 @@ class RemoteCodexActivity : Activity() {
             }
         }
         editor.doAfterTextChanged {
+            skydiveComposer.edited()
             if (selected == DOT) timeline.editDot(it.toString())
             updateSend()
         }
@@ -729,6 +731,8 @@ class RemoteCodexActivity : Activity() {
         composer.render(canSend)
     }
 
+    internal fun skydiveDestination() = voiceTarget()
+
     private fun voiceTarget(): RemoteVoiceTarget? {
         val computer = peer ?: return null
         if (link == null || selected.isEmpty() || composer.visibility != View.VISIBLE) return null
@@ -752,7 +756,7 @@ class RemoteCodexActivity : Activity() {
     private fun submit() {
         if (!send.isEnabled) return
         if (editor.length() > 16000) return message(R.string.remote_codex_limit)
-        dispatch(editor.text.toString(), fromVoice = false)
+        if (dispatch(editor.text.toString(), fromVoice = false) != null) skydiveComposer.accepted()
     }
 
     private fun dispatch(prompt: String, fromVoice: Boolean): RemoteCodexTurn? {
