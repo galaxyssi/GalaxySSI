@@ -705,7 +705,7 @@ class RemoteCodexActivity : Activity() {
         if (selected == DOT && previous) message(R.string.remote_codex_loading_older)
         val wantHint = foreground && editor.text.isEmpty() && turns[selected]?.pending != true
         reading = if (selected == DOT) request("dot_history", timeline.dotQuery(previous, activateDot, wantHint))
-            else request("history", timeline.query(previous, wantHint).put("rich", true))
+            else request("history", timeline.query(previous, wantHint, turns[selected]).put("rich", true))
     }
 
     private fun updateSend() {
@@ -922,7 +922,7 @@ class RemoteCodexActivity : Activity() {
             updateSend()
             render()
             if (op == "running" && foreground) history()
-            if (op == "done" || op == "unknown" || thread == DOT && op == "error") {
+            if (op == "done" || turn.uncertain || thread == DOT && op == "error") {
                 reading = ""
                 history()
             }
@@ -1031,8 +1031,7 @@ class RemoteCodexActivity : Activity() {
                 val first = timeline.revision.isEmpty()
                 timeline.merge(event, older)
                 chats[thread]?.put("state", timeline.state)
-                val resolved = turn != null && turn.phase in setOf("done", "unknown") && !timeline.busy &&
-                    timeline.items.any { turn.owns(it) && it.role == "assistant" }
+                val resolved = turn?.reconcile(event, timeline) == true
                 if (resolved) turns.remove(thread)
                 updateIndicator()
                 // A successful read restores connectivity, not a failed submission.
@@ -1044,7 +1043,7 @@ class RemoteCodexActivity : Activity() {
                     else -> 0
                 })
                 updateSend()
-                if (resolved || !event.optBoolean("unchanged")) render(first, older)
+                if (resolved || event.has("verified_turn") || !event.optBoolean("unchanged")) render(first, older)
                 scheduleHistoryRefresh()
             }
         }

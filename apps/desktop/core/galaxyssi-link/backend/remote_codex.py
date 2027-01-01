@@ -76,7 +76,7 @@ def _items(turns, thread="", images=None, cursor=""):
                 yield dict(key=f"{key}:{start}", role=role, text=text[start:start + 3500])
 
 
-def history(server, chat, request, *, images=None, row=None, head_info=None):
+def history(server, chat, request, *, images=None, row=None, head_info=None, proof=None):
     paged = request.get("page_size") == 30
     cursor = request.get("cursor") or ""
     before = request.get("before") or ""
@@ -88,6 +88,7 @@ def history(server, chat, request, *, images=None, row=None, head_info=None):
     remaining = 30 if paged else 8
     budget = 150 * 1024 if paged else 18000
     seen = set()
+    candidate = verified = None
     while remaining:
         require(cursor not in seen, "project_stale")
         seen.add(cursor)
@@ -99,6 +100,15 @@ def history(server, chat, request, *, images=None, row=None, head_info=None):
         data = server._request("thread/turns/list", args, 25)
         turns = data.get("data")
         require(isinstance(turns, list) and len(turns) <= limit, "project_unavailable")
+        if proof:
+            # Newest first. Only the immediate successor of the pre-send
+            # turn qualifies. Carry just its ID across server page boundaries.
+            for turn in turns:
+                if turn.get("id") == proof.prior:
+                    verified = candidate
+                    proof = None
+                    break
+                candidate = turn.get("id") if proof.matches(turn) else None
         remaining -= limit
         rows = list(_items(turns, chat.thread, images, cursor))
         if first:
@@ -114,7 +124,7 @@ def history(server, chat, request, *, images=None, row=None, head_info=None):
                 page["head_rev"] = hashlib.sha256(json.dumps(token, sort_keys=True).encode()).hexdigest()
                 if head_info is not None:
                     head_info.update(revision=page["head_rev"], busy=page["busy"])
-                if request.get("head_rev") == page["head_rev"]:
+                if request.get("head_rev") == page["head_rev"] and not proof and not verified:
                     return dict(unchanged=True)
         if before:
             end = next((i for i, r in enumerate(rows) if r["key"] == before), None)
@@ -138,7 +148,10 @@ def history(server, chat, request, *, images=None, row=None, head_info=None):
         if not cursor or not paged or len(page["items"]) == 30 or not turns:
             break
     revision = hashlib.sha256(json.dumps(page, sort_keys=True).encode()).hexdigest()
-    return dict(unchanged=True) if request.get("revision") == revision else dict(page, revision=revision)
+    result = dict(unchanged=True) if request.get("revision") == revision else dict(page, revision=revision)
+    if verified:
+        result.update(verified_request=request["verify_request"], verified_turn=verified)
+    return result
 
 
 class ReplyStream:
@@ -234,6 +247,7 @@ class RemoteCodex:
         self.index = CatalogIndex(Reader(), lambda: ProjectRoots(projects().path.with_name("voice_project_roots.json")))
         self.dot_badge = DotBadge()
         self.catalogs = OrderedDict()
+        self.native_proofs = OrderedDict()
         self.lock = threading.Lock()
         self.sent = {}
         self.delivering = set()
@@ -450,6 +464,14 @@ class RemoteCodex:
         # cwd may no longer exist even while the conversation is open and usable.
         native = (NativeThread(chat.thread, chat.created) if self.composer and not chat.private_chat
                   and not chat.archived and op in ("history", "send") else None)
+        proof = None
+        verify = request.get("verify_request")
+        if (native and op == "history" and isinstance(verify, str) and verify
+                and not request.get("cursor") and not request.get("before")):
+            with self.lock:
+                saved = self.native_proofs.get((owner, chat.thread, verify))
+                if saved and time.monotonic() < saved[0]:
+                    proof = saved[1]
         with reader.open() as server:
             require(active(), "project_access_revoked")
             row = native.metadata(server._request) if native else chat.read(server)
@@ -457,7 +479,7 @@ class RemoteCodex:
                 require(row.get("originator") == "galaxyssi-remote-chat", "project_changed")
             if op == "history":
                 head_info = {}
-                result = history(server, chat, request, row=row, head_info=head_info,
+                result = history(server, chat, request, row=row, head_info=head_info, proof=proof,
                                  images=sidebar.images if request.get("rich") is True else None)
             if op == "image":
                 image = saved.read(server)
@@ -494,8 +516,15 @@ class RemoteCodex:
             emit("received")
         stream = ReplyStream(chat, emit)
 
+        def remember(proof):
+            # A read-only receipt, never a capability to retry a write. Keep no prompt or reply.
+            with self.lock:
+                self.native_proofs[owner, chat.thread, rid] = (time.monotonic() + 300, proof)
+                while len(self.native_proofs) > 128:
+                    self.native_proofs.popitem(last=False)
+
         def dispatch(authorize, started, queued):
-            return self.composer.send(self.reader, project, goal, stream, authorize, started, queued)
+            return self.composer.send(self.reader, project, goal, stream, authorize, started, queued, remember)
 
         try:
             answer = registry.execute(route=route, pairing=pairing, conversation=sid,
