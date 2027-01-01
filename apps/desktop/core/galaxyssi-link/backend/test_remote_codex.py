@@ -76,6 +76,21 @@ class RemoteTests(unittest.TestCase):
         self.client.handle("phone", owner, request, self.emit, active)
         return request["request_id"]
 
+    def test_quota_uses_matching_reader_and_never_submits_a_prompt(self):
+        before = list(self.fake.log)
+        with patch("remote_codex.read_snapshot", return_value={"state": "empty"}) as read:
+            for op, thread, reader in (("send", self.thread["id"], self.client.reader),
+                                       ("dot_send", "@dot", self.client.reader),
+                                       ("create", "", self.client.private_reader)):
+                self.call(op, thread=thread, quota_v1=True, text="/usage")
+                read.assert_called_with(reader)
+                self.assertEqual(("limits", {"snapshot": {"state": "empty"}}), self.events[-1])
+            for thread in ("unknown", self.archive["id"]):
+                with self.assertRaises(ProjectStop):
+                    self.call("send", thread=thread, quota_v1=True, text="/usage")
+            self.assertEqual(read.call_count, 3)
+        self.assertEqual(before, self.fake.log)
+
     def test_list_does_not_resume_or_expose_previews(self):
         rows = self.events[-1][1]["entries"]
         self.assertEqual(len(rows), 3)
@@ -949,6 +964,11 @@ ConvertTo-Json -InputObject @($lines) -Compress
         listed = self.events[-1][1]["entries"]
         self.assertEqual([c["thread"] for c in listed].count(key), 1)
         self.assertEqual([c["thread"] for c in listed].count(self.thread["id"]), 1)
+        self.assertTrue(next(c for c in listed if c["thread"] == key)["private_chat"])
+        with patch("remote_codex.read_snapshot", return_value={"state": "empty"}) as read_quota:
+            self.call("send", thread=key, text="/usage", quota_v1=True)
+            read_quota.assert_called_once_with(self.client.private_reader)
+        self.assertNotIn("turn/start", private.log)
         self.call("history", thread=key, rich=True)
         self.assertEqual(self.events[-1][1]["items"][0]["text"], "old private content")
         self.call("states", threads=[key], details=True)

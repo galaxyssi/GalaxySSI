@@ -61,6 +61,23 @@ class MqttPhonePlannerSessionTests(unittest.TestCase):
 
     @patch.object(mqtt_bridge, "get_client", return_value={"paired": True})
     @patch.object(mqtt_bridge, "has_full_executor", return_value=True)
+    def test_quota_reply_does_not_steer_or_start_a_turn_and_rechecks_grant(self, _grant, _client):
+        with patch.object(mqtt_bridge, "_remote_codex_owner", return_value="pair") as owner, \
+                patch.object(self.manager, "create", create=True, side_effect=lambda **data: self.manager.create_external(**data)) as create, \
+                patch("codex_limits.desktop_snapshot", return_value={"state": "timeout"}) as lookup:
+            self.start_step(1, turn="agent-turn", content="/usage", connector_task_mode="paired_codex_execute_v1",
+                            execution_mode="auto_complete", response_language="en-US")
+            run = create.call_args.kwargs["runner"]
+            self.assertIn("timed out", run(self.manager.current))
+            owner.side_effect = ["pair", "different"]
+            with self.assertRaises(PermissionError):
+                run(self.manager.current)
+            self.assertEqual(2, lookup.call_count)
+            self.assertFalse(self.server.start_calls)
+            self.assertFalse(self.server.steers)
+
+    @patch.object(mqtt_bridge, "get_client", return_value={"paired": True})
+    @patch.object(mqtt_bridge, "has_full_executor", return_value=True)
     def test_agent_execution_delivers_literal_input_in_the_original_codex_chat(self, _grant, _client):
         with patch.object(self.manager, "active_for_conversation", return_value=None):
             for number, goal in enumerate(("查一下今天的邮件", "What did the previous result say?",

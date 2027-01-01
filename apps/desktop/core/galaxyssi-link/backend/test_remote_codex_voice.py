@@ -1,7 +1,7 @@
 import queue
 import threading
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from codex_realtime_voice import VoiceCalls, VoiceServer
 from remote_codex_voice import ComposerRelay, RESULT, SEND
@@ -11,6 +11,62 @@ OFFER = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=application 9 UDP/DTLS/SCTP
 
 
 class ComposerVoiceTests(unittest.TestCase):
+    def test_limits_are_read_only_and_never_negotiated_for_meetings(self):
+        from codex_limits import LIMITS_TOOL
+        for options in ({"composer": "dot"}, {"composer": "new"}, {"composer": "thread"},
+                        {"tasks": True, "display": True, "controls": True, "usage": True},
+                        {}, {"meeting": True}):
+            server = VoiceServer("codex", {}, Mock())
+            server._ensure_started = Mock()
+            server._request = Mock(side_effect=[{"thread": {"id": "voice"}}, {}])
+            server._write = Mock()
+            server.negotiate(OFFER, "temp", quota=True, **options)
+            thread, start = [c.args[1] for c in server._request.call_args_list]
+            tools = thread.get("dynamicTools", [])
+            enabled = not options.get("meeting")
+            self.assertEqual(enabled, LIMITS_TOOL in tools)
+            self.assertEqual(enabled, LIMITS_TOOL["name"] in start["prompt"])
+            if options.get("usage"):
+                self.assertIn("voice_usage", str(tools))
+                self.assertNotIn("codex_usage", str(tools))
+            for target, args in (("different", {}), ("voice", {"account": "other"}), ("voice", {})):
+                server._handle_event({"method": "item/tool/call", "id": "read",
+                    "params": {"threadId": target, "tool": LIMITS_TOOL["name"], "arguments": args}})
+            if enabled:
+                self.assertEqual(("limits", {"request": "read"}), server.signals.get_nowait())
+            self.assertTrue(server.signals.empty())
+
+    def test_limits_return_to_original_voice_tool_not_the_composer(self):
+        for kind, private, native in (("dot", False, True), ("thread", False, True),
+                                      ("thread", True, False), ("new", False, False), (None, False, False)):
+            with self.subTest(kind=kind, private=private), patch("codex_limits.read_snapshot") as reader:
+                events, replies = queue.Queue(), queue.Queue()
+                server = Mock(signals=queue.Queue())
+                server.negotiate.return_value = 0
+                server.quota_receipt.side_effect = lambda *args: replies.put(args)
+                server.read_rate_limits.return_value = {"rateLimits": {"primary": {"usedPercent": 11}}}
+                reader.return_value = {"state": "empty"}
+                calls = VoiceCalls(lambda: server)
+                self.addCleanup(calls.stop)
+                payload = dict(op="start", session_id="3"*32, sdp=OFFER, composer_v1=kind, private_chat=private)
+                calls.receive("route", "device", payload, lambda msg: events.put(msg) or True,
+                              lambda: True, quota_authorized=lambda: True)
+                server.signals.put(("sdp", {"sdp": "answer"}))
+                self.assertEqual("answer", events.get(timeout=4)["op"])
+                self.assertTrue(server.negotiate.call_args.kwargs["quota"])
+                server.signals.put(("limits", {"request": "rpc"}))
+                request, result = replies.get(timeout=4)
+                self.assertEqual("rpc", request)
+                self.assertEqual("empty" if native else "ok", result["state"])
+                self.assertEqual(native, reader.called)
+                self.assertEqual(not native, server.read_rate_limits.called)
+                with calls.lock:
+                    calls.calls["route"].limits_next = float("inf")
+                server.signals.put(("limits", {"request": "again"}))
+                self.assertEqual(("again", {"state": "busy"}), replies.get(timeout=4))
+                self.assertTrue(events.empty())
+                calls.stop()
+
     def test_voice_peer_has_audio_and_cannot_use_generic_task_or_project_tools(self):
         for kind in ("thread", "dot", "new"):
             server = VoiceServer("codex", {}, Mock())

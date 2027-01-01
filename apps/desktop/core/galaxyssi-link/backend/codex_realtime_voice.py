@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from codex_app_server import CodexAppServer
 from codex_phone_policy import isolated_phone_config
 import remote_codex_voice as composer_voice
+from codex_limits import LIMITS_TOOL, LIMITS_PROMPT, CALL_USAGE_PROMPT, format_quota
 from voice_project_router import PROJECT_PROMPT, PROJECT_TOOL, ProjectRouter
 from voice_agent_handoff import (TASK_TOOL, TASK_PROMPT, TASK_INSTRUCTIONS, ProposalStatus, VoiceAgentHandoff,
                                  CONTROL_TOOL, CONTROL_PROMPT, CONTROL_INSTRUCTIONS, CONTROL_RESULTS, control_tool, PRIOR_PROMPT,
@@ -139,6 +140,11 @@ class VoiceServer(CodexAppServer):
         method = message.get("method")
         params = message.get("params") or {}
         if "id" in message:
+            if (method == "item/tool/call" and getattr(self, "quota_enabled", False)
+                    and self.voice_thread and params.get("threadId") == self.voice_thread
+                    and params.get("tool") == LIMITS_TOOL["name"] and params.get("arguments") == {}):
+                self.signals.put(("limits", {"request": message["id"]}))
+                return
             if (method == "item/tool/call" and getattr(self, "composer", None) and self.voice_thread
                     and params.get("threadId") == self.voice_thread
                     and params.get("tool") in (composer_voice.SEND["name"], composer_voice.RESULT["name"])):
@@ -243,6 +249,10 @@ class VoiceServer(CodexAppServer):
         self._write_server_response(request, {"success": success,
                                               "contentItems": [{"type": "inputText", "text": text}]})
 
+    def quota_receipt(self, request, snapshot):
+        self._write_server_response(request, {"success": snapshot.get("state") == "ok",
+            "contentItems": [{"type": "inputText", "text": format_quota(snapshot)}]})
+
     def reply_receipt(self, request, reply):
         text = ("No matching delivered computer reply in this call. Do not repeat the task. "
                 "This does not check past dialogue. For conversation recall use restored dialogue instead." if reply is None
@@ -275,11 +285,12 @@ class VoiceServer(CodexAppServer):
 
     def negotiate(self, offer, cwd, *, meeting=False, display=False, tasks=False, history=None, controls=False,
                   questions=False, prior=False, usage=False, phone_results=False, prior_stop=False,
-                  reply_context=False, project_enabled=False, prefer_live=True, composer=None):
+                  reply_context=False, project_enabled=False, prefer_live=True, composer=None, quota=False):
         self.signals = queue.SimpleQueue()
         self.voice_thread = ""
         self.dialogue = [] if meeting else _validated_history(history)
         self.composer = composer if not meeting else None
+        self.quota_enabled = quota and not meeting
         self.display = display and not meeting and not self.composer
         self.tasks_enabled = tasks and self.display
         self.controls_enabled = controls and self.tasks_enabled
@@ -298,6 +309,9 @@ class VoiceServer(CodexAppServer):
             config["web_search"] = "live"
             instructions = VOICE_INSTRUCTIONS
         tools = []
+        if self.quota_enabled:
+            tools.append(LIMITS_TOOL)
+            instructions += LIMITS_PROMPT
         if self.composer:
             tools.extend((composer_voice.SEND, composer_voice.RESULT))
         if self.display:
@@ -313,12 +327,12 @@ class VoiceServer(CodexAppServer):
                 tools.append(PROJECT_TOOL)
                 instructions += PROJECT_PROMPT
         if self.controls_enabled:
-            tools.append(control_tool(prior, usage, phone_results, prior_stop))
+            tools.append(control_tool(prior, usage, phone_results, prior_stop, direct_limits=self.quota_enabled))
             instructions += CONTROL_INSTRUCTIONS
             if phone_results:
                 instructions += PHONE_RESULT_PROMPT
             if usage:
-                instructions += USAGE_PROMPT
+                instructions += CALL_USAGE_PROMPT if self.quota_enabled else USAGE_PROMPT
             if prior:
                 instructions += PRIOR_PROMPT + (PRIOR_STOP_PROMPT if prior_stop else "")
         if self.questions_enabled:
@@ -337,6 +351,8 @@ class VoiceServer(CodexAppServer):
         options = {"clientManagedHandoffs": False, "prompt": VOICE_PROMPT, "voice": LIVE_VOICE_NAME}
         if self.composer:
             options["prompt"] = instructions
+        elif self.quota_enabled:
+            options["prompt"] += LIMITS_PROMPT
         if self.display:
             options["prompt"] += DISPLAY_PROMPT
         if self.tasks_enabled:
@@ -350,7 +366,7 @@ class VoiceServer(CodexAppServer):
             if phone_results:
                 options["prompt"] += PHONE_RESULT_PROMPT
             if usage:
-                options["prompt"] += USAGE_PROMPT
+                options["prompt"] += CALL_USAGE_PROMPT if self.quota_enabled else USAGE_PROMPT
             if prior:
                 options["prompt"] += PRIOR_PROMPT + (PRIOR_STOP_PROMPT if prior_stop else "")
         if self.questions_enabled:
@@ -434,6 +450,8 @@ class Call:
     stopped: threading.Event = field(default_factory=threading.Event)
     expires: float = field(default_factory=lambda: time.monotonic() + 60)
     limits_server: VoiceServer | None = None
+    quota_authorized: object | None = field(default=None, repr=False)
+    native_quota: bool = False
     limits_busy: bool = False
     limits_next: float = 0
     last_limits_request: str = ""
@@ -701,8 +719,8 @@ class VoiceCalls:
         return None
 
     def request_limits(self, route, binding, payload, publish, authorized):
-        """Phone query only. Never enter a model turn or stall call signalling."""
-        from codex_limits import quota_snapshot
+        """Share one asynchronous, session-bound read between the display and voice tool."""
+        from codex_limits import quota_snapshot, read_snapshot
 
         request = payload.get("request_id")
         if not isinstance(request, str) or not re.fullmatch("[0-9a-f]{32}", request):
@@ -723,7 +741,11 @@ class VoiceCalls:
             try:
                 if call.stopped.is_set() or not authorized():
                     return
-                result = quota_snapshot(server)
+                if call.native_quota:
+                    from remote_codex import remote
+                    result = read_snapshot(remote.reader)
+                else:
+                    result = quota_snapshot(server)
                 with self.lock:
                     if (self.calls.get(route) is not call or call.limits_server is not server
                             or call.stopped.is_set() or call.expires <= time.monotonic()):
@@ -737,6 +759,7 @@ class VoiceCalls:
 
         try:
             threading.Thread(target=read, name="codex-voice-limits", daemon=True).start()
+            return True
         except RuntimeError:
             with self.lock:
                 call.limits_busy = False
@@ -787,7 +810,7 @@ class VoiceCalls:
         except RuntimeError:
             finish("not_editable")
 
-    def receive(self, route, binding, payload, publish, authorized, *, revise=None):
+    def receive(self, route, binding, payload, publish, authorized, *, revise=None, quota_authorized=None):
         key = payload.get("session_id")
         if not route or not binding or not isinstance(key, str) or not re.fullmatch("[0-9a-f]{32}", key):
             return
@@ -956,6 +979,8 @@ class VoiceCalls:
                 call = None
             else:
                 call = self.calls[route] = Call(key, binding, mode == "meeting",
+                    quota_authorized=quota_authorized if mode == "voice" else None,
+                    native_quota=composer == "dot" or (composer == "thread" and payload.get("private_chat") is not True),
                     meeting_keepalive=mode == "meeting" and payload.get("meeting_keepalive_v1") is True,
                     composer=composer_voice.ComposerRelay(composer) if composer else None,
                     display=not composer and mode == "voice" and payload.get("display_text") is True)
@@ -1000,6 +1025,7 @@ class VoiceCalls:
 
                     def negotiate():
                         return server.negotiate(offer, cwd, meeting=call.meeting, display=call.display,
+                                     **({"quota": True} if call.quota_authorized and call.quota_authorized() else {}),
                                      **({"composer": call.composer.kind} if call.composer else {}),
                                      **({"prefer_live": False} if using_default and not call.meeting else {}),
                                      tasks=bool(call.handoff), history=history, **({"controls": True} if call.controls else {}),
@@ -1098,6 +1124,21 @@ class VoiceCalls:
                         if call.stopped.is_set() or not authorized():
                             return
                         project_key = None
+                        if event == "limits" and answered and call.quota_authorized:
+                            def respond(result, request=params["request"], peer=server):
+                                peer.signals.put(("limits_ready", (request, result["snapshot"])))
+
+                            if not call.quota_authorized():
+                                server.quota_receipt(params["request"], {"state": "denied"})
+                            elif not self.request_limits(route, call.binding,
+                                    {"session_id": call.key, "request_id": secrets.token_hex(16)},
+                                    respond, call.quota_authorized):
+                                server.quota_receipt(params["request"], {"state": "busy"})
+                            continue
+                        if event == "limits_ready" and answered and call.quota_authorized:
+                            request, result = params
+                            server.quota_receipt(request, result if call.quota_authorized() else {"state": "denied"})
+                            continue
                         if event in ("composer_submit", "composer_result") and call.composer and answered:
                             call.composer.handle(server, event, params, emit)
                             continue

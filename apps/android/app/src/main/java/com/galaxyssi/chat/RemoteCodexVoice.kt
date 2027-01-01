@@ -22,7 +22,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal data class RemoteVoiceTarget(
-    val peer: CodexVoiceLink.Companion.PairedTarget, val thread: String, val dot: String
+    val peer: CodexVoiceLink.Companion.PairedTarget, val thread: String, val dot: String,
+    val privateChat: Boolean = false
 ) {
     val kind get() = when (thread) { DOT -> "dot"; "new" -> "new"; else -> "thread" }
 }
@@ -131,7 +132,7 @@ internal class RemoteCodexVoice(
         val view = WebView(host)
         peer = view
         val history = remoteVoiceHistory(rows())
-        val connection = CodexVoiceLink.composer(destination.peer, destination.kind) { event ->
+        val connection = CodexVoiceLink.composer(destination.peer, destination.kind, destination.privateChat) { event ->
             main.post { if (live(view)) receive(view, event, history.length()) }
         }
         link = connection

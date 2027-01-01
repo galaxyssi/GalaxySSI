@@ -513,6 +513,7 @@ class RemoteCodexActivity : Activity() {
     }
 
     private fun request(op: String, data: JSONObject, thread: String = selected): String {
+        if (op in setOf("send", "create", "dot_send")) data.put("quota_v1", true)
         val id = link!!.send(data.put("op", op).put("thread", thread).put("catalog", catalog))
         if (op !in setOf("send", "dot_send", "create")) main.postDelayed({
             if (loading == id || reading == id) {
@@ -734,7 +735,8 @@ class RemoteCodexActivity : Activity() {
             else -> if ((timeline.revision.isEmpty() && selected !in turns) ||
                 chats[selected]?.optBoolean("archived") != false) return null
         }
-        return RemoteVoiceTarget(computer, selected, timeline.dotTarget)
+        return RemoteVoiceTarget(computer, selected, timeline.dotTarget,
+            selected == NEW || chats[selected]?.optBoolean("private_chat") == true)
     }
 
     private fun submitVoice(prompt: String): RemoteCodexTurn? {
@@ -901,8 +903,11 @@ class RemoteCodexActivity : Activity() {
             }
             return
         }
+        if (op == "limits" && turn?.request == id) {
+            event.put("text", VoiceQuota.describe(this, event.optJSONObject("snapshot"), System.currentTimeMillis()))
+        }
         if (turn != null && turn.accept(event)) {
-            voice.progress(turn, op)
+            voice.progress(turn, if (op == "limits") "done" else op)
             if (op == "done") chats[thread]?.put("state", "completed")
             if (selected.isEmpty()) showProjects()
             if (thread != selected || !turn.matchesEditor(thread, timeline.dotTarget)) {
@@ -922,7 +927,7 @@ class RemoteCodexActivity : Activity() {
             updateSend()
             render()
             if (op == "running" && foreground) history()
-            if (op == "done" || turn.uncertain || thread == DOT && op == "error") {
+            if (op == "done" || turn.uncertain || thread == DOT && op in setOf("error", "limits")) {
                 reading = ""
                 history()
             }
@@ -1082,7 +1087,7 @@ class RemoteCodexActivity : Activity() {
                 val notice = if (code == "offline") R.string.remote_codex_unsent else error(code)
                 rows.add { ui.entry("assistant", "", getString(notice)) }
             }
-            if (turn.pending || turn.phase == "done") {
+            if (turn.pending || turn.phase in setOf("done", "limits")) {
                 val state = when (turn.phase) {
                     "queued" -> getString(R.string.remote_codex_queued)
                     "sent" -> getString(R.string.remote_codex_sent)

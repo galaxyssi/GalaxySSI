@@ -177,6 +177,8 @@ class Sidebar:
     def entry(self, chat):
         ref = self.membership(chat)
         record = chat.public()
+        if chat.private_chat:
+            record["private_chat"] = True
         # A branch is display metadata here. Only the voice workflow asks for a checkout.
         record.pop("branch_required", None)
         record.update(self.labels.get(chat.thread, {}))

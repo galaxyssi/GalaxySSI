@@ -6,6 +6,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RemoteCodexTimelineTest {
+    @Test fun quotaResponseIsLocalAndFinalWithoutCreatingATurn() {
+        val turn = RemoteCodexTurn("request", "/usage")
+        val reply = JSONObject().put("op", "limits").put("text", "81% remaining")
+        assertFalse(turn.accept(reply.put("request_id", "other")))
+        assertTrue(turn.accept(reply.put("request_id", "request")))
+        assertFalse(turn.pending)
+        assertFalse(turn.needsProof)
+        assertFalse(turn.restoreDraft)
+        assertFalse(turn.accept(reply.put("op", "error")))
+        assertEquals("81% remaining", turn.reply)
+    }
+
     @Test fun lateReceiptResolvesOnlyTheNewTurnEvenOnAnUnchangedPage() {
         val view = RemoteCodexTimeline()
         val prompt = "\u63d0\u4ea4\u65b0\u7684PR"

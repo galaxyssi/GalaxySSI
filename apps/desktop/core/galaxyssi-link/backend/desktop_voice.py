@@ -265,7 +265,8 @@ def dispatch(data, pool=calls, *, partial=None, cancel=None):
             result.put(event)
             return True
 
-        pool.receive(source, "desktop", dict(payload, sdp=sdp, mode=mode), receive, lambda: True)
+        pool.receive(source, "desktop", dict(payload, sdp=sdp, mode=mode), receive, lambda: True,
+                     **({"quota_authorized": lambda: True} if mode == "voice" else {}))
         try:
             reply = result.get(timeout=40)
             if reply["op"] == "answer":

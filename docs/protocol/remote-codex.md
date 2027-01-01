@@ -176,6 +176,28 @@ Keep a verified recovery copy and leave any busy or unverified threads alone.
   evidence the instruction failed. Refresh from history; never resend on timeout.
   Closing the UI does not cancel a submitted turn.
 
+## Read-only subscription queries
+
+An executor client that understands local quota receipts sets `quota_v1: true`
+on `send`, `dot_send` and `create`. After checking the pairing and catalog, the
+desktop handles a standalone Codex allowance question or `/usage`, `/limits`
+or `/quota` with a terminal `limits` event for the same session, request and
+thread. It does not invoke the native editor, create or resume a thread,
+or mark an existing turn complete. Clients without the flag keep the normal
+send protocol. Clients should update both ends to use this shortcut.
+
+The event's `snapshot` contains a `state`; only `ok` carries `observed` and
+`windows`. Each window has a bucket ID, primary/secondary slot, duration in
+minutes, used and remaining percentages, and reset time. Both timestamps
+are Unix seconds. An absent duration or reset is unknown. A past reset is
+not evidence that a fresh allowance is available.
+
+Dot and original desktop threads use the native profile. New mobile chats
+and their catalog entries marked `private_chat: true` use the isolated
+GalaxySSI profile. The composer voice offer echoes the private flag when
+appropriate, solely to select the quota reader. It never selects a writer
+or grants access. No other profile is substituted on failure.
+
 ## Voice in the current composer
 
 On a paired desktop executor, a voice offer may specify `composer_v1` as

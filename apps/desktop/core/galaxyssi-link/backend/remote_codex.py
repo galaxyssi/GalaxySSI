@@ -15,6 +15,7 @@ import uuid
 
 from codex_voice_project import NativeThread, Project, ProjectStop, continue_project, project_server, require
 from codex_storage import mobile_chat_ids, private_home
+from codex_limits import quota_question, read_snapshot
 from remote_codex_sidebar import Sidebar
 from remote_codex_index import CatalogIndex, front_page, state_delta
 from remote_codex_native import native_turns, public_user_text
@@ -374,6 +375,23 @@ class RemoteCodex:
                  projects=folders, sidebar_version=3 if indexed else 2, dot_history=True, **extra,
                  priority=sum(not c.archived and (c.thread in sidebar.pins or bool(sidebar.membership(c)))
                               for c in rows))
+            return
+        # A local receipt, not a turn: never type the question into the native
+        # composer, resume a thread or create a new conversation for it.
+        if (op in ("send", "create", "dot_send") and request.get("quota_v1") is True
+                and quota_question(request.get("text"))):
+            require(not request.get("branch_ref"), "project_invalid")
+            if op == "send":
+                selected = next((c for c in rows if c.thread == request.get("thread")), None)
+                require(selected and not selected.archived, "project_not_found")
+                private = selected.private_chat
+            else:
+                private = op == "create"
+                require(request.get("thread", "") == ("" if private else "@dot"), "project_invalid")
+            self.claim(route, pairing, rid)
+            result = read_snapshot(self.private_reader if private else self.reader)
+            require(active(), "project_access_revoked")
+            emit("limits", snapshot=result)
             return
         if op == "dot_status":
             require(not request.get("thread"), "project_invalid")
