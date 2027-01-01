@@ -295,6 +295,21 @@ class AcpRuntimeTest(unittest.TestCase):
         self.assertIn("not a new upload", prompt["text"])
         self.assertNotIn("SAME image", prompt["text"])
 
+    def test_desktop_providers_have_separate_sessions_for_same_mobile_conversation(self) -> None:
+        for provider in ("antigravity", "grok", "claude"):
+            self.config["agents"][provider] = dict(self.config["agents"]["hermes"])
+            for turn in ("first", "second"):
+                reply = self.runtime.execute(
+                    provider, turn, run_id=str(uuid.uuid4()), client_route_id="phone-a",
+                    conversation_id="same-conversation", working_directory=self.root / "workspace",
+                    access_profile="restricted", timeout_seconds=15,
+                )
+                self.assertEqual("reply:" + turn, reply)
+        ids = [row["session_id"] for row in self.logs() if row["kind"] == "prompt"]
+        self.assertEqual(6, len(ids))
+        self.assertEqual(ids[::2], ids[1::2])
+        self.assertEqual(3, len(set(ids)))
+
     def test_reuses_session_for_same_phone_conversation(self) -> None:
         self.execute("first")
         self.execute("second")

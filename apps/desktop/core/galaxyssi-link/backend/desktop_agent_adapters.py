@@ -668,6 +668,14 @@ class GeminiAgentAdapter(DesktopAgentAdapter):
     adapter_type = "gemini-cli"
 
 
+class AntigravityAgentAdapter(DesktopAgentAdapter):
+    adapter_type = "antigravity-cli"
+
+
+class GrokBuildAgentAdapter(DesktopAgentAdapter):
+    adapter_type = "grok-build-cli"
+
+
 class OpenClawAgentAdapter(DesktopAgentAdapter):
     adapter_type = "openclaw-cli"
 
@@ -697,6 +705,8 @@ ADAPTER_CLASSES: dict[str, type[DesktopAgentAdapter]] = {
     "codex": CodexAgentAdapter,
     "claude": ClaudeCodeAgentAdapter,
     "gemini": GeminiAgentAdapter,
+    "antigravity": AntigravityAgentAdapter,
+    "grok": GrokBuildAgentAdapter,
     "openclaw": OpenClawAgentAdapter,
     "local-llm": LocalModelAgentAdapter,
     "cloud-model": CloudModelAgentAdapter,

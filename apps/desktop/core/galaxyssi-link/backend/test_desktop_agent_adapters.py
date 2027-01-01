@@ -52,6 +52,8 @@ class DesktopAgentAdaptersTest(unittest.TestCase):
             descriptor("codex"),
             descriptor("claude"),
             descriptor("gemini"),
+            descriptor("antigravity"),
+            descriptor("grok"),
             descriptor("openclaw"),
             descriptor("local-llm"),
             descriptor("cloud-model"),
@@ -65,6 +67,8 @@ class DesktopAgentAdaptersTest(unittest.TestCase):
         self.assertEqual("codex-app-server-or-cli", adapters["codex"])
         self.assertEqual("claude-code-cli", adapters["claude"])
         self.assertEqual("gemini-cli", adapters["gemini"])
+        self.assertEqual("antigravity-cli", adapters["antigravity"])
+        self.assertEqual("grok-build-cli", adapters["grok"])
         self.assertEqual("openclaw-cli", adapters["openclaw"])
         self.assertEqual("local-model-api", adapters["local-llm"])
         self.assertEqual("cloud-model-api", adapters["cloud-model"])

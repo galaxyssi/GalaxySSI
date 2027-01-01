@@ -10161,7 +10161,9 @@ def _record_connector_status_publish(
         connector_status_last_publish_at[route_id] = published_at if published_at is not None else time.monotonic()
 
 
-def _due_connector_status_publications(now: float | None = None) -> list[tuple[str, str]]:
+def _due_connector_status_publications(
+    now: float | None = None, *, include_heartbeats: bool = False,
+) -> list[tuple[str, str]]:
     observed_at = time.monotonic() if now is None else float(now)
     snapshots = {
         str(target.get("client_route_id") or ""): mobile_connector_agents(
@@ -10188,6 +10190,8 @@ def _due_connector_status_publications(now: float | None = None) -> list[tuple[s
                 due.append((route_id, "state_changed"))
             elif observed_at - last_publish >= CONNECTOR_STATUS_REFRESH_SECONDS:
                 due.append((route_id, "periodic_refresh"))
+            elif include_heartbeats:
+                due.append((route_id, "capacity_heartbeat"))
     return due
 
 
@@ -10208,6 +10212,17 @@ def _native_tool_index(target: dict) -> dict:
     }
 
 
+def _desktop_capacity() -> dict:
+    pool = agent_task_manager.model_work_pool.snapshot()
+    return {
+        "measured_at": int(time.time() * 1000),
+        "interval_seconds": CONNECTOR_STATUS_CHECK_SECONDS,
+        "active": pool["active"],
+        "pending": pool["pending"],
+        "slots": 0 if pool["closed"] else pool["max_workers"],
+    }
+
+
 def publish_connector_status(mqttc=None, reason: str = "status_update", client_route_id: str = "",
                              *, include_native_tools: bool = False) -> dict:
     if not is_paired() and os.environ.get("GALAXYSSI_ALLOW_UNPAIRED_MQTT") != "1":
@@ -10221,6 +10236,7 @@ def publish_connector_status(mqttc=None, reason: str = "status_update", client_r
         "type": "connector_status",
         "content": "GalaxySSI Desktop connector status updated.",
         "contact_id": "system",
+        "desktop_capacity_v1": _desktop_capacity(),
         "desktop_id": desktop_id(),
         "desktop_name": desktop_name(),
         "desktop_fingerprint": get_signal_bundle().get("identityKeySha256", ""),
@@ -10238,11 +10254,11 @@ def publish_connector_status(mqttc=None, reason: str = "status_update", client_r
         targets = _target_clients(client_route_id, broadcast=True)
         mids = []
         for target in targets:
-            agents = mobile_connector_agents(
-                target["client_route_id"],
-                detailed=False,
-            )
-            status = {**payload, "connector_agents": agents}
+            # An unchanged inventory needs only a liveness/load sample. It must
+            # not reset the periodic refresh or the last delivered fingerprint.
+            status = dict(payload)
+            if reason != "capacity_heartbeat":
+                status["connector_agents"] = mobile_connector_agents(target["client_route_id"], detailed=False)
             if include_native_tools and client_route_id and target["client_route_id"] == client_route_id:
                 try:
                     status["native_tools_v1"] = _native_tool_index(target)
@@ -10256,8 +10272,8 @@ def publish_connector_status(mqttc=None, reason: str = "status_update", client_r
                 durable=False,
             )
             mids.append(info.mid)
-            if info.rc == mqtt.MQTT_ERR_SUCCESS:
-                _record_connector_status_publish(target["client_route_id"], agents)
+            if info.rc == mqtt.MQTT_ERR_SUCCESS and "connector_agents" in status:
+                _record_connector_status_publish(target["client_route_id"], status["connector_agents"])
         return api_ok("connector_status_published", reason=reason, client_count=len(targets), mids=mids, params={"reason": reason, "client_count": len(targets)})
     except Exception as exc:
         log.warning(f"MQTT connector status skipped: {exc}")
@@ -10272,7 +10288,7 @@ def _presence_loop() -> None:
                 mqttc = client
                 if mqttc is None or not mqttc.is_connected():
                     continue
-                for client_route_id, reason in _due_connector_status_publications():
+                for client_route_id, reason in _due_connector_status_publications(include_heartbeats=True):
                     status = publish_connector_status(
                         mqttc,
                         reason=reason,

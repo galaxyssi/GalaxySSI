@@ -253,6 +253,26 @@ BASE_AGENTS: dict[str, AgentSpec] = {
         note="Gemini CLI wrapped by GalaxySSI Desktop",
         capabilities=("conversation", "research", "code", "terminal", "files", "web", "tasks"),
     ),
+    "antigravity": AgentSpec(
+        id="antigravity",
+        name="Google Antigravity",
+        kind="local-cli",
+        command=["agy", "-p", "{prompt}"],
+        timeout=120,
+        env_key="GALAXYSSI_ANTIGRAVITY_CMD",
+        note="Google Antigravity CLI (ACP or print mode)",
+        capabilities=("conversation", "research", "tools", "code", "terminal", "files", "web", "tasks"),
+    ),
+    "grok": AgentSpec(
+        id="grok",
+        name="Grok Build",
+        kind="local-cli",
+        command=["grok", "-p", "{prompt}"],
+        timeout=120,
+        env_key="GALAXYSSI_GROK_CMD",
+        note="xAI Grok Build CLI (ACP or print mode)",
+        capabilities=("conversation", "research", "tools", "code", "terminal", "files", "web", "tasks"),
+    ),
     "openclaw": AgentSpec(
         id="openclaw",
         name="OpenClaw",
@@ -309,13 +329,23 @@ SETUP_GUIDES: dict[str, dict] = {
     },
     "claude": {
         "mobile_contact_id": "claude",
-        "pairing": "Pair Hermes once. Claude Code is exposed as a connector-managed contact over the verified PC tunnel.",
+        "pairing": "Pair GalaxySSI Desktop once to use Claude Code over the verified PC tunnel.",
         "setup": "Install Claude Code CLI or set a custom command in GalaxySSI Desktop. Example: claude -p",
     },
     "gemini": {
         "mobile_contact_id": "gemini",
         "pairing": "Pair once. Gemini CLI is exposed as a connector-managed contact over the verified PC tunnel.",
         "setup": "Install Gemini CLI. GalaxySSI prefers gemini --acp and falls back to gemini -p.",
+    },
+    "antigravity": {
+        "mobile_contact_id": "antigravity",
+        "pairing": "Pair GalaxySSI Desktop once to use Google Antigravity over the verified PC tunnel.",
+        "setup": "Install Google Antigravity CLI and sign in with agy. ACP: agy acp. CLI: agy -p {prompt}.",
+    },
+    "grok": {
+        "mobile_contact_id": "grok",
+        "pairing": "Pair GalaxySSI Desktop once to use Grok Build over the verified PC tunnel.",
+        "setup": "Install xAI Grok Build and sign in with grok. ACP: grok agent stdio. CLI: grok -p {prompt}.",
     },
     "openclaw": {
         "mobile_contact_id": "openclaw",
@@ -354,6 +384,8 @@ def _setup_code(spec: AgentSpec) -> str:
         "codex": "setup_codex_cli",
         "claude": "setup_claude_code",
         "gemini": "setup_gemini_cli",
+        "antigravity": "setup_antigravity_cli",
+        "grok": "setup_grok_build_cli",
         "openclaw": "setup_openclaw_cli",
         "local-llm": "setup_local_model",
         "custom-agent": "setup_custom_agent",
@@ -1896,6 +1928,16 @@ def _normalize_command(agent_id: str, command: list[str] | None) -> list[str] | 
     from command_lookup import which
     if not command:
         return command
+    if agent_id in {"antigravity", "grok"}:
+        # Print mode takes a single argument. Never pass phone text to a Windows
+        # command interpreter. ACP uses a separate, fixed command and JSON-RPC.
+        executable = which(command[0]) or command[0]
+        if os.name == "nt" and Path(executable).suffix.lower() in {".bat", ".cmd", ".ps1"}:
+            return None
+        command = [executable, *command[1:]]
+        if command[-1] in {"-p", "--print", "--prompt"} and not any("{prompt}" in arg for arg in command):
+            command.append("{prompt}")
+        return command
     if agent_id == "hermes" and not any("{prompt}" in part for part in command):
         if command[-1:] in (["-q"], ["--query"]):
             command = [*command, "{prompt}"]
@@ -2486,7 +2528,7 @@ def evolution_agent_candidates(
     order = {
         agent_id: index
         for index, agent_id in enumerate(
-            ("codex", "claude", "hermes", "gemini", "openclaw")
+            ("codex", "claude", "antigravity", "grok", "hermes", "gemini", "openclaw")
         )
     }
     rows.sort(key=lambda row: (
@@ -3113,6 +3155,14 @@ def _plan_only_command(spec: AgentSpec, command: list[str]) -> list[str]:
         return result
     if spec.id == "claude":
         return _replace_cli_options(command, {"--permission-mode": "plan"})
+    if spec.id in {"antigravity", "grok"}:
+        # Android's supervised planning turns must never inherit execution flags
+        # from a customized full-access command.
+        if not command or Path(command[0]).stem.casefold() != ("agy" if spec.id == "antigravity" else "grok"):
+            raise RuntimeError(f"{spec.name} requires its native CLI for read-only planning")
+        options = (["--mode", "plan"] if spec.id == "antigravity" else
+                   ["--sandbox", "read-only", "--tools", "read", "--no-subagents", "--no-memory"])
+        return [command[0], *options, "-p", "{prompt}"]
     if spec.id == "hermes":
         return _replace_cli_options(
             command,
