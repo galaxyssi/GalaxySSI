@@ -30,6 +30,9 @@ class RemoteCodexActivity : Activity() {
     private val main = Handler(Looper.getMainLooper())
     private val loader = Executors.newSingleThreadExecutor()
     private val ui by lazy { RemoteCodexViews(this) }
+    private val voice by lazy {
+        RemoteCodexVoice(this, ui, ::voiceTarget, { timeline.items }, ::submitVoice)
+    }
     private val images by lazy {
         RemoteCodexImages(ui, loader) { key ->
             link!!.send(JSONObject().put("op", "image").put("thread", selected)
@@ -300,11 +303,13 @@ class RemoteCodexActivity : Activity() {
                 }
             }
         }
+        root.addView(voice.strip, LinearLayout.LayoutParams(-1, -2))
         composer = row().apply {
             background = box(R.color.surface_bg, 26, true)
             setPadding(dp(4), dp(4), dp(4), dp(4))
             addView(editor, LinearLayout.LayoutParams(0, -2, 1f))
             addView(acceptHint)
+            addView(voice.button)
             addView(send)
             visibility = View.GONE
         }
@@ -408,6 +413,7 @@ class RemoteCodexActivity : Activity() {
     }
 
     private fun connect(target: CodexVoiceLink.Companion.PairedTarget?) {
+        voice.stop()
         closeComputers()
         main.removeCallbacks(searchList)
         sidebarReady = false
@@ -652,6 +658,7 @@ class RemoteCodexActivity : Activity() {
     }
 
     private fun open(thread: String) {
+        voice.stop()
         main.removeCallbacks(searchList)
         main.removeCallbacks(statesPoll)
         statesRequest = ""
@@ -717,20 +724,44 @@ class RemoteCodexActivity : Activity() {
         send.alpha = if (send.isEnabled) 1f else .42f
     }
 
+    private fun voiceTarget(): RemoteVoiceTarget? {
+        val computer = peer ?: return null
+        if (link == null || selected.isEmpty() || composer.visibility != View.VISIBLE) return null
+        when (selected) {
+            NEW -> if (!sidebarReady) return null
+            DOT -> if (!dotAvailable || !timeline.canSendDot) return null
+            // A newly created thread has a verified ID before its first history page arrives.
+            else -> if ((timeline.revision.isEmpty() && selected !in turns) ||
+                chats[selected]?.optBoolean("archived") != false) return null
+        }
+        return RemoteVoiceTarget(computer, selected, timeline.dotTarget)
+    }
+
+    private fun submitVoice(prompt: String): RemoteCodexTurn? {
+        if (!foreground || voiceTarget() == null || turns[selected]?.pending == true ||
+            (selected != NEW && timeline.revision.isEmpty()) ||
+            timeline.waitingToSendDot || prompt.isBlank() || prompt.length > 16000) return null
+        return dispatch(prompt, fromVoice = true)
+    }
+
     private fun submit() {
         if (!send.isEnabled) return
         if (editor.length() > 16000) return message(R.string.remote_codex_limit)
-        val prompt = editor.text.toString()
+        dispatch(editor.text.toString(), fromVoice = false)
+    }
+
+    private fun dispatch(prompt: String, fromVoice: Boolean): RemoteCodexTurn? {
         val id = when (selected) {
             NEW -> request("create", JSONObject().put("text", prompt), "")
             DOT -> {
                 if (!timeline.canSendDot) {
+                    if (fromVoice) return null
                     timeline.awaitDot(prompt)
                     updateSend()
                     history(activateDot = true)
-                    return
+                    return null
                 }
-                val data = timeline.dotMessage(prompt) ?: return
+                val data = timeline.dotMessage(prompt) ?: return null
                 // Only a post-submit snapshot may replace the optimistic message.
                 reading = ""
                 main.removeCallbacks(poll)
@@ -738,14 +769,17 @@ class RemoteCodexActivity : Activity() {
             }
             else -> request("send", JSONObject().put("text", prompt).put("receipt", true))
         }
-        val turn = RemoteCodexTurn(id, prompt)
+        val turn = RemoteCodexTurn(id, prompt, timeline.dotTarget)
         turns[selected] = turn
         monitor(turn)
-        editor.setText("")
-        drafts.remove(selected)
-        hideKeyboard()
+        if (fromVoice) updateSend() else {
+            editor.setText("")
+            drafts.remove(selected)
+            hideKeyboard()
+        }
         message()
         render(true)
+        return turn
     }
 
     private fun monitor(turn: RemoteCodexTurn) {
@@ -766,8 +800,10 @@ class RemoteCodexActivity : Activity() {
         "dot_closed" -> R.string.remote_codex_dot_closed
         "dot_unavailable" -> R.string.remote_codex_dot_failed
         "project_busy" -> R.string.remote_codex_busy
-        "project_stale", "project_not_found", "project_changed", "project_branch_changed",
-        "project_checkout_unavailable" -> R.string.remote_codex_changed
+        "project_stale" -> R.string.remote_codex_stale
+        "project_not_found" -> R.string.remote_codex_not_found
+        "project_changed" -> R.string.remote_codex_changed
+        "project_branch_changed", "project_checkout_unavailable" -> R.string.remote_codex_checkout
         "project_branch_required" -> R.string.remote_codex_resume_upgrade
         "project_archived" -> R.string.remote_codex_archived
         "project_unconfirmed" -> R.string.remote_codex_uncertain
@@ -837,6 +873,7 @@ class RemoteCodexActivity : Activity() {
                     if (last == NEW) last = thread
                     if (selected == NEW) {
                         selected = thread
+                        voice.created(thread)
                         title.text = label(entry)
                         editor.setHint(R.string.remote_codex_hint)
                         updateSend()
@@ -846,6 +883,7 @@ class RemoteCodexActivity : Activity() {
         }
         val turn = turns[thread]
         if (thread == DOT && op == "dot_sent" && turn?.request == id) {
+            voice.progress(turn, op)
             turns.remove(DOT)
             if (selected == DOT) {
                 reading = ""
@@ -864,11 +902,22 @@ class RemoteCodexActivity : Activity() {
             return
         }
         if (turn != null && turn.accept(event)) {
+            voice.progress(turn, op)
             if (op == "done") chats[thread]?.put("state", "completed")
             if (selected.isEmpty()) showProjects()
-            if (thread != selected) return
-            if (op == "error" || op == "unknown") {
-                if (turn.restoreDraft && editor.text.isEmpty()) editor.setText(turn.prompt)
+            if (thread != selected || !turn.matchesEditor(thread, timeline.dotTarget)) {
+                // A failed send belongs to its own thread, never the currently open editor.
+                val key = turn.draftKey(thread)
+                turn.unsentDraft(drafts[key])?.let { drafts[key] = it }
+                if (thread == selected && !turn.pending) {
+                    updateSend()
+                    history()
+                }
+                return
+            }
+            turn.unsentDraft(editor.text)?.let {
+                editor.setText(it)
+                editor.setSelection(editor.length())
             }
             updateSend()
             render()
@@ -954,6 +1003,7 @@ class RemoteCodexActivity : Activity() {
                 val first = previousRevision.isEmpty()
                 val firstTarget = timeline.dotTarget.isEmpty()
                 val changed = timeline.mergeDot(page, older)
+                if (!older && !timeline.dotPartial) voice.dotSnapshot()
                 val requested = timeline.waitingToSendDot
                 val sendNow = timeline.finishDotOpen(editor.text.toString(), previousRevision)
                 if (timeline.dotTarget.isNotEmpty()) {
@@ -1015,7 +1065,7 @@ class RemoteCodexActivity : Activity() {
                 setOnClickListener { history(true) }
             }
         }
-        val live = turns[selected]
+        val live = turns[selected]?.takeIf { it.matchesEditor(selected, timeline.dotTarget) }
         timeline.items.forEach { item ->
             if (live?.pending != true || !live.owns(item) || item.role != "assistant" || live.reply.isEmpty())
                 rows.add {
@@ -1026,7 +1076,7 @@ class RemoteCodexActivity : Activity() {
                     }
                 }
         }
-        turns[selected]?.let { turn ->
+        live?.let { turn ->
             val saved = timeline.items.any { turn.owns(it) }
             if (!saved && !turn.restoreDraft) rows.add { ui.entry("user", turn.prompt) }
             turn.failureCode?.let { code ->
@@ -1057,6 +1107,7 @@ class RemoteCodexActivity : Activity() {
         if (computers.visibility == View.VISIBLE) return closeComputers()
         if (searchBar.visibility == View.VISIBLE) return toggleSearch()
         if (selected.isEmpty()) return finish()
+        voice.stop()
         if (selected == DOT) {
             drafts[DOT + timeline.dotTarget] = editor.text.toString()
             if (timeline.dotTarget.isNotEmpty()) drafts.remove(DOT)
@@ -1106,7 +1157,18 @@ class RemoteCodexActivity : Activity() {
         super.onPause()
     }
 
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == RemoteCodexVoice.PERMISSION) voice.permissionResult()
+    }
+
+    override fun onStop() {
+        voice.stop()
+        super.onStop()
+    }
+
     override fun onDestroy() {
+        voice.stop()
         images.clear()
         link?.close()
         loader.shutdownNow()

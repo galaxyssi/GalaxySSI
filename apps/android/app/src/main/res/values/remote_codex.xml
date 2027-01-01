@@ -1,4 +1,9 @@
 <resources>
+    <string name="remote_codex_voice">Talk to Codex in this chat</string>
+    <string name="remote_codex_voice_connecting">Connecting to Desktop voice…</string>
+    <string name="remote_codex_voice_upgrade">Update GalaxySSI Desktop for voice in Codex chats.</string>
+    <string name="remote_codex_voice_wait">Waiting for this conversation…</string>
+    <string name="remote_codex_voice_unmatched">Could not match the spoken request. Nothing was sent.</string>
     <string name="remote_codex_title" translatable="false">Codex</string>
     <string name="remote_codex_search">Search projects or conversations</string>
     <string name="remote_codex_close_search">Close search</string>
@@ -37,7 +42,10 @@
     <string name="remote_codex_uncertain">Result unconfirmed. Refresh history before sending again.</string>
     <string name="remote_codex_busy">Computer busy. Refresh shortly.</string>
     <string name="remote_codex_limit">Send up to 16,000 characters at a time.</string>
-    <string name="remote_codex_changed">Conversation or workspace changed. Refresh the list.</string>
+    <string name="remote_codex_stale">The conversation list has expired. Refresh it and reopen the conversation.</string>
+    <string name="remote_codex_not_found">The original conversation is not in this computer’s list. Check the selected computer.</string>
+    <string name="remote_codex_changed">Could not verify the original conversation. Check it in Codex on the computer.</string>
+    <string name="remote_codex_checkout">The checkout is unavailable or its branch changed. Check the project on the computer.</string>
     <string name="remote_codex_failed">Cannot read from Codex. Check Desktop and refresh.</string>
     <string name="remote_codex_timeout">No reply. Check the connection and Desktop version, then refresh.</string>
     <string name="remote_codex_resume_upgrade">Update GalaxySSI Desktop to continue this conversation directly.</string>

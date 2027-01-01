@@ -17,7 +17,8 @@ internal class CodexVoiceLink(
     val fingerprint: String,
     private val language: String,
     private val onEvent: (JSONObject) -> Unit,
-    private val projectChat: String? = null
+    private val projectChat: String? = null,
+    private val composer: String? = null
 ) {
     private val id = UUID.randomUUID().toString().replace("-", "")
     private var offered = false
@@ -49,6 +50,10 @@ internal class CodexVoiceLink(
     }
 
     fun heartbeat() = send("alive")
+
+    fun composerProgress(token: String, status: String, reply: String? = null) {
+        if (composer != null) send("composer_progress", task = token to status, composerReply = reply)
+    }
 
     fun startMeetingHeartbeat() {
         sender.execute {
@@ -111,7 +116,8 @@ internal class CodexVoiceLink(
     }
 
     private fun peer(context: Context) = GalaxySSILinkProtocol.serverLink(context, desktop, route)?.takeIf {
-        it.paired && it.routes.clientRouteId == route && fingerprint.isNotBlank() && it.desktopFingerprint == fingerprint
+        it.paired && (composer == null || it.fullDesktopExecutor) && it.routes.clientRouteId == route &&
+            fingerprint.isNotBlank() && it.desktopFingerprint == fingerprint
     }
 
     fun paired(context: Context): Boolean = active.get() === this &&
@@ -134,7 +140,8 @@ internal class CodexVoiceLink(
                      localReadout: Boolean = false, control: Pair<String, String>? = null,
                      limitsRequest: String? = null, mailIssue: VoiceMailReview.Issue? = null,
                      progressId: String? = null, directTurn: String? = null,
-                     response: Pair<String, String>? = null, revision: Revision? = null, phone: Boolean = false) {
+                     response: Pair<String, String>? = null, revision: Revision? = null, phone: Boolean = false,
+                     composerReply: String? = null) {
         sender.execute {
             if (op != "stop" && active.get() !== this) return@execute
             val sent = runCatching {
@@ -143,7 +150,10 @@ internal class CodexVoiceLink(
                 if (sdp != null) data.put("sdp", sdp)
                 if (meeting) data.put("mode", "meeting")
                 if (meeting && phone) data.put("meeting_keepalive_v1", true)
-                if (op == "start" && !meeting) {
+                if (op == "start" && composer != null) {
+                    data.put("composer_v1", composer)
+                    history?.invoke()?.let { data.put("voice_history_v1", it) }
+                } else if (op == "start" && !meeting) {
                     data.put("display_text", true).put("agent_tasks", true).put("language", language)
                     if (projectChat != null) data.put("project_chat_v1", projectChat).put("project_only_v2", true)
                     data.put("task_control_v1", true).put("direct_codex_v1", true).put("caller_questions_v1", true)
@@ -156,6 +166,7 @@ internal class CodexVoiceLink(
                     if (active.get() !== this) return@execute
                 }
                 task?.let { data.put("proposal_id", it.first).put("status", it.second) }
+                if (composerReply != null) data.put("text", composerReply)
                 if (progressId != null) data.put("progress_id", progressId)
                 if (directTurn != null && task?.second == "submitted" && VoiceTaskRoute.isDirect(directTurn))
                     data.put("direct_turn_id", directTurn)
@@ -191,6 +202,7 @@ internal class CodexVoiceLink(
     companion object {
         private val sender = Executors.newSingleThreadScheduledExecutor()
         private val active = AtomicReference<CodexVoiceLink?>()
+        val inUse get() = active.get() != null
 
         fun receive(context: Context, desktop: String, payload: JSONObject) {
             val link = active.get() ?: return
@@ -231,6 +243,10 @@ internal class CodexVoiceLink(
             }
             link.onEvent(payload)
         }
+
+        fun composer(target: PairedTarget, kind: String, onEvent: (JSONObject) -> Unit) =
+            CodexVoiceLink(target.desktop, target.route, target.contact, target.label,
+                target.fingerprint, "", onEvent, composer = kind)
 
         fun candidates(context: Context, conversation: String, allowProject: Boolean = false,
                        onEvent: (JSONObject) -> Unit): List<CodexVoiceLink> {
