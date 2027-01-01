@@ -19,7 +19,7 @@ internal object AgentModelPickerPolicy {
                 it.id.substringAfterLast(':') == "codex" -> 1
                 else -> 2
             }
-        }
+        }.groupBy { it.desktop?.desktopId ?: it.id.substringBeforeLast(':', "") }.values.flatten()
 
     fun cloudTargets(targets: List<AgentCallableTarget>): List<AgentCallableTarget> = targets.filter {
         it.kind == AgentConnectorKind.MODEL && it.status == AgentConnectorStatus.AVAILABLE &&

@@ -215,6 +215,7 @@ class RuleBasedAgentPlanner(private val context: Context? = null) : AgentPlanner
         }
         val target = selected?.parameters?.get("connector_id")?.let { connectorId ->
             request.targets.firstOrNull { it.id == connectorId }
+                ?: return listOf(unavailableReasoningAction(request))
         } ?: routedSelection?.target ?: request.targets
             .asSequence()
             .filter { target ->

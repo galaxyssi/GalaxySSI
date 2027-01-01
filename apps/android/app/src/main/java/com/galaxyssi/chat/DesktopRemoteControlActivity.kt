@@ -587,13 +587,15 @@ class DesktopRemoteControlActivity : Activity(), GalaxySSIMqttClient.Listener {
             menu.add(0, 2, 1, R.string.desktop_remote_fit)
             menu.add(0, 3, 2, R.string.desktop_control_stream_dialog_title)
             menu.add(0, 4, 3, R.string.desktop_remote_advanced)
-            menu.add(0, 5, 4, R.string.desktop_disconnect_keep_history)
+            menu.add(0, 6, 4, R.string.desktop_switch_computer)
+            menu.add(0, 5, 5, R.string.desktop_disconnect_keep_history)
             setOnMenuItemClickListener {
                 when (it.itemId) {
                     1 -> showKeyboard(true)
                     2 -> screen.resetTransform()
                     3 -> chooseRefreshRate()
                     4 -> { setResult(RESULT_OK, Intent().putExtra(EXTRA_DESKTOP_ID, desktopId)); finish() }
+                    6 -> { setResult(RESULT_OK, Intent().putExtra(EXTRA_PICK_DESKTOP, true)); finish() }
                     5 -> confirmDesktopDisconnect(desktopId) {
                         setResult(RESULT_OK, Intent().putExtra(EXTRA_DISCONNECTED, true))
                         finish()
@@ -652,6 +654,7 @@ class DesktopRemoteControlActivity : Activity(), GalaxySSIMqttClient.Listener {
     companion object {
         const val EXTRA_DESKTOP_ID = "desktop_id"
         const val EXTRA_DISCONNECTED = "desktop_disconnected"
+        const val EXTRA_PICK_DESKTOP = "pick_desktop"
         const val EXTRA_DESKTOP_NAME = "desktop_name"
         const val REQUEST_CONTROL = 6380
     }

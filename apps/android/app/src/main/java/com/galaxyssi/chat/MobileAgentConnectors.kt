@@ -95,7 +95,7 @@ interface AgentConnectorRegistry {
         }
         val capabilities = target.capabilities.toSet()
         val maxParallelRuns = when {
-            target.kind == AgentConnectorKind.AGENT -> AgentConnectorCapacityPolicy.MAX_PARALLEL_RUNS
+            target.kind == AgentConnectorKind.AGENT -> target.desktop?.capacity ?: AgentConnectorCapacityPolicy.MAX_PARALLEL_RUNS
             target.kind == AgentConnectorKind.MODEL &&
                 providerProfile.kind != ProviderProfileKind.LOCAL_MODEL ->
                 AgentConnectorCapacityPolicy.MAX_PARALLEL_RUNS
@@ -161,6 +161,8 @@ interface AgentConnectorRegistry {
         return when {
             "codex" in identity -> "codex-app-server-or-cli"
             "claude" in identity -> "claude-code-cli"
+            "antigravity" in identity -> "antigravity-cli"
+            "grok" in identity -> "grok-build-cli"
             "openclaw" in identity -> "openclaw-cli"
             "hermes" in identity -> "hermes-cli"
             "home-assistant" in identity || "home assistant" in identity -> "home-assistant-api"
@@ -346,8 +348,7 @@ class AppStoreAgentConnectorRegistry(
                     features = registration.protocol.features + contact.optJSONArray("protocol_features").stringSetValues()
                 ),
                 maxParallelRuns = when {
-                    registration.kind == AgentConnectorKind.AGENT ->
-                        AgentConnectorCapacityPolicy.MAX_PARALLEL_RUNS
+                    registration.kind == AgentConnectorKind.AGENT -> registration.maxParallelRuns
                     registration.kind == AgentConnectorKind.MODEL &&
                         registration.providerProfile?.kind != ProviderProfileKind.LOCAL_MODEL ->
                         AgentConnectorCapacityPolicy.MAX_PARALLEL_RUNS
@@ -445,7 +446,8 @@ class AppStoreAgentConnectorRegistry(
                 adapterType = "custom-device-api"
             )
         }
-        return (builtIn + cloudProviders + desktopExtensions + customDevices).distinctBy { it.id }
+        val targets = (builtIn + cloudProviders + desktopExtensions + customDevices).distinctBy { it.id }
+        return MultiDesktopAgents.concrete(targets)
     }
 
     internal fun cloudProviderTargets(
@@ -520,12 +522,21 @@ class AppStoreAgentConnectorRegistry(
     internal fun desktopConnectorTargets(
         contacts: AgentConnectorContactSnapshot = contactSnapshot()
     ): List<AgentCallableTarget> {
+        val paired = GalaxySSILinkProtocol.allServerLinks(appContext).filter { it.paired }.associateBy { it.desktopId }
+        val labels = MultiDesktopAgents.labels(paired.mapValues { (id, link) -> link.desktopName.ifBlank { id } })
+        val samples = paired.mapValues { (_, link) -> DesktopCapacitySignal.read(appContext, link) }
+        val now = System.currentTimeMillis()
         return buildList {
             for (contact in contacts.contacts) {
-                if (contact.optBoolean("deleted", false)) continue
+                if (contact.optBoolean("deleted", false) || DesktopPairingLifecycle.isHistoryOnly(contact)) continue
                 if (contact.optString("delivery_mode") != "pc_connector") continue
                 val id = contact.optString("id").ifBlank { contact.optString("galaxyssi_id") }
                 if (id.isBlank()) continue
+                val desktopId = contact.optString("desktop_id")
+                val link = paired[desktopId] ?: continue
+                if (!link.desktopFingerprint.equals(contact.optString("desktop_fingerprint"), true)) continue
+                if (':' in id && id != "$desktopId:${contact.optString("agent_id")}") continue
+                val label = labels.getValue(desktopId)
                 val kindText = contact.optString("agent_kind").lowercase(Locale.US)
                 val search = "$id $kindText ${contact.optString("name")}".lowercase(Locale.US)
                 val kind = when {
@@ -535,6 +546,18 @@ class AppStoreAgentConnectorRegistry(
                 }
                 val advertisedCapabilities = advertisedCapabilities(contact)
                 val adapterDescriptor = contact.optJSONObject("adapter") ?: JSONObject()
+                val load = samples[desktopId]
+                val lastStatus = contact.optLong("setup_updated_at")
+                val lastSeen = maxOf(lastStatus, load?.measured ?: 0L)
+                val offline = load != null && load.expired(now) && lastStatus <= load.measured
+                val reported = AgentRemoteCapacitySnapshotPolicy.activeRuns(
+                    contact.optInt("active_runs"), 0, lastSeen, now)
+                val desktop = if (kind == AgentConnectorKind.AGENT) DesktopAgentEndpoint(
+                    desktopId, label, reported, AgentConnectorCapacityPolicy.normalize(
+                        contact.optInt("max_parallel_runs", AgentConnectorCapacityPolicy.MAX_PARALLEL_RUNS)),
+                    now - lastSeen in -AgentRemoteCapacitySnapshotPolicy.MAX_CLOCK_SKEW_MILLIS..AgentRemoteCapacitySnapshotPolicy.MAX_AGE_MILLIS,
+                    load?.takeUnless { it.expired(now) }?.percent ?: 0
+                ) else null
                 val capabilities = advertisedCapabilities.ifEmpty { buildList {
                     add(AgentCapability.CHAT)
                     when {
@@ -542,6 +565,12 @@ class AppStoreAgentConnectorRegistry(
                             add(AgentCapability.REASONING)
                             add(AgentCapability.RESEARCH)
                             add(AgentCapability.LIVE_DATA)
+                            add(AgentCapability.CODE)
+                            add(AgentCapability.TASK_EXECUTION)
+                            add(AgentCapability.TOOL_USE)
+                        }
+                        contact.optString("agent_id") in setOf("claude", "gemini", "antigravity", "grok") -> {
+                            add(AgentCapability.REASONING)
                             add(AgentCapability.CODE)
                             add(AgentCapability.TASK_EXECUTION)
                             add(AgentCapability.TOOL_USE)
@@ -568,11 +597,18 @@ class AppStoreAgentConnectorRegistry(
                 add(
                     AgentCallableTarget(
                         id = id,
-                        title = contact.optString("display_name")
+                        title = if (desktop != null && !contact.optBoolean("user_renamed") && contact.optString("agent_name").isNotBlank())
+                            "${contact.optString("agent_name")} · $label" else contact.optString("display_name")
                             .ifBlank { contact.optString("name") }
                             .ifBlank { id },
                         kind = kind,
-                        status = if (contactReady(id, contacts)) AgentConnectorStatus.AVAILABLE else AgentConnectorStatus.DISCONNECTED,
+                        desktop = desktop,
+                        status = when {
+                            contact.optString("setup_status") in setOf("needs_setup", "disabled", "not_installed") ->
+                                AgentConnectorStatus.NEEDS_SETUP
+                            !offline && contactReady(id, contacts) -> AgentConnectorStatus.AVAILABLE
+                            else -> AgentConnectorStatus.DISCONNECTED
+                        },
                         failureDomain = contact.optString("desktop_id").ifBlank { "desktop:$id" },
                         runtimeFailureDomain = adapterDescriptor.optString("failure_domain").ifBlank {
                             val installation = contact.optString("installation_id")
@@ -643,6 +679,8 @@ class AppStoreAgentConnectorRegistry(
         return when {
             "codex" in identity -> "codex-app-server-or-cli"
             "claude" in identity -> "claude-code-cli"
+            "antigravity" in identity -> "antigravity-cli"
+            "grok" in identity -> "grok-build-cli"
             "openclaw" in identity -> "openclaw-cli"
             "hermes" in identity -> "hermes-cli"
             "local-llm" in identity || "local model" in identity -> "local-model-api"

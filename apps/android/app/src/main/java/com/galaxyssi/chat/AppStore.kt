@@ -864,7 +864,7 @@ object AppStore {
         upsertDesktopDeviceContact(context, pairingQr, link, now)
         val agents = pairingQr.optJSONArray("connector_agents")
         if (agents != null && agents.length() > 0) {
-            updateConnectorAgentStatuses(context, agents)
+            updateConnectorAgentStatuses(context, MultiDesktopAgents.scope(agents, desktopId, desktopName, fingerprint))
             return
         }
         val fallbackAgents = JSONArray()
@@ -1099,7 +1099,11 @@ object AppStore {
             contact.put("protocol_features", JSONArray(protocolFeatures.toString()))
         }
         contact.put("setup_status", agent.optString("status", "needs_setup"))
-        contact.put("active_runs", agent.optInt("active_tasks", 0).coerceAtLeast(0))
+        contact.put("active_runs", agent.optInt("active_tasks", 0).coerceAtLeast(
+            if (agent.optString("status") == "busy") 1 else 0))
+        if (agent.optInt("max_parallel_runs") > 0) {
+            contact.put("max_parallel_runs", AgentConnectorCapacityPolicy.normalize(agent.optInt("max_parallel_runs")))
+        }
         contact.put("setup_detail", agent.optString("detail"))
         contact.put("setup_next_step", agent.optString("setup"))
         agent.optJSONObject("reputation")?.let { reputation ->

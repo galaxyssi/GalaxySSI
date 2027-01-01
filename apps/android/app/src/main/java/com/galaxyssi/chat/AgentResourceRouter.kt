@@ -765,13 +765,14 @@ object AgentResourceCatalog {
                 type == AgentResourceType.REMOTE_AGENT || type == AgentResourceType.REMOTE_LOCAL_MODEL ||
                     type == AgentResourceType.REMOTE_MCP || type == AgentResourceType.REMOTE_SKILL
                 ),
-            maxParallelTasks = providerProfile?.maxParallelRuns ?: when (type) {
+            activeTasks = target.desktop?.active ?: 0,
+            maxParallelTasks = target.desktop?.capacity ?: providerProfile?.maxParallelRuns ?: when (type) {
                 AgentResourceType.REMOTE_AGENT -> 4
                 AgentResourceType.CLOUD_MODEL -> 3
                 AgentResourceType.REMOTE_LOCAL_MODEL -> 2
                 else -> 1
             },
-            failureDomain = providerProfile?.failureDomain.orEmpty().ifBlank {
+            failureDomain = target.desktop?.desktopId ?: providerProfile?.failureDomain.orEmpty().ifBlank {
                 target.failureDomain
             }.ifBlank {
                 when (location) {
@@ -806,10 +807,14 @@ class AgentResourceRouter(context: Context) {
             EncryptedAgentRegistry(appContext).list()
         }
         val observedUsage = modelUsageStore.resourceUsageSnapshots()
-        val catalog = AgentResourceCatalog.buildTargets(targets)
-        // A healthy displayed primary wins without ranking alternatives or shadow promotion.
+        val concrete = MultiDesktopAgents.autoTargets(targets)
+        val endpoints = concrete.mapNotNull { target -> target.desktop?.let { target.id to it } }.toMap()
+        val catalog = AgentResourceCatalog.buildTargets(concrete)
+        // With several machines rank all eligible endpoints so an unavailable primary
+        // still has scoped alternatives before a send. A manual selection bypasses Auto.
         val preferred = catalog.firstOrNull { it.targetId == preferredTargetId }
             ?.let { projectRegistration(it, effectiveRegistrations) }
+            ?.takeUnless { endpoints.values.map { endpoint -> endpoint.desktopId }.distinct().size > 1 }
             ?.let { resource -> score(resource, requirements, environment,
                 observedUsage[resource.targetId] ?: GlobalModelResourceUsageSnapshot(resource.targetId), taskBudget) }
             ?.let(AgentStableAutoRoutePolicy::usablePrimary)
@@ -834,7 +839,12 @@ class AgentResourceRouter(context: Context) {
                     observedUsage[resource.targetId] ?: GlobalModelResourceUsageSnapshot(resource.targetId),
                     taskBudget
                 )
-                val preference = preferenceBonus(resource.targetId, preferredTargets)
+                val loadPenalty = endpoints[resource.targetId]?.let { endpoint ->
+                    (if (endpoint.fresh) 0 else 300) + endpoint.machineLoad +
+                        (if (resource.activeTasks > 0) 200 + resource.activeTasks.coerceAtMost(80) else 0)
+                } ?: 0
+                val affinity = if (resource.targetId == preferredTargetId) 15 else 0
+                val preference = preferenceBonus(resource.targetId, preferredTargets) + affinity - loadPenalty
                 val selfCalibration = AgentSelfModelReducer.calibration(
                     model = selfModel,
                     goal = goal,
@@ -890,6 +900,8 @@ class AgentResourceRouter(context: Context) {
     ): AgentResourceDescriptor {
         val exact = registrations.firstOrNull { it.agentId == resource.targetId }
         val canonical = canonicalTargetId(resource.targetId)
+        // A cached generic registration (or another machine) cannot vouch for a scoped endpoint.
+        if (exact == null && resource.targetId.startsWith("desktop_")) return resource
         val registration = exact ?: registrations.firstOrNull { candidate ->
             canonicalTargetId(candidate.agentId) == canonical &&
                 (resource.failureDomain.isBlank() || candidate.failureDomain.isBlank() ||
@@ -906,12 +918,12 @@ class AgentResourceRouter(context: Context) {
             AgentEndpointStatus.UNREACHABLE -> AgentConnectorStatus.DISCONNECTED
         }
         return resource.copy(
-            status = projectedStatus,
+            status = if (resource.status == AgentConnectorStatus.AVAILABLE) projectedStatus else resource.status,
             capabilities = registration.capabilities,
             cost = registration.cost,
             latency = registration.latency,
             trust = registration.trust,
-            activeTasks = registration.activeRuns,
+            activeTasks = maxOf(resource.activeTasks, registration.activeRuns),
             maxParallelTasks = registration.maxParallelRuns,
             failureDomain = registration.failureDomain.ifBlank { resource.failureDomain },
             providerProfile = ProviderProfileCatalog.fromRegistration(
@@ -959,7 +971,7 @@ class AgentResourceRouter(context: Context) {
     private fun canonicalTargetId(targetId: String): String {
         val id = targetId.lowercase(Locale.US)
         return when {
-            id == "claude" || id == "claude-code" -> "claude-code"
+            MultiDesktopAgents.family(id) == "claude" -> "claude-code"
             id == "cloud-models" || id.startsWith("cloud-model:") -> "cloud-models"
             id.contains(":codex") || id == "codex" -> "codex"
             id.contains(":hermes") || id == "hermes" -> "hermes"

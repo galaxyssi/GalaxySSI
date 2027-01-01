@@ -2734,7 +2734,10 @@
     <string name="agent_model_selection_title">Select model</string>
     <string name="agent_model_picker_current">Current conversation</string>
     <string name="agent_model_picker_effort_value">Effort · %1$s</string>
-    <string name="agent_model_picker_auto_detail">Choose by task</string>
+    <string name="agent_model_picker_auto_detail">Choose by task, availability and load</string>
+    <string name="agent_desktop_active">Running · %1$d</string>
+    <string name="desktop_switch_computer">Switch computer</string>
+    <string name="agent_desktop_full">Computer busy</string>
     <string name="agent_model_picker_direct">Direct from phone</string>
     <string name="agent_model_picker_older">Older models</string>
     <string name="agent_model_picker_remember">New chats use your last selection</string>

@@ -1917,9 +1917,10 @@ internal fun MainActivity.stageAgentGoalAttachments(
 internal fun MainActivity.attachmentConnectorAction(goal: String, conversationId: String): AgentAction? {
     val targets = AppStoreAgentConnectorRegistry(this).availableTargets()
     val selection = AgentModelSelectionSettings.selection(this, conversationId)
-    val target = AgentModelSelectionPolicy.selectedTarget(selection, targets)
-        ?: AgentStableAutoRouteStore.target(this, conversationId, targets)
-        ?: return null
+    val target = if (selection.mode == AgentModelSelectionMode.MANUAL) {
+        AgentModelSelectionPolicy.selectedTarget(selection, targets)
+    } else AgentStableAutoRouteStore.target(this, conversationId, targets)
+    if (target == null) return null
     return AgentAction(
         id = "attachment-${target.id}",
         kind = AgentActionKind.CALL_CONNECTOR,

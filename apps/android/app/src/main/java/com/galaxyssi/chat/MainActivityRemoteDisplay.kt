@@ -18,6 +18,10 @@ internal fun MainActivity.openDesktopRemoteControlPage(device: DesktopSecuritySu
 internal fun MainActivity.handleDesktopRemoteControlResult(code: Int, result: Int, data: Intent?): Boolean {
     if (code != DesktopRemoteControlActivity.REQUEST_CONTROL) return false
     if (result == Activity.RESULT_OK) {
+        if (data?.getBooleanExtra(DesktopRemoteControlActivity.EXTRA_PICK_DESKTOP, false) == true) {
+            showDesktopControlPicker(openSingle = false)
+            return true
+        }
         if (data?.getBooleanExtra(DesktopRemoteControlActivity.EXTRA_DISCONNECTED, false) == true) {
             refreshDirectoryContacts()
             showDesktopControlPicker(openSingle = false)
