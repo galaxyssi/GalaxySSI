@@ -1,9 +1,10 @@
 """Only synthetic conversations. No installed Codex, network or phone required."""
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 import base64
 import json
 import os
 import sqlite3
+import subprocess
 from pathlib import Path
 import tempfile
 import threading
@@ -13,7 +14,8 @@ import uuid
 
 from codex_voice_project import ProjectServer, ProjectStop
 from remote_codex import RemoteCodex, ReplyStream
-from remote_codex_composer import NativeComposer, _read_hint
+from remote_codex_composer import NativeComposer, _read_hint, _THREAD_EDITOR
+from remote_codex_listener import submit_loaded
 from remote_codex_hint_vision import PaintedSuggestions
 from remote_codex_content import thread_state
 from remote_codex_index import state_delta
@@ -1113,6 +1115,135 @@ ConvertTo-Json -InputObject @($lines) -Compress
                               (json.dumps({"route": "/local/" + self.thread["id"]}),))
         self.route_db.commit()
 
+    @unittest.skipUnless(os.name == "nt", "Windows UI Automation selector")
+    def test_native_page_ignores_voice_overlay_but_rejects_ambiguous_documents(self):
+        # Run the production predicate on fake UIA documents. No window enumeration.
+        script = r"""
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$t = [Windows.Automation.ControlType]
+function ct($type) { $type }
+function finish($reason) { throw $reason }
+function window($id,$url,$name) {
+    $doc = [pscustomobject]@{Current=@{AutomationId='RootWebArea';Name=$name;IsOffscreen=$false;Value=$url}}
+    $doc | Add-Member ScriptMethod TryGetCurrentPattern {param($pattern,$ref) $ref.Value=$this; return $true}
+    $win = [pscustomobject]@{Current=@{ClassName='Chrome_WidgetWin_1';NativeWindowHandle=$id};Doc=$doc}
+    $win | Add-Member ScriptMethod FindAll { $this.Doc }
+    return $win
+}
+""" + _THREAD_EDITOR + r"""
+$voice = window 11 'app://-/voice.html' 'Project'
+$chat = window 22 'app://-/index.html' 'ChatGPT'
+$other = window 33 'app://-/index.html' 'Project'
+if ((threadPage @($voice,$chat)).handle.ToInt64() -ne 22) { throw 'wrong window' }
+foreach ($case in @(@($voice),@($chat,$other))) {
+    try { threadPage $case; throw 'ambiguous target' }
+    catch { if ($_.Exception.Message -ne 'native_target') { throw } }
+}
+[Console]::WriteLine('checked')
+"""
+        shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        result = subprocess.run([str(shell), "-NoProfile", "-NonInteractive", "-Command", script],
+                                capture_output=True, timeout=20, creationflags=subprocess.CREATE_NO_WINDOW)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), b"checked")
+
+    def test_native_untitled_thread_requires_new_turn_not_previous_matching_text(self):
+        calls = []
+        self.thread.update(name="", preview="")
+        self.thread["turns"][-1]["items"] = [
+            dict(type="userMessage", content=[dict(type="text", text="same text")]),
+            dict(type="agentMessage", text="old reply")]
+
+        def window(op, thread, title, **kw):
+            calls.append((op, thread, title))
+            kw["validate"]()
+            kw["checkpoint"]()
+            return "invoked"
+
+        self.native_setup(window)
+        with patch("remote_codex_composer.time.sleep", side_effect=TimeoutError), self.assertRaisesRegex(
+                ProjectStop, "native_verify"):
+            self.call("send", text="same text", receipt=True)
+        self.assertEqual(calls, [("send", self.thread["id"], "")])
+        self.assertFalse({"running", "done"} & {op for op, _ in self.events})
+
+    def attach_listener(self, *, loaded=True, lost=False, wrong_client=False):
+        from types import SimpleNamespace
+
+        def request(method, params, timeout=3):
+            answer = self.rpc(method, params, timeout)
+            if method == "turn/start" and lost:
+                if wrong_client:
+                    answer["turn"]["items"][0]["clientId"] = "different"
+                raise TimeoutError()
+            return answer
+
+        rpc = SimpleNamespace(request=request, loaded=lambda thread: loaded and thread == self.thread["id"])
+        self.client.composer.listener = lambda env, *args: submit_loaded(rpc, *args)
+
+    def test_native_loaded_listener_sends_without_active_window_and_verifies_reply(self):
+        self.native_setup(lambda *a, **kw: self.fail("must not use the editor"))
+        self.route_db.execute("DELETE FROM settings")
+        self.route_db.commit()
+        self.attach_listener()
+        self.call("send", text="exact mobile text")
+        self.assertEqual(self.events[-1][1]["text"], "reviewed result")
+        self.assertEqual(self.fake.last_turn["input"], [{"type": "text", "text": "exact mobile text"}])
+        self.assertEqual(self.fake.log.count("turn/start"), 1)
+        self.assertFalse({"thread/start", "thread/resume"} & set(self.fake.log))
+
+    def test_native_listener_busy_queues_without_editing_or_starting_twice(self):
+        self.native_setup(lambda *a, **kw: self.fail("no UI fallback while busy"))
+        self.attach_listener()
+        listener = self.client.composer.listener
+
+        def busy_once(*args):
+            self.client.composer.listener = listener
+            with patch.dict(self.thread, status={"type": "active"}, canAcceptDirectInput=False):
+                return listener(*args)
+
+        self.client.composer.listener = busy_once
+        with patch("remote_codex_composer.time.sleep"):
+            self.call("send", text="wait for idle")
+        self.assertIn(("queued", {}), self.events)
+        self.assertEqual(self.fake.log.count("turn/start"), 1)
+        self.assertEqual(self.events[-1][0], "done")
+
+    def test_native_listener_lost_ack_recovers_only_by_client_id(self):
+        self.native_setup(lambda *a, **kw: self.fail("must not retry in editor"))
+        self.attach_listener(lost=True)
+        self.call("send", text="same text")
+        self.assertEqual(self.events[-1][0], "done")
+        self.attach_listener(lost=True, wrong_client=True)
+        with self.assertRaisesRegex(ProjectStop, "native_verify"):
+            self.call("send", text="same text")
+        self.assertEqual(self.fake.log.count("turn/start"), 2)
+
+    def test_native_disconnected_after_checkpoint_never_invokes_window(self):
+        self.native_setup(lambda *a, **kw: self.fail("never fall back after submit"))
+
+        def disconnect(env, project, tip, goal, authorize, checkpoint):
+            checkpoint({})
+            raise OSError()
+
+        self.client.composer.listener = disconnect
+        with self.assertRaisesRegex(ProjectStop, "native_verify"):
+            self.call("send", text="do not duplicate")
+
+    def test_native_listener_down_before_submit_uses_editor(self):
+        calls = []
+        self.native_setup(lambda op, *a, **kw: calls.append(op) or "native_draft")
+
+        def unavailable(*args):
+            raise ConnectionRefusedError()
+
+        self.client.composer.listener = unavailable
+        with self.assertRaisesRegex(ProjectStop, "native_draft"):
+            self.call("send", text="preserve existing draft")
+        self.assertEqual(calls, ["send"])
+
     def test_native_idle_writer_dispatches_phone_text_once_and_recovers_across_restart(self):
         prompt = "exact mobile\ninstruction"
         delivered = []
@@ -1129,6 +1260,7 @@ ConvertTo-Json -InputObject @($lines) -Compress
             return "invoked"
 
         self.native_setup(window)
+        self.attach_listener(loaded=False)
         rid = self.call("send", text=prompt, receipt=True)
         self.assertEqual(self.events[-3:], [("received", {}), ("running", dict(turn_id="native")),
                                               ("done", dict(text="verified", turn_id="native"))])
@@ -1514,6 +1646,105 @@ ConvertTo-Json -InputObject @($lines) -Compress
         self.assertNotIn("thread/start", self.fake.log)
         self.call("history")
         self.assertEqual(self.events[-1][1]["items"][-1]["text"], "reviewed result")
+
+    def test_native_editor_accepts_missing_original_folder_and_keeps_id_across_queue_and_move(self):
+        base = Path(self.thread["cwd"])
+        old, main = base / "retired", base / "GalaxySSI"
+        main.mkdir()
+        self.thread.update(name="Development #1", cwd=str(old), projectId="legacy")
+        rules = [dict(previous=str(old), title="Development", root=str(main))]
+        (base / "voice_project_roots.json").write_text(json.dumps(rules), encoding="utf-8")
+
+        def rpc(method, args, timeout):
+            if method == "project/list":
+                return dict(data=[dict(id="legacy", name="old", roots=[dict(path=str(old))]),
+                                  dict(id="new", name="GalaxySSI", roots=[dict(path=str(main))])])
+            return self.rpc(method, args, timeout)
+
+        self.fake._request = rpc
+        self.catalog = self.call("list", catalog="", view="active")
+        data = self.events[-1][1]
+        row = next(r for r in data["entries"] if r["thread"] == self.thread["id"])
+        self.assertEqual((row["project_ref"], row["folder"]), (data["projects"][1]["ref"], "GalaxySSI"))
+        self.assertNotIn("branch_required", row)
+        self.assertNotIn(str(old), str(row))
+        submitted = []
+
+        def window(op, thread, title, *, validate, goal, checkpoint):
+            self.assertEqual((op, thread), ("send", self.thread["id"]))
+            validate()
+            if self.thread["cwd"] == str(old):
+                self.thread.update(cwd=str(main), name="Renamed")
+                return "busy"
+            checkpoint()
+            submitted.append(goal)
+            self.thread["turns"].append(dict(id="native", status="completed", items=[
+                dict(type="userMessage", content=[dict(type="text", text=goal)]),
+                dict(type="agentMessage", text="verified")]))
+            return "invoked"
+
+        self.native_setup(window)
+        prompt = "  \u63d0\u4ea4\u65b0\u7684PR\n"
+        with patch("remote_codex_composer.time.sleep"), patch("codex_voice_project.project_directory",
+                side_effect=AssertionError("native submission must not open a checkout")):
+            self.call("history")
+            self.call("send", text=prompt, receipt=True)
+            self.assertEqual([op for op, _ in self.events[-4:]], ["received", "queued", "running", "done"])
+            self.call("history")
+        self.assertEqual(submitted, [prompt])
+        self.assertFalse(old.exists())
+        self.assertFalse(set(self.fake.log) & {"thread/start", "thread/resume", "turn/start"})
+        with closing(sqlite3.connect(base / "synthetic.sqlite")) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM voice_receipt_targets").fetchone()[0], 0)
+
+    def test_moved_thread_preserves_explicit_native_project_with_no_registered_root(self):
+        base = Path(self.thread["cwd"])
+        old, main = base / "old", base / "GalaxySSI"
+        self.thread.update(cwd=str(old), name="Development #1")
+        # The same retired Windows folder may be stored with an extended-length prefix.
+        self.other.update(cwd=("\\\\?\\" if os.name == "nt" else "") + str(old), name="Development #5")
+        (base / "voice_project_roots.json").write_text(json.dumps([
+            dict(previous=str(old), title="Development", root=str(main))]), encoding="utf-8")
+        home = Path(self.fake.env["CODEX_HOME"])
+        home.mkdir()
+        (home / ".codex-global-state.json").write_text(json.dumps({
+            "thread-project-assignments": {row["id"]: dict(projectKind="local", projectId="current")
+                                           for row in (self.thread, self.other)}
+        }), encoding="utf-8")
+
+        def rpc(method, args, timeout):
+            if method == "project/list":
+                return dict(data=[dict(id="current", name="GalaxySSI", roots=[])])
+            return self.rpc(method, args, timeout)
+
+        self.fake._request = rpc
+        self.catalog = self.call("list", catalog="", view="active")
+        data = self.events[-1][1]
+        self.assertEqual({row["thread"] for row in data["entries"]}, {self.thread["id"], self.other["id"]})
+        for row in data["entries"]:
+            self.assertEqual(row["project_ref"], data["projects"][0]["ref"])
+            self.assertEqual(row["folder"], "GalaxySSI")
+            self.assertNotIn("branch_required", row)
+
+    def test_native_thread_needs_no_mapping_but_revalidates_the_original_identity(self):
+        self.thread["cwd"] = str(Path(self.thread["cwd"]) / "missing")
+        self.catalog = self.call("list", catalog="")
+        attempts = []
+
+        def window(op, thread, title, **kw):
+            attempts.append(thread)
+            self.thread["createdAt"] += 1
+            kw["validate"]()
+            self.fail("thread identity changed before clicking send")
+
+        self.native_setup(window)
+        with self.assertRaisesRegex(ProjectStop, "native_target"):
+            self.call("send", text="test", receipt=True)
+        self.assertEqual(attempts, [self.thread["id"]])
+        with self.assertRaisesRegex(ProjectStop, "native_target"):
+            self.call("send", text="different")
+        self.assertEqual(len(attempts), 1)
+        self.assertFalse(set(self.fake.log) & {"thread/start", "thread/resume", "turn/start"})
 
     def test_relocated_thread_resumes_natively_without_a_branch_prompt_or_cwd_override(self):
         base = Path(self.thread["cwd"])

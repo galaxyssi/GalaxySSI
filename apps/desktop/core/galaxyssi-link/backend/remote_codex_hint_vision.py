@@ -161,7 +161,7 @@ public static class InlineHint {
     }
 }
 '@
-$win = $app.MainWindowHandle
+$win = $ownerHandle
 function verifyEditor {
     if (![InlineHint]::Active($win) -or $edit.Current.IsOffscreen -or $edit.Current.IsPassword -or
         $edit.Current.BoundingRectangle -ne $bounds -or

@@ -50,8 +50,49 @@ def project_directory(value):
     return real
 
 
+class _ThreadReader:
+    def metadata(self, request):
+        return self.check(request("thread/read", dict(threadId=self.thread, includeTurns=False), 20))
+
+    def read_tip(self, request, prior=None):
+        """Browser sends need only the tail, not the voice recovery ledger's full prefix."""
+        row = self.metadata(request)
+        limit = 1 if prior is None else 2
+        page = request("thread/turns/list", dict(threadId=self.thread, sortDirection="desc",
+                       limit=limit, itemsView="notLoaded" if prior is None else "full"), 20)
+        turns = page.get("data")
+        require(isinstance(turns, list) and len(turns) <= limit, "project_unavailable")
+        if prior is not None:
+            # The new turn must immediately follow the pre-submit tip. A stale page,
+            # another writer or an ambiguous timeout never authorizes another write.
+            if prior:
+                require(turns, "project_unconfirmed")
+                if turns[0].get("id") in prior:
+                    turns = turns[:1]
+                else:
+                    require(len(turns) == 2 and turns[1].get("id") in prior, "project_unconfirmed")
+            else:
+                require(len(turns) <= 1 and not page.get("nextCursor"), "project_unconfirmed")
+        return dict(row, turns=turns[::-1])
+
+
 @dataclass(frozen=True)
-class Project:
+class NativeThread(_ThreadReader):
+    """Target for a loaded owner or its editor. No checkout, filesystem access or resume authority."""
+    thread: str
+    created: int
+
+    def check(self, response):
+        row = response.get("thread")
+        Project.check_identity(row)
+        require(row["id"] == self.thread and row["createdAt"] == self.created
+                and row.get("originator") != "galaxyssi-remote-chat", "native_target")
+        require(not row.get("archived"), "project_archived")
+        return row
+
+
+@dataclass(frozen=True)
+class Project(_ThreadReader):
     thread: str
     cwd: str
     directory_id: str
@@ -108,27 +149,6 @@ class Project:
 
     def read(self, request):
         return self.check(request("thread/read", {"threadId": self.thread, "includeTurns": True}, 20))
-
-    def read_tip(self, request, prior=None):
-        """Browser sends need only the tail, not the voice recovery ledger's full prefix."""
-        row = self.check(request("thread/read", dict(threadId=self.thread, includeTurns=False), 20))
-        limit = 1 if prior is None else 2
-        page = request("thread/turns/list", dict(threadId=self.thread, sortDirection="desc",
-                       limit=limit, itemsView="notLoaded" if prior is None else "full"), 20)
-        turns = page.get("data")
-        require(isinstance(turns, list) and len(turns) <= limit, "project_unavailable")
-        if prior is not None:
-            # The new turn must immediately follow the pre-submit tip. A stale page,
-            # another writer or an ambiguous timeout never authorizes another write.
-            if prior:
-                require(turns, "project_unconfirmed")
-                if turns[0].get("id") in prior:
-                    turns = turns[:1]
-                else:
-                    require(len(turns) == 2 and turns[1].get("id") in prior, "project_unconfirmed")
-            else:
-                require(len(turns) <= 1 and not page.get("nextCursor"), "project_unconfirmed")
-        return dict(row, turns=turns[::-1])
 
 
 class ProjectServer(CodexAppServer):

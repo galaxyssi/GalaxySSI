@@ -117,7 +117,7 @@ class Sidebar:
                 sourceKinds=["cli", "vscode", "appServer"], sortKey="recency_at"), 8)
         except (TimeoutError, RuntimeError):
             return []
-        known = {c.thread: c for c in rows}
+        positions = {c.thread: index for index, c in enumerate(rows)}
         entries = []
         for row in result["data"]:
             require(active(), "project_access_revoked")
@@ -125,14 +125,21 @@ class Sidebar:
                 chat = Conversation.from_row(row, False)
             except ProjectStop:
                 continue
-            existing = known.get(chat.thread)
-            if existing:
-                if existing.archived or existing.created != chat.created or existing.directory != chat.directory:
+            position = positions.get(chat.thread)
+            if position is not None:
+                existing = rows[position]
+                if existing.archived or existing.private_chat or existing.created != chat.created:
                     continue
-                chat = existing
+                if (existing.directory, existing.title, existing.project_id) != (
+                        chat.directory, chat.title, chat.project_id):
+                    chat = chat.located(roots)
+                    rows[position] = chat
+                    self.memberships.pop(chat.thread, None)
+                else:
+                    chat = existing
             else:
                 chat = chat.located(roots)
-                known[chat.thread] = chat
+                positions[chat.thread] = len(rows)
                 rows.append(chat)
             self.observe(row, (result.get("readStates") or {}).get(chat.thread))
             entries.append(self.entry(chat))
@@ -144,6 +151,16 @@ class Sidebar:
         return self.memberships[chat.thread]
 
     def _membership(self, chat):
+        # Explicit repository moves are display aliases, never a checkout for execution.
+        if chat.root and not chat.checkout:
+            refs = self.roots.get(directory(chat.root), set())
+            if len(refs) == 1:
+                return next(iter(refs))
+            # A project may be manually assigned in Codex with no matching root.
+            assigned = self.refs.get(chat.project_id or self.assigned.get(chat.thread))
+            if assigned and any(p["ref"] == assigned and p["name"] == chat.folder for p in self.projects):
+                return assigned
+            return ""
         if chat.project_id:
             return self.refs.get(chat.project_id, "")
         if chat.thread in self.assigned:
@@ -163,8 +180,9 @@ class Sidebar:
         # A branch is display metadata here. Only the voice workflow asks for a checkout.
         record.pop("branch_required", None)
         record.update(self.labels.get(chat.thread, {}))
+        fallback = chat.folder if chat.root and not chat.checkout else ""
         record.update(thread=chat.thread, project_ref=ref,
-                      folder=next((p["name"] for p in self.projects if p["ref"] == ref), ""))
+                      folder=next((p["name"] for p in self.projects if p["ref"] == ref), fallback))
         if not chat.archived and chat.thread in self.pins:
             record["pin"] = self.pins[chat.thread]
         return record
