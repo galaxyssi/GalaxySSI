@@ -27,6 +27,7 @@ internal class CodexRealtimeCall(
     private val activity: MainActivity,
     val conversation: String,
     private val meeting: MeetingCaptionsDialog,
+    private val skydive: SkydiveSession? = null,
     private val onEnd: () -> Unit
 ) {
     // A peer's audio policy must not change when the user selects a different scene.
@@ -96,7 +97,7 @@ internal class CodexRealtimeCall(
 
     private fun startPeer() {
         if (ended) return
-        if (chat && recovery.target != null && (activity.runtimePlaintextCleared ||
+        if (chat && recovery.target != null && ((activity.runtimePlaintextCleared && skydive?.inApp != true) ||
                 activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED))
             return finish(R.string.codex_voice_failed)
         val attempt = recovery.generation
@@ -149,7 +150,7 @@ internal class CodexRealtimeCall(
     private fun createPeer() {
         val view = WebView(activity)
         peer = view
-        if (chat) {
+        if (chat && skydive == null) {
             val client = PairedVoiceTaskClient(activity, conversation, requireNotNull(link))
             val speech = VoiceResultSpeech(activity, meeting, view) {
                 connected && !ended && !activity.runtimePlaintextCleared && client.current() &&
@@ -324,7 +325,7 @@ internal class CodexRealtimeCall(
                 }
                 android.util.Log.i("GalaxySSIVoice", "History prepared items=$historyItems saved=$saved")
             }
-            if (!target.offer(sdp, !chat, phone = phone) {
+            if (!target.offer(sdp, !chat, phone = phone, skydive = skydive != null, global = skydive?.global == true) {
                 history?.takeIf {
                     !activity.runtimePlaintextCleared && activity.agentTranscriptStore.conversation(conversation)?.let { latest ->
                         latest.id == conversation && latest.status == AgentConversationStatus.ACTIVE &&
@@ -351,6 +352,7 @@ internal class CodexRealtimeCall(
                     "offer" -> offer(view, value)
                     "connected" -> if (!connected) {
                         connected = true
+                        skydive?.connected()
                         if (ownsService) RealtimeVoiceService.markConnected(conversation)
                         activity.handler.removeCallbacks(timeout)
                         if (phone) link?.startMeetingHeartbeat()
@@ -404,6 +406,13 @@ internal class CodexRealtimeCall(
     private fun receive(message: JSONObject) {
         if (ended) return
         when (message.optString("op")) {
+            "skydive" -> {
+                val current = link ?: return
+                if (connected && chat && !meeting.microphoneOff && !meeting.restoringMicrophone)
+                    skydive?.execute(message) { token, result ->
+                        if (!ended && connected && link === current) current.skydiveResult(token, result)
+                    }
+            }
             "limits", "limits_denied" -> if (connected) meeting.receiveLimits(message)
             "task_proposal" -> if (connected && chat) handoff?.offer(message)
             "task_question", "task_question_closed" -> if (connected && chat) handoff?.clarification(message)
@@ -419,6 +428,8 @@ internal class CodexRealtimeCall(
                 }
             }
             "answer" -> {
+                if (skydive != null && message.opt("skydive_v1") != true) return finish(R.string.skydive_update)
+                if (skydive?.global == true && message.opt("skydive_phone_v1") != true) return finish(R.string.skydive_update)
                 if (!chat && message.optString("mode") != "meeting")
                     return finish(R.string.meeting_update_desktop)
                 val answer = message.optString("sdp")
@@ -500,6 +511,7 @@ internal class CodexRealtimeCall(
     }
 
     private fun releasePeer() {
+        skydive?.disconnected()
         connected = false
         phoneStream?.cancel()
         activity.handler.removeCallbacks(timeout)

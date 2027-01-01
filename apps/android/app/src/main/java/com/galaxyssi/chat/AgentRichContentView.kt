@@ -678,6 +678,7 @@ class AgentRichContentView(
                 ).apply { bottomMargin = dp(5) })
             }
             val image = ImageView(activity).apply {
+                setTag(R.id.skydiveRole, "visual")
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 contentDescription = displayTitle
                 background = roundedBackground(

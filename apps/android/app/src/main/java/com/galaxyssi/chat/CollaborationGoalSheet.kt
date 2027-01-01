@@ -42,8 +42,8 @@ internal class CollaborationGoalSheet(
     private val surface = host.getColor(R.color.surface_bg)
     private var mode = initialMode
     val objective = field(R.string.collaboration_goal_objective, maxOf(4000, draft.length)).apply { setText(draft) }
-    private val result = field(R.string.collaboration_goal_result, 360)
-    private val limits = field(R.string.collaboration_goal_limits, 360)
+    private val result = field(R.string.collaboration_goal_result, 360).apply { setTag(R.id.skydiveRole, "draft") }
+    private val limits = field(R.string.collaboration_goal_limits, 360).apply { setTag(R.id.skydiveRole, "draft") }
     private val headcount = if (existingTeam) null else field(R.string.collaboration_size_auto, 12).apply {
         inputType = InputType.TYPE_CLASS_NUMBER
         setSingleLine(true)

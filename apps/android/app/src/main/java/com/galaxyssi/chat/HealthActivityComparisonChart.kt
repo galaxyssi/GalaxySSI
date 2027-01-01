@@ -122,6 +122,8 @@ internal class HealthActivityComparisonChart(
         else area.left + area.width() * index / data.current.lastIndex
     private fun yAt(value: Long) = area.bottom - area.height() * (value / maximum).toFloat()
 
+    internal fun visibleSeries() = data.current.indices.joinToString("; ") { pointLabel(it) }
+
     private fun pointLabel(index: Int) = context.getString(R.string.health_activity_point_value, dateLabels[index],
         data.current[index]?.let { healthActivityAmount(context, kind, it) }
             ?: context.getString(R.string.health_activity_day_unrecorded))

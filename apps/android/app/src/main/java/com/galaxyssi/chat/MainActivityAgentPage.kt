@@ -474,6 +474,7 @@ private fun MainActivity.configureAgentPageControls() {
         else showAgentModelSelectionPage()
     }
     agentSettingsButton.setOnClickListener { showMainTab(PAGE_SETTINGS) }
+    findViewById<View>(R.id.agentActionSkydive).setOnClickListener { agentVoiceConversation?.toggleSkydive() }
     findViewById<View>(R.id.agentInsightBar).setOnClickListener { showGlobalInsightsDialog() }
     agentMemoryCaptureButton.setOnClickListener {
         val next = !mobileNativeAgent.safetySettings().memoryCapture

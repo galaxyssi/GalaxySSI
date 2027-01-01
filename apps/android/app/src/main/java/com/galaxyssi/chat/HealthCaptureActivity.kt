@@ -86,6 +86,7 @@ class HealthCaptureActivity : Activity() {
     private var originalSaveDialog: AlertDialog? = null
     private var savingOriginal = false
     private var preview: android.app.Dialog? = null
+    internal val skydivePreview get() = preview?.takeIf { it.isShowing }
     private var sourceView: HealthReviewSourceView? = null
     private var sourceBitmap: Bitmap? = null
     private var sourceDialog: HealthReviewSourceDialog? = null

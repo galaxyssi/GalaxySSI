@@ -16,6 +16,7 @@ from codex_app_server import CodexAppServer
 from codex_phone_policy import isolated_phone_config
 import remote_codex_voice as composer_voice
 import private_voice_messages as private_voice
+import skydive_voice
 from codex_limits import LIMITS_TOOL, LIMITS_PROMPT, CALL_USAGE_PROMPT, format_quota
 from voice_project_router import PROJECT_PROMPT, PROJECT_TOOL, ProjectRouter
 from voice_agent_handoff import (TASK_TOOL, TASK_PROMPT, TASK_INSTRUCTIONS, ProposalStatus, VoiceAgentHandoff,
@@ -141,6 +142,12 @@ class VoiceServer(CodexAppServer):
         method = message.get("method")
         params = message.get("params") or {}
         if "id" in message:
+            if (method == "item/tool/call" and getattr(self, "skydive", False)
+                    and self.voice_thread and params.get("threadId") == self.voice_thread
+                    and params.get("tool") == skydive_voice.TOOL["name"]):
+                self.signals.put(("skydive", {"request": message["id"], "args": params.get("arguments"),
+                                              "call_id": params.get("callId")}))
+                return
             if (method == "item/tool/call" and getattr(self, "quota_enabled", False)
                     and self.voice_thread and params.get("threadId") == self.voice_thread
                     and params.get("tool") == LIMITS_TOOL["name"] and params.get("arguments") == {}):
@@ -305,13 +312,15 @@ class VoiceServer(CodexAppServer):
     def negotiate(self, offer, cwd, *, meeting=False, display=False, tasks=False, history=None, controls=False,
                   questions=False, prior=False, usage=False, phone_results=False, prior_stop=False,
                   reply_context=False, project_enabled=False, prefer_live=True, composer=None, quota=False,
-                  private_enabled=False):
+                  private_enabled=False, skydive=False, skydive_phone=False):
         self.signals = queue.SimpleQueue()
         self.voice_thread = ""
         self.dialogue = [] if meeting else _validated_history(history)
         self.composer = composer if not meeting else None
         self.quota_enabled = quota and not meeting
-        self.display = display and not meeting and not self.composer
+        self.skydive = skydive and display and not meeting and not self.composer
+        self.skydive_phone = self.skydive and skydive_phone
+        self.display = display and not meeting and not self.composer and not self.skydive
         self.tasks_enabled = tasks and self.display
         self.controls_enabled = controls and self.tasks_enabled
         self.reply_context = reply_context and self.controls_enabled
@@ -327,9 +336,15 @@ class VoiceServer(CodexAppServer):
             instructions = f"You are the voice interface for {destination}." + composer_voice.RULES
         elif not meeting:
             # Only the provider's hosted search, never general network or host access.
-            config["web_search"] = "live"
+            config["web_search"] = "disabled" if self.skydive else "live"
             instructions = VOICE_INSTRUCTIONS
         tools = []
+        if self.skydive_phone:
+            tools.append(skydive_voice.PHONE_TOOL)
+            instructions = skydive_voice.PHONE_RULE
+        elif self.skydive:
+            tools.append(skydive_voice.TOOL)
+            instructions += skydive_voice.RULE
         if self.quota_enabled:
             tools.append(LIMITS_TOOL)
             instructions += LIMITS_PROMPT
@@ -373,6 +388,10 @@ class VoiceServer(CodexAppServer):
         }, timeout=12)
         self.voice_thread = thread["thread"]["id"]
         options = {"clientManagedHandoffs": False, "prompt": VOICE_PROMPT, "voice": LIVE_VOICE_NAME}
+        if self.skydive_phone:
+            options["prompt"] = skydive_voice.PHONE_RULE
+        elif self.skydive:
+            options["prompt"] += skydive_voice.RULE
         if self.composer:
             options["prompt"] = instructions
         elif self.quota_enabled:
@@ -497,6 +516,7 @@ class Call:
     question_slot: threading.Lock = field(default_factory=threading.Lock)
     meeting_keepalive: bool = False
     composer: composer_voice.ComposerRelay | None = None
+    skydive: skydive_voice.Relay | None = None
     last_pulse: int = 0
 
     def control_deadline(self):
@@ -882,6 +902,15 @@ class VoiceCalls:
                         fields.pop("goal", None)  # Only the phone can supply the new utterance.
             return publish({"type": "codex_voice_event", "session_id": key, "op": event, **fields})
 
+        if op == "skydive_result":
+            if not authorized():
+                return
+            with self.lock:
+                current = self.calls.get(route)
+                if (current and current.skydive and current.key == key and current.binding == binding
+                        and not current.stopped.is_set() and current.expires > now):
+                    current.skydive.receive(payload)
+            return
         if op == "alive":
             if not authorized():
                 return
@@ -1023,7 +1052,9 @@ class VoiceCalls:
                     meeting_keepalive=mode == "meeting" and payload.get("meeting_keepalive_v1") is True,
                     composer=composer_voice.ComposerRelay(composer) if composer else None,
                     display=not composer and mode == "voice" and payload.get("display_text") is True)
-                if call.display and payload.get("agent_tasks") is True:
+                if call.display and payload.get("skydive_v1") is True:
+                    call.skydive = skydive_voice.Relay(phone=payload.get("skydive_phone_v1") is True)
+                elif call.display and payload.get("agent_tasks") is True:
                     call.controls = payload.get("task_control_v1") is True
                     call.handoff = VoiceAgentHandoff(payload.get("language") == "zh",
                         direct_relay=call.controls and payload.get("direct_codex_v1") is True
@@ -1065,6 +1096,8 @@ class VoiceCalls:
 
                     def negotiate():
                         return server.negotiate(offer, cwd, meeting=call.meeting, display=call.display,
+                                     **({"skydive": True} if call.skydive else {}),
+                                     **({"skydive_phone": True} if call.skydive and call.skydive.phone else {}),
                                      **({"quota": True} if call.quota_authorized and call.quota_authorized() else {}),
                                      **({"composer": call.composer.kind} if call.composer else {}),
                                      **({"prefer_live": False} if using_default and not call.meeting else {}),
@@ -1105,6 +1138,10 @@ class VoiceCalls:
                     relay_receipts = {}
                     delayed = False
                     while not call.stopped.is_set() and time.monotonic() < call.control_deadline():
+                        if call.skydive and call.skydive.pending:
+                            if not authorized():
+                                return
+                            call.skydive.advance(server)
                         if call.composer:
                             if not authorized():
                                 return
@@ -1156,7 +1193,8 @@ class VoiceCalls:
                                     pending.pop(token)
                                     server.display_receipt(request, False)
                         try:
-                            waiting = pending or relay_receipts or (call.controls and call.handoff.controls)
+                            waiting = pending or relay_receipts or (call.controls and call.handoff.controls) or (
+                                call.skydive and call.skydive.pending)
                             event, params = server.signals.get(timeout=0.1 if waiting else 0.5)
                         except queue.Empty:
                             if not server.is_ready() or not authorized():
@@ -1165,6 +1203,12 @@ class VoiceCalls:
                         if call.stopped.is_set() or not authorized():
                             return
                         project_key = None
+                        if event == "skydive" and call.skydive:
+                            if answered:
+                                call.skydive.submit(server, params, emit)
+                            else:
+                                skydive_voice.reply(server, params["request"], {"error": "not_connected"})
+                            continue
                         if event == "limits" and answered and call.quota_authorized:
                             def respond(result, request=params["request"], peer=server):
                                 peer.signals.put(("limits_ready", (request, result["snapshot"])))
@@ -1213,6 +1257,10 @@ class VoiceCalls:
                         if event == "sdp" and not answered:
                             history = None
                             mode = {"mode": "meeting"} if call.meeting else {}
+                            if call.skydive:
+                                mode["skydive_v1"] = True
+                                if call.skydive.phone:
+                                    mode["skydive_phone_v1"] = True
                             if call.composer:
                                 mode["composer_v1"] = call.composer.kind
                             if call.meeting_keepalive:

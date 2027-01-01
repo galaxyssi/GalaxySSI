@@ -53,6 +53,8 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
     private var foreground = false
     private var pendingPermission = false
     private var pendingCodex: String? = null
+    private var pendingSkydive = false
+    private var skydive: SkydiveSession? = null
     private var realtime: CodexRealtimeCall? = null
     internal var meeting: MeetingCaptionsDialog? = null
         private set
@@ -299,7 +301,7 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
     }
 
     internal fun updateVoiceIcon() {
-        val live = inRealtimeChat()
+        val live = skydive == null && inRealtimeChat()
         val micOff = live && meeting?.microphoneOff == true
         entry.isSelected = session.active || live
         val label = when {
@@ -344,6 +346,10 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
             wakeArmed = false
             if (session.active) pauseMicrophone(preserveNews = newsPlayback.playing) else activity.releaseWakeWordEngine()
             if (realtime == null) communicationAudio.release()
+        } else if (pendingSkydive &&
+            activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            pendingSkydive = false
+            toggleSkydive()
         } else if (pendingCodex != null &&
             activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             resumeCodex()
@@ -426,6 +432,10 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
     }
 
     private fun restoreChat(): Boolean {
+        if (skydive != null) {
+            Toast.makeText(activity, R.string.skydive_busy, Toast.LENGTH_SHORT).show()
+            return true
+        }
         val dialog = meeting?.takeIf { it.canRunInBackground || it.minimized } ?: return false
         val owner = dialog.ownerConversation ?: return false
         if (!hasAgentSurface() || owner != activity.agentTranscriptStore.activeConversation().id) {
@@ -438,12 +448,43 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
         return true
     }
 
-    private fun openVoice() {
+    fun toggleSkydive() {
+        if (skydive != null) {
+            meeting?.dismiss()
+            return
+        }
+        if (!foreground || !hasAgentSurface() || pendingSkydive) return
+        if (meeting != null || realtime != null || pendingCodex != null || session.active || CodexVoiceLink.inUse) {
+            Toast.makeText(activity, R.string.skydive_busy, Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!activity.ensureRecordPermission()) {
+            pendingSkydive = true
+            return
+        }
+        val settings = activity.getSharedPreferences("galaxyssi_voice_conversation", 0)
+        val available = GalaxySSIAccessibilityService.isActive()
+        if (available && settings.getBoolean("skydive_global_v1", false)) {
+            openVoice(assist = true, global = true)
+            return
+        }
+        android.app.AlertDialog.Builder(activity).setTitle(R.string.skydive_global)
+            .setMessage(if (available) R.string.skydive_global_detail else R.string.skydive_service)
+            .setNegativeButton(R.string.skydive_local) { _, _ -> openVoice(assist = true) }
+            .setPositiveButton(R.string.skydive_enable) { _, _ ->
+                if (available && GalaxySSIAccessibilityService.isActive()) {
+                    settings.edit().putBoolean("skydive_global_v1", true).apply()
+                    openVoice(assist = true, global = true)
+                } else ScreenAssistantConnection.openSystemSettings(activity)
+            }.show()
+    }
+
+    private fun openVoice(assist: Boolean = false, global: Boolean = false) {
         if (foreground && restoreChat()) return
         if (!foreground || !hasAgentSurface() || meeting != null || realtime != null || pendingCodex != null) return
         val store = activity.agentTranscriptStore
         val id = store.activeConversation().id
-        val scene = MeetingScene.saved(activity)
+        val scene = if (assist) MeetingScene.CHAT else MeetingScene.saved(activity)
         val journal = MeetingAgentJournal(store, id, activity.getString(
             if (scene == MeetingScene.CHAT) scene.title else R.string.meeting_title
         )) {
@@ -458,6 +499,8 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
             closeCodex()
         }, journal) {
             pendingCodex = null
+            skydive?.close()
+            skydive = null
             meeting = null
             if (journal.transcript.lines.isNotEmpty() && activity.agentRenderedConversationId == id &&
                 !activity.isFinishing && !activity.isDestroyed) {
@@ -469,8 +512,13 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
             refreshWake()
         }
         meeting = dialog
+        if (assist) skydive = SkydiveSession(activity, global) { dialog.dismiss() }
         refreshWake()
         dialog.open(scene)
+        if (assist && meeting === dialog) {
+            if (realtime != null && dialog.minimize()) skydive?.start()
+            else dialog.dismiss()
+        }
     }
 
     private fun startCodex() {
@@ -500,10 +548,11 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
             refreshWake()
             return
         }
-        val call = CodexRealtimeCall(activity, conversation, dialog) {
+        val call = CodexRealtimeCall(activity, conversation, dialog, skydive) {
             realtime = null
             lastStatus = ""
             if (!dialog.phone) communicationAudio.release()
+            if (skydive != null && meeting === dialog) dialog.dismiss()
             render()
             refreshWake()
         }
@@ -539,6 +588,13 @@ internal class AgentVoiceConversation(private val activity: MainActivity) {
     }
 
     fun onPermission(granted: Boolean): Boolean {
+        if (pendingSkydive) {
+            pendingSkydive = false
+            if (granted) {
+                if (foreground) toggleSkydive() else pendingSkydive = true
+            } else Toast.makeText(activity, R.string.voice_call_permission, Toast.LENGTH_SHORT).show()
+            return true
+        }
         if (pendingCodex != null) {
             if (!granted) {
                 pendingCodex = null

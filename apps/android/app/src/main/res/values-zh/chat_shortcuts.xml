@@ -1,4 +1,25 @@
 <resources>
+    <string name="skydive_stop">停止 Skydive</string>
+    <string name="skydive_global">允许 Skydive 跨应用操作？</string>
+    <string name="skydive_global_detail">仅在 Skydive 运行时，语音助手可通过配对电脑读取当前应用的可见文字，并按你的指令操作控件。轻点悬浮按钮即可停止。</string>
+    <string name="skydive_enable">启用跨应用操作</string>
+    <string name="skydive_local">仅在 GalaxySSI 内使用</string>
+    <string name="skydive_service">请开启 GalaxySSI 无障碍服务以使用跨应用操作。</string>
+    <string name="skydive_allow_once">仅允许这一次</string>
+    <string name="skydive_pick_app">要打开哪个应用？</string>
+    <string name="skydive_confirm_action">%1$s · %2$s\n%3$s</string>
+    <string name="skydive_read_once">仅本次分享给语音助手？\n%1$s</string>
+    <string name="skydive_click">点击</string>
+    <string name="skydive_long">长按</string>
+    <string name="skydive_replace">替换已有文字</string>
+    <string name="skydive_unnamed">未命名控件</string>
+    <string name="skydive_contacts">联系人</string>
+    <string name="skydive_sms">最近短信</string>
+    <string name="skydive_sample">单次传感器读数</string>
+    <string name="skydive_window">仅本次将当前应用窗口分享给语音助手？</string>
+    <string name="skydive_busy">请先结束当前语音，再切换模式。</string>
+    <string name="skydive_update">当前电脑不支持 Skydive，请更新 GalaxySSI Desktop。</string>
+    <string name="skydive_share">仅本次将这张图表或图片分享给语音助手分析？</string>
     <string name="chat_shortcut_feed">动态</string>
     <string name="chat_shortcut_new">新会话</string>
     <string name="chat_shortcut_sessions">会话</string>
