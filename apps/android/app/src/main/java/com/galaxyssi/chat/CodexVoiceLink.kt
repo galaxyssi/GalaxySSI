@@ -191,6 +191,7 @@ internal class CodexVoiceLink(
                     data.put("display_text", true).put("skydive_v1", true).put("skydive_pointer_v1", true)
                         .put("language", language).put("skydive_keepalive_v1", true)
                     if (global) data.put("skydive_phone_v1", true).put("skydive_controls_v1", true)
+                        .put("skydive_back_v1", true)
                     if (global && android.os.Build.VERSION.SDK_INT >= 34)
                         data.put("skydive_window_tap_v1", true)
                     if (video) {

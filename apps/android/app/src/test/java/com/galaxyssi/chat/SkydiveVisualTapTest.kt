@@ -16,6 +16,62 @@ class SkydiveVisualTapTest {
     private val page = PhoneUiSnapshot(42, "fixture", "1", listOf(panel, button), false, viewport = "10 80 1090 2340")
     private val policy = SkydiveVisualTap
 
+    private val arrow = button.copy(bounds = "840,2070,960,2190", description = "Navigate up", offersClick = true)
+
+    @Test fun compactVirtualIconIsNotTheTitleRecognizedAcrossIt() {
+        val view = page.copy(nodes = listOf(panel.copy(text = "Menu"), arrow))
+        assertEquals("conflicting_label", policy.resolveAt(view, window, target.box.center, listOf(target)).reason)
+        val icon = requireNotNull(policy.describedIcon(view, window, target.box.center))
+        assertTrue(icon.contains(target.box.center))
+        assertEquals(arrow, SkydiveScene.namedButton(view, view, "返回"))
+        assertEquals(arrow, SkydiveScene.namedButton(page.copy(nodes = listOf(panel, arrow)),
+            page.copy(nodes = listOf(panel, arrow)), "Back"))
+        assertNull(SkydiveScene.namedButton(view, view, "callback"))
+        assertNull(policy.describedIcon(view, window, SkydiveGesture.Point(410f, 420f)))
+    }
+
+    @Test fun onlyProvenForegroundIconIsEligibleAndAllHitRisksStillCount() {
+        val lower = panel.copy(path = "0/1", drawingOrder = 1)
+        val upper = arrow.copy(drawingOrder = 2)
+        fun icon(vararg nodes: PhoneUiNode) = policy.describedIcon(page.copy(nodes = nodes.toList()), window, target.box.center)
+        assertNotNull(icon(upper, lower))
+        assertNull(icon(upper, lower.copy(drawingOrder = 2)))
+        assertNull(icon(upper, lower.copy(drawingOrder = 3)))
+        assertNull(icon(upper, lower.copy(drawingOrder = null)))
+        for (blocked in listOf(lower.copy(text = "Delete"), lower.copy(text = "Pay"), lower.copy(enabled = false),
+            lower.copy(editable = true), lower.copy(clickHint = SkydivePhonePolicy.ClickHint.PROTECTED))) {
+            assertNull(icon(upper, blocked))
+        }
+        assertNull(icon(upper.copy(offersClick = false)))
+        assertNull(icon(upper.copy(description = "Payment")))
+    }
+
+    @Test fun unlabeledCompactViewNeedsARealButtonAndNoCompetingText() {
+        val blank = arrow.copy(description = "")
+        val view = page.copy(nodes = listOf(panel, blank))
+        assertNull(policy.describedIcon(view, window, target.box.center))
+        assertNotNull(policy.iconPatch(view, window, target.box.center, emptyList()))
+        assertNull(policy.iconPatch(view, window, target.box.center, listOf(target)))
+        assertNull(policy.iconPatch(view.copy(truncated = true), window, target.box.center, emptyList()))
+    }
+
+    @Test fun backIsBoundToAFailedClickAndTheSameObservedWindow() {
+        val frame = page.copy(nodes = listOf(arrow))
+        fun miss(sent: Boolean?, action: String = "click", error: String = "target_unresolved") =
+            SkydiveBack.afterMiss(frame, 5L, 100L, action, error, sent)
+        assertNull(miss(null))
+        assertNull(miss(true))
+        assertNull(miss(false, "back", "not_dispatched"))
+        assertNull(miss(false, error = "user_takeover_required"))
+        val back = requireNotNull(miss(false))
+        assertTrue(back.matches(frame, 5L, 120L))
+        assertFalse(back.matches(frame, 6L, 120L))
+        assertFalse(back.matches(frame, 5L, 32_000L))
+        assertFalse(back.matches(frame.copy(windowId = 9), 5L, 120L))
+        assertFalse(back.matches(frame.copy(revision = "2", nodes = listOf(button)), 5L, 120L))
+        assertFalse(back.matches(frame.copy(truncated = true), 5L, 120L))
+    }
+
     @Test fun imagePointCanResolveARealIconButNotBlankSpaceTextOrAnotherControl() {
         val icon = button.copy(className = "android.widget.ImageButton", offersClick = true)
         fun patch(node: PhoneUiNode, lines: List<Line> = emptyList()) =

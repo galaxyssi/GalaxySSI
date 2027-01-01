@@ -3,7 +3,7 @@ package com.galaxyssi.chat
 import com.galaxyssi.chat.SkydiveGesture.Area
 import com.galaxyssi.chat.SkydivePhonePolicy.Decision
 
-/** A model nominates visible text, never an unverified coordinate. No OCR text is sent back. */
+/** Resolve text or an icon on the observed surface. No OCR text is sent back. */
 internal object SkydiveVisualTap {
     data class Line(val text: String, val box: Area)
     data class Choice(val reason: String, val line: Line? = null)
@@ -15,20 +15,61 @@ internal object SkydiveVisualTap {
     private fun actionable(node: PhoneUiNode) =
         node.clickable || node.longClickable || node.editable || node.checked != null
 
-    // An icon has no OCR line. Only consider an image-addressed point inside a single
-    // actual button; keep the click at the nominated point, never the nearest icon.
+    // Validate the complete hit set before discarding covered branches. Within the foremost
+    // branch only an actual, contained Android button can stand in for its parent.
+    fun foregroundButton(view: PhoneUiSnapshot, window: Area, hits: List<PhoneUiNode>): PhoneUiNode? {
+        if (!eligible(view) || hits.any { !it.enabled || it.textTruncated || it.checked != null }) return null
+        val review = SkydivePhonePolicy.review(view, hits, "click")
+        if (review.decision != Decision.PROCEED && review.reason !in setOf("overlap", "missing_label")) return null
+        val chain = foreground(view, hits)?.filter(::actionable)?.sortedBy { it.path.length } ?: return null
+        val leaf = chain.lastOrNull() ?: return null
+        if (!leaf.clickable || !leaf.offersClick || leaf.editable || leaf.scrollable) return null
+        val box = SkydiveScene.bounds(leaf, window) ?: return null
+        for (parent in chain.dropLast(1)) {
+            val outer = SkydiveScene.bounds(parent, window) ?: return null
+            if (!leaf.path.startsWith(parent.path + "/") || outer.left > box.left || outer.top > box.top ||
+                outer.right < box.right || outer.bottom < box.bottom ||
+                outer == box && SkydivePhonePolicy.label(view, parent) != SkydivePhonePolicy.label(view, leaf))
+                return null
+        }
+        return leaf
+    }
+
+    // An accessible description is not printed text. For a compact, semantically
+    // identified icon, compare the pixels at the original point, not a nearby OCR line.
+    fun describedIcon(view: PhoneUiSnapshot, window: Area, point: SkydiveGesture.Point): Area? {
+        val hits = view.nodes.filter { SkydiveScene.bounds(it, window)?.contains(point) == true }
+        val icon = foregroundButton(view, window, hits) ?: return null
+        val label = SkydivePhonePolicy.label(view, icon)
+        if (!SkydivePhonePolicy.ordinaryLabel(label) ||
+            !SkydivePhonePolicy.isBackName(label) && (icon.description.isBlank() || icon.text.isNotBlank())) return null
+        val area = SkydiveScene.bounds(icon, window) ?: return null
+        if (!compactIcon(area, window)) return null
+        return patchAt(area, point)
+    }
+
+    private fun compactIcon(area: Area, window: Area): Boolean {
+        val size = maxOf(area.width, area.height)
+        return size <= minOf(window.width, window.height) / 3 && size <= 2 * minOf(area.width, area.height)
+    }
+
+    // Without semantics require an image-addressed icon, no text in its bounds and contrast.
     fun iconPatch(view: PhoneUiSnapshot, window: Area, point: SkydiveGesture.Point, lines: List<Line>): Area? {
         if (!eligible(view) || !window.contains(point)) return null
         val hits = view.nodes.filter { SkydiveScene.bounds(it, window)?.contains(point) == true }
-        val icon = hits.singleOrNull(::actionable) ?: return null
-        if (!icon.enabled || !icon.clickable || !icon.offersClick || icon.editable || icon.checked != null ||
-            icon.className.substringAfterLast('.') !in setOf("ImageButton", "Button", "ImageView") ||
-            hits.any { !it.enabled || it.textTruncated } ||
-            SkydivePhonePolicy.review(view, hits, "click").reason != "missing_label") return null
+        val icon = foregroundButton(view, window, hits) ?: return null
+        if (SkydivePhonePolicy.label(view, icon).isNotBlank()) return null
         val area = SkydiveScene.bounds(icon, window) ?: return null
+        val type = icon.className.substringAfterLast('.')
+        if (type !in setOf("ImageButton", "Button", "ImageView", "View") ||
+            (type == "View" || hits.count(::actionable) > 1) && !compactIcon(area, window)) return null
         if (maxOf(area.width, area.height) > minOf(window.width, window.height) / 3 ||
             lines.any { it.box.left < area.right && it.box.right > area.left &&
                 it.box.top < area.bottom && it.box.bottom > area.top }) return null
+        return patchAt(area, point)
+    }
+
+    private fun patchAt(area: Area, point: SkydiveGesture.Point): Area? {
         val x = point.x.toInt()
         val y = point.y.toInt()
         val radius = minOf(x - area.left, area.right - x - 1, y - area.top, area.bottom - y - 1)

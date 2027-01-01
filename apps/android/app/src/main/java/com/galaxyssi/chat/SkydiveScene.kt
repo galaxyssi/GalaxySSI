@@ -26,8 +26,14 @@ internal object SkydiveScene {
     fun namedButton(old: PhoneUiSnapshot, now: PhoneUiSnapshot, label: String): PhoneUiNode? {
         if (!SkydiveVisualTap.eligible(old) || !SkydiveVisualTap.eligible(now) ||
             !SkydivePhonePolicy.ordinaryLabel(label)) return null
+        val navigation = SkydivePhonePolicy.isBackName(label)
         fun unique(frame: PhoneUiSnapshot) = frame.nodes.singleOrNull { node ->
-            node.clickable && !node.editable && listOf(node.description, node.text).any { it.trim() == label.trim() }
+            node.clickable && !node.editable && if (navigation) {
+                // Do not count a container a second time just because it inherits its child's label.
+                (SkydivePhonePolicy.visible(node).isNotBlank() || node.clickHint == SkydivePhonePolicy.ClickHint.BACK ||
+                    SkydivePhonePolicy.label(frame, node, navigation = false).isBlank()) &&
+                    SkydivePhonePolicy.isBackName(SkydivePhonePolicy.label(frame, node))
+            } else listOf(node.description, node.text).any { it.trim() == label.trim() }
         }
         val node = unique(old) ?: return null
         if (node != unique(now) || !node.offersClick || node.checked != null || node !in targets(old) ||

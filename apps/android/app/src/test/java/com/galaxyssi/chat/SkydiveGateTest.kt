@@ -5,6 +5,21 @@ import org.junit.Test
 import kotlinx.coroutines.runBlocking
 
 class SkydiveGateTest {
+    @Test fun fallbackNeedsNegotiationAndConsumesExactlyOneCurrentRevision() {
+        val gate = SkydiveGate()
+        val revision = gate.complete()
+        fun back(id: Int, rev: String = revision, enabled: Boolean = true, target: Boolean = false) =
+            gate.begin(id.toString().padStart(32, '0'), 0, "back", rev, target, enabled)
+        assertNotNull(back(1, enabled = false))
+        assertNotNull(back(2, target = true))
+        assertEquals("observe_again", back(3, "old"))
+        assertNull(back(4))
+        assertEquals("busy", back(5))
+        gate.complete()
+        assertEquals("duplicate_or_invalid", back(4))
+        assertEquals("observe_again", back(6))
+    }
+
     @Test fun launchedBeforeOverlayIsReadyOnlyWaitsForFocusAndPointer() = runBlocking {
         var ms = 0L
         val ready = SkydiveHandoff.await({ true }, {
