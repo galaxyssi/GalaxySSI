@@ -317,6 +317,7 @@ open class MainActivity : Activity(), GalaxySSIMqttClient.Listener {
     internal lateinit var agentHoldToTalkController: AppleHoldToTalkController
     internal lateinit var agentAttachButton: ImageButton
     internal lateinit var agentSubmitButton: ImageButton
+    internal val skydiveComposer = SkydiveComposer()
     internal lateinit var agentBrandLogo: ImageView
     internal lateinit var agentAttachmentPreviewScroll: HorizontalScrollView
     internal lateinit var agentAttachmentPreviewList: LinearLayout

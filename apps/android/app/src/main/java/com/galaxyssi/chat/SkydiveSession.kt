@@ -369,7 +369,8 @@ internal class SkydiveSession(
             val area = item.view.skydiveBounds() ?: return errorResult("invisible")
             val allowed = when (action) {
                 "move" -> true
-                "click", "select" -> item.role in setOf("open", "open_search", "open_chat", "open_thread", "option", "back")
+                "click", "select" -> item.role in setOf("open", "open_search", "open_chat", "open_thread", "option", "back") ||
+                    action == "click" && item.role == "send" && item.draft != null
                 "long_click" -> item.role == "visual" && item.view.isLongClickable
                 "scroll" -> item.role == "scroll"
                 "drag" -> item.role == "visual"
@@ -382,6 +383,17 @@ internal class SkydiveSession(
                 item.view.skydiveBounds() != area) return errorResult("page_changed_observe_again")
             if (action == "move") return report(before, "pointed")
             pointer.show(motion)
+            if (item.role == "send") {
+                // performClick runs the same listener synchronously. Never enqueue a delayed touch-up
+                // that could fire against a replacement draft or another thread.
+                val fresh = current()?.snapshot()
+                if (!before.permits(fresh, action, target)) return errorResult("page_changed_observe_again").put("dispatched", false)
+                val accepted = page.composer()?.click(requireNotNull(item.draft), fresh?.targets?.get(target)?.draft) {
+                    item.view.performClick()
+                } ?: return errorResult("page_changed_observe_again").put("dispatched", false)
+                return JSONObject().put("ok", true).put("dispatched", true)
+                    .put("status", if (accepted) "submitted_verify_outcome" else "accepted_unverified")
+            }
             if (!motion.dispatchInView(item.view) { current()?.content === before.root && item.view.isShown })
                 return errorResult("interrupted_or_unhandled")
             return verifyChange(before)

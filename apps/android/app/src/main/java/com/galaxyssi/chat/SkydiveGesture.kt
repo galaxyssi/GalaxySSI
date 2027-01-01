@@ -58,10 +58,15 @@ internal data class SkydiveGesture(val paths: List<Track>, val duration: Long, v
                     val a = limit * from / 1000f
                     val b = limit * to / 1000f
                     if (minOf(a, b) < 4 || kotlin.math.abs(a - b) < 4) return null
-                    val paths = listOf(-1, 1).map { sign ->
-                        Track(Point(c.x + sign * a, c.y), Point(c.x + sign * b, c.y))
+                    // Preserve the requested focal point and scale near the edges of a tall viewport.
+                    fun fingers(vertical: Boolean) = listOf(-1, 1).map { sign ->
+                        fun at(radius: Float) = if (vertical) Point(c.x, c.y + sign * radius)
+                            else Point(c.x + sign * radius, c.y)
+                        Track(at(a), at(b))
                     }
-                    if (paths.any { !area.contains(it.start) || !area.contains(it.end) }) return null
+                    val paths = sequenceOf(false, true).map(::fingers).firstOrNull { tracks ->
+                        tracks.all { area.contains(it.start) && area.contains(it.end) }
+                    } ?: return null
                     SkydiveGesture(paths, 310)
                 }
                 else -> null

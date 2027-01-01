@@ -15,6 +15,25 @@ class SkydiveVisualTapTest {
     private val panel = button.copy(path = "0", bounds = "10,80,1090,2340")
     private val page = PhoneUiSnapshot(42, "fixture", "1", listOf(panel, button), false, viewport = "10 80 1090 2340")
     private val policy = SkydiveVisualTap
+
+    @Test fun imagePointCanResolveARealIconButNotBlankSpaceTextOrAnotherControl() {
+        val icon = button.copy(className = "android.widget.ImageButton", offersClick = true)
+        fun patch(node: PhoneUiNode, lines: List<Line> = emptyList()) =
+            policy.iconPatch(page.copy(nodes = listOf(node)), window, target.box.center, lines)
+        val centre = requireNotNull(patch(icon)).center
+        assertEquals(target.box.center.x, centre.x, .5f)
+        assertEquals(target.box.center.y, centre.y, .5f)
+        assertNull(patch(icon, listOf(target)))
+        assertNull(patch(icon.copy(enabled = false)))
+        assertNull(patch(icon.copy(offersClick = false)))
+        assertNull(patch(icon.copy(checked = false)))
+        assertNull(patch(icon.copy(viewId = "id/delete_button")))
+        assertNull(patch(icon.copy(clickHint = SkydivePhonePolicy.ClickHint.PROTECTED)))
+        assertNull(policy.iconPatch(page.copy(nodes = listOf(panel, icon)), window, target.box.center, emptyList()))
+        assertNull(policy.iconPatch(page.copy(nodes = emptyList()), window, target.box.center, emptyList()))
+        assertFalse(policy.hasContrast(IntArray(100) { 0x303030 }))
+        assertTrue(policy.hasContrast(intArrayOf(0x303030, 0xffffff)))
+    }
     @Test fun pointResolutionUsesOnlyTheLineUnderThePointer() {
         fun at(lines: List<Line>) = policy.resolveAt(page, window, motion.paths.single().start, lines)
         assertEquals(target, at(listOf(target)).line)

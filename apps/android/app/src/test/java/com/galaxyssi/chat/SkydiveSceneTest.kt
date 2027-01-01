@@ -13,6 +13,71 @@ class SkydiveSceneTest {
     private val base = PhoneUiSnapshot(9, "fixture", "a", listOf(timer, button), false, viewport = "0 0 1000 2000")
     private fun changed(vararg nodes: PhoneUiNode) = base.copy(revision = "b", nodes = nodes.toList())
 
+    @Test fun onlyResumeWhenACompletePageTemporarilyBecomesASliceOfTheSameWindow() {
+        val key = SkydiveScan.Window(base.windowId, base.packageName, base.viewport)
+        val slice = base.copy(sliced = true, scan = SkydiveScan.Cursor(key, emptyList(), listOf("0/2")))
+        assertTrue(SkydiveScene.retrySlice(base, slice))
+        assertFalse(SkydiveScene.retrySlice(slice, slice))
+        assertFalse(SkydiveScene.retrySlice(base, slice.copy(windowId = 42)))
+        assertFalse(SkydiveScene.retrySlice(base, slice.copy(scan = null)))
+        assertFalse(SkydiveScene.retrySlice(base, base))
+    }
+
+    @Test fun recoverOnlyAnExactUniquePreviouslyVisibleNativeName() {
+        val node = button.copy(offersClick = true)
+        val original = base.copy(nodes = listOf(node, timer))
+        val refreshed = changed(node, timer.copy(text = "12:02"))
+        assertEquals(node, SkydiveScene.namedButton(original, refreshed, "Explore"))
+        assertNull(SkydiveScene.namedButton(original, refreshed, "Exp"))
+        assertNull(SkydiveScene.namedButton(original, changed(node, node.copy(path = "0/2")), "Explore"))
+        assertNull(SkydiveScene.namedButton(original, changed(node.copy(enabled = false)), "Explore"))
+        assertNull(SkydiveScene.namedButton(original, changed(node.copy(text = "Other")), "Explore"))
+        assertNull(SkydiveScene.namedButton(base, base, "Explore"))
+    }
+
+    @Test fun canvasZoomWithoutControlsSurvivesUnrelatedAnimationButIsNotATap() {
+        val canvas = timer.copy(path = "0", bounds = "0,0,1000,2000", text = "", className = "SurfaceView")
+        val screen = base.copy(nodes = listOf(canvas, timer))
+        val next = changed(canvas, timer.copy(text = "12:02"))
+        for (value in listOf("500,500,100,350", "500,500,350,100")) {
+            val pinch = requireNotNull(SkydiveGesture.parse("pinch", value, window))
+            assertTrue(SkydiveScene.sameSurface(screen, next, window, pinch, "pinch"))
+            assertFalse(SkydiveScene.sameSurface(screen, next.copy(sliced = true), window, pinch, "pinch"))
+            assertFalse(SkydiveScene.sameSurface(screen, next.copy(windowId = 4), window, pinch, "pinch"))
+            assertFalse(SkydiveScene.sameSurface(screen, next, window, pinch, "swipe"))
+            val overlay = button.copy(bounds = "710,950,750,1050")
+            assertFalse(SkydiveScene.sameSurface(screen, changed(canvas, timer, overlay), window, pinch, "pinch"))
+        }
+        assertFalse(SkydiveScene.sameSurface(screen, next, window, tap, "click"))
+        assertFalse(SkydiveScene.sameSurface(screen, next, window, tap, "swipe"))
+        val swipe = requireNotNull(SkydiveGesture.parse("swipe", "500,300,500,650", window))
+        assertTrue(SkydiveScene.sameSurface(screen, next, window, swipe, "swipe"))
+    }
+
+    @Test fun surfaceGesturesRespectProtectedScreensAndDoNotTurnIntoControlClicks() {
+        val pinch = requireNotNull(SkydiveGesture.parse("pinch", "500,500,100,350", window))
+        val surface = button.copy(bounds = "0,0,1000,2000", text = "")
+        fun allowed(node: PhoneUiNode) = SkydiveScene.sameSurface(changed(node), changed(node), window, pinch, "pinch")
+        assertTrue(allowed(surface))
+        assertFalse(allowed(surface.copy(password = true)))
+        assertFalse(allowed(surface.copy(text = "Delete")))
+        assertFalse(allowed(surface.copy(text = "Payment")))
+        assertFalse(allowed(surface.copy(editable = true)))
+        assertFalse(allowed(surface.copy(bounds = "590,950,670,1050")))
+    }
+
+    @Test fun edgePinchKeepsTheCenterAndFitsAlongTheVerticalAxis() {
+        val fingers = requireNotNull(SkydiveGesture.parse("pinch", "150,500,100,350", window)).paths
+        val centre = window.point(150, 500)
+        for (f in fingers) {
+            assertTrue(window.contains(f.start) && window.contains(f.end))
+            assertEquals(centre.x, f.start.x, .001f)
+            assertEquals(centre.x, f.end.x, .001f)
+        }
+        assertEquals(centre.y, (fingers[0].end.y + fingers[1].end.y) / 2, .001f)
+        assertTrue(fingers[0].end.y < fingers[0].start.y && fingers[1].end.y > fingers[1].start.y)
+    }
+
     @Test fun unrelatedTextCanTickWithoutInvalidatingAnIdentifiedButton() {
         val next = changed(timer.copy(text = "12:02"), button)
         assertTrue(SkydiveScene.settled(base, next))

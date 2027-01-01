@@ -17,6 +17,34 @@ public class PhoneUiFixtureActivity extends Activity {
         TextView status = new TextView(this);
         status.setText("Fixture idle");
         status.setTextSize(20f);
+        if (getIntent().getBooleanExtra("pinch_surface", false)) {
+            android.widget.FrameLayout canvas = new android.widget.FrameLayout(this);
+            canvas.addView(status, new android.widget.FrameLayout.LayoutParams(-2, -2));
+            android.view.ScaleGestureDetector detector = new android.view.ScaleGestureDetector(this,
+                new android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                    private float factor;
+                    private int gestures;
+                    @Override public boolean onScaleBegin(android.view.ScaleGestureDetector detector) {
+                        factor = 1f;
+                        return true;
+                    }
+                    @Override public boolean onScale(android.view.ScaleGestureDetector detector) {
+                        factor *= detector.getScaleFactor();
+                        return true;
+                    }
+                    @Override public void onScaleEnd(android.view.ScaleGestureDetector detector) {
+                        String effect = factor > 1.1f ? "in" : factor < 0.9f ? "out" : "unchanged";
+                        status.setText("Zoom " + effect + " " + (++gestures));
+                    }
+                });
+            // This surface handles real touch events but exposes no clickable or scrollable control.
+            canvas.setOnTouchListener((v, event) -> {
+                detector.onTouchEvent(event);
+                return true;
+            });
+            setContentView(canvas);
+            return;
+        }
         if (getIntent().getBooleanExtra("visual_button", false)) {
             showVisualButton(status);
             return;

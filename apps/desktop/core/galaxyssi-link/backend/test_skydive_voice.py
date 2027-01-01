@@ -13,6 +13,46 @@ VIDEO = "m=video 9 UDP/TLS/RTP/SAVPF 107\r\na=sendonly\r\na=rtpmap:107 H264/9000
 
 
 class SkydiveVoiceTests(unittest.TestCase):
+    def test_local_submission_only_refreshes_and_preserves_the_original_receipt(self):
+        relay, emit, server = Relay(True, True), Mock(return_value=True), Mock()
+        relay.submit(server, dict(request=1, args=dict(action="click", target="v1", revision="7")), emit)
+        relay.receive(dict(request_id=relay.pending.token, result=dict(
+            ok=True, dispatched=True, status="submitted_verify_outcome")))
+        relay.advance(server, emit)
+        relay.receive(dict(request_id=relay.pending.token, result=dict(
+            ok=True, status="observed", revision="8", targets=[])))
+        relay.advance(server, emit)
+        self.assertEqual(["click", "observe"], [call.kwargs["command"]["action"] for call in emit.call_args_list])
+        text = server._write_server_response.call_args.args[1]["contentItems"][0]["text"]
+        self.assertIn('"status":"submitted_verify_outcome"', text)
+        self.assertIn('"dispatch":"dispatched"', text)
+        self.assertIn('"current_revision":"8"', text)
+
+    def test_aligned_surface_gestures_survive_the_image_response(self):
+        relay, emit, server = Relay(True, True), Mock(return_value=True), Mock()
+        relay.window_taps = True
+        relay.submit(server, dict(request=1, args=dict(action="observe", target="window", revision="1")), emit)
+        relay.receive(dict(request_id=relay.pending.token, result=dict(ok=True, status="shared_once",
+                           revision="2", jpeg="/9j/2Q==", pointer_window=True, surface_gestures=["pinch", "swipe"])))
+        relay.advance(server, emit)
+        text = server._write_server_response.call_args.args[1]["contentItems"][0]["text"]
+        self.assertIn('"surface_gestures":["pinch","swipe"]', text)
+        relay.submit(server, dict(request=2, args=dict(action="pinch", target="window", revision="2",
+                     value="500,500,100,350")), emit)
+        self.assertEqual(["observe", "pinch"], [call.kwargs["command"]["action"] for call in emit.call_args_list])
+
+    def test_current_composer_and_window_gestures_are_actionable(self):
+        server = self.server(skydive=True, skydive_phone=True, skydive_pointer=True)
+        instructions = server._request.call_args_list[0].args[1]["developerInstructions"]
+        self.assertIn("role=send", instructions)
+        self.assertIn("surface_gestures", instructions)
+        self.assertEqual("verify_first", recovery(dict(ok=True, status="submitted_verify_outcome")))
+        for action, target, value in [("pinch", "window", "500,500,350,100"), ("click", "v1", "")]:
+            relay, emit = Relay(True, True), Mock(return_value=True)
+            args = dict(action=action, target=target, value=value, revision="7")
+            relay.submit(Mock(), dict(request=1, args=args), emit)
+            self.assertEqual(args, emit.call_args.kwargs["command"])
+
     def test_native_controls_require_a_capable_global_phone(self):
         for phone, pointer, controls in [(True, True, True), (True, True, False),
                                          (False, True, True), (True, False, True)]:

@@ -17,6 +17,24 @@ internal object SkydiveScene {
     fun sameWindow(old: PhoneUiSnapshot, now: PhoneUiSnapshot) =
         old.windowId == now.windowId && old.packageName == now.packageName && old.viewport == now.viewport
 
+    // A transient Binder stall may slice an otherwise small, complete page. Resume
+    // the scan once before acting; never combine controls from separate samples.
+    fun retrySlice(reference: PhoneUiSnapshot?, read: PhoneUiSnapshot) =
+        reference != null && !reference.sliced && !reference.regional && read.sliced &&
+            !read.regional && read.scan?.pending?.isNotEmpty() == true && sameWindow(reference, read)
+
+    fun namedButton(old: PhoneUiSnapshot, now: PhoneUiSnapshot, label: String): PhoneUiNode? {
+        if (!SkydiveVisualTap.eligible(old) || !SkydiveVisualTap.eligible(now) ||
+            !SkydivePhonePolicy.ordinaryLabel(label)) return null
+        fun unique(frame: PhoneUiSnapshot) = frame.nodes.singleOrNull { node ->
+            node.clickable && !node.editable && listOf(node.description, node.text).any { it.trim() == label.trim() }
+        }
+        val node = unique(old) ?: return null
+        if (node != unique(now) || !node.offersClick || node.checked != null || node !in targets(old) ||
+            !matches(old, now, node)) return null
+        return node
+    }
+
     fun exact(old: PhoneUiSnapshot, now: PhoneUiSnapshot) =
         !old.sliced && !now.sliced && !old.regional && !now.regional &&
             sameWindow(old, now) && old.revision == now.revision
@@ -161,6 +179,40 @@ internal object SkydiveScene {
                   window: Area, motion: SkydiveGesture): Boolean =
         exact(old, now) || target != null && matches(old, now, target) &&
             hits(old, window, motion) == hits(now, window, motion)
+
+    // A drawing surface need not expose a clickable accessibility node. Check both
+    // finger corridors, not the entire animated page, and never use this for taps.
+    fun sameSurface(old: PhoneUiSnapshot, now: PhoneUiSnapshot, window: Area,
+                    motion: SkydiveGesture, action: String): Boolean {
+        if (action != "pinch" && action != "swipe" || motion.hold != 0L ||
+            motion.paths.size != (if (action == "pinch") 2 else 1) ||
+            motion.paths.any { it.start == it.end || !window.contains(it.start) || !window.contains(it.end) } ||
+            !sameWindow(old, now) || !SkydiveVisualTap.eligible(old) || !SkydiveVisualTap.eligible(now)) return false
+        fun corridor(frame: PhoneUiSnapshot) = frame.nodes.filter { node ->
+            bounds(node, window)?.let { obstructs(it, motion) } == true
+        }
+        val touched = corridor(old)
+        if (touched != corridor(now)) return false
+        // A small button is not a canvas even if it has a perfectly good label.
+        if (touched.any { node ->
+            if (!node.clickable && !node.longClickable && !node.editable && node.checked == null) false
+            else {
+                val box = bounds(node, window) ?: return@any true
+                node.editable || node.checked != null || motion.paths.any {
+                    box.contains(it.start) && !box.contains(it.end)
+                }
+            }
+        }) return false
+        val review = SkydivePhonePolicy.review(now, touched, action)
+        if (review.decision == SkydivePhonePolicy.Decision.PROCEED) return true
+        if (review.reason == "no_control") return true
+        // A custom map or image view can itself be an unnamed gesture receiver.
+        if (review.reason != "missing_label") return false
+        return touched.filter { it.clickable || it.longClickable || it.checked != null }.all { node ->
+            val box = bounds(node, window) ?: return@all false
+            node.checked == null && motion.paths.all { box.contains(it.start) && box.contains(it.end) }
+        }
+    }
 
     /** A native action addresses the requested node, not the ancestor at its centre.
      * Siblings, unknown controls, sensitive targets and arbitrary pixels are never resolved here. */

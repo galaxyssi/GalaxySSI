@@ -39,6 +39,7 @@ internal class SkydivePhone(
     private var cursor: SkydiveScan.Cursor? = null
     private var visualWindow: SkydiveScan.Window? = null
     private var sharedImage: SkydiveWindowStamp? = null
+    private var sharedGeneration = -1L
     private val captures = SkydiveCapturePacer()
     private var clearMark: Runnable? = null
     private val turn = "skydive:" + java.util.UUID.randomUUID()
@@ -101,15 +102,22 @@ internal class SkydivePhone(
                     encode: suspend (Bitmap) -> String?, visualReady: () -> Boolean = { false }): JSONObject {
         val service = GalaxySSIAccessibilityService.targetService() ?: return fail("accessibility_unavailable")
         val previous = observation?.takeIf { it.service === service }
-        val selected = target.removePrefix("p").toIntOrNull()?.let { index ->
+        val addressed = target.removePrefix("p").toIntOrNull()?.let { index ->
             previous?.issued?.getOrNull(index)?.takeIf { target == "p$index" }
         }
-        val reader = PhoneUiTargetReader(service, navigationHints = true, scan = cursor, priority = selected?.path)
+        val reader = PhoneUiTargetReader(service, navigationHints = true, scan = cursor, priority = addressed?.path)
         val coroutine = currentCoroutineContext()
         fun enabled() = coroutine.isActive && active() && GalaxySSIAccessibilityService.targetService() === service
         if (!enabled()) return fail("inactive")
         val frame = if (local) null else {
-            reader.focusedSnapshot() ?: return fail("no_focused_app")
+            val generation = service.windowGeneration
+            val first = reader.focusedSnapshot() ?: return fail("no_focused_app")
+            if (target.isNotEmpty() && enabled() && SkydiveScene.retrySlice(previous?.frame, first)) {
+                val second = reader.focusedSnapshot(first) ?: return fail("no_focused_app")
+                if (generation != service.windowGeneration || !SkydiveScene.sameWindow(first, second))
+                    return fail("page_changed_observe_again").put("dispatched", false)
+                second
+            } else first
         }
         if (!enabled()) return fail("inactive")
         if (frame != null) observationError(frame)?.let { return it }
@@ -133,6 +141,8 @@ internal class SkydivePhone(
         }
         suspend fun stale() = refresh(fail("page_changed_observe_again").put("dispatched", false))
         val prior = expected?.takeIf { it.service === service }?.frame
+        if (target == "window" && action != "observe" && shared != null &&
+            sharedGeneration != service.windowGeneration) return stale()
         if (frame != null && (prior == null || !SkydiveScene.sameWindow(prior, frame)))
             return fail("page_changed_observe_again").put("dispatched", false)
         suspend fun sameWindow(): Boolean {
@@ -163,11 +173,16 @@ internal class SkydivePhone(
         }
         if (frame == null) return fail("no_external_window")
         if (prior == null) return fail("observe_again")
-        if (target == "visual") {
+        val selected = if (target == "visual") {
             if (action != "click" || Build.VERSION.SDK_INT < 34 || !visualReady())
                 return fail("visual_unavailable").put("dispatched", false)
-            return visualTap(service, reader, prior, frame, value, null) { enabled() && visualReady() }
-        }
+            val result = visualTap(service, reader, prior, frame, value, null) { enabled() && visualReady() }
+            // OCR can miss styled text. Only an exact unique, previously issued native
+            // name may recover a read miss. Never retry a dispatched or ambiguous click.
+            if (result.optString("reason") != "not_found" || result.optBoolean("dispatched", true) ||
+                !enabled() || !visualReady()) return result
+            SkydiveScene.namedButton(prior, frame, value)?.takeIf { expected?.issued?.contains(it) == true } ?: return result
+        } else addressed
         if (action == "observe" && target == "window") {
             val sameMap = SkydiveScene.sameMap(prior, frame)
             val visual = visualReady() && SkydiveVisualTap.eligible(prior) && SkydiveVisualTap.eligible(frame)
@@ -176,6 +191,7 @@ internal class SkydivePhone(
             if (prompt.active || !pointer.visible) return fail("inactive")
             if (!sameWindow() || !visual && !unchanged(reader, frame)) return fail("page_changed")
             val area = focusedArea(reader, frame) ?: return fail("page_changed")
+            val generation = service.windowGeneration
             val bitmap = capture(service, reader, frame, area, ::enabled) ?: return fail("window_image_unavailable")
             val aligned = bitmap.width == area.width && bitmap.height == area.height
             val boxes = linkedMapOf<String, Area>()
@@ -196,7 +212,8 @@ internal class SkydivePhone(
                 encode(bitmap)
             } finally { bitmap.recycle() }
             val after = reader.focusedSnapshot(frame)
-            if (jpeg == null || after == null || !sameWindow() || !SkydiveScene.sameWindow(frame, after) ||
+            if (jpeg == null || after == null || !sameWindow() || generation != service.windowGeneration ||
+                !SkydiveScene.sameWindow(frame, after) ||
                 observationError(after) != null || area != focusedArea(reader, frame) ||
                 !SkydiveScene.exact(frame, after) && !(visual && visualReady() && SkydiveVisualTap.eligible(after)))
                 return fail("image_unverified")
@@ -204,6 +221,8 @@ internal class SkydivePhone(
             val result = success("shared_once").put("jpeg", jpeg).put("pointer_window", aligned)
             if (aligned) {
                 sharedImage = stamp
+                sharedGeneration = generation
+                if (SkydiveVisualTap.eligible(frame)) result.put("surface_gestures", JSONArray(listOf("pinch", "swipe")))
                 val centers = JSONObject()
                 boxes.forEach { (id, box) -> centers.put(id, area.coordinates(box.center)) }
                 result.put("centers_1000", centers).put("marked_ids", JSONArray(marks))
@@ -212,7 +231,8 @@ internal class SkydivePhone(
         }
         val exact = SkydiveScene.exact(prior, frame)
         val imagePoint = target == "window" && shared != null && action in setOf("move", "click") && visualReady()
-        if (!exact && !imagePoint && (selected == null || !SkydiveScene.matches(prior, frame, selected))) return stale()
+        val surface = target == "window" && shared != null && action in setOf("pinch", "swipe")
+        if (!exact && !imagePoint && !surface && (selected == null || !SkydiveScene.matches(prior, frame, selected))) return stale()
         if (action in SkydiveGesture.actions || action in setOf("click", "select", "long_click", "scroll")) {
             val window = focusedArea(reader, frame) ?: return fail("page_changed")
             val area = when {
@@ -227,7 +247,13 @@ internal class SkydivePhone(
             val intended = (if (action in SkydiveGesture.actions || selected == null)
                 SkydiveGesture.parse(action, value, area) else SkydiveGesture.control(action, value, area))
                 ?: return fail("invalid_gesture")
-            if (!exact && !imagePoint && !SkydiveScene.sameTouch(prior, frame, selected, window, intended)) return stale()
+            if (surface && !SkydiveScene.sameSurface(prior, frame, window, intended, action)) {
+                if (policy.review(frame, SkydiveScene.hits(frame, window, intended), action).decision in
+                    setOf(SkydivePhonePolicy.Decision.MANUAL, SkydivePhonePolicy.Decision.CONFIRM))
+                    return fail("user_takeover_required").put("dispatched", false)
+                return stale()
+            }
+            if (!exact && !imagePoint && !surface && !SkydiveScene.sameTouch(prior, frame, selected, window, intended)) return stale()
             if (action == "move") {
                 val start = intended.paths.first().start
                 if (!sameWindow() || !pointer.moveTo(start) || !sameWindow())
@@ -241,15 +267,19 @@ internal class SkydivePhone(
             }
             val aligned = exact && shared?.area == window
             val hits = SkydiveScene.hits(frame, window, intended)
-            val review = policy.review(frame, hits, action, alignedImage = aligned)
+            val review = if (surface) SkydivePhonePolicy.Review(SkydivePhonePolicy.Decision.PROCEED, "surface")
+                else policy.review(frame, hits, action, alignedImage = aligned)
             android.util.Log.i("GalaxySSIVoice", "Skydive pointer decision=${review.decision} reason=${review.reason}")
             if (review.decision == SkydivePhonePolicy.Decision.MANUAL) return fail("user_takeover_required")
-            if (action == "click" && Build.VERSION.SDK_INT >= 34 && visualReady() &&
-                imagePoint && (!exact || review.reason == "overlap")) {
+            val localPoint = imagePoint && !exact && action == "click" && review.reason == "identified" &&
+                SkydiveVisualTap.sameRegion(prior, frame, window, intended)
+            if (imagePoint && action == "click" && (!exact && !localPoint || review.reason == "overlap")) {
                 return visualTap(service, reader, prior, frame, null, intended.paths.first().start,
                     shared.takeIf { imagePoint }) { enabled() && visualReady() }
             }
             val native = SkydiveScene.nativeTarget(frame, selected, hits, action, review, aligned)
+            if (target == "visual" && native != selected)
+                return refresh(fail("target_unresolved").put("dispatched", false).put("reason", review.reason))
             val alternate = if (exact && selected != null && native == null && review.reason == "overlap")
                 SkydiveScene.clearTap(frame, window, selected, action, intended) else null
             val motion = alternate ?: intended
@@ -282,8 +312,19 @@ internal class SkydivePhone(
             val stableTarget = selected?.takeIf { review.decision == SkydivePhonePolicy.Decision.PROCEED &&
                 review.reason != "visual_named_action" }
             val method = if (native != null) "node" else "gesture"
-            val result = dispatch(service, reader, frame, window, motion, stableTarget, native, action) {
-                enabled() && clear()
+            if (localPoint) {
+                val image = capture(service, reader, frame, window) { enabled() && clear() } ?: return stale()
+                val x = start.x.toInt()
+                val y = start.y.toInt()
+                val patch = Area(maxOf(window.left, x - 12), maxOf(window.top, y - 12),
+                    minOf(window.right, x + 13), minOf(window.bottom, y + 13))
+                val matches = try { shared?.matches(patch, SkydiveWindowStamp.pixels(image)) == true }
+                    finally { image.recycle() }
+                if (!matches) return stale()
+            }
+            val result = dispatch(service, reader, frame, window, motion, stableTarget, native, action,
+                visual = localPoint, surface = surface) {
+                enabled() && clear() && (target != "window" || service.windowGeneration == sharedGeneration)
             } ?: return stale()
             android.util.Log.i("GalaxySSIVoice", "Skydive dispatch method=$method reason=${result.code}")
             val receipt = when (result) {
@@ -368,10 +409,13 @@ internal class SkydivePhone(
                 else SkydiveVisualTap.resolveLabel(frame, window, label.orEmpty(), lines) { region ->
                     if (valid()) SkydiveVisualReader.readRegion(bitmap, window, region) else null
                 }
-            box = choice.line?.box ?: return miss(choice.reason)
+            val icon = if (choice.reason == "not_found" && point != null && stamp != null)
+                SkydiveVisualTap.iconPatch(frame, window, point, lines) else null
+            box = choice.line?.box ?: icon ?: return miss(choice.reason)
             if (stamp != null && (stamp.area != window ||
                     !stamp.matches(box, SkydiveWindowStamp.pixels(bitmap)))) return miss("changed")
             patch = SkydiveVisualReader.patch(bitmap, window, box) ?: return miss("capture")
+            if (icon != null && !SkydiveVisualTap.hasContrast(patch)) return miss("not_found")
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -431,7 +475,8 @@ internal class SkydivePhone(
 
     private suspend fun dispatch(service: GalaxySSIAccessibilityService, reader: PhoneUiTargetReader,
             frame: PhoneUiSnapshot, window: Area, motion: SkydiveGesture, target: PhoneUiNode?,
-            native: PhoneUiNode?, action: String, visual: Boolean = false, enabled: () -> Boolean) =
+            native: PhoneUiNode?, action: String, visual: Boolean = false, surface: Boolean = false,
+            enabled: () -> Boolean) =
         withContext(Dispatchers.IO) {
             PhoneAssistantTaskControl.screenOperation(turn, { !enabled() }) {
                 if (PhoneAssistantTaskControl.hasActiveTask() || !enabled()) return@screenOperation null
@@ -440,11 +485,17 @@ internal class SkydivePhone(
                 val region = if (native != null && target == native && !frame.truncated &&
                     SkydivePhonePolicy.visible(native).isNotBlank())
                     SkydiveScene.region(frame, native, window, motion) else null
-                val fresh = reader.snapshot(focusedOnly = true, cursor = frame.scan, region = region)
+                val first = reader.snapshot(focusedOnly = true, cursor = frame.scan, region = region)
                     ?: return@screenOperation null
+                val fresh = if (region == null && enabled() && SkydiveScene.retrySlice(frame, first)) {
+                    reader.snapshot(focusedOnly = true, cursor = first.scan) ?: return@screenOperation null
+                } else first
                 if (observationError(fresh) != null || fresh.sliced && native == null) return@screenOperation null
-                val same = if (visual) SkydiveVisualTap.sameRegion(frame, fresh, window, motion)
-                    else SkydiveScene.sameTouch(frame, fresh, target, window, motion)
+                val same = when {
+                    surface -> SkydiveScene.sameSurface(frame, fresh, window, motion, action)
+                    visual -> SkydiveVisualTap.sameRegion(frame, fresh, window, motion)
+                    else -> SkydiveScene.sameTouch(frame, fresh, target, window, motion)
+                }
                 if (!same) return@screenOperation null
                 fun ready() = enabled() && focusedAreaBlocking(reader, frame) == window &&
                     unobscured(service, frame, motion) && enabled()

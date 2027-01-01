@@ -43,7 +43,8 @@ internal class SkydiveScreen private constructor(
     }
 
     internal data class Target(val view: View, val role: String, val label: String, val selected: Boolean,
-        val bounds: SkydiveGesture.Area? = view.skydiveBounds(), private val binding: String? = view.tag as? String) {
+        val bounds: SkydiveGesture.Area? = view.skydiveBounds(), private val binding: String? = view.tag as? String,
+        val draft: SkydiveComposer.Binding? = null) {
         fun json(id: String) = JSONObject().put("id", id).put("role", role)
             .put("label", label).put("selected", selected)
             .put("bounds", bounds?.let { "${it.left},${it.top},${it.right},${it.bottom}" })
@@ -51,7 +52,7 @@ internal class SkydiveScreen private constructor(
 
     internal data class Snapshot(
         val page: String, val root: View, val routes: Set<String>, val targets: Map<String, Target>, val lines: List<String>,
-        private val conversation: String?
+        private val conversation: Any?
     ) {
         fun samePage(other: Snapshot?) = other != null && root === other.root && page == other.page &&
             conversation == other.conversation
@@ -70,6 +71,25 @@ internal class SkydiveScreen private constructor(
 
     fun snapshot(): Snapshot {
         val targets = linkedMapOf<String, Target>()
+        val destination = when (name) {
+            "agent" -> (activity as MainActivity).agentTranscriptStore.activeConversation().id
+            "codex" -> (activity as RemoteCodexActivity).skydiveDestination()
+            else -> null
+        }
+        // Reserve composer targets before walking long transcripts. A send binding is local only.
+        val editor = if (destination != null) content.findViewById<EditText>(R.id.agentGoalInput) else null
+        val submit = if (editor != null) content.findViewById<View>(R.id.agentSubmitButton) else null
+        if (editor != null && editor.isShown && editor.isEnabled && editor.alpha > 0f &&
+            editor.transformationMethod !is PasswordTransformationMethod && editor.skydiveBounds() != null &&
+            role(editor) == "draft") {
+            targets["v0"] = Target(editor, "draft", editor.hint?.toString().orEmpty().take(128), false)
+            val files = (activity as? MainActivity)?.agentInputAttachments.orEmpty()
+            val draft = composer()?.bind(destination, !editor.text.isNullOrBlank(), files)
+            if (draft != null && submit != null && submit.isShown && submit.alpha > 0f && submit.isEnabled &&
+                submit.isClickable && submit.hasOnClickListeners() && submit.skydiveBounds() != null) {
+                targets["v1"] = Target(submit, "send", activity.getString(R.string.common_send), false, draft = draft)
+            }
+        }
         val lines = mutableListOf<String>()
         var remaining = 5800
         var visited = 0
@@ -107,7 +127,8 @@ internal class SkydiveScreen private constructor(
                 if (visited > 900) break
             }
             val title = label.toString().trim().take(128)
-            if (role != null && targets.size < 48 && v.isEnabled && (!settings || setting != null || role == "scroll" || role == "back")) {
+            if (v !== editor && v !== submit && role != null && targets.size < 48 && v.isEnabled &&
+                (!settings || setting != null || role == "scroll" || role == "back")) {
                 val target = Target(v, role, title, v.isSelected || v is CompoundButton && v.isChecked)
                 targets["v" + targets.size] = target
             }
@@ -118,8 +139,13 @@ internal class SkydiveScreen private constructor(
             if (back.isShown && back.isEnabled) targets["v0"] = Target(back, "back", "", false)
         }
         visit(content, 0)
-        return Snapshot(name, content, routes, targets, lines,
-            if (name == "agent") (activity as MainActivity).agentTranscriptStore.activeConversation().id else null)
+        return Snapshot(name, content, routes, targets, lines, destination)
+    }
+
+    fun composer() = when (activity) {
+        is MainActivity -> activity.skydiveComposer
+        is RemoteCodexActivity -> activity.skydiveComposer
+        else -> null
     }
 
     private fun role(view: View): String? {
@@ -142,7 +168,10 @@ internal class SkydiveScreen private constructor(
                 view.contentDescription == activity.getString(R.string.health_back) ||
                 view.contentDescription == activity.getString(R.string.remote_codex_back) -> "back"
             name == "agent" && view.id in setOf(R.id.agentActionSessions, R.id.agentActionHealth,
-                R.id.agentActionCodex, R.id.agentSettingsButton, R.id.agentActionNewSession) -> "open"
+                R.id.agentActionCodex, R.id.agentSettingsButton, R.id.agentActionNewSession, R.id.agentModelSelectionTap,
+                R.id.agentAttachButton, R.id.agentActionAddFile, R.id.agentActionCamera, R.id.agentActionScan,
+                R.id.agentTrayActionNewSession, R.id.agentTrayActionSessions, R.id.agentTrayActionCamera,
+                R.id.agentTrayActionAddFile, R.id.agentTrayActionScan) -> "open"
             name == "models" && (tag == "agent-model-auto" || tag == "agent-model-older" ||
                 tag.startsWith("agent-model-provider:") || tag.startsWith("agent-model-option:") ||
                 tag.startsWith("agent-model-source:") || tag.startsWith("agent-model-effort:")) -> "option"
