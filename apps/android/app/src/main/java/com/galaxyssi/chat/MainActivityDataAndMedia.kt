@@ -861,7 +861,7 @@ internal fun MainActivity.renderAgentInputAttachments() {
 internal fun MainActivity.agentInputAttachmentCard(
     attachment: AgentInputAttachment,
     onPreview: () -> Unit = { editAgentInputAttachment(attachment) },
-    onCrop: () -> Unit = { editAgentInputAttachment(attachment, cropImmediately = true) },
+    onCrop: (() -> Unit)? = { editAgentInputAttachment(attachment, cropImmediately = true) },
     onRemove: () -> Unit = {
         agentInputAttachments.removeAll { it.id == attachment.id }
         renderAgentInputAttachments()
@@ -910,7 +910,7 @@ internal fun MainActivity.agentInputAttachmentCard(
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         }, FrameLayout.LayoutParams(dp(190), dp(66)))
     }
-    if (attachment.isImage) {
+    if (attachment.isImage && onCrop != null) {
         container.addView(ImageButton(this).apply {
             tag = "composer_crop"
             setImageResource(R.drawable.ic_composer_crop)

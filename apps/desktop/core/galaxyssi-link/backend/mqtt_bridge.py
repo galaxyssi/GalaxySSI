@@ -43,6 +43,7 @@ from agent_task_manager import (
 )
 from codex_app_server import CodexAppServer, CodexConversationBusyError
 from codex_realtime_voice import calls as codex_voice_calls
+import private_voice_messages
 import codex_experiment_registry as codex_experiments
 from research_quality import standard as research_quality_standard
 from research_trace import replay_receipts
@@ -5212,6 +5213,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
     direct_agent = connector_task_mode == PAIRED_CODEX_EXECUTE
     literal_instruction = direct_voice or direct_agent
     result_question = client_turn_id.startswith("rtvoice-answer-")
+    private_message = client_turn_id.startswith(private_voice_messages.PREFIX)
     paired_client = get_client(client_route_id)
     full_desktop_executor = has_full_executor(paired_client)
     client_conversation_id = task_identity["conversation_id"]
@@ -5351,7 +5353,7 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
         for item in attachments if isinstance(attachments, list)
     )
     has_image_input = has_image_attachment or has_context_image_attachment
-    image_artifact_required = not direct_voice and has_image_input and _current_request_needs_returned_image(content)
+    image_artifact_required = not (direct_voice or result_question) and has_image_input and _current_request_needs_returned_image(content)
     has_attachments = bool(attachments) if isinstance(attachments, list) else False
     structured_connector_response = is_structured_connector_task_mode(connector_task_mode)
     active_conversation_task = None
@@ -5477,7 +5479,10 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
         or private_report or read_only_screen_analysis or member_request or _agent_instance_id(payload)
         or not client_conversation_id or not backend_conversation_id or not client_route_id
         or mobile_context.attachments or mobile_context.messages or mobile_context.reference_summary
-        or "voice_input_b64" not in payload or len(attachments) != 1 or has_image_input
+        or (not private_message and ("voice_input_b64" not in payload or len(attachments) != 1 or has_image_input))
+        or (private_message and (not private_voice_messages.allowed_inputs(
+            client_turn_id, attachments, "voice_input_b64" in payload) or mobile_context.summary
+            or mobile_context.global_context or has_context_image_attachment))
     ):
         admission_error = "Result questions require one reviewed excerpt and the paired Codex text planner."
     if voice_schedule and (
@@ -7614,6 +7619,16 @@ def _start_remote_agent_task(mqttc, wire_payload: dict, payload: dict, trace: li
                     from codex_phone_policy import is_result_question
                     if not is_result_question(codex_run_conversation_id) or not planner_options.get("planner_evidence"):
                         raise ValueError("Cannot verify the selected result or isolate this question")
+                    if private_message:
+                        sources = private_voice_messages.prepare(
+                            evidence, attachments, client_route_id=client_route_id, conversation_id=client_conversation_id,
+                            task_id=task.task_id, turn_id=client_turn_id, stopped=lambda: task.cancel_requested)
+                        # Never let workspace globbing or previous chat media choose the images for a private turn.
+                        current_image_paths = []
+                        fresh_thread_image_paths = []
+                        planner_options["private_sources"] = sources
+                        codex_voice_calls.remember_private(client_route_id, _receipt_binding_for_client(paired_client),
+                                                           client_conversation_id, client_turn_id, sources)
                 if literal_instruction:
                     if (task.cancel_requested or task.pause_requested or task.status in TERMINAL_STATES
                             or task.task_disposition == "stop_requested"):
@@ -10204,6 +10219,7 @@ def publish_connector_status(mqttc=None, reason: str = "status_update", client_r
         "capability_manifest_version": CAPABILITY_MANIFEST_VERSION,
         "voice_inline_v1": True,
         "result_questions_v1": True,
+        "private_messages_v1": True,
         "delivery_trace": _desktop_trace(_trace_event("desktop_connector_status", reason)),
         "time": time.time(),
     }

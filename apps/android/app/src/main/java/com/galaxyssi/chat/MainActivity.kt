@@ -1995,6 +1995,10 @@ open class MainActivity : Activity(), GalaxySSIMqttClient.Listener {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_VOICE_MESSAGE_CAMERA || requestCode == REQUEST_VOICE_MESSAGE_FILES) {
+            agentVoiceConversation?.meeting?.messages?.picked(requestCode, resultCode, data)
+            return
+        }
         if (handleDesktopRemoteControlResult(requestCode, resultCode, data)) return
         if (handleComposerAttachmentResult(requestCode, resultCode, data)) return
         if (requestCode == REQUEST_VOICE_SCREEN_CAPTURE) {
@@ -2130,6 +2134,11 @@ open class MainActivity : Activity(), GalaxySSIMqttClient.Listener {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_VOICE_MESSAGE_CAMERA_PERMISSION) {
+            agentVoiceConversation?.meeting?.messages?.cameraPermission(
+                grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED)
+            return
+        }
         if (requestCode == REQUEST_RECORD_AUDIO) {
             val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
             val inlineVoicePermission = agentVoiceConversation?.onPermission(granted) == true

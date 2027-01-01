@@ -30,6 +30,18 @@ class VoiceConversationHistoryTest {
             VoiceConversationHistory.recent(chat, entries).map { it.text })
     }
 
+    @Test fun reconnectIncludesSentMessagesAndAnswersButNotOtherVoiceTurns() {
+        val id = VoiceTaskRoute("desktop", "route", "desktop", "contact", true).newTurn(true)
+        val entries = listOf(
+            user.copy(turnId = id, text = "My typed question"),
+            user.copy(turnId = id, text = "Private answer", role = AgentTranscriptRole.ASSISTANT),
+            user.copy(turnId = "rtvoice-answer-previous", text = "Unrelated reviewed excerpt"),
+            user.copy(turnId = "rtvoice-direct-task", text = "Unrelated task"))
+        assertTrue(VoiceConversationHistory.recent(chat, entries).isEmpty())
+        val turns = VoiceConversationHistory.recent(chat, entries, includeMessage = { it == id })
+        assertEquals(listOf("My typed question", "Private answer"), turns.map { it.text })
+    }
+
     @Test fun privatePausedAndArchivedConversationsNeverSupplyHistory() {
         for (item in listOf(chat.copy(privateMode = true), chat.copy(trackingPaused = true),
             chat.copy(status = AgentConversationStatus.ARCHIVED))) {

@@ -52,6 +52,13 @@ internal class CodexVoiceLink(
 
     fun heartbeat() = send("alive")
 
+    fun privateMessage(chat: String, message: VoiceMessageContext.Message) {
+        if (composer == null && VoiceTaskRoute.isMessage(message.turn)) {
+            send("private_message", privateMessage = JSONObject().put("conversation", chat)
+                .put("turn", message.turn).put("question", message.question).put("reply", message.reply))
+        }
+    }
+
     fun composerProgress(token: String, status: String, reply: String? = null) {
         if (composer != null) send("composer_progress", task = token to status, composerReply = reply)
     }
@@ -142,7 +149,7 @@ internal class CodexVoiceLink(
                      limitsRequest: String? = null, mailIssue: VoiceMailReview.Issue? = null,
                      progressId: String? = null, directTurn: String? = null,
                      response: Pair<String, String>? = null, revision: Revision? = null, phone: Boolean = false,
-                     composerReply: String? = null) {
+                     composerReply: String? = null, privateMessage: JSONObject? = null) {
         sender.execute {
             if (op != "stop" && active.get() !== this) return@execute
             val sent = runCatching {
@@ -163,7 +170,7 @@ internal class CodexVoiceLink(
                         .put("agent_refs_v1", true).put("reply_context_v1", true)
                         .put("result_questions_v1", true).put("prior_tasks_v1", true).put("prior_stop_v1", true)
                         .put("usage_v1", true).put("progress_receipts_v1", true).put("progress_resume_v1", true)
-                        .put("phone_results_v1", true)
+                        .put("phone_results_v1", true).put("private_messages_v1", true)
                     runCatching { history?.invoke() }.getOrNull()?.let { data.put("voice_history_v1", it) }
                     if (active.get() !== this) return@execute
                 }
@@ -179,6 +186,10 @@ internal class CodexVoiceLink(
                 if (displayId != null) data.put("display_id", displayId)
                 if (limitsRequest != null) data.put("request_id", limitsRequest)
                 val paired = GalaxySSIMqttClient.applicationContext()?.let(::peer) ?: return@runCatching false
+                if (privateMessage != null) {
+                    if (!paired.fullDesktopExecutor || active.get() !== this) return@execute
+                    data.put("message", privateMessage)
+                }
                 revision?.let {
                     if (!paired.fullDesktopExecutor || active.get() !== this || it.stopped.get()) return@execute
                     data.put("control_id", it.control).put("proposal_id", it.token)

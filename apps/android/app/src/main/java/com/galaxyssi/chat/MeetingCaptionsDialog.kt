@@ -57,6 +57,7 @@ internal class MeetingCaptionsDialog(
     private var state = State.READY
     private var error = 0
     private var scene = MeetingScene.ONSITE
+    val sceneTitle get() = scene.title
     val chat get() = scene == MeetingScene.CHAT
     val phone get() = scene == MeetingScene.PHONE
     val persistent get() = scene.persistent
@@ -87,7 +88,7 @@ internal class MeetingCaptionsDialog(
     private var overlay: MeetingCaptionOverlay? = null
     private var preparingOverlay = false
     private var awaitingOverlayPermission = false
-    val canRunInBackground get() = persistent || preparingOverlay || overlay != null
+    val canRunInBackground get() = persistent || preparingOverlay || overlay != null || messages.picking
     private val translationMode get() = if (overlay != null) 1 else rows.mode
     private var closing = false
     val assistant = MeetingAssistant(host, scope, transcript, ownerConversation,
@@ -168,7 +169,10 @@ internal class MeetingCaptionsDialog(
     private val hint = label(13, muted)
     private val primary = label(16, surface, true)
     private val microphone = ImageButton(host)
-    private val speaker = ImageButton(host)
+    val messages = MeetingMessageComposer(host, scope, ownerConversation, transcript) {
+        !closing && !disposed && !minimized && isShowing && !reconnecting &&
+            state in setOf(State.LIVE, State.PAUSED) && !resumeWithNewPeer && !host.runtimePlaintextCleared
+    }
     private val end = ImageButton(host)
     private var following = true
 
@@ -273,6 +277,7 @@ internal class MeetingCaptionsDialog(
         setContentView(pages)
         window?.apply {
             setLayout(-1, -1)
+            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
             statusBarColor = surface
             navigationBarColor = surface
             if (Color.red(surface) < 128) decorView.systemUiVisibility = 0
@@ -323,7 +328,11 @@ internal class MeetingCaptionsDialog(
                 if (android.os.Build.VERSION.SDK_INT >= 26) tooltipText = contentDescription
                 setOnClickListener { if (usagePane.visibility == View.VISIBLE) hideUsage() else presentUsage(false) }
             }, dp(40), dp(40))
-            addView(direction.apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }, flex())
+            addView(View(host), flex())
+            addView(direction.apply {
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                minHeight = dp(40)
+            }, LinearLayout.LayoutParams(-2, -2))
         }, -1, -2)
         root.addView(usagePane.apply { visibility = View.GONE }, -1, -2)
         notice.setOnClickListener { translatePending() }
@@ -356,11 +365,14 @@ internal class MeetingCaptionsDialog(
         primary.background = round(accent, 24)
         primary.setOnClickListener { action() }
         microphone.setOnClickListener { toggleMicrophone() }
-        speaker.setOnClickListener {
+        direction.setOnClickListener {
             if (!closing && chat && state == State.LIVE) {
                 volume.toggle()
                 applyVolume()
             }
+        }
+        direction.setOnLongClickListener {
+            chat && state == State.LIVE && host.agentVoiceConversation?.panel?.route?.performClick() == true
         }
         end.apply {
             contentDescription = host.getString(R.string.meeting_stop)
@@ -375,10 +387,12 @@ internal class MeetingCaptionsDialog(
                 }
             }
         }
+        root.addView(messages.details, -1, -2)
         root.addView(row().apply {
-            setPadding(0, dp(10), 0, 0)
+            setPadding(0, dp(8), 0, 0)
+            addView(messages.inputBar, flex())
             addView(hint, flex())
-            addView(notes.apply {
+            messages.tray.addView(notes.apply {
                 setImageResource(R.drawable.ic_agent_memory)
                 setColorFilter(accent)
                 setPadding(dp(12), dp(12), dp(12), dp(12))
@@ -388,10 +402,11 @@ internal class MeetingCaptionsDialog(
                 setOnClickListener { assistant.open(minutes = false) }
             }, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(4) })
             addView(primary)
-            for (button in listOf(speaker, microphone, end)) {
-                addView(button, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(10) })
+            for (button in listOf(microphone, end)) {
+                addView(button, LinearLayout.LayoutParams(dp(46), dp(46)).apply { marginStart = dp(6) })
             }
         }, -1, -2)
+        root.addView(messages.tray, -1, -2)
         render()
     }
 
@@ -738,8 +753,7 @@ internal class MeetingCaptionsDialog(
             phone -> R.string.meeting_phone_silent
             else -> R.string.meeting_silent
         })
-        if (chat) hint.text = if (state == State.LIVE || state == State.PAUSED && !resumeWithNewPeer)
-            host.agentVoiceConversation?.communicationAudio?.label().orEmpty() else ""
+        if (chat) hint.text = ""
         hint.setTextColor(if (hasHistory) accent else muted)
         hint.minHeight = dp(48)
         hint.setOnClickListener(when {
@@ -747,19 +761,15 @@ internal class MeetingCaptionsDialog(
             chat && state == State.LIVE -> View.OnClickListener { host.agentVoiceConversation?.panel?.route?.performClick() }
             else -> null
         })
-        hint.visibility = View.VISIBLE
-        val compact = persistent && active && !resumeWithNewPeer
+        val compact = active && !resumeWithNewPeer
+        hint.visibility = if (compact) View.GONE else View.VISIBLE
+        messages.show(compact, chat)
         primary.visibility = if (compact) View.GONE else View.VISIBLE
         if (compact) {
-            if (chat) speaker.audioControl(repliesMuted,
-                if (repliesMuted) R.drawable.ic_voice_call_speaker_off else R.drawable.ic_voice_call_speaker,
-                if (repliesMuted) R.string.meeting_sound_enable else R.string.meeting_sound_disable, state == State.LIVE)
-            else speaker.visibility = View.GONE
             microphone.audioControl(microphoneOff,
                 if (microphoneOff) R.drawable.ic_voice_call_mic_off else R.drawable.ic_voice_call_mic,
                 if (microphoneOff) R.string.meeting_mic_enable else R.string.meeting_mic_disable, state != State.CONNECTING)
         } else {
-            speaker.visibility = View.GONE
             microphone.visibility = View.GONE
         }
         primary.setText(when {
@@ -781,6 +791,12 @@ internal class MeetingCaptionsDialog(
     }
 
     private fun renderDirection() {
+        direction.isClickable = chat && state == State.LIVE
+        direction.isLongClickable = direction.isClickable
+        if (chat) direction.symbol(if (repliesMuted) R.drawable.ic_voice_call_speaker_off else R.drawable.ic_voice_call_speaker)
+        else direction.setCompoundDrawablesRelative(null, null, null, null)
+        direction.contentDescription = if (!chat) null else host.getString(
+            if (repliesMuted) R.string.meeting_sound_enable else R.string.meeting_sound_disable)
         direction.text = when {
             !chat && rows.mode == 2 -> host.getString(R.string.meeting_direction_zh)
             !chat -> host.getString(R.string.meeting_direction)
@@ -848,6 +864,7 @@ internal class MeetingCaptionsDialog(
         floating.clearPreview()
         transcript.newConnection()
         if (chat) assistant.chatConnected(link) else assistant.connect(link)
+        messages.connected(link, chat)
         meter = VoiceUsage()
         usageLink = link
         retainUsage = !chat && link != null && mayRetainUsage()
@@ -864,6 +881,7 @@ internal class MeetingCaptionsDialog(
         reconnecting = false
         restoringMicrophone = false
         assistant.disconnected()
+        messages.disconnected()
         hideUsage()
         if (usageLink != null) {
             if (retainUsage && mayRetainUsage()) {
@@ -1182,6 +1200,7 @@ internal class MeetingCaptionsDialog(
     }
 
     override fun onBackPressed() {
+        if (messages.closeTray()) return
         if (minutesPage != null) return hidePhoneMinutes()
         if (usagePane.visibility == View.VISIBLE) hideUsage() else returnToAgent()
     }
@@ -1311,6 +1330,7 @@ internal class MeetingCaptionsDialog(
     override fun dismiss() {
         if (disposed || !isShowing && !minimized) return
         disposed = true
+        messages.dispose()
         closeOverlay()
         hidePhoneMinutes()
         assistant.dismiss()
