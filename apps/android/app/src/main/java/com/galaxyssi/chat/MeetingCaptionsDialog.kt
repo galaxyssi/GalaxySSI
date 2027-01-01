@@ -328,7 +328,8 @@ internal class MeetingCaptionsDialog(
                 if (android.os.Build.VERSION.SDK_INT >= 26) tooltipText = contentDescription
                 setOnClickListener { if (usagePane.visibility == View.VISIBLE) hideUsage() else presentUsage(false) }
             }, dp(40), dp(40))
-            addView(View(host), flex())
+            // A plain View with wrap_content height would consume all remaining dialog space.
+            addView(View(host), LinearLayout.LayoutParams(0, 0, 1f))
             addView(direction.apply {
                 gravity = Gravity.END or Gravity.CENTER_VERTICAL
                 minHeight = dp(40)

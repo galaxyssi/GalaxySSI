@@ -1,6 +1,7 @@
 package com.galaxyssi.chat
 
 import android.content.Intent
+import android.graphics.Rect
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
@@ -147,6 +148,18 @@ class MeetingCaptionsDeviceTest {
                 }
                 inst.awaitVoiceFocus { dialog }
                 fun verify() {
+                    val visible = Rect()
+                    assertTrue("No visible transcript: $scene", list.getGlobalVisibleRect(visible) && visible.height() > 0)
+                    val captionBottom = visible.bottom
+                    val stop = if (scene == MeetingScene.CHAT) R.string.meeting_chat_stop else R.string.meeting_stop
+                    val controls = dialog.window!!.decorView.tree().filter { it.isShown }
+                    for (control in listOf(dialog.messages.inputBar,
+                        controls.first { it.contentDescription == host.getString(R.string.meeting_mic_disable) },
+                        controls.first { it.contentDescription == host.getString(stop) })) {
+                        assertTrue("Missing call control: $scene", control.getGlobalVisibleRect(visible))
+                        assertEquals("Clipped call control: $scene", control.height, visible.height())
+                        assertTrue("Call controls overlap captions: $scene", visible.top >= captionBottom)
+                    }
                     val row = list.findViewHolderForAdapterPosition(rows.itemCount - 1) as MeetingCaptionRows.Row
                     val margin = (row.itemView.layoutParams as ViewGroup.MarginLayoutParams).bottomMargin
                     assertEquals(line.original, row.sub.text.toString())
