@@ -2,7 +2,6 @@ package com.galaxyssi.chat
 
 import android.Manifest
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -32,9 +31,8 @@ internal class MeetingMessageComposer(
     private var link: CodexVoiceLink? = null
     private val files = mutableListOf<AgentInputAttachment>()
     private var camera: Uri? = null
-    private var request = 0
-    val picking get() = request != 0
-    private var importing = false
+    private var picker: VoiceAttachmentReturn? = null
+    val picking get() = picker != null
     private var admission: Job? = null
     private var pending: VoiceMessageContext.Message? = null
     private var sentFiles: List<AgentInputAttachment> = emptyList()
@@ -196,59 +194,73 @@ internal class MeetingMessageComposer(
         submit.tooltipText = submit.contentDescription
         submit.background = if (ready) rounded(accent, 19) else null
         submit.setColorFilter(if (ready) Color.WHITE else ink)
-        submit.isEnabled = !picking && !importing && admission == null && (!ready || pending == null)
+        submit.isEnabled = !picking && admission == null && (!ready || pending == null)
         submit.alpha = if (submit.isEnabled) 1f else .45f
-        add.isEnabled = !picking && !importing && admission == null
+        add.isEnabled = !picking && admission == null
         edit.isEnabled = admission == null
     }
 
     private fun renderFiles() {
         fileRow.removeAllViews()
-        files.forEach { file ->
-            fileRow.addView(host.agentInputAttachmentCard(file, onPreview = {
-                val preview = AlertDialog.Builder(host).setTitle(file.displayName)
-                if (file.isImage) preview.setView(ImageView(host).apply {
-                    adjustViewBounds = true
-                    host.loadAgentImageThumbnail(this, file.uri, dp(420), dp(420))
-                }) else preview.setMessage(AgentInputAttachment.humanSize(file.sizeBytes))
-                preview.setPositiveButton(android.R.string.ok, null).show()
-            }, onCrop = null, onRemove = {
-                if (admission == null) {
-                    files.remove(file)
-                    renderFiles()
-                }
-            }))
+        files.forEachIndexed { index, file ->
+            fileRow.addView(host.agentInputAttachmentCard(file,
+                onPreview = { pick(REQUEST_VOICE_MESSAGE_EDIT, index = index) },
+                onCrop = { pick(REQUEST_VOICE_MESSAGE_EDIT, index = index, crop = true) },
+                onRemove = {
+                    if (admission == null && !picking) {
+                        files.remove(file)
+                        renderFiles()
+                    }
+                }))
         }
         previews.visibility = if (active && files.isNotEmpty()) View.VISIBLE else View.GONE
         update()
     }
 
     private fun notice(label: Int) = Toast.makeText(host, label, Toast.LENGTH_LONG).show()
-    private fun pick(code: Int, images: Boolean = false) {
+
+    private fun pick(code: Int, images: Boolean = false, index: Int = 0, crop: Boolean = false) {
         closeTray()
-        if (!available() || picking || importing || admission != null) return
-        if (files.size >= MAX_AGENT_ATTACHMENTS - 1) return notice(R.string.agent_attachment_rejected)
+        if (!available() || picking || admission != null) return
+        if (code != REQUEST_VOICE_MESSAGE_EDIT && files.size >= MAX_AGENT_ATTACHMENTS)
+            return notice(R.string.agent_attachment_rejected)
         val dialog = host.agentVoiceConversation?.meeting ?: return
-        request = code
+        if (dialog.messages !== this || target == null) return notice(R.string.meeting_not_paired)
+        val session = VoiceAttachmentReturn(code)
+        picker = session
         update()
         if (host.agentVoiceConversation?.prepareCaptionOverlay(dialog, dialog.sceneTitle) {
-            if (!picking || !available()) return@prepareCaptionOverlay finishPicker()
-            if (code == REQUEST_VOICE_MESSAGE_CAMERA &&
-                host.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-                host.requestPermissions(arrayOf(Manifest.permission.CAMERA), REQUEST_VOICE_MESSAGE_CAMERA_PERMISSION)
-            } else launchPicker(images)
+            if (picker !== session) return@prepareCaptionOverlay
+            session.deliver {
+                when {
+                    !available() -> finishPicker()
+                    code == REQUEST_VOICE_MESSAGE_EDIT -> launchEditor(files, index, false, crop)
+                    code == REQUEST_VOICE_MESSAGE_CAMERA &&
+                        host.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED ->
+                        host.requestPermissions(arrayOf(Manifest.permission.CAMERA), REQUEST_VOICE_MESSAGE_CAMERA_PERMISSION)
+                    else -> launchPicker(images)
+                }
+            }
         } != true) {
             finishPicker()
             notice(R.string.meeting_not_started)
         }
     }
 
+    fun onForeground(value: Boolean) {
+        picker?.foreground(value && !host.runtimePlaintextCleared)
+    }
+
     fun cameraPermission(granted: Boolean) {
-        if (request != REQUEST_VOICE_MESSAGE_CAMERA) return
-        if (granted && available()) launchPicker(false) else finishPicker()
+        val session = picker ?: return
+        if (session.request != REQUEST_VOICE_MESSAGE_CAMERA || camera != null) return
+        session.deliver {
+            if (granted && available()) launchPicker(false) else finishPicker()
+        }
     }
 
     private fun launchPicker(images: Boolean) {
+        val request = picker?.request ?: return
         runCatching {
             val intent = if (request == REQUEST_VOICE_MESSAGE_CAMERA) {
                 val uri = PrivateCameraStorage.createOutput(host)
@@ -270,32 +282,73 @@ internal class MeetingMessageComposer(
         }
     }
 
+    private fun launchEditor(selection: List<AgentInputAttachment>, index: Int, cameraShot: Boolean, crop: Boolean) {
+        val session = picker ?: return
+        runCatching {
+            val items = selection.map { ComposerAttachmentItem.from(it.draftDescriptor()) }
+            session.edit(REQUEST_VOICE_MESSAGE_EDIT, items)
+            host.launchComposerEditor(items, "voice", session.id, index, cameraShot, crop, REQUEST_VOICE_MESSAGE_EDIT)
+        }.onFailure {
+            finishPicker()
+            notice(R.string.agent_attachment_rejected)
+        }
+    }
+
     private fun finishPicker() {
+        val session = picker ?: return
+        picker = null
+        session.cancel()
         camera?.let { runCatching { PrivateCameraStorage.finish(host, it, false) } }
         camera = null
-        if (picking) host.agentVoiceConversation?.meeting?.let { host.agentVoiceConversation?.releaseCaptionOverlay(it) }
-        request = 0
+        host.agentVoiceConversation?.meeting?.takeIf { it.messages === this }?.let {
+            host.agentVoiceConversation?.releaseCaptionOverlay(it)
+        }
         update()
     }
 
     fun picked(code: Int, result: Int, data: Intent?) {
-        if (code != request) return
-        val owner = target
-        val uris = try {
-            if (result != Activity.RESULT_OK || !available() || owner == null) return
-            if (code == REQUEST_VOICE_MESSAGE_CAMERA) {
-                listOfNotNull(camera?.let { PrivateCameraStorage.finish(host, it, true) }).also { camera = null }
-            } else buildList {
-                data?.data?.let(::add)
-                data?.clipData?.let { clip ->
-                    for (index in 0 until clip.itemCount) clip.getItemAt(index).uri?.let(::add)
+        val session = picker ?: return
+        session.receive(code) {
+            if (result != Activity.RESULT_OK) return@receive finishPicker()
+            runCatching {
+                if (code == REQUEST_VOICE_MESSAGE_EDIT) {
+                    require(data != null && data.getStringExtra(ComposerAttachmentEditorActivity.ROUTE) == "voice" &&
+                        data.getStringExtra(ComposerAttachmentEditorActivity.TARGET) == session.id)
+                    if (data.getBooleanExtra("retake", false)) {
+                        finishPicker()
+                        pick(REQUEST_VOICE_MESSAGE_CAMERA)
+                        return@receive
+                    }
+                    val items = ComposerAttachmentItem.decode(requireNotNull(data.getStringExtra(ComposerAttachmentEditorActivity.ITEMS)))
+                    require(session.accepts(items))
+                    val edited = items.map { it.inputAttachment() }
+                    require(edited.all { VoiceMessageContext.supported(it) && LocalAttachmentUris.resolve(host, it.uri) != null })
+                    files.clear()
+                    files.addAll(edited)
+                    finishPicker()
+                    renderFiles()
+                } else {
+                    val shot = code == REQUEST_VOICE_MESSAGE_CAMERA
+                    val uris = if (shot) {
+                        listOfNotNull(camera?.let { PrivateCameraStorage.finish(host, it, true) }).also { camera = null }
+                    } else buildList {
+                        data?.data?.let(::add)
+                        data?.clipData?.let { clip ->
+                            for (index in 0 until clip.itemCount) clip.getItemAt(index).uri?.let(::add)
+                        }
+                    }.distinct()
+                    require(uris.isNotEmpty() && uris.size + files.size <= MAX_AGENT_ATTACHMENTS &&
+                        uris.all { it.scheme == "content" })
+                    importFiles(session, uris, shot)
                 }
-            }.distinct()
-        } finally { finishPicker() }
-        if (uris.isEmpty() || uris.size + files.size >= MAX_AGENT_ATTACHMENTS ||
-            uris.any { it.scheme != "content" }) return notice(R.string.agent_attachment_rejected)
-        importing = true
-        update()
+            }.onFailure {
+                finishPicker()
+                notice(R.string.agent_attachment_rejected)
+            }
+        }
+    }
+
+    private fun importFiles(session: VoiceAttachmentReturn, uris: List<Uri>, shot: Boolean) {
         scope.launch {
             val imported = withContext(Dispatchers.IO) {
                 uris.mapNotNull { uri -> runCatching {
@@ -304,12 +357,18 @@ internal class MeetingMessageComposer(
                         .takeIf { VoiceMessageContext.supported(it) }
                 }.getOrNull() }
             }
-            importing = false
-            if (target == owner && !host.runtimePlaintextCleared) {
-                if (imported.size != uris.size) notice(R.string.meeting_private_format)
-                files.addAll(imported)
+            if (picker !== session) return@launch
+            session.deliver {
+                if (imported.size != uris.size) notice(R.string.agent_attachment_rejected)
+                val image = imported.indexOfFirst { it.isImage }
+                if (image >= 0) {
+                    launchEditor(files + imported, files.size + image, shot, false)
+                } else {
+                    files.addAll(imported)
+                    finishPicker()
+                    renderFiles()
+                }
             }
-            renderFiles()
         }
     }
 
@@ -337,7 +396,7 @@ internal class MeetingMessageComposer(
         val owner = chat ?: return notice(R.string.meeting_not_paired)
         val route = target ?: return notice(R.string.meeting_not_paired)
         val peer = link ?: return notice(R.string.meeting_not_paired)
-        if (admission != null || pending != null || importing || picking || !hasDraft()) return
+        if (admission != null || pending != null || picking || !hasDraft()) return
         fun valid() = available() && link === peer && peer.paired(host) &&
             host.agentTranscriptStore.activeConversation().let { it.id == owner && VoicePriorTask.allowed(it) }
         if (!valid()) return notice(R.string.meeting_not_paired)
@@ -440,7 +499,7 @@ internal class MeetingMessageComposer(
         if (success && chat != null) {
             item.reply = text
             link?.privateMessage(chat, item)
-        } else if (!hasDraft() && !picking && !importing) {
+        } else if (!hasDraft() && !picking) {
             edit.setText(item.question)
             edit.setSelection(edit.length())
             files.addAll(sentFiles)

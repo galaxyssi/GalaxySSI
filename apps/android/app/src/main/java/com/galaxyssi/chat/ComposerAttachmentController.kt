@@ -131,16 +131,17 @@ internal fun MainActivity.acceptPickedAttachments(files: List<ComposerAttachment
         combined.indexOfFirst { it.id == pending.first().id }.coerceAtLeast(0), camera)
 }
 
-private fun MainActivity.launchComposerEditor(items: List<ComposerAttachmentItem>, route: String,
+internal fun MainActivity.launchComposerEditor(items: List<ComposerAttachmentItem>, route: String,
                                              target: String, index: Int, camera: Boolean = false,
-                                             cropImmediately: Boolean = false) {
+                                             cropImmediately: Boolean = false,
+                                             requestCode: Int = REQUEST_COMPOSER_ATTACHMENT_EDIT) {
     startActivityForResult(Intent(this, ComposerAttachmentEditorActivity::class.java)
         .putExtra(ComposerAttachmentEditorActivity.ITEMS, ComposerAttachmentItem.encode(items))
         .putExtra(ComposerAttachmentEditorActivity.ROUTE, route)
         .putExtra(ComposerAttachmentEditorActivity.TARGET, target)
         .putExtra(ComposerAttachmentEditorActivity.INDEX, index)
         .putExtra(ComposerAttachmentEditorActivity.CAMERA, camera)
-        .putExtra("crop_immediately", cropImmediately), REQUEST_COMPOSER_ATTACHMENT_EDIT)
+        .putExtra("crop_immediately", cropImmediately), requestCode)
 }
 
 internal fun MainActivity.editAgentInputAttachment(attachment: AgentInputAttachment, cropImmediately: Boolean = false) {
