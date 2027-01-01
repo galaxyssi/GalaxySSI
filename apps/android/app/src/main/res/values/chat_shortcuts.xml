@@ -2,25 +2,34 @@
     <string name="skydive" translatable="false">Skydive</string>
     <string name="skydive_stop">Stop Skydive</string>
     <string name="skydive_global">Use Skydive across apps?</string>
-    <string name="skydive_global_detail">While Skydive is active, the voice assistant can read the current app’s visible text through your paired Desktop and operate controls on request. Tap the floating button to stop.</string>
+    <string name="skydive_global_detail">While Skydive is active, the voice assistant can read foreground app text and images as needed through your paired Desktop and operate controls on request. Tap the floating button to stop.</string>
     <string name="skydive_enable">Enable across apps</string>
     <string name="skydive_local">Only in GalaxySSI</string>
     <string name="skydive_service">Turn on the GalaxySSI accessibility service to use Skydive across apps.</string>
     <string name="skydive_allow_once">Allow once</string>
-    <string name="skydive_pick_app">Which app should I open?</string>
+    <string name="skydive_approval_channel">Skydive requests</string>
+    <string name="skydive_notice_important">Review this action in your notifications.</string>
+    <string name="skydive_notice_replace">Review the text replacement in your notifications.</string>
+    <string name="skydive_notice_access">Review cross-app access in your notifications.</string>
+    <string name="skydive_notice_data">Review personal data access in your notifications.</string>
+    <string name="skydive_video_sharing">Skydive · Sharing screen with GPT-Live</string>
+    <string name="skydive_video_stop">Stop screen sharing</string>
+    <string name="skydive_video_off">Screen sharing is off. Skydive voice controls are still available.</string>
+    <string name="skydive_video_fallback">Live video unavailable. Connecting Skydive with voice only.</string>
     <string name="skydive_confirm_action">%1$s · %2$s\n%3$s</string>
     <string name="skydive_read_once">Share this with the voice assistant for this request?\n%1$s</string>
     <string name="skydive_click">Tap</string>
+    <string name="skydive_drag">Drag</string>
+    <string name="skydive_swipe">Swipe</string>
+    <string name="skydive_pinch">Pinch</string>
     <string name="skydive_long">Long press</string>
     <string name="skydive_replace">Replace existing text</string>
     <string name="skydive_unnamed">Unlabelled control</string>
     <string name="skydive_contacts">Contacts</string>
     <string name="skydive_sms">Recent SMS</string>
     <string name="skydive_sample">Single sensor reading</string>
-    <string name="skydive_window">Share the current app window with the voice assistant once?</string>
     <string name="skydive_busy">End the current voice session before switching modes.</string>
     <string name="skydive_update">This computer does not support Skydive. Update GalaxySSI Desktop.</string>
-    <string name="skydive_share">Share this chart or image with the voice assistant for this request?</string>
     <item name="agentActionSkydive" type="id" />
     <item name="skydiveRole" type="id" />
     <item name="skydiveFloat" type="id" />

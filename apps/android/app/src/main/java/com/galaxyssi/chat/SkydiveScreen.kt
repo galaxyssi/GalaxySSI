@@ -2,7 +2,6 @@ package com.galaxyssi.chat
 
 import android.app.Activity
 import android.app.Dialog
-import android.content.Intent
 import android.graphics.Rect
 import android.text.method.PasswordTransformationMethod
 import android.view.View
@@ -23,45 +22,31 @@ internal class SkydiveScreen private constructor(
 ) {
     val window: Window get() = dialog?.window ?: activity.window
     val routes: Set<String> get() = when (name) {
-        "agent" -> setOf("sessions", "health", "codex", "settings", "models", "reports")
-        "health" -> setOf("activity_trends", "reports")
+        "agent" -> setOf("sessions", "health", "codex", "settings", "models")
+        "health" -> setOf("activity_trends", "health_functions", "reports", "report_library")
+            .filterTo(linkedSetOf()) { routeControl(it)?.isShown == true }
         "reports" -> setOf("report_library")
         else -> emptySet()
     }
 
-    fun navigate(target: String): Boolean {
-        if (target !in routes) return false
-        when (target) {
-            "sessions" -> (activity as MainActivity).showAgentSessionsPage()
-            "models" -> (activity as MainActivity).showAgentModelSelectionPage()
-            "settings" -> (activity as MainActivity).showMainTab(PAGE_SETTINGS)
-            "health" -> launch(HealthCenterActivity::class.java)
-            "codex" -> launch(RemoteCodexActivity::class.java)
-            "reports" -> launch(HealthDataFilesActivity::class.java)
-            "report_library" -> launch(HealthOriginalLibraryActivity::class.java)
-            "activity_trends" -> launch(HealthActivityComparisonActivity::class.java)
-            else -> return false
-        }
-        return true
+    fun routeControl(target: String): View? = when (target) {
+        "sessions" -> content.findViewById<View>(R.id.agentActionSessions)
+        "models" -> content.findViewById<View>(R.id.agentModelSelectionTap)
+        "settings" -> content.findViewById<View>(R.id.agentSettingsButton)
+        "health" -> content.findViewById<View>(R.id.agentActionHealth)
+        "codex" -> content.findViewById<View>(R.id.agentActionCodex)
+        "reports" -> content.findViewWithTag<View>("health-data-files-entry")
+        "report_library" -> content.findViewWithTag<View>("health-originals-entry")
+        "health_functions" -> content.findViewWithTag<View>("health-functions")
+        "activity_trends" -> content.findViewWithTag<View>("health-activity-comparison")
+        else -> null
     }
 
-    private fun launch(type: Class<out Activity>) = activity.startActivity(Intent(activity, type))
-
-    @Suppress("DEPRECATION")
-    fun back(): Boolean {
-        when {
-            dialog != null -> dialog.onBackPressed()
-            name == "agent" -> return false
-            name == "models" || name == "settings_detail" -> (activity as MainActivity).performFeatureBack()
-            name == "settings" -> (activity as MainActivity).showMainTab(PAGE_AGENT)
-            else -> activity.onBackPressed()
-        }
-        return true
-    }
-
-    internal data class Target(val view: View, val role: String, val label: String, val selected: Boolean) {
+    internal data class Target(val view: View, val role: String, val label: String, val selected: Boolean,
+        val bounds: SkydiveGesture.Area? = view.skydiveBounds()) {
         fun json(id: String) = JSONObject().put("id", id).put("role", role)
             .put("label", label).put("selected", selected)
+            .put("bounds", bounds?.let { "${it.left},${it.top},${it.right},${it.bottom}" })
     }
 
     internal data class Snapshot(
@@ -111,11 +96,15 @@ internal class SkydiveScreen private constructor(
                 if (visited > 900) break
             }
             val title = label.toString().trim().take(128)
-            if (role != null && targets.size < 48 && v.isEnabled && (!settings || setting != null || role == "scroll")) {
+            if (role != null && targets.size < 48 && v.isEnabled && (!settings || setting != null || role == "scroll" || role == "back")) {
                 val target = Target(v, role, title, v.isSelected || v is CompoundButton && v.isChecked)
                 targets["v" + targets.size] = target
             }
             return title
+        }
+        if (name == "settings") {
+            val back = (activity as MainActivity).mainBackButton
+            if (back.isShown && back.isEnabled) targets["v0"] = Target(back, "back", "", false)
         }
         visit(content, 0)
         return Snapshot(name, content, routes, targets, lines)
@@ -136,6 +125,10 @@ internal class SkydiveScreen private constructor(
             view.canScrollHorizontally(1) || view.canScrollHorizontally(-1)) return "scroll"
         if (!view.hasOnClickListeners()) return null
         return when {
+            view.id == R.id.featureBackButton || view.id == R.id.mainBackButton ||
+                name == "sessions" && view.contentDescription == activity.getString(R.string.conversation_hub_close) ||
+                view.contentDescription == activity.getString(R.string.health_back) ||
+                view.contentDescription == activity.getString(R.string.remote_codex_back) -> "back"
             name == "agent" && view.id in setOf(R.id.agentActionSessions, R.id.agentActionHealth,
                 R.id.agentActionCodex, R.id.agentSettingsButton, R.id.agentActionNewSession) -> "open"
             name == "models" && (tag == "agent-model-auto" || tag == "agent-model-older" ||

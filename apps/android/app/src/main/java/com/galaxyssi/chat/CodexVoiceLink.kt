@@ -44,10 +44,10 @@ internal class CodexVoiceLink(
     }
 
     fun offer(sdp: String, meeting: Boolean = false, phone: Boolean = false, skydive: Boolean = false,
-              global: Boolean = false, history: () -> JSONArray? = { null }): Boolean {
+              global: Boolean = false, video: Boolean = false, history: () -> JSONArray? = { null }): Boolean {
         if (offered || !sdp.startsWith("v=0") || sdp.length > 32000 || !active.compareAndSet(null, this)) return false
         offered = true
-        send("start", sdp, meeting, history = history, phone = phone, skydive = skydive, global = global)
+        send("start", sdp, meeting, history = history, phone = phone, skydive = skydive, global = global, video = video)
         return true
     }
 
@@ -154,8 +154,12 @@ internal class CodexVoiceLink(
                      progressId: String? = null, directTurn: String? = null,
                      response: Pair<String, String>? = null, revision: Revision? = null, phone: Boolean = false,
                      composerReply: String? = null, privateMessage: JSONObject? = null,
-                     skydive: Boolean = false, global: Boolean = false, screenReply: Pair<String, JSONObject>? = null) {
-        sender.execute {
+                     skydive: Boolean = false, global: Boolean = false, video: Boolean = false,
+                     screenReply: Pair<String, JSONObject>? = null) {
+        val queuedAt = android.os.SystemClock.elapsedRealtime()
+        // A phone observation must not sit behind history, heartbeats or pending task updates.
+        val executor = if (screenReply != null) screenSender else sender
+        executor.execute {
             if (op != "stop" && active.get() !== this) return@execute
             val sent = runCatching {
                 val data = JSONObject().put("type", "codex_voice").put("session_id", id).put("op", op)
@@ -168,8 +172,10 @@ internal class CodexVoiceLink(
                     if (privateChat) data.put("private_chat", true)
                     history?.invoke()?.let { data.put("voice_history_v1", it) }
                 } else if (op == "start" && !meeting && skydive) {
-                    data.put("display_text", true).put("skydive_v1", true).put("language", language)
+                    data.put("display_text", true).put("skydive_v1", true).put("skydive_pointer_v1", true)
+                        .put("language", language)
                     if (global) data.put("skydive_phone_v1", true)
+                    if (video) data.put("skydive_video_v1", true)
                     runCatching { history?.invoke() }.getOrNull()?.let { data.put("voice_history_v1", it) }
                 } else if (op == "start" && !meeting) {
                     data.put("display_text", true).put("agent_tasks", true).put("language", language)
@@ -197,6 +203,7 @@ internal class CodexVoiceLink(
                 val paired = GalaxySSIMqttClient.applicationContext()?.let(::peer) ?: return@runCatching false
                 screenReply?.let { (token, result) ->
                     if (active.get() !== this) return@execute
+                    result.put("phone_queue_ms", android.os.SystemClock.elapsedRealtime() - queuedAt)
                     data.put("request_id", token).put("result", result)
                 }
                 if (privateMessage != null) {
@@ -217,6 +224,8 @@ internal class CodexVoiceLink(
                 GalaxySSIMqttClient.publishDesktopControlPayload(desktop, data, durable = false,
                     clientRouteId = route, transient = true)
             }.getOrDefault(false)
+            if (screenReply != null) android.util.Log.i("GalaxySSIVoice",
+                "Skydive receipt submitted=$sent elapsed_ms=${android.os.SystemClock.elapsedRealtime() - queuedAt}")
             if (!sent && op == "start" && active.get() === this)
                 onEvent(JSONObject().put("op", "error").put("reason", "offline"))
             if (!sent && limitsRequest != null && active.get() === this)
@@ -227,6 +236,7 @@ internal class CodexVoiceLink(
 
     companion object {
         private val sender = Executors.newSingleThreadScheduledExecutor()
+        private val screenSender = Executors.newSingleThreadExecutor()
         private val active = AtomicReference<CodexVoiceLink?>()
         val inUse get() = active.get() != null
 

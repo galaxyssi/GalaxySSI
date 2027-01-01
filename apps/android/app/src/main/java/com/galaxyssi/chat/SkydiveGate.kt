@@ -12,8 +12,9 @@ internal class SkydiveGate {
         if (ageMs !in -5000L..10000L) return "expired"
         if (action == "stop") return null
         if (busy) return "busy"
-        if (action !in setOf("observe", "verify", "navigate", "scroll", "back", "highlight", "input", "select", "click",
-                "long_click", "device", "ask"))
+        if (action == "back") return "observe_and_click_visible_back_control"
+        if (action !in setOf("observe", "verify", "navigate", "scroll", "highlight", "input", "select", "click",
+                "long_click", "device", "ask") && action !in SkydiveGesture.actions)
             return "unsupported"
         val freshRead = action in setOf("verify", "device", "ask") || (action == "observe" && !hasTarget)
         if (!freshRead && (revision.isEmpty() || revision != observed))

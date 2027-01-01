@@ -14,6 +14,12 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -22,6 +28,133 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class ScreenAssistantChatDeviceTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
+
+    @Test fun pointerPersistsAfterClickAndDetachesWhenStopped() = withChat { scenario, _ ->
+        lateinit var pointer: SkydivePointer
+        lateinit var root: View
+        scenario.onActivity {
+            root = it.window.decorView
+            pointer = SkydivePointer(it)
+            pointer.attach(root)
+        }
+        runBlocking {
+            withContext(Dispatchers.Main) {
+                try {
+                    assertTrue(pointer.visible)
+                    val box = requireNotNull(root.skydiveBounds())
+                    val click = requireNotNull(SkydiveGesture.control("click", "", box))
+                    assertTrue(pointer.moveTo(box.center))
+                    assertEquals(box.center, pointer.tip)
+                    pointer.show(click)
+                    kotlinx.coroutines.delay(800)
+                    pointer.attach(root)
+                    assertTrue(pointer.visible)
+                    assertEquals(box.center, pointer.tip)
+                } finally {
+                    pointer.clear()
+                }
+                assertFalse(pointer.visible)
+            }
+        }
+    }
+
+    @Test fun skydiveNoticeDoesNotStealFocusAndDismissalNeverConfirms() = withChat { scenario, _ ->
+        lateinit var host: ScreenAssistantChatActivity
+        scenario.onActivity { host = it }
+        runBlocking {
+            withContext(Dispatchers.Main) {
+                val prompt = SkydivePrompt()
+                val manager = host.getSystemService(android.app.NotificationManager::class.java)
+                if (!manager.areNotificationsEnabled()) {
+                    try {
+                        prompt.confirm(host, "Fixture")
+                        fail("No notification should never approve")
+                    } catch (_: SkydivePrompt.Unavailable) {
+                        assertFalse(prompt.active)
+                    }
+                    return@withContext
+                }
+                val notices = mutableListOf<SkydiveNotice>()
+                var releases = 0
+                prompt.announce = { notice ->
+                    assertTrue(prompt.active)
+                    notices += notice
+                    val release: () -> Unit = { releases++ }
+                    release
+                }
+                val cover = android.app.AlertDialog.Builder(host).setTitle("Fixture").create()
+                try {
+                    withTimeout(5_000L) {
+                        val answer = async { prompt.confirm(host, "Fixture", SkydiveNotice.IMPORTANT) }
+                        while (notices.isEmpty()) delay(20)
+                        assertTrue(host.hasWindowFocus())
+                        cover.show()
+                        while (!cover.window!!.decorView.hasWindowFocus()) delay(20)
+                        cover.dismiss()
+                        while (!host.hasWindowFocus()) delay(20)
+                        assertEquals(listOf(SkydiveNotice.IMPORTANT), notices)
+                        prompt.dismiss()
+                        assertFalse(answer.await())
+                        assertEquals(1, releases)
+                        assertFalse(prompt.active)
+                    }
+                } finally {
+                    cover.dismiss()
+                    prompt.dismiss()
+                }
+            }
+        }
+    }
+
+    @Test fun directSkydiveKeepsTwoWayAudioWithoutShowingTheMeeting() = withChat { scenario, _ ->
+        scenario.onActivity { activity ->
+            var starts = 0
+            var closes = 0
+            val call = MeetingCaptionsDialog(activity, { starts++ }, {}, {}, null) { closes++ }
+            try {
+                call.open(MeetingScene.CHAT, direct = true)
+                assertEquals(1, starts)
+                call.connecting()
+                assertTrue(call.minimized)
+                assertFalse(call.isShowing)
+                assertFalse(call.microphoneOff)
+                assertFalse(call.repliesMuted)
+                assertTrue(call.replyGain > 0)
+                assertTrue(call.minimize())
+            } finally {
+                call.dismiss()
+            }
+            assertEquals(1, closes)
+        }
+    }
+
+    @Test fun localPinchAndCancellationDeliverCompleteTouchSequences() = withChat { scenario, _ ->
+        lateinit var surface: View
+        val events = mutableListOf<Int>()
+        val spans = mutableListOf<Float>()
+        scenario.onActivity { activity ->
+            surface = View(activity).apply {
+                setOnTouchListener { _, event ->
+                    events.add(event.actionMasked)
+                    if (event.pointerCount == 2) spans.add(event.getX(1) - event.getX(0))
+                    true
+                }
+            }
+        }
+        val motion = requireNotNull(SkydiveGesture.parse("pinch", "500,500,100,300",
+            SkydiveGesture.Area(0, 0, 600, 400)))
+        runBlocking {
+            withContext(Dispatchers.Main) {
+                assertTrue(motion.dispatchInView(surface) { true })
+                assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN,
+                    MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP), events.filterNot { it == MotionEvent.ACTION_MOVE })
+                assertTrue(spans.last() > spans.first())
+                events.clear()
+                assertFalse(motion.dispatchInView(surface) { events.isEmpty() })
+                assertEquals(MotionEvent.ACTION_CANCEL, events.last())
+            }
+        }
+    }
 
     @Test fun skydiveOnlyFillsEmptyDraftsAndDoesNotExposeThem() = withChat { scenario, _ ->
         val results = java.util.concurrent.LinkedBlockingQueue<org.json.JSONObject>()

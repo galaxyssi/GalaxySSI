@@ -26,6 +26,12 @@ class RealtimeVoiceService : Service() {
             if (owner != null) connected.value = id
         }
 
+        internal fun skydiveVideoStatus(host: MainActivity, message: Int) {
+            val text = host.getText(message)
+            host.agentVoiceConversation?.skydiveStatus(text)
+            owner?.updateVideoStatus?.invoke(text)
+        }
+
         internal fun acquire(host: MainActivity, ready: () -> Unit, phone: Boolean,
                              title: Int = if (phone) R.string.meeting_phone else R.string.meeting_chat,
                              stop: () -> Unit): Boolean {
@@ -63,6 +69,7 @@ class RealtimeVoiceService : Service() {
 
     private class Lease(val token: String, val screen: Class<out MainActivity>, var ready: (() -> Unit)?,
                         val phone: Boolean, val title: Int, val stop: () -> Unit) {
+        var updateVideoStatus: ((CharSequence) -> Unit)? = null
         fun returnIntent(context: Context) = Intent(context, screen)
             .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra(TOKEN, token)
@@ -111,6 +118,12 @@ class RealtimeVoiceService : Service() {
                 if (lease.phone) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
                 else ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
             else startForeground(ID, notification)
+            lease.updateVideoStatus = { text ->
+                if (owner === lease && current === lease) runCatching {
+                    getSystemService(NotificationManager::class.java)
+                        .notify(ID, builder.setContentText(text).setWhen(notification.`when`).build())
+                }
+            }
         } catch (_: RuntimeException) {
             lease.stop()
             stopSelf(startId)
@@ -123,6 +136,7 @@ class RealtimeVoiceService : Service() {
     }
 
     override fun onDestroy() {
+        current?.updateVideoStatus = null
         if (current === owner) current?.stop?.invoke()
         current = null
         super.onDestroy()

@@ -2,6 +2,10 @@
   "schema": "galaxyssi.i18n-linguistic-data.v1",
   "files": [
     {
+      "path": "apps/android/app/src/main/java/com/galaxyssi/chat/SkydivePhonePolicy.kt",
+      "reason": "Matches external Android navigation labels, accessibility action hints and sensitive control terms across languages; not interface copy"
+    },
+    {
       "path": "apps/android/app/src/main/java/com/galaxyssi/chat/VoiceConversationHistory.kt",
       "reason": "Bilingual decision markers for selecting prior dialogue, not interface text"
     },

@@ -313,6 +313,11 @@
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
         <service
+            android:name=".SkydiveProjectionService"
+            android:stopWithTask="true"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+        <service
             android:name=".AgentScreenCaptureService"
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />

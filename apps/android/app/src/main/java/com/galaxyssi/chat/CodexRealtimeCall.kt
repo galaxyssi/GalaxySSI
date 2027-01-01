@@ -40,6 +40,23 @@ internal class CodexRealtimeCall(
     private val reconnect = Runnable { startPeer() }
     private var link: CodexVoiceLink? = null
     private var peer: WebView? = null
+    private var tryVideo = skydive != null && chat
+    private val video = skydive?.takeIf { chat }?.let { session ->
+        SkydiveVideo(activity) { !ended && connected && videoAccepted && session.canShareScreen() }
+    }
+    private var videoAccepted = false
+    private val videoTimeout = Runnable { retryAudioOnly() }
+
+    fun videoPermission(code: Int, result: Int, data: android.content.Intent?): Boolean =
+        video?.permission(code, result, data) == true
+
+    private fun retryAudioOnly() {
+        if (ended || connected || !tryVideo) return
+        video?.close()
+        tryVideo = false
+        RealtimeVoiceService.skydiveVideoStatus(activity, R.string.skydive_video_fallback)
+        finish(R.string.codex_voice_failed, transportLost = true)
+    }
     private var lookup: Job? = null
     private var ended = false
     private var connected = false
@@ -118,7 +135,8 @@ internal class CodexRealtimeCall(
                 return@launch if (previous == null) finish(R.string.codex_voice_offline) else connect(previous)
             }
             if (targets.isEmpty()) return@launch finish(R.string.codex_voice_offline)
-            if (targets.size == 1) return@launch connect(targets.single())
+            // candidates() already applies conversation preference, pairing, disclosure and readiness.
+            if (targets.size == 1 || skydive != null) return@launch connect(targets.first())
             activity.handler.removeCallbacks(timeout)
             chooser = AlertDialog.Builder(activity).setTitle(R.string.voice_task_device)
                 .setItems(targets.map { it.label }.toTypedArray()) { _, index -> connect(targets[index]) }
@@ -130,7 +148,7 @@ internal class CodexRealtimeCall(
 
     private fun connect(target: CodexVoiceLink) {
         if (ended) return
-        if (phone) recovery.pin(target.recoveryTarget())
+        if (phone || tryVideo) recovery.pin(target.recoveryTarget())
         activity.handler.removeCallbacks(timeout)
         activity.handler.postDelayed(timeout, 45_000)
         link = target
@@ -159,6 +177,24 @@ internal class CodexRealtimeCall(
             }
             readout = speech
             handoff = VoiceTaskHandoff(activity, conversation, meeting, client, speech)
+        } else if (chat && skydive != null) {
+            skydive.prompt.announce = { notice ->
+                readout?.close()
+                val speech = VoiceResultSpeech(activity, meeting, view, noticeOnly = true) {
+                    connected && !ended && peer === view && skydive.prompt.active &&
+                        !activity.isFinishing && !activity.isDestroyed &&
+                        activity.getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == false
+                }
+                readout = speech
+                speech.announce(notice)
+                val release: () -> Unit = {
+                    if (readout === speech) {
+                        readout = null
+                        speech.close()
+                    }
+                }
+                release
+            }
         }
         view.settings.apply {
             javaScriptEnabled = true
@@ -167,11 +203,14 @@ internal class CodexRealtimeCall(
             mediaPlaybackRequiresUserGesture = false
         }
         val url = when {
+            tryVideo -> CodexVoicePage.SKYDIVE
             phone -> CodexVoicePage.SPEAKERPHONE
             chat -> CodexVoicePage.URL
             else -> CodexVoicePage.MEETING
         }
+        val screen = if (tryVideo) SkydiveFrames() else null
         view.webViewClient = object : CodexVoicePage(url) {
+            override fun screenFrame(seq: Long) = screen?.take(seq)
             override fun readoutBytes(id: String) = readout?.take(id)
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
@@ -191,10 +230,15 @@ internal class CodexRealtimeCall(
                 else request.deny()
             }
         }
-        view.addJavascriptInterface(Bridge(view), "GalaxyVoice")
+        view.addJavascriptInterface(Bridge(view, screen), "GalaxyVoice")
         view.isFocusable = false
         view.importantForAccessibility = WebView.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        meeting.attachPeer(view)
+        if (screen == null) meeting.attachPeer(view)
+        else {
+            // The minimized voice dialog is not attached to a window. Canvas capture needs a live render host.
+            view.isClickable = false
+            activity.addContentView(view, ViewGroup.LayoutParams(1, 1))
+        }
         view.loadUrl(url)
     }
 
@@ -325,7 +369,10 @@ internal class CodexRealtimeCall(
                 }
                 android.util.Log.i("GalaxySSIVoice", "History prepared items=$historyItems saved=$saved")
             }
-            if (!target.offer(sdp, !chat, phone = phone, skydive = skydive != null, global = skydive?.global == true) {
+            val videoOffer = tryVideo && sdp.lineSequence().any { it.startsWith("m=video ") }
+            if (videoOffer) activity.handler.postDelayed(videoTimeout, 18_000)
+            if (!target.offer(sdp, !chat, phone = phone, skydive = skydive != null,
+                    global = skydive?.global == true, video = videoOffer) {
                 history?.takeIf {
                     !activity.runtimePlaintextCleared && activity.agentTranscriptStore.conversation(conversation)?.let { latest ->
                         latest.id == conversation && latest.status == AgentConversationStatus.ACTIVE &&
@@ -337,7 +384,7 @@ internal class CodexRealtimeCall(
         }
     }
 
-    private inner class Bridge(private val view: WebView) {
+    private inner class Bridge(private val view: WebView, private val screen: SkydiveFrames?) {
         @JavascriptInterface fun event(name: String, value: String) {
             activity.handler.post {
                 if (ended || peer !== view) return@post
@@ -350,9 +397,21 @@ internal class CodexRealtimeCall(
                         if (name == "capture_lost") handoff?.microphoneLost()
                     }
                     "offer" -> offer(view, value)
+                    "screen_consumed" -> value.toLongOrNull()?.let { video?.consumed(it) }
+                    "screen_recovering" -> if (videoAccepted && connected)
+                        android.util.Log.i("GalaxySSIVoice", "Skydive screen: replacing stalled outbound track")
+                    "screen_sending" -> if (videoAccepted && connected)
+                        android.util.Log.i("GalaxySSIVoice", "Skydive screen: outbound frames verified")
+                    "screen_failed" -> video?.close(notify = true)
                     "connected" -> if (!connected) {
                         connected = true
                         skydive?.connected()
+                        activity.handler.removeCallbacks(videoTimeout)
+                        if (tryVideo) {
+                            tryVideo = false
+                            if (videoAccepted && screen != null) video?.connect(view, screen)
+                            else video?.close(notify = true)
+                        }
                         if (ownsService) RealtimeVoiceService.markConnected(conversation)
                         activity.handler.removeCallbacks(timeout)
                         if (phone) link?.startMeetingHeartbeat()
@@ -391,6 +450,8 @@ internal class CodexRealtimeCall(
                     }
                     "written" -> if (connected && !muted && chat) meeting.displayText(value)
                     "failed" -> {
+                        if (tryVideo && !connected && !(video?.resumable == true &&
+                                value in setOf("peer_lost", "channel_closed"))) return@post retryAudioOnly()
                         val cause = when (value) {
                             "event_error", "channel_closed", "peer_lost", "caption_stalled" -> value
                             else -> "media"
@@ -407,6 +468,11 @@ internal class CodexRealtimeCall(
         if (ended) return
         when (message.optString("op")) {
             "skydive" -> {
+                if (video?.awaitingPermission == true && message.optJSONObject("command")?.optString("action") != "stop") {
+                    link?.skydiveResult(message.optString("request_id"), JSONObject().put("ok", false)
+                        .put("error", "screen_permission_pending"))
+                    return
+                }
                 val current = link ?: return
                 if (connected && chat && !meeting.microphoneOff && !meeting.restoringMicrophone)
                     skydive?.execute(message) { token, result ->
@@ -434,6 +500,8 @@ internal class CodexRealtimeCall(
                     return finish(R.string.meeting_update_desktop)
                 val answer = message.optString("sdp")
                 if (answer.length > 64000 || !answer.startsWith("v=0")) return finish(R.string.codex_voice_failed)
+                videoAccepted = tryVideo && message.opt("skydive_video_v1") == true &&
+                    answer.lineSequence().any { it.startsWith("m=video ") && !it.startsWith("m=video 0 ") }
                 if (chat) {
                     val accepted = message.optInt("history_items_v1", -1)
                     if (historyStatus == R.string.voice_history_unverified && accepted == historyItems)
@@ -445,12 +513,14 @@ internal class CodexRealtimeCall(
                 peer?.evaluateJavascript(initial + "voiceAnswer(" + JSONObject.quote(answer) + ")", null)
             }
             "closed" -> {
+                if (tryVideo && !connected && video?.resumable != true) return retryAudioOnly()
                 android.util.Log.i("GalaxySSIVoice", "Call ended: desktop_closed")
                 finish(R.string.codex_voice_closed)
             }
             "error" -> {
                 android.util.Log.i("GalaxySSIVoice", "Call ended: desktop_error")
                 val reason = message.optString("reason")
+                if (tryVideo && !connected && reason !in setOf("offline", "busy", "login")) return retryAudioOnly()
                 finish(when (reason) {
                     "busy" -> R.string.codex_voice_busy
                     "offline" -> R.string.codex_voice_offline
@@ -491,7 +561,7 @@ internal class CodexRealtimeCall(
                 chat && (transient || transportLost))) {
             val wait = recovery.retry(SystemClock.elapsedRealtime())
             if (wait != null) {
-                releasePeer()
+                releasePeer(reconnecting = true)
                 if (chat) meeting.reconnectingChat() else meeting.reconnectingPhone()
                 activity.handler.removeCallbacks(reconnect)
                 activity.handler.postDelayed(reconnect, wait)
@@ -507,10 +577,18 @@ internal class CodexRealtimeCall(
         }
         meeting.disconnected(message)
         onEnd()
-        if (message != 0) Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
+        if (message != 0) {
+            if (skydive != null) activity.agentVoiceConversation?.skydiveStatus(activity.getText(message))
+            else Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
+        }
     }
 
-    private fun releasePeer() {
+    private fun releasePeer(reconnecting: Boolean = false) {
+        activity.handler.removeCallbacks(videoTimeout)
+        if (reconnecting && video?.resumable == true) video.detach() else video?.close()
+        videoAccepted = false
+        tryVideo = reconnecting && video?.resumable == true
+        skydive?.prompt?.announce = null
         skydive?.disconnected()
         connected = false
         phoneStream?.cancel()
@@ -537,13 +615,20 @@ internal class CodexRealtimeCall(
 
 /** Serve only the packaged document; never let a navigation or subresource reach the network. */
 internal open class CodexVoicePage(private val pageUrl: String = URL) : WebViewClient() {
+    protected open fun screenFrame(seq: Long): ByteArray? = null
     protected open fun readoutBytes(id: String): ByteArray? = null
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
 
     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse =
         if (request.isForMainFrame && request.method == "GET" && request.url.toString() == pageUrl) {
             WebResourceResponse("text/html", "UTF-8", view.resources.openRawResource(R.raw.codex_realtime))
-        } else if (!request.isForMainFrame && pageUrl == URL && request.method == "GET" &&
+        } else if (!request.isForMainFrame && pageUrl == SKYDIVE && request.method == "GET" &&
+            request.url.toString().startsWith("$ORIGIN/skydive-frame/")) {
+            val bytes = request.url.lastPathSegment?.toLongOrNull()?.let(::screenFrame)
+            if (bytes == null) WebResourceResponse("text/plain", "UTF-8", 404, "Not found", emptyMap(), null)
+            else WebResourceResponse("image/jpeg", null, 200, "OK", mapOf("Cache-Control" to "no-store"),
+                bytes.inputStream())
+        } else if (!request.isForMainFrame && (pageUrl == URL || pageUrl == SKYDIVE) && request.method == "GET" &&
             request.url.toString().startsWith("$ORIGIN/readout/")) {
             val bytes = readoutBytes(request.url.toString().removePrefix("$ORIGIN/readout/"))
             if (bytes == null) WebResourceResponse("text/plain", "UTF-8", 404, "Not found", emptyMap(), null)
@@ -551,7 +636,7 @@ internal open class CodexVoicePage(private val pageUrl: String = URL) : WebViewC
                 bytes[1] == 'I'.code.toByte() && bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte())
                 "audio/wav" else "audio/mpeg", null, 200, "OK", mapOf("Cache-Control" to "no-store"),
                 bytes.inputStream())
-        } else if (!request.isForMainFrame && request.method == "GET" && pageUrl == URL &&
+        } else if (!request.isForMainFrame && request.method == "GET" && (pageUrl == URL || pageUrl == SKYDIVE) &&
             request.url.toString() in echoResources) {
             val name = requireNotNull(request.url.lastPathSegment)
             val wasm = name.endsWith(".wasm")
@@ -564,6 +649,7 @@ internal open class CodexVoicePage(private val pageUrl: String = URL) : WebViewC
     companion object {
         const val ORIGIN = "https://codex-voice.galaxyssi.invalid"
         const val URL = "$ORIGIN/call"
+        const val SKYDIVE = "$ORIGIN/skydive"
         const val MEETING = "$ORIGIN/meeting"
         const val SPEAKERPHONE = "$ORIGIN/speakerphone"
         private val echoResources = setOf("index.js", "processor.js", "webrtc-audio-processing.wasm")

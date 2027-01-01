@@ -308,6 +308,7 @@ function displayText(key, text) {
 function closeVoice() {
     if (ended) return;
     ended = true;
+    stopSkydiveVideo();
     clearPhoneAudio();
     retryCapture?.();
     navigator.mediaDevices?.removeEventListener("devicechange", checkMicrophone);
@@ -674,10 +675,118 @@ async function voiceAnswer(sdp) {
     if (ended || !pc || pc.signalingState !== "have-local-offer") return;
     try { await pc.setRemoteDescription({type:"answer", sdp}); } catch { fail(); }
 }
+// The optional track is negotiated before consent, but remains empty until Android supplies a frame.
+let screenSender, screenCanvas, screenTrack, screenProbe;
+let screenClosed = false, screenBusy = false;
+let screenDraws = 0, screenRecovering = false;
+function prepareSkydiveVideo() {
+    if (location.pathname !== "/skydive") return;
+    const codecs = RTCRtpSender.getCapabilities?.("video")?.codecs?.filter(
+        codec => codec.mimeType.toLowerCase() === "video/h264");
+    if (!codecs?.length || !HTMLCanvasElement.prototype.captureStream ||
+        !RTCRtpTransceiver.prototype.setCodecPreferences) return;
+    const video = pc.addTransceiver("video", {direction:"sendonly"});
+    video.setCodecPreferences(codecs);
+    screenSender = video.sender;
+}
+function stopSkydiveVideo() {
+    screenClosed = true;
+    clearInterval(screenProbe);
+    screenTrack?.stop();
+    screenSender?.replaceTrack(null).catch(() => {});
+    if (screenCanvas) screenCanvas.width = 0;
+    screenCanvas = screenTrack = null;
+}
+function screenFailure() {
+    if (screenClosed || ended) return;
+    stopSkydiveVideo();
+    send("screen_failed");
+}
+function recoverScreenTrack(track) {
+    if (ended || screenClosed || !track || track !== screenTrack) return;
+    if (screenRecovering) return screenFailure();
+    screenRecovering = true;
+    clearInterval(screenProbe);
+    track.onended = null;
+    track.stop();
+    screenTrack = null;
+    // Build a new canvas track only from the next live frame, never replay the last screen.
+    screenCanvas.width = 0;
+    screenCanvas = null;
+    send("screen_recovering");
+}
+async function screenCounters() {
+    const counts = new Map();
+    for (const row of (await screenSender.getStats()).values()) {
+        if (row.type === "outbound-rtp" && row.kind === "video" && row.bytesSent > 0)
+            counts.set(row.id, row.framesEncoded || 0);
+    }
+    return counts;
+}
+function checkScreenSender(track, encoded) {
+    let attempts = 0, checked = 0;
+    let reported = false, probing = false;
+    screenProbe = setInterval(async () => {
+        if (screenClosed || ended || probing || track !== screenTrack ||
+            pc.connectionState !== "connected" || (reported && checked === screenDraws)) return;
+        probing = true;
+        try {
+            const counts = await screenCounters();
+            if (screenClosed || ended || track !== screenTrack) return;
+            const progress = Array.from(counts).some(([id, count]) => count > (encoded.get(id) || 0));
+            encoded = counts;
+            checked = screenDraws;
+            if (progress) {
+                attempts = 0;
+                screenRecovering = false;
+                if (!reported) send("screen_sending");
+                reported = true;
+            } else if (++attempts >= 6) recoverScreenTrack(track);
+        } catch {
+            if (++attempts >= 6) recoverScreenTrack(track);
+        } finally { probing = false; }
+    }, 1000);
+}
+async function skydiveFrame(seq) {
+    if (ended || screenClosed || !screenSender || screenBusy || !Number.isSafeInteger(seq)) return;
+    screenBusy = true;
+    let image;
+    try {
+        const response = await fetch("/skydive-frame/" + seq, {cache:"no-store"});
+        if (!response.ok) throw Error("frame unavailable");
+        image = await createImageBitmap(await response.blob());
+        if (ended || screenClosed) return;
+        if (!screenCanvas) screenCanvas = document.createElement("canvas");
+        if (screenCanvas.width !== image.width || screenCanvas.height !== image.height) {
+            screenCanvas.width = image.width;
+            screenCanvas.height = image.height;
+        }
+        if (!screenTrack) {
+            // A replacement may send one keyframe and then stay static for minutes.
+            const baseline = screenRecovering ? await screenCounters() : new Map();
+            if (ended || screenClosed) return;
+            const track = screenCanvas.captureStream(5).getVideoTracks()[0];
+            screenTrack = track;
+            track.contentHint = "detail";
+            track.onended = () => recoverScreenTrack(track);
+            await screenSender.replaceTrack(track);
+            if (ended || screenClosed || track !== screenTrack) return;
+            checkScreenSender(track, baseline);
+        }
+        screenCanvas.getContext("2d", {alpha:false}).drawImage(image, 0, 0);
+        screenDraws++;
+        screenTrack.requestFrame?.();
+    } catch { screenFailure(); }
+    finally {
+        image?.close();
+        screenBusy = false;
+        if (!ended && !screenClosed) send("screen_consumed", String(seq));
+    }
+}
 async function startVoice() {
     pc = new RTCPeerConnection();
     pc.ontrack = event => {
-        if (meeting) {
+        if (meeting || event.track.kind !== "audio") {
             event.track.enabled = false;
             return;
         }
@@ -703,6 +812,7 @@ async function startVoice() {
     else bindMic(mic);
     const outgoing = meeting ? mic : clean.stream;
     sender = pc.addTrack(outgoing.getAudioTracks()[0], outgoing);
+    prepareSkydiveVideo();
     if (!meeting) {
         watchMicrophone(track);
         navigator.mediaDevices.addEventListener("devicechange", checkMicrophone);

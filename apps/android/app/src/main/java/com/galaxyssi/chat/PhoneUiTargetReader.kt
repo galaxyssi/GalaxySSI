@@ -11,7 +11,8 @@ internal data class PhoneUiNode(
     val path: String, val text: String, val description: String, val viewId: String,
     val className: String, val bounds: String, val clickable: Boolean, val longClickable: Boolean,
     val editable: Boolean, val scrollable: Boolean, val enabled: Boolean,
-    val checked: Boolean?, val password: Boolean, val textTruncated: Boolean = false
+    val checked: Boolean?, val password: Boolean, val textTruncated: Boolean = false,
+    val clickHint: SkydivePhonePolicy.ClickHint = SkydivePhonePolicy.ClickHint.NONE
 ) {
     fun json(): Map<String, Any?> = linkedMapOf(
         "node_path" to path, "text" to text, "description" to description, "view_id" to viewId,
@@ -47,7 +48,7 @@ internal data class PhoneUiSnapshot(
 }
 
 /** Never selects an accessibility overlay or the IME as the application being observed. */
-internal class PhoneUiTargetReader(private val service: GalaxySSIAccessibilityService) {
+internal class PhoneUiTargetReader(private val service: GalaxySSIAccessibilityService, private val navigationHints: Boolean = false) {
     fun targetWindow(externalOnly: Boolean, focusedOnly: Boolean = false): AccessibilityWindowInfo? {
         val windows = service.windows
         if (focusedOnly) {
@@ -152,13 +153,25 @@ internal class PhoneUiTargetReader(private val service: GalaxySSIAccessibilitySe
     private fun describe(node: AccessibilityNodeInfo, path: String): PhoneUiNode {
         val bounds = Rect().also(node::getBoundsInScreen)
         val secret = node.isPassword
+        val icon = navigationHints && !secret && node.isClickable && !node.isEditable && !node.isCheckable &&
+            node.contentDescription.isNullOrBlank() && node.text.isNullOrBlank()
+        val hint = if (icon) {
+            val click = node.actionList.firstOrNull { it.id == AccessibilityNodeInfo.ACTION_CLICK }?.label
+            val tooltip = if (android.os.Build.VERSION.SDK_INT >= 28) node.tooltipText else null
+            SkydivePhonePolicy.clickHint(click, tooltip)
+        } else SkydivePhonePolicy.ClickHint.NONE
+        // A separate, visible label is common for icon-only controls. Never read another window.
+        val label = if (icon) node.labeledBy?.takeIf {
+            it.windowId == node.windowId && it.isVisibleToUser && !it.isEditable && !it.isPassword
+        }?.let { it.text?.takeIf(CharSequence::isNotBlank) ?: it.contentDescription } else null
+        val description = if (secret) null else label ?: node.contentDescription
         return PhoneUiNode(path,
             if (secret) "[password]" else node.text?.toString().orEmpty().take(1_000),
-            if (secret) "" else node.contentDescription?.toString().orEmpty().take(500),
+            description?.toString().orEmpty().take(500),
             node.viewIdResourceName.orEmpty(), node.className?.toString().orEmpty(),
             "${bounds.left},${bounds.top},${bounds.right},${bounds.bottom}",
             node.isClickable, node.isLongClickable, node.isEditable, node.isScrollable,
             node.isEnabled, node.isChecked.takeIf { node.isCheckable }, secret,
-            !secret && (node.text?.length ?: 0) > 1_000 || !secret && (node.contentDescription?.length ?: 0) > 500)
+            !secret && ((node.text?.length ?: 0) > 1_000 || (description?.length ?: 0) > 500), hint)
     }
 }

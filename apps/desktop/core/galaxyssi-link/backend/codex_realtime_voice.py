@@ -312,7 +312,8 @@ class VoiceServer(CodexAppServer):
     def negotiate(self, offer, cwd, *, meeting=False, display=False, tasks=False, history=None, controls=False,
                   questions=False, prior=False, usage=False, phone_results=False, prior_stop=False,
                   reply_context=False, project_enabled=False, prefer_live=True, composer=None, quota=False,
-                  private_enabled=False, skydive=False, skydive_phone=False):
+                  private_enabled=False, skydive=False, skydive_phone=False, skydive_pointer=False,
+                  skydive_video=False):
         self.signals = queue.SimpleQueue()
         self.voice_thread = ""
         self.dialogue = [] if meeting else _validated_history(history)
@@ -345,6 +346,9 @@ class VoiceServer(CodexAppServer):
         elif self.skydive:
             tools.append(skydive_voice.TOOL)
             instructions += skydive_voice.RULE
+        if self.skydive and skydive_pointer:
+            tools[0] = skydive_voice.pointer_tool(self.skydive_phone)
+            instructions += skydive_voice.DIRECT_RULE
         if self.quota_enabled:
             tools.append(LIMITS_TOOL)
             instructions += LIMITS_PROMPT
@@ -392,6 +396,10 @@ class VoiceServer(CodexAppServer):
             options["prompt"] = skydive_voice.PHONE_RULE
         elif self.skydive:
             options["prompt"] += skydive_voice.RULE
+        if self.skydive and skydive_pointer:
+            options["prompt"] += skydive_voice.DIRECT_RULE
+            if skydive_video:
+                options["prompt"] += skydive_voice.SCREEN_PROMPT
         if self.composer:
             options["prompt"] = instructions
         elif self.quota_enabled:
@@ -517,6 +525,7 @@ class Call:
     meeting_keepalive: bool = False
     composer: composer_voice.ComposerRelay | None = None
     skydive: skydive_voice.Relay | None = None
+    skydive_video: bool = False
     last_pulse: int = 0
 
     def control_deadline(self):
@@ -1041,7 +1050,15 @@ class VoiceCalls:
                 return
             offer = payload.get("sdp")
             if (not isinstance(offer, str) or len(offer) > 32000 or not offer.startswith("v=0")
-                    or "m=audio " not in offer or "m=application " not in offer or "m=video " in offer):
+                    or "m=audio " not in offer or "m=application " not in offer):
+                return
+            video = payload.get("skydive_video_v1") is True
+            if video:
+                if (mode != "voice" or composer or payload.get("display_text") is not True
+                        or payload.get("skydive_v1") is not True or payload.get("skydive_pointer_v1") is not True
+                        or not skydive_voice.screen_sdp(offer)):
+                    return
+            elif "m=video " in offer:
                 return
             if current or len(self.calls) >= 4:
                 call = None
@@ -1053,7 +1070,9 @@ class VoiceCalls:
                     composer=composer_voice.ComposerRelay(composer) if composer else None,
                     display=not composer and mode == "voice" and payload.get("display_text") is True)
                 if call.display and payload.get("skydive_v1") is True:
-                    call.skydive = skydive_voice.Relay(phone=payload.get("skydive_phone_v1") is True)
+                    call.skydive_video = video
+                    call.skydive = skydive_voice.Relay(phone=payload.get("skydive_phone_v1") is True,
+                                                       pointer=payload.get("skydive_pointer_v1") is True)
                 elif call.display and payload.get("agent_tasks") is True:
                     call.controls = payload.get("task_control_v1") is True
                     call.handoff = VoiceAgentHandoff(payload.get("language") == "zh",
@@ -1098,6 +1117,8 @@ class VoiceCalls:
                         return server.negotiate(offer, cwd, meeting=call.meeting, display=call.display,
                                      **({"skydive": True} if call.skydive else {}),
                                      **({"skydive_phone": True} if call.skydive and call.skydive.phone else {}),
+                                     **({"skydive_pointer": True} if call.skydive and call.skydive.pointer else {}),
+                                     **({"skydive_video": True} if call.skydive_video else {}),
                                      **({"quota": True} if call.quota_authorized and call.quota_authorized() else {}),
                                      **({"composer": call.composer.kind} if call.composer else {}),
                                      **({"prefer_live": False} if using_default and not call.meeting else {}),
@@ -1112,6 +1133,9 @@ class VoiceCalls:
                                      **({"questions": True} if call.questions else {}))
                     def retry_default():
                         nonlocal server, using_default
+                        if call.skydive_video:
+                            # The phone can create a fresh audio-only offer. Never share with a fallback model.
+                            raise VoiceModelUnavailable()
                         # Discard the rejected peer and its event queue before reusing the offer.
                         using_default = True
                         log.info("Voice start: %s rejected; retrying with Codex default", LIVE_VOICE_MODEL)
@@ -1141,7 +1165,7 @@ class VoiceCalls:
                         if call.skydive and call.skydive.pending:
                             if not authorized():
                                 return
-                            call.skydive.advance(server)
+                            call.skydive.advance(server, emit)
                         if call.composer:
                             if not authorized():
                                 return
@@ -1203,6 +1227,8 @@ class VoiceCalls:
                         if call.stopped.is_set() or not authorized():
                             return
                         project_key = None
+                        if event == "skydive_ready":
+                            continue
                         if event == "skydive" and call.skydive:
                             if answered:
                                 call.skydive.submit(server, params, emit)
@@ -1259,6 +1285,8 @@ class VoiceCalls:
                             mode = {"mode": "meeting"} if call.meeting else {}
                             if call.skydive:
                                 mode["skydive_v1"] = True
+                                if call.skydive_video:
+                                    mode["skydive_video_v1"] = skydive_voice.screen_sdp(params["sdp"], answer=True)
                                 if call.skydive.phone:
                                     mode["skydive_phone_v1"] = True
                             if call.composer:

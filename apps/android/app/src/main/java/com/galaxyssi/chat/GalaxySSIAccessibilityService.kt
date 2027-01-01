@@ -187,6 +187,30 @@ class GalaxySSIAccessibilityService : AccessibilityService() {
         return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
 
+    internal fun dispatchSkydive(gesture: SkydiveGesture, active: () -> Boolean): Boolean {
+        check(Looper.myLooper() != Looper.getMainLooper())
+        val builder = GestureDescription.Builder()
+        // A stationary first stroke is continued without a finger-up, unlike two separate gestures.
+        var held: GestureDescription.StrokeDescription? = null
+        if (gesture.hold > 0) {
+            val start = gesture.paths.single().start
+            held = GestureDescription.StrokeDescription(Path().apply { moveTo(start.x, start.y) },
+                0, gesture.hold, true)
+            if (!active() || !completedGesture(GestureDescription.Builder().addStroke(held).build())) return false
+        }
+        val proceed = active()
+        if (!proceed && held == null) return false
+        for (track in gesture.paths) {
+            val path = Path().apply {
+                moveTo(track.start.x, track.start.y)
+                if (proceed && track.start != track.end) lineTo(track.end.x, track.end.y)
+            }
+            builder.addStroke(held?.continueStroke(path, 0, if (proceed) gesture.duration else 1L, false)
+                ?: GestureDescription.StrokeDescription(path, 0, gesture.duration))
+        }
+        return completedGesture(builder.build()) && proceed
+    }
+
     private fun completedGesture(gesture: GestureDescription, onCompleted: () -> Boolean = { true }): Boolean {
         val completion = CountDownLatch(1)
         var completed = false
