@@ -35,6 +35,12 @@ internal class SkydivePhone(
     private data class Observation(val service: GalaxySSIAccessibilityService, val frame: PhoneUiSnapshot,
                                    val issued: List<PhoneUiNode?> = SkydiveScene.targets(frame))
     private var observation: Observation? = null
+    private var fallback: SkydiveBack? = null
+    fun backAvailable(): Boolean {
+        val read = observation ?: return false
+        return read.service === GalaxySSIAccessibilityService.targetService() &&
+            fallback?.matches(read.frame, read.service.windowGeneration, android.os.SystemClock.elapsedRealtime()) == true
+    }
     fun supportsVisualTap() = observation?.frame?.let(SkydiveVisualTap::eligible) == true
     private var cursor: SkydiveScan.Cursor? = null
     private var visualWindow: SkydiveScan.Window? = null
@@ -48,6 +54,7 @@ internal class SkydivePhone(
     private fun success(status: String) = JSONObject().put("ok", true).put("status", status)
 
     fun reset() {
+        fallback = null
         observation = null
         cursor = null
         visualWindow = null
@@ -100,6 +107,27 @@ internal class SkydivePhone(
 
     suspend fun run(action: String, target: String, value: String, local: Boolean,
                     encode: suspend (Bitmap) -> String?, visualReady: () -> Boolean = { false }): JSONObject {
+        val before = observation
+        val generation = before?.service?.windowGeneration
+        val back = fallback
+        // Consume before suspending: cancellation, a lost receipt or another mutation must
+        // not leave a second system Back armed. Only a fresh read can carry a miss forward.
+        fallback = null
+        val result = perform(action, target, value, local, encode, visualReady, back)
+        if (!local && active() && before != null && generation != null &&
+            before.service === GalaxySSIAccessibilityService.targetService() && generation == before.service.windowGeneration) {
+            fallback = SkydiveBack.afterMiss(before.frame, generation, android.os.SystemClock.elapsedRealtime(),
+                action, result.optString("error"), result.opt("dispatched") as? Boolean)
+        }
+        if (!local && action in setOf("observe", "verify") && result.optBoolean("ok")) {
+            fallback = back
+            if (!backAvailable()) fallback = null
+        }
+        return result
+    }
+
+    private suspend fun perform(action: String, target: String, value: String, local: Boolean,
+            encode: suspend (Bitmap) -> String?, visualReady: () -> Boolean, back: SkydiveBack?): JSONObject {
         val service = GalaxySSIAccessibilityService.targetService() ?: return fail("accessibility_unavailable")
         val previous = observation?.takeIf { it.service === service }
         val addressed = target.removePrefix("p").toIntOrNull()?.let { index ->
@@ -173,15 +201,35 @@ internal class SkydivePhone(
         }
         if (frame == null) return fail("no_external_window")
         if (prior == null) return fail("observe_again")
+        if (action == "back") {
+            fun matches(view: PhoneUiSnapshot) = enabled() && pointer.visible && !prompt.active &&
+                back?.matches(view, service.windowGeneration, android.os.SystemClock.elapsedRealtime()) == true
+            if (!matches(prior) || !matches(frame)) return stale()
+            val window = focusedArea(reader, frame) ?: return stale()
+            val accepted = withContext(Dispatchers.IO) {
+                PhoneAssistantTaskControl.screenOperation(turn, { !enabled() }) {
+                    if (PhoneAssistantTaskControl.hasActiveTask()) return@screenOperation null
+                    val fresh = reader.snapshot(focusedOnly = true, cursor = frame.scan) ?: return@screenOperation null
+                    if (observationError(fresh) != null || focusedAreaBlocking(reader, frame) != window ||
+                        !matches(fresh)) return@screenOperation null
+                    service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+                }
+            } ?: return stale()
+            val receipt = if (accepted) afterAction(service, reader, frame, action, null, "", ::enabled)
+                else fail("not_dispatched")
+            return receipt.put("method", "system_back").put("dispatched", accepted)
+        }
         val selected = if (target == "visual") {
             if (action != "click" || Build.VERSION.SDK_INT < 34 || !visualReady())
                 return fail("visual_unavailable").put("dispatched", false)
-            val result = visualTap(service, reader, prior, frame, value, null) { enabled() && visualReady() }
-            // OCR can miss styled text. Only an exact unique, previously issued native
-            // name may recover a read miss. Never retry a dispatched or ambiguous click.
-            if (result.optString("reason") != "not_found" || result.optBoolean("dispatched", true) ||
-                !enabled() || !visualReady()) return result
-            SkydiveScene.namedButton(prior, frame, value)?.takeIf { expected?.issued?.contains(it) == true } ?: return result
+            val named = SkydiveScene.namedButton(prior, frame, value)?.takeIf { expected?.issued?.contains(it) == true }
+            if (named != null && policy.isBackName(value)) named else {
+                val result = visualTap(service, reader, prior, frame, value, null) { enabled() && visualReady() }
+                // Only an exact unique, previously issued native name may recover a read miss.
+                if (result.optString("reason") != "not_found" || result.optBoolean("dispatched", true) ||
+                    !enabled() || !visualReady()) return result
+                named ?: return result
+            }
         } else addressed
         if (action == "observe" && target == "window") {
             val sameMap = SkydiveScene.sameMap(prior, frame)
@@ -277,7 +325,12 @@ internal class SkydivePhone(
                 return visualTap(service, reader, prior, frame, null, intended.paths.first().start,
                     shared.takeIf { imagePoint }) { enabled() && visualReady() }
             }
-            val native = SkydiveScene.nativeTarget(frame, selected, hits, action, review, aligned)
+            val front = if (action == "click" && selected != null && review.reason in setOf("overlap", "missing_label"))
+                SkydiveVisualTap.foregroundButton(frame, window, hits)?.takeIf {
+                    it == selected && policy.ordinaryLabel(policy.label(frame, it)) &&
+                        SkydiveVisualTap.sameRegion(prior, frame, window, intended)
+                } else null
+            val native = front ?: SkydiveScene.nativeTarget(frame, selected, hits, action, review, aligned)
             if (target == "visual" && native != selected)
                 return refresh(fail("target_unresolved").put("dispatched", false).put("reason", review.reason))
             val alternate = if (exact && selected != null && native == null && review.reason == "overlap")
@@ -323,7 +376,7 @@ internal class SkydivePhone(
                 if (!matches) return stale()
             }
             val result = dispatch(service, reader, frame, window, motion, stableTarget, native, action,
-                visual = localPoint, surface = surface) {
+                visual = localPoint || front != null, surface = surface) {
                 enabled() && clear() && (target != "window" || service.windowGeneration == sharedGeneration)
             } ?: return stale()
             android.util.Log.i("GalaxySSIVoice", "Skydive dispatch method=$method reason=${result.code}")
@@ -404,12 +457,15 @@ internal class SkydivePhone(
         val box: Area
         val patch: IntArray
         try {
-            val lines = SkydiveVisualReader.read(bitmap, window) ?: return miss("capture")
+            val described = if (stamp != null && point != null)
+                SkydiveVisualTap.describedIcon(frame, window, point) else null
+            val lines = if (described != null) emptyList() else
+                SkydiveVisualReader.read(bitmap, window) ?: return miss("capture")
             val choice = if (point != null) SkydiveVisualTap.resolveAt(frame, window, point, lines)
                 else SkydiveVisualTap.resolveLabel(frame, window, label.orEmpty(), lines) { region ->
                     if (valid()) SkydiveVisualReader.readRegion(bitmap, window, region) else null
                 }
-            val icon = if (choice.reason == "not_found" && point != null && stamp != null)
+            val icon = described ?: if (choice.reason == "not_found" && point != null && stamp != null)
                 SkydiveVisualTap.iconPatch(frame, window, point, lines) else null
             box = choice.line?.box ?: icon ?: return miss(choice.reason)
             if (stamp != null && (stamp.area != window ||

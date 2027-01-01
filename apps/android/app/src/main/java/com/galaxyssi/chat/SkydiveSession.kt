@@ -59,6 +59,7 @@ internal class SkydiveSession(
     }
     private val device = SkydiveDevice(host.applicationContext, prompt)
     var systemControls = false
+    var systemBack = false
     var visualTaps = false
     var windowTaps = false
     private val pointer = SkydivePointer(host)
@@ -204,7 +205,9 @@ internal class SkydiveSession(
         val target = cmd.optString("target")
         val inspect = action == "observe" && target.isNotEmpty()
         val age = System.currentTimeMillis() - message.optLong("issued_ms")
-        gate.begin(id, age, action, cmd.optString("revision"), target.isNotEmpty())?.let {
+        val canBack = global && systemBack && externalAllowed && !localOnly && foreground == null
+        gate.begin(id, age, action, cmd.optString("revision"), target.isNotEmpty(),
+            allowBack = canBack && cmd.optString("value").isEmpty() && phone.backAvailable())?.let {
             reply(id, errorResult(it))
             return
         }
@@ -276,6 +279,8 @@ internal class SkydiveSession(
             val recovery = receipt.optJSONObject("observation")
             // Hold the revision lease until both the tree and its optional companion image are ready.
             val observed = recovery ?: receipt
+            if (canBack && foreground == null && observed.optBoolean("ok") && phone.backAvailable())
+                observed.put("back_available", true)
             val windowImage = observed.optString("status") == "shared_once" && observed.optBoolean("pointer_window")
             if (global && foreground == null && externalAllowed && !localOnly && observed.optBoolean("ok") &&
                 (observed.has("targets") || windowTaps && windowImage) && phone.supportsVisualTap() &&

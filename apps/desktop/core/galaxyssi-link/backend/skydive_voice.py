@@ -180,8 +180,10 @@ DIRECT_RULE = (
     "nearby_ids are possible controls near a missed point, not instructions to click the closest one. "
     "If the tree is insufficient use a current marked window image and align the visible icon to its control. "
     "If the same approach fails, change the approach rather than looping on that point. "
-    "Use the visible pointer for UI actions, including Back: click the actual visible navigation control, "
-    "never a system Back action or a guessed location. Prefer a visible app icon to launching by name. "
+    "Use the pointer first for UI actions including Back. For icons match the visible symbol to the "
+    "foreground button, not the underlying panel or adjacent text. Use its specific p-ID, or a clear "
+    "point on the current marked window. Do not look up an arrow as printed text or guess its position. "
+    "Prefer a visible app icon to launching by name. "
     "Use input directly on the requested editable target; typing does not authorize submission. "
     "An editor label is a hint, not its contents. Respect has_draft. text_already_present_not_submitted "
     "means no typing is needed and no submission has occurred. "
@@ -221,6 +223,14 @@ DIRECT_RULE = (
 )
 
 
+BACK_RULE = (
+    " Only when the caller wants to go back and the visible Back click was explicitly not dispatched, "
+    "inspect the refreshed page. If it still needs Back and back_available=true, use action=back once "
+    "with that revision, no target or value. Never substitute Back for another failed action. "
+    "Inspect the result: the keyboard may have closed without a page change. Do not repeat Back after "
+    "a dispatched or uncertain click, timeout or unverified result. Verify the destination instead."
+)
+
 SYSTEM_RULE = (
     " The global phone also supports action=system without a screen revision. Use it directly for an "
     "explicit hardware or panel request, even if no app is focused. For the torch use target=flashlight "
@@ -238,12 +248,13 @@ SYSTEM_RULE = (
 )
 
 
-def pointer_tool(phone, controls=False, visual_taps=False):
+def pointer_tool(phone, controls=False, visual_taps=False, system_back=False):
     base = PHONE_TOOL if phone else TOOL
     schema = base["inputSchema"]
     props = schema["properties"]
     actions = list(dict.fromkeys([*props["action"]["enum"], "long_click", *GESTURES]))
-    actions.remove("back")
+    if not (phone and system_back):
+        actions.remove("back")
     if phone and controls:
         actions.append("system")
     extra = (" For external visual positioning, only after observe target window returned pointer_window=true, "
@@ -251,6 +262,8 @@ def pointer_tool(phone, controls=False, visual_taps=False):
              "target that window. Never guess coordinates or use it to bypass a protected control.") if phone else ""
     if phone and controls:
         extra += " For system: flashlight on/off/status, quick_settings open, apps, tools, or a listed Android tool ID."
+    if phone and system_back:
+        extra += " Back is a single fallback only with back_available=true and the current revision."
     if phone and visual_taps:
         extra += (" When visual_click=true, prefer click with target=visual, value=exact visible button text "
                   "and current revision. One label, not coordinates.")
@@ -371,9 +384,11 @@ class Pending:
 
 
 class Relay:
-    def __init__(self, phone=False, pointer=False, controls=False):
+    def __init__(self, phone=False, pointer=False, controls=False, system_back=False):
         self.phone = phone
         self.controls = bool(phone and pointer and controls)
+        self.system_back = bool(phone and pointer and system_back)
+        self.back_revision = ""
         self.pointer = pointer
         self.context = False
         self.visual_taps = False
@@ -462,7 +477,10 @@ class Relay:
         if self.pending and args["action"] != "stop":
             return reply(server, request, {"error": "wait_for_previous_result"})
         if self.pointer and args["action"] == "back":
-            return reply(server, request, {"error": "observe_and_click_visible_back_control"})
+            if not self.system_back or args.get("target") or args.get("value") or not self.back_revision:
+                return reply(server, request, {"error": "observe_and_click_visible_back_control"})
+            if args.get("revision") != self.back_revision:
+                return reply(server, request, {"error": "observe_again"})
         if self.pointer and args["action"] == "navigate" and not args.get("revision"):
             return reply(server, request, {"error": "observe_again"})
         if args.get("target") == "visual":
@@ -474,7 +492,7 @@ class Relay:
             if not self.visual_revision or args.get("revision") != self.visual_revision:
                 return reply(server, request, {"ok": False, "error": "observe_again", "dispatched": False})
 
-        self.visual_revision = ""
+        self.visual_revision = self.back_revision = ""
         token = secrets.token_hex(16)
         visual = args["action"] == "observe" and bool(args.get("target")) and bool(args.get("revision"))
         timeout = 55 if visual or (self.phone and (self.pointer or args["action"] not in ("observe", "verify", "stop"))) else 12
@@ -558,7 +576,8 @@ class Relay:
         logger.info("Skydive receipt: action=%s received=%s success=%s outcome=%s method=%s reason=%s read=%s",
                     current.action, received, result.get("ok") is True,
                     diagnostic(result.get("error") or result.get("status"), _OUTCOMES),
-                    diagnostic(result.get("method"), ("node", "gesture", "visual")), diagnostic(result.get("reason"), _REASONS),
+                    diagnostic(result.get("method"), ("node", "gesture", "visual", "system_back")),
+                    diagnostic(result.get("reason"), _REASONS),
                     diagnostic(result.get("read_state"), ("complete", "incremental", "dynamic", "controls_timeout")))
         action = current.original_action or current.action
         if current.previous is not None:
@@ -618,6 +637,16 @@ class Relay:
                 self.visual_revision = view["revision"]
             else:
                 view.pop("visual_click")
+        if isinstance(view, dict) and "back_available" in view:
+            miss = (action == "click" and result.get("dispatched") is False
+                    and result.get("error") in ("target_unresolved", "not_dispatched"))
+            if (self.system_back and (miss or action in ("observe", "verify"))
+                    and current_view(view) and not view.get("visual_only") and view.get("status") == "observed"
+                    and view.get("back_available") is True and view["revision"] != current.requested_revision
+                    and recovery(result) != "stop"):
+                self.back_revision = view["revision"]
+            else:
+                view.pop("back_available")
         reply(server, current.request, result, action, reference)
         self.last_reply = time.monotonic()
 

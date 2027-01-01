@@ -4,12 +4,13 @@ internal object SkydivePhonePolicy {
     // Only exact navigation semantics count. A screen coordinate or the word "back" inside
     // a longer ID (e.g. payment_callback) is not evidence of a navigation button.
     private val backNames = setOf("返回", "返回上一页", "返回上一级", "向上导航", "返回按钮",
-        "back", "go back", "navigate up", "back button", "previous page")
+        "返回上一层", "转到上一层级", "向上返回", "back", "go back", "navigate up", "navigate back",
+        "back button", "previous page")
     private val backIds = setOf("back", "btn_back", "back_btn", "back_button", "button_back",
         "iv_back", "nav_back", "toolbar_back", "navigate_up", "action_bar_back", "back_arrow",
         "backbutton", "btnback", "ivback")
 
-    private fun isBackName(value: String) = value.trim().lowercase() in backNames
+    fun isBackName(value: String) = value.trim().lowercase() in backNames
 
     private fun backId(node: PhoneUiNode) =
         node.viewId.substringAfterLast('/').lowercase() in backIds

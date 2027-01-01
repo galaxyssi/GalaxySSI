@@ -477,6 +477,65 @@ class SkydiveVoiceTests(unittest.TestCase):
             thread = server._request.call_args_list[0].args[1]
             self.assertNotIn(TOOL["name"], [tool["name"] for tool in thread.get("dynamicTools", [])])
 
+    def test_only_global_pointer_peers_can_advertise_a_back_fallback(self):
+        for phone, enabled in ((False, True), (True, False), (True, True)):
+            server = self.server(skydive=True, skydive_phone=phone, skydive_pointer=True,
+                                 skydive_system_back=enabled, skydive_visual_tap=True)
+            thread = server._request.call_args_list[0].args[1]
+            actions = thread["dynamicTools"][0]["inputSchema"]["properties"]["action"]["enum"]
+            self.assertEqual(phone and enabled, "back" in actions)
+            for prompt in (thread["developerInstructions"], server._request.call_args.args[1]["prompt"]):
+                self.assertEqual(phone and enabled, "back_available=true" in prompt)
+
+    def test_back_after_a_miss_is_model_selected_revision_bound_and_single_use(self):
+        for inline in (True, False):
+            relay, server, emit = Relay(True, True, system_back=True), Mock(), Mock(return_value=True)
+            def issue(request, **args):
+                relay.submit(server, dict(request=request, args=args), emit)
+
+            def complete(result):
+                relay.receive(dict(request_id=relay.pending.token, result=result))
+                relay.advance(server, emit)
+
+            issue(1, action="click", target="window", revision="1", value="80,95")
+            view = dict(ok=True, status="observed", settled=True, revision="2", targets=[], back_available=True)
+            miss = dict(ok=False, error="target_unresolved", dispatched=False, reason="conflicting_label")
+            if inline:
+                complete(dict(miss, observation=view))
+            else:
+                complete(miss)
+                complete(view)
+            actions = ["click"] if inline else ["click", "observe"]
+            self.assertEqual(actions, [c.kwargs["command"]["action"] for c in emit.call_args_list])
+            self.assertEqual("2", relay.back_revision)
+            issue(2, action="back", revision="1")
+            issue(3, action="back", revision="2", target="p1")
+            issue(4, action="back", revision="2")
+            complete(dict(ok=True, dispatched=True, status="accepted_unverified", method="system_back"))
+            complete(dict(ok=True, revision="3", status="observed", targets=[]))
+            issue(5, action="back", revision="2")
+            issue(6, action="back", revision="3")
+            self.assertEqual(actions + ["back", "observe"], [c.kwargs["command"]["action"] for c in emit.call_args_list])
+
+    def test_dispatched_or_unknown_click_cannot_grant_back(self):
+        for sent, error in [(None, "timeout_unverified"), (True, "target_unresolved"), (False, "user_takeover_required")]:
+            relay, server, emit = Relay(True, True, system_back=True), Mock(), Mock(return_value=True)
+            relay.submit(server, dict(request=1, args=dict(action="click", target="p4", revision="1")), emit)
+            view = dict(ok=True, revision="2", status="observed", targets=[], settled=sent is not None,
+                        back_available=True)
+            relay.receive(dict(request_id=relay.pending.token,
+                               result=dict(ok=False, dispatched=sent, error=error, observation=view)))
+            relay.advance(server, emit)
+            if sent is None:
+                self.assertEqual("observe", relay.pending.action)
+                relay.receive(dict(request_id=relay.pending.token, result=dict(view, settled=True)))
+                relay.advance(server, emit)
+            self.assertIsNone(relay.pending)
+            relay.submit(server, dict(request=2, args=dict(action="back", revision="2")), emit)
+            self.assertEqual(["click", "observe"] if sent is None else ["click"],
+                             [c.kwargs["command"]["action"] for c in emit.call_args_list])
+            self.assertFalse(relay.back_revision)
+
     def test_visual_and_control_gestures_wake_only_the_owning_call_once(self):
         for action, value in [("swipe", "100,880,100,220"), ("drag", "123,345,950,950"),
                               ("pinch", "500,500,75,340"), ("move", "30, 500"), ("click", "1000,0"),
@@ -573,6 +632,7 @@ class SkydiveVoiceTests(unittest.TestCase):
         result = events.get(timeout=3)
         self.assertTrue(result["skydive_phone_v1"])
         self.assertNotIn("skydive_controls_v1", result)
+        self.assertNotIn("skydive_back_v1", result)
         self.assertTrue(server.negotiate.call_args.kwargs["skydive_phone"])
         self.assertTrue(result["skydive_v1"])
         calls.receive("phone", "binding", {"op": "stop", "session_id": "2"*32}, lambda msg: True, lambda: True)
@@ -586,9 +646,12 @@ class SkydiveVoiceTests(unittest.TestCase):
         server.signals.put(("sdp", {"sdp": "answer"}))
         calls.receive("phone", "binding", {"op": "start", "session_id": "7"*32, "sdp": OFFER,
                       "display_text": True, "skydive_v1": True, "skydive_phone_v1": True,
-                      "skydive_pointer_v1": True, "skydive_controls_v1": True},
+                      "skydive_pointer_v1": True, "skydive_controls_v1": True, "skydive_back_v1": True},
                       lambda msg: events.put(msg) or True, lambda: True)
-        self.assertTrue(events.get(timeout=3)["skydive_controls_v1"])
+        answer = events.get(timeout=3)
+        self.assertTrue(answer["skydive_controls_v1"])
+        self.assertTrue(answer["skydive_back_v1"])
+        self.assertTrue(server.negotiate.call_args.kwargs["skydive_system_back"])
         self.assertTrue(server.negotiate.call_args.kwargs["skydive_controls"])
 
     def test_expired_local_approval_never_schedules_a_retry(self):

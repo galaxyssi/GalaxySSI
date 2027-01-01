@@ -37,6 +37,17 @@ The panel receipt proves only dispatch. A verified torch result includes
 the actual callback state and observation time. Never replay an uncertain
 write; inspect status instead.
 
+Global pointer peers can also negotiate `skydive_back_v1`, independently of
+video and hardware tools. Try the visible navigation control first. After a
+click explicitly returned `dispatched=false` with `target_unresolved` or
+`not_dispatched`, Android may advertise `back_available=true` on the same
+freshly observed page for up to 30 seconds. Only for a requested return, the
+model may then issue `action=back` with that observation's revision and no
+target or value. The phone checks focus, window generation, page and permission
+again under the operation lock. This consumes the opportunity even if the
+response is lost. Neither peer automatically dispatches Back. Check the new
+observation for the actual destination; closing a keyboard is not page navigation.
+
 Window reads and frame authorization use separate bounded background lanes.
 Do not wait for an accessibility tree on the main looper, queue repeated
 reads behind a stalled window or publish a late result after focus changes.
@@ -116,6 +127,10 @@ touch targets still agree. A window point on one identified button can survive
 unrelated updates if the original local tiles, hit chain and list row match.
 An image-only button must be under the nominated point, uniquely actionable,
 visually distinct and rechecked against the original window and a fresh patch.
+An accessibility description need not occur in printed text. For compact
+described icons, match the foreground branch and the original local pixels
+instead of using an adjoining OCR title. Check all hit risks before resolving
+overlapping controls by ancestry, containment and sibling drawing order.
 An OCR miss may resolve to a unique, exact Android button name from both reads,
 but only when the visual attempt explicitly reported no dispatch. Editable targets can carry
 `has_draft` and a system hint as their label, never the draft body. An
