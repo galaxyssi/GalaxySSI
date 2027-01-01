@@ -1,3 +1,4 @@
+import base64
 import json
 import queue
 import unittest
@@ -12,6 +13,304 @@ VIDEO = "m=video 9 UDP/TLS/RTP/SAVPF 107\r\na=sendonly\r\na=rtpmap:107 H264/9000
 
 
 class SkydiveVoiceTests(unittest.TestCase):
+    def test_native_controls_require_a_capable_global_phone(self):
+        for phone, pointer, controls in [(True, True, True), (True, True, False),
+                                         (False, True, True), (True, False, True)]:
+            enabled = phone and pointer and controls
+            server = self.server(skydive=True, skydive_phone=phone, skydive_pointer=pointer,
+                                 skydive_controls=controls)
+            thread = server._request.call_args_list[0].args[1]
+            actions = thread["dynamicTools"][0]["inputSchema"]["properties"]["action"]["enum"]
+            self.assertEqual(enabled, "system" in actions)
+            for rules in (thread["developerInstructions"], server._request.call_args.args[1]["prompt"]):
+                self.assertEqual(enabled, "target=flashlight" in rules)
+            relay, emit = Relay(phone, pointer, controls), Mock(return_value=True)
+            relay.submit(Mock(), {"request": 1, "args": dict(action="system", target="flashlight", value="on")}, emit)
+            self.assertEqual(enabled, emit.called)
+
+    def test_native_tools_never_swipe_or_replay_after_callback_loss(self):
+        relay, server, emit = Relay(True, True, True), Mock(), Mock(return_value=True)
+        for i, (target, value) in enumerate([("flashlight", "on"), ("flashlight", "status"), ("flashlight", "off"),
+                    ("quick_settings", "open"), ("apps", '{"offset":100}'), ("tools", "audio"),
+                    ("galaxyssi.android.audio.status", "{}")]):
+            args = dict(action="system", target=target, value=value)
+            relay.submit(server, dict(request=i, args=args), emit)
+            self.assertEqual(emit.call_args.kwargs["command"], args)
+            relay.receive(dict(request_id=emit.call_args.kwargs["request_id"],
+                               result=dict(ok=False, error="operation_unverified", dispatched=True)))
+            relay.advance(server, emit)
+            relay.submit(server, dict(request=i, args=args), emit)
+            self.assertEqual(i + 1, emit.call_count)
+        for target, value in [("flashlight", "toggle"), ("quick_settings", "approve"), ("shell", "id"),
+                              ("galaxyssi.desktop.run", "{}")]:
+            relay.submit(server, dict(request=target, args=dict(action="system", target=target, value=value)), emit)
+        self.assertEqual(7, emit.call_count)
+
+    def test_context_requires_a_negotiated_video_track_and_phone_capability(self):
+        for support, accepted in [(True, True), (True, False), (False, True)]:
+            events, server = queue.Queue(), Mock()
+            server.signals = queue.Queue()
+            answer = VIDEO.replace("sendonly", "recvonly" if accepted else "inactive")
+            server.signals.put(("sdp", {"sdp": OFFER + answer}))
+            calls = VoiceCalls(lambda: server)
+            self.addCleanup(calls.stop)
+            payload = dict(op="start", sdp=OFFER + VIDEO, session_id="7" * 32, display_text=True,
+                           skydive_v1=True, skydive_pointer_v1=True, skydive_video_v1=True,
+                           skydive_context_v1=support)
+            calls.receive("fixture", "pair", payload, lambda msg: events.put(msg) or True, lambda: True)
+            self.assertEqual(support and accepted, events.get(timeout=3).get("skydive_context_v1", False))
+            self.assertEqual(support and accepted, calls.calls["fixture"].skydive.context)
+            calls.stop()
+
+    def test_window_taps_and_heartbeat_recover_without_live_video(self):
+        for video in ("absent", "inactive", "recvonly"):
+            with self.subTest(video=video):
+                events, server = queue.Queue(), Mock()
+                server.signals = queue.Queue()
+                track = video != "absent"
+                answer = OFFER + (VIDEO.replace("sendonly", video) if track else "")
+                server.signals.put(("sdp", {"sdp": answer}))
+                calls = VoiceCalls(lambda: server)
+                self.addCleanup(calls.stop)
+                payload = dict(op="start", sdp=OFFER + (VIDEO if track else ""), session_id="7" * 32,
+                               display_text=True, skydive_v1=True, skydive_phone_v1=True,
+                               skydive_pointer_v1=True, skydive_video_v1=track, skydive_context_v1=track,
+                               skydive_visual_tap_v1=track, skydive_window_tap_v1=True, skydive_keepalive_v1=True)
+                def receive(message):
+                    calls.receive("fixture", "pair", message, lambda msg: events.put(msg) or True, lambda: True)
+                receive(payload)
+                reply = events.get(timeout=3)
+                self.assertTrue(reply["skydive_window_tap_v1"])
+                self.assertTrue(reply["skydive_keepalive_v1"])
+                self.assertEqual(video == "recvonly", reply.get("skydive_visual_tap_v1", False))
+                self.assertTrue(server.negotiate.call_args.kwargs["skydive_visual_tap"])
+                call = calls.calls["fixture"]
+                relay = call.skydive
+                self.assertTrue(relay.window_taps)
+                self.assertEqual(video == "recvonly", relay.context)
+                pulse = dict(op="alive", session_id=payload["session_id"], pulse_v1=1, alternate_v1=True)
+                receive(pulse)
+                self.assertTrue(events.get(timeout=3)["alternate_v1"])
+                expires = call.expires
+                receive(pulse)
+                self.assertEqual(1, events.get(timeout=3)["pulse_v1"])
+                self.assertEqual(expires, call.control_deadline())
+                view = dict(ok=True, status="observed", targets=[], revision="2", read_state="complete",
+                            visual_click=True, settled=True)
+                self.frame_result(relay, 10, None, view=view, state="off")
+                emit = Mock(return_value=True)
+                relay.submit(server, dict(request=11, args=dict(action="click", target="visual",
+                             value="Open detail", revision="2")), emit)
+                self.assertEqual(1, emit.call_count)
+                calls.stop()
+
+    def test_window_tap_offer_does_not_enable_an_audio_only_legacy_phone(self):
+        relay, emit = Relay(True, True), Mock(return_value=True)
+        relay.visual_taps = True
+        view = dict(ok=True, status="observed", revision="2", targets=[], read_state="complete", visual_click=True)
+        self.frame_result(relay, 1, None, view=view)
+        relay.submit(Mock(), dict(request=2, args=dict(action="click", target="visual", value="Details", revision="2")), emit)
+        emit.assert_not_called()
+
+    def test_one_shot_image_grants_one_new_visual_revision_without_video(self):
+        for aligned, image in [(True, "/9j/2Q=="), (False, "/9j/2Q=="), (True, "")]:
+            relay, emit, server = Relay(True, True), Mock(return_value=True), Mock()
+            relay.window_taps = True
+            relay.submit(server, dict(request=1, args=dict(action="observe", target="window", revision="1")), emit)
+            relay.receive(dict(request_id=relay.pending.token, result=dict(ok=True, status="shared_once",
+                               revision="2", visual_click=True, jpeg=image, pointer_window=aligned)))
+            relay.advance(server, emit)
+            for request in (2, 3):
+                relay.submit(server, dict(request=request, args=dict(action="click", target="visual",
+                             value="Open detail", revision="2")), emit)
+            self.assertEqual(2 if aligned and image else 1, emit.call_count)
+
+    def test_visual_postcheck_preserves_dispatch_without_an_automatic_click(self):
+        for pixels in ("changed", "unchanged", "unverified"):
+            relay, emit, server = Relay(True, True), Mock(return_value=True), Mock()
+            relay.window_taps = True
+            relay.submit(server, dict(request=1, args=dict(action="click", target="p0", revision="1")), emit)
+            relay.receive(dict(request_id=relay.pending.token, result=dict(ok=True, method="visual", dispatched=True,
+                               status="accepted_unverified", target_pixels=pixels, targets=[], revision="2",
+                               settled=True, read_state="complete", visual_click=True)))
+            relay.advance(server, emit)
+            self.assertEqual(1, emit.call_count)
+            text = server._write_server_response.call_args.args[1]["contentItems"][0]["text"]
+            self.assertIn("verify_first", text)
+            self.assertIn('"dispatch":"dispatched"', text)
+            self.assertIn(f'"target_pixels":"{pixels}"', text)
+
+    def test_legacy_visual_tap_needs_both_peers_and_an_accepted_screen(self):
+        for missing in (None, "phone", "pointer", "context", "visual_tap", "track"):
+            with self.subTest(missing=missing):
+                events, server = queue.Queue(), Mock()
+                server.signals = queue.Queue()
+                answer = VIDEO.replace("sendonly", "inactive" if missing == "track" else "recvonly")
+                server.signals.put(("sdp", {"sdp": OFFER + answer}))
+                calls = VoiceCalls(lambda: server)
+                self.addCleanup(calls.stop)
+                payload = dict(op="start", sdp=OFFER + VIDEO, session_id="7" * 32, display_text=True,
+                               skydive_v1=True, skydive_phone_v1=True, skydive_pointer_v1=True,
+                               skydive_context_v1=True, skydive_video_v1=True, skydive_visual_tap_v1=True)
+                payload.pop(f"skydive_{missing}_v1", None)
+                calls.receive("fixture", "pair", payload, lambda msg: events.put(msg) or True, lambda: True)
+                if missing == "pointer":
+                    self.assertNotIn("fixture", calls.calls)
+                    self.assertTrue(events.empty())
+                    continue
+                self.assertEqual(missing is None, events.get(timeout=3).get("skydive_visual_tap_v1", False))
+                self.assertEqual(missing is None, calls.calls["fixture"].skydive.visual_taps)
+                calls.stop()
+
+    def test_visual_tap_instructions_are_opt_in(self):
+        for enabled in (False, True):
+            server = self.server(skydive=True, skydive_phone=True, skydive_pointer=True,
+                                 skydive_video=True, skydive_visual_tap=enabled)
+            thread = server._request.call_args_list[0].args[1]
+            self.assertEqual(enabled, "target=visual" in thread["dynamicTools"][0]["description"])
+            self.assertEqual(enabled, "visual_click=true" in thread["developerInstructions"])
+            self.assertEqual(enabled, "untranslated" in server._request.call_args.args[1]["prompt"])
+
+    def test_recovery_offers_one_visual_click_without_replaying_failed_node(self):
+        relay, server, emit = Relay(True, True), Mock(), Mock(return_value=True)
+        relay.visual_taps = relay.context = True
+        fresh = dict(ok=True, status="observed", revision="2", targets=[], settled=True,
+                     visual_click=True, read_state="dynamic")
+        failure = dict(ok=False, error="target_unresolved", reason="missing_label",
+                       dispatched=False, observation=fresh)
+        items = self.frame_result(relay, 1, self.frame(), action="click", view=failure)
+        self.assertIn('"visual_click":true', items[0]["text"])
+        args = dict(action="click", target="visual", value="Open detail", revision="2")
+        for request, change in enumerate([dict(revision="1"), dict(action="long_click"), dict(value=" ")], 2):
+            relay.submit(server, dict(request=request, args=dict(args, **change)), emit)
+        emit.assert_not_called()
+        relay.submit(server, dict(request=5, args=args), emit)
+        self.assertEqual(args, emit.call_args.kwargs["command"])
+        receipt = dict(request_id=relay.pending.token, result=dict(ok=True, method="visual", dispatched=True))
+        relay.receive(receipt)
+        relay.receive(receipt)
+        relay.advance(server, emit)
+        for request in (5, 6):
+            relay.submit(server, dict(request=request, args=args), emit)
+        self.assertEqual(1, emit.call_count)
+
+    def test_unusable_visual_observations_do_not_grant_a_click(self):
+        for enabled, changes in [(False, {}), (True, dict(settled=False)), (True, dict(revision="1")),
+                                 (True, dict(read_state="incremental")), (True, dict(visual_only=True))]:
+            relay = Relay(True, True)
+            relay.context = True
+            relay.visual_taps = enabled
+            view = dict(ok=True, status="observed", revision="2", targets=[], settled=True,
+                        visual_click=True, read_state="complete", window_image=False)
+            items = self.frame_result(relay, 1, self.frame(), view=dict(view, **changes))
+            self.assertNotIn('"visual_click":true', items[0]["text"])
+            emit = Mock(return_value=True)
+            args = dict(action="click", target="visual", value="Open detail", revision="2")
+            relay.submit(Mock(), dict(request=2, args=args), emit)
+            emit.assert_not_called()
+
+    @staticmethod
+    def frame(seq=1, revision="2", **changes):
+        return dict(dict(seq=seq, age_ms=26, revision=revision,
+                         jpeg=base64.b64encode(b"\xff\xd8\xffsynthetic\xff\xd9").decode()), **changes)
+
+    def frame_result(self, relay, request, frame, action="observe", view=None, state="sending", slow=False):
+        server, emit = Mock(), Mock(return_value=True)
+        relay.submit(server, dict(request=request, args=dict(action=action, revision="1")), emit)
+        result = dict(view or dict(ok=True, status="observed", revision="2", targets=[], settled=True),
+                      screen_stats=dict(state=state, fps_x10=121, rtt_ms=40), live_frame_v1=frame)
+        if slow:
+            with patch("skydive_voice.time.monotonic", return_value=relay.pending.started + 2.5):
+                relay.receive(dict(request_id=relay.pending.token, result=result))
+        else:
+            relay.receive(dict(request_id=relay.pending.token, result=result))
+        relay.advance(server, emit)
+        self.assertEqual(1, emit.call_count)
+        items = server._write_server_response.call_args.args[1]["contentItems"]
+        self.assertNotIn("live_frame_v1", items[0]["text"])
+        self.assertNotIn("screen_stats", items[0]["text"])
+        self.assertNotIn("jpeg", items[0]["text"])
+        return items
+
+    def test_controls_timeout_visual_fallback_requires_fresh_matching_evidence(self):
+        view = dict(ok=True, status="observed", revision="2", targets=[], settled=True,
+                    visual_only=True, window_image=False, read_state="controls_timeout")
+        for active, state, slow, revision, overrides in [
+                (True, "sending", False, "2", {}), (True, "hidden", False, "2", {}),
+                (True, "sending", True, "2", {}), (False, "sending", False, "2", {}),
+                (True, "sending", False, "3", {}), (True, "sending", False, "2", {"targets": ["p1"]}),
+                (True, "sending", False, "2", {"pointer_window": True})]:
+            relay = Relay(True, True)
+            relay.context = active
+            items = self.frame_result(relay, 1, self.frame(revision=revision),
+                                      view=dict(view, **overrides), state=state, slow=slow)
+            body = json.loads(items[0]["text"].split("\n", 1)[1])
+            if active and state == "sending" and not slow and revision == "2" and not overrides:
+                self.assertTrue(body["visual_only"])
+                self.assertIn('"read_only":true', items[1]["text"])
+                self.assertEqual("inputImage", items[2]["type"])
+            else:
+                self.assertFalse(body["ok"])
+                self.assertEqual("controls_timeout", body["error"])
+                self.assertNotIn("revision", body)
+                self.assertEqual(1, len(items))
+
+    def test_partial_control_read_does_not_require_video_or_another_refresh(self):
+        for state in ("dynamic", "incremental"):
+            view = dict(ok=True, status="observed", revision="2", targets=["p1"], settled=True,
+                        window_image=False, read_state=state)
+            items = self.frame_result(Relay(True, True), 1, None, view=view)
+            self.assertEqual(view, json.loads(items[0]["text"].split("\n", 1)[1]))
+
+    def test_expired_visual_recovery_keeps_original_dispatch_and_does_not_replay(self):
+        relay = Relay(True, True)
+        relay.context = True
+        view = dict(ok=False, error="operation_unverified", dispatched=True,
+                    observation=dict(ok=True, status="observed", revision="2", targets=[],
+                                     settled=True, visual_only=True, window_image=False))
+        items = self.frame_result(relay, 1, self.frame(), action="click", view=view, slow=True)
+        body = json.loads(items[0]["text"].split("\n", 1)[1])
+        self.assertEqual("operation_unverified", body["error"])
+        self.assertTrue(body["dispatched"])
+        self.assertEqual("controls_timeout", body["observation_error"])
+        self.assertNotIn("observation", body)
+
+    def test_visual_companion_is_a_single_image_not_a_second_action(self):
+        relay = Relay(True, True)
+        relay.context = True
+        with self.assertLogs("galaxyssi.voice") as log:
+            before = self.frame_result(relay, 1, self.frame())
+            after = self.frame_result(relay, 2, self.frame(2, "3"), action="click",
+                                      view=dict(ok=True, status="screen_changed_verify_outcome",
+                                                revision="3", targets=[], settled=True, dispatched=True))
+        self.assertIn("encoded_fps=12.1 rtt_ms=40", str(log.output))
+        self.assertNotIn(self.frame()["jpeg"], str(log.output))
+        for phase, items in [("before", before), ("after_or_recovery", after)]:
+            self.assertEqual(["inputText", "inputText", "inputImage"], [i["type"] for i in items])
+            self.assertIn(phase, items[1]["text"])
+            self.assertTrue(items[-1]["imageUrl"].endswith(self.frame()["jpeg"]))
+        self.assertIn("verify_first", after[0]["text"])
+        self.assertEqual(1, len(self.frame_result(relay, 3, self.frame())))
+
+    def test_mismatched_stale_hidden_or_unnegotiated_context_never_reaches_model(self):
+        for enabled, state, slow, frame in [
+            (False, "sending", False, self.frame()), (True, "off", False, self.frame()),
+            (True, "hidden", False, self.frame()), (True, "sending", True, self.frame()),
+            (True, "sending", False, self.frame(revision="5")), (True, "sending", False, self.frame(age_ms=501)),
+            (True, "sending", False, self.frame(jpeg="/9j/not an image")), (True, "sending", False, self.frame(seq=True))]:
+            relay = Relay(True, True)
+            relay.context = enabled
+            self.assertEqual(1, len(self.frame_result(relay, 1, frame, state=state, slow=slow)))
+
+    def test_recovery_companion_only_attaches_to_replacement_revision(self):
+        relay = Relay(True, True)
+        relay.context = True
+        view = dict(ok=False, error="target_unresolved", dispatched=False,
+                    observation=dict(ok=True, revision="3", targets=[], status="observed", settled=True))
+        items = self.frame_result(relay, 1, self.frame(revision="3"), action="click", view=view)
+        self.assertIn("not_dispatched", items[0]["text"])
+        self.assertEqual("inputImage", items[-1]["type"])
+
     def test_screen_capability_requires_unique_send_only_h264_track(self):
         self.assertTrue(screen_sdp(OFFER + VIDEO))
         for bad in (OFFER, OFFER + VIDEO * 2, OFFER + VIDEO.replace("107 H", "109 H"),
@@ -80,6 +379,7 @@ class SkydiveVoiceTests(unittest.TestCase):
             params = server._request.call_args.args[1]
             self.assertEqual("gpt-live-1.2", params["model"])
             self.assertEqual("live phone screen" in params["prompt"], enabled)
+            self.assertEqual("live_reference" in server._request.call_args_list[0].args[1]["developerInstructions"], enabled)
             self.assertEqual("answer directly from a clear current live frame" in params["prompt"], enabled)
             self.assertIn("marked_ids", params["prompt"])
             self.assertEqual("webrtc", params["transport"]["type"])
@@ -232,9 +532,37 @@ class SkydiveVoiceTests(unittest.TestCase):
                       lambda msg: events.put(msg) or True, lambda: True)
         result = events.get(timeout=3)
         self.assertTrue(result["skydive_phone_v1"])
+        self.assertNotIn("skydive_controls_v1", result)
         self.assertTrue(server.negotiate.call_args.kwargs["skydive_phone"])
         self.assertTrue(result["skydive_v1"])
         calls.receive("phone", "binding", {"op": "stop", "session_id": "2"*32}, lambda msg: True, lambda: True)
+
+    def test_native_phone_controls_are_confirmed_in_the_answer(self):
+        events = queue.Queue()
+        server = Mock()
+        server.signals = queue.Queue()
+        calls = VoiceCalls(lambda: server)
+        self.addCleanup(calls.stop)
+        server.signals.put(("sdp", {"sdp": "answer"}))
+        calls.receive("phone", "binding", {"op": "start", "session_id": "7"*32, "sdp": OFFER,
+                      "display_text": True, "skydive_v1": True, "skydive_phone_v1": True,
+                      "skydive_pointer_v1": True, "skydive_controls_v1": True},
+                      lambda msg: events.put(msg) or True, lambda: True)
+        self.assertTrue(events.get(timeout=3)["skydive_controls_v1"])
+        self.assertTrue(server.negotiate.call_args.kwargs["skydive_controls"])
+
+    def test_expired_local_approval_never_schedules_a_retry(self):
+        relay, server, emit = Relay(True, True, True), Mock(), Mock(return_value=True)
+        relay.submit(server, dict(request=3, args=dict(action="click", target="p2", revision="7")), emit)
+        relay.receive(dict(request_id=emit.call_args.kwargs["request_id"],
+                           result=dict(ok=False, dispatched=False, error="confirmation_timeout", needs_user=True)))
+        relay.advance(server, emit)
+        emit.assert_called_once()
+        self.assertIsNone(relay.pending)
+        response = server._write_server_response.call_args.args[1]
+        body = json.loads(response["contentItems"][0]["text"].split("\n", 1)[1])
+        self.assertFalse(body["dispatched"])
+        self.assertEqual("stop", body["recovery"])
 
     def test_phone_result_must_match_call_request_and_pairing(self):
         events, replies = queue.Queue(), queue.Queue()
@@ -311,6 +639,28 @@ class SkydiveVoiceTests(unittest.TestCase):
             self.assertFalse(server._write_server_response.call_args.args[1]["success"])
             self.assertIn("reobserve_retry", str(server._write_server_response.call_args))
 
+    def test_click_diagnostics_are_allowlisted_and_callback_loss_does_not_replay(self):
+        for kind, reason, dispatched in (("node", "node_unverified", None),
+                                          ("gesture", "gesture_cancelled", True),
+                                          ("gesture", "gesture_timeout", True)):
+            relay, server, emit = Relay(True, True), Mock(), Mock(return_value=True)
+            relay.submit(server, dict(request=1, args=dict(action="click", target="p3", revision="2")), emit)
+            result = dict(ok=False, method=kind, reason=reason, dispatched=dispatched,
+                          error="action_not_accepted_observe_again" if kind == "node" else "gesture_interrupted_or_unverified")
+            with self.assertLogs("galaxyssi.voice") as logs:
+                relay.receive(dict(request_id=relay.pending.token, result=result))
+                relay.advance(server, emit)
+                self.assertEqual("observe", relay.pending.action)
+                relay.receive(dict(request_id=relay.pending.token, result=dict(
+                    ok=True, status="observed", targets=[], page="private", revision="3", method="private", reason="private")))
+                relay.advance(server, emit)
+            self.assertIn(f"method={kind} reason={reason}", str(logs.output))
+            self.assertNotIn("private", str(logs.output))
+            self.assertEqual(["click", "observe"], [c.kwargs["command"]["action"] for c in emit.call_args_list])
+            answer = server._write_server_response.call_args.args[1]["contentItems"][0]["text"]
+            self.assertIn("verify_first", answer)
+            self.assertIn('"dispatch":"dispatched"' if dispatched else '"dispatch":"unknown"', answer)
+
     def test_phone_timing_is_local_diagnostics_not_model_context(self):
         relay, server, emit = Relay(phone=True, pointer=True), Mock(), Mock(return_value=True)
         with patch("skydive_voice.time.monotonic", return_value=1):
@@ -324,6 +674,7 @@ class SkydiveVoiceTests(unittest.TestCase):
         self.assertNotIn("phone_elapsed_ms", str(server._write_server_response.call_args))
 
     def test_recovery_is_advice_not_a_replay(self):
+        self.assertEqual("stop", recovery(dict(error="confirmation_timeout", dispatched=False, needs_user=True)))
         for error, hint in [("page_changed_observe_again", "reobserve_retry"),
                             ("target_unresolved", "reobserve_retry"), ("confirmation_timeout", "reobserve_retry"),
                             ("app_candidates", "reobserve_retry"),
@@ -430,6 +781,88 @@ class SkydiveVoiceTests(unittest.TestCase):
         emit.assert_called_once()
         self.assertIsNone(relay.pending)
         self.assertIn("verify_first", server._write_server_response.call_args.args[1]["contentItems"][0]["text"])
+
+    def test_inline_relocation_saves_a_roundtrip_and_does_not_replay(self):
+        for action, error in (("click", "target_unresolved"), ("input", "page_changed_observe_again"),
+                              ("navigate", "page_changed_observe_again")):
+            relay, server, emit = Relay(True, True), Mock(), Mock(return_value=True)
+            request = dict(request=101, call_id="try", args=dict(action=action, target="p1", revision="8"))
+            relay.submit(server, request, emit)
+            fresh = dict(ok=True, status="observed", settled=True, targets=[dict(id="p4")],
+                         revision="9", nearby_ids=["p4"])
+            payload = dict(request_id=relay.pending.token, result=dict(
+                ok=False, error=error, dispatched=False, observation=fresh))
+            relay.receive(payload)
+            relay.advance(server, emit)
+            relay.receive(payload)
+            relay.advance(server, emit)
+            self.assertIsNone(relay.pending)
+            emit.assert_called_once()
+            server._write_server_response.assert_called_once()
+            answer = server._write_server_response.call_args.args[1]
+            self.assertFalse(answer["success"])
+            body = json.loads(answer["contentItems"][0]["text"].split("\n", 1)[1])
+            self.assertEqual(("reobserve_retry", error, fresh), (body["recovery"], body["error"], body["observation"]))
+            self.assertEqual(dict(action=action, dispatch="not_dispatched", current_revision="9"),
+                             body["action_feedback"])
+            relay.submit(server, request, emit)
+            emit.assert_called_once()
+            move = dict(action="highlight", target="p4", revision="9")
+            relay.submit(server, dict(request=102, call_id="replanned", args=move), emit)
+            self.assertEqual(move, emit.call_args.kwargs["command"])
+
+    def test_malformed_matching_receipt_immediately_wakes_without_replay(self):
+        for invalid in ({"ok": True, "visible": ["x" * 150001]}, [], None, {"ok": "true"}):
+            relay, server, emit = Relay(True, True), Mock(), Mock(return_value=True)
+            relay.submit(server, dict(request=1, args=dict(action="click", target="p0", revision="6")), emit)
+            self.assertFalse(relay.ready())
+            relay.receive(dict(request_id="other", result=invalid))
+            self.assertFalse(relay.ready())
+            relay.receive(dict(request_id=relay.pending.token, result=invalid))
+            self.assertTrue(relay.ready())
+            server.signals.put.assert_called_once_with(("skydive_ready", None))
+            relay.advance(server, emit)
+            self.assertFalse(relay.ready())
+            emit.assert_called_once()
+            reply = server._write_server_response.call_args.args[1]
+            self.assertFalse(reply["success"])
+            self.assertIn("invalid_receipt_unverified", str(reply))
+            self.assertLess(len(str(reply)), 500)
+
+    def test_invalid_inline_screen_only_causes_a_read_and_can_be_stopped(self):
+        fresh = dict(ok=True, revision="7", settled=True, status="observed", targets=[])
+        for change in (dict(revision="6"), dict(settled=False), dict(ok=False), dict(jpeg="private"),
+                       dict(targets=None), dict(revision=42), dict(status="shared_once"), dict(observation=fresh)):
+            relay, server, emit = Relay(True, True), Mock(), Mock(return_value=True)
+            relay.submit(server, dict(request=1, args=dict(action="click", target="p0", revision="6")), emit)
+            relay.receive(dict(request_id=relay.pending.token, result=dict(
+                ok=False, error="target_unresolved", dispatched=False, observation=dict(fresh, **change))))
+            relay.advance(server, emit)
+            self.assertEqual("observe", relay.pending.action)
+            relay.receive(dict(request_id=relay.pending.token, result=dict(ok=False, error="cancelled")))
+            relay.advance(server, emit)
+            self.assertIsNone(relay.pending)
+            self.assertEqual(["click", "observe"], [x.kwargs["command"]["action"] for x in emit.call_args_list])
+            reply = server._write_server_response.call_args.args[1]
+            self.assertNotIn("private", str(reply))
+            self.assertIn('"recovery":"stop"', reply["contentItems"][0]["text"])
+
+    def test_inline_view_does_not_override_cancellation_or_dispatch_uncertainty(self):
+        for error, dispatched, recovery_hint in (("page_changed", True, "verify_first"),
+                                                  ("timeout_unverified", None, "verify_first"),
+                                                  ("protected_screen_user_takeover", False, "stop"),
+                                                  ("cancelled", False, "stop")):
+            relay, server, emit = Relay(True, True), Mock(), Mock(return_value=True)
+            relay.submit(server, dict(request=1, args=dict(action="click", target="p0", revision="6")), emit)
+            fresh = dict(ok=True, revision="7", settled=True, status="observed", targets=[])
+            relay.receive(dict(request_id=relay.pending.token, result=dict(
+                ok=False, error=error, dispatched=dispatched, observation=fresh)))
+            relay.advance(server, emit)
+            emit.assert_called_once()
+            data = server._write_server_response.call_args.args[1]["contentItems"][0]["text"]
+            body = json.loads(data.split("\n", 1)[1])
+            self.assertEqual(recovery_hint, body["recovery"])
+            self.assertEqual("observation" in body, recovery_hint != "stop")
 
     def test_one_refresh_then_model_selects_new_target_in_original_call(self):
         events, replies = queue.Queue(), queue.Queue()

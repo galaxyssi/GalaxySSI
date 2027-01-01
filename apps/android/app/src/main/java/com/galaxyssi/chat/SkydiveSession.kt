@@ -9,6 +9,7 @@ import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Base64
 import android.view.View
 import android.view.WindowManager
@@ -57,8 +58,11 @@ internal class SkydiveSession(
         return true
     }
     private val device = SkydiveDevice(host.applicationContext, prompt)
+    var systemControls = false
+    var visualTaps = false
+    var windowTaps = false
     private val pointer = SkydivePointer(host)
-    private val phone = SkydivePhone(host, prompt, pointer, ::sessionActive, ::available)
+    private val phone = SkydivePhone(host, prompt, pointer, floating, ::sessionActive, ::available)
     private var last: SkydiveScreen.Snapshot? = null
     val inApp get() = (foreground != null || externalReady) && job.isActive
 
@@ -69,12 +73,24 @@ internal class SkydiveSession(
     private fun controlsReady() = if (foreground == null) externalReady && pointer.visible
         else foreground?.hasWindowFocus() == true && pointer.visible
 
-    fun canShareScreen(): Boolean {
+    suspend fun canShareScreen(): Boolean {
         if (!live || !inApp || !unlocked() || prompt.active) return false
         if (foreground != null) return current() != null
         if (!global || !externalReady || localOnly) return false
         val service = GalaxySSIAccessibilityService.targetService() ?: return false
-        return PhoneUiTargetReader(service).targetWindow(true, focusedOnly = true) != null
+        val generation = service.windowGeneration
+        val allowed = try {
+            service.videoReads.read {
+                PhoneUiTargetReader(service).targetWindow(true, focusedOnly = true) != null
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: RuntimeException) {
+            false
+        }
+        return allowed && generation == service.windowGeneration &&
+            GalaxySSIAccessibilityService.targetService() === service && available() &&
+            foreground == null && externalReady && !localOnly && !prompt.active
     }
 
     // Dialog windows (conversation hub, report preview) can change without an Activity transition.
@@ -123,6 +139,8 @@ internal class SkydiveSession(
 
     fun disconnected() {
         live = false
+        visualTaps = false
+        windowTaps = false
         last = null
         gate.invalidate()
         job.cancelChildren()
@@ -177,7 +195,7 @@ internal class SkydiveSession(
 
     private fun errorResult(reason: String) = JSONObject().put("ok", false).put("error", reason)
 
-    fun execute(message: JSONObject, reply: (String, JSONObject) -> Unit) {
+    fun execute(message: JSONObject, video: SkydiveVideo? = null, reply: (String, JSONObject) -> Unit) {
         if (!live || !job.isActive) return
         val started = android.os.SystemClock.elapsedRealtime()
         val id = message.optString("request_id")
@@ -197,8 +215,22 @@ internal class SkydiveSession(
         scope.launch {
             val result = try {
                 val value = cmd.optString("value")
+                val stream = video?.frames
+                fun visualReady() = global && foreground == null && externalAllowed && !localOnly &&
+                    available() && !prompt.active && android.os.Build.VERSION.SDK_INT >= 34 &&
+                    (windowTaps || visualTaps && stream != null && video?.sharing(stream) == true)
                 when {
-                    global && !SkydiveHandoff.await(::sessionActive, ::controlsReady) ->
+                    target == "visual" && (action != "click" || !visualReady() || !canShareScreen()) ->
+                        errorResult("visual_unavailable").put("dispatched", false)
+                    action == "system" -> {
+                        // The shade is not an app window. Never grant access to its underlying controls.
+                        last = null
+                        phone.reset()
+                        if (!global || !systemControls) errorResult("unsupported")
+                        else if (!available() || !authorizeExternal()) errorResult("not_authorized")
+                        else device.control(target, value, id, ::available)
+                    }
+                    global && !SkydiveHandoff.await(::sessionActive, { controlsReady() }) ->
                         errorResult(if (sessionActive()) "window_not_ready" else "inactive")
                     global && action in setOf("device", "ask") -> {
                         last = null
@@ -209,14 +241,27 @@ internal class SkydiveSession(
                         else clarify(value, cmd)
                     }
                     global && foreground == null -> if (authorizeExternal() && foreground == null)
-                        phone.run(action, target, value, false, ::encodeBitmap) else errorResult("not_authorized")
+                        phone.run(action, target, value, false, ::encodeBitmap, ::visualReady) else errorResult("not_authorized")
                     else -> perform(action, target, value, inspect)
                 }
             } catch (e: SkydivePrompt.TimedOut) {
                 errorResult("confirmation_timeout").put("dispatched", false)
+                    .put("needs_user", true)
                     .put("needs_access", e.notice == SkydiveNotice.ACCESS)
             } catch (_: SkydivePrompt.Unavailable) {
                 errorResult("notification_unavailable").put("dispatched", false)
+            } catch (_: AccessibilityReadTimeout) {
+                phone.reset()
+                android.util.Log.w("GalaxySSIVoice", "Skydive accessibility read deadline exceeded")
+                when {
+                    action != "observe" && action != "verify" -> errorResult("operation_unverified")
+                    !inspect && externalAllowed && foreground == null && available() &&
+                        video != null && video.frames?.let(video::sharing) == true -> try {
+                            phone.visualOnly()
+                        } catch (e: CancellationException) { throw e }
+                          catch (_: RuntimeException) { errorResult("controls_timeout") }
+                    else -> errorResult("controls_timeout")
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -228,7 +273,28 @@ internal class SkydiveSession(
                 // If focus changed while dispatching, don't pass targets from the old window.
                 else -> errorResult("transition_unverified")
             }
-            if (receipt.optBoolean("ok") && !receipt.has("revision") &&
+            val recovery = receipt.optJSONObject("observation")
+            // Hold the revision lease until both the tree and its optional companion image are ready.
+            val observed = recovery ?: receipt
+            val windowImage = observed.optString("status") == "shared_once" && observed.optBoolean("pointer_window")
+            if (global && foreground == null && externalAllowed && !localOnly && observed.optBoolean("ok") &&
+                (observed.has("targets") || windowTaps && windowImage) && phone.supportsVisualTap() &&
+                (windowTaps || visualTaps && video?.frames?.let(video::sharing) == true))
+                observed.put("visual_click", true)
+            val liveImage = if (video != null && !inspect && observed.optBoolean("ok") &&
+                observed.has("targets") && observed.optBoolean("settled", true) &&
+                action !in setOf("move", "highlight", "device", "ask")) {
+                try { contextFrame(video, observed) }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { null } // Image failure must never discard a mutation receipt.
+            } else null
+            if (receipt.optBoolean("visual_only") && liveImage == null) {
+                receipt.put("ok", false).put("error", "controls_timeout").remove("status")
+            }
+            if (recovery != null && !receipt.optBoolean("ok") && recovery.optBoolean("ok") &&
+                recovery.optBoolean("settled") && recovery.has("targets") && recovery.optString("status") == "observed") {
+                recovery.put("revision", gate.complete())
+            } else if (receipt.optBoolean("ok") && !receipt.has("revision") &&
                 (receipt.has("targets") || receipt.optString("status") in setOf("shared_once", "pointed"))) {
                 receipt.put("revision", gate.complete())
             } else if (!receipt.has("revision")) {
@@ -236,6 +302,9 @@ internal class SkydiveSession(
                 gate.invalidate()
             }
             if (live && job.isActive) {
+                if (liveImage != null && observed.optString("revision").isNotBlank()) {
+                    receipt.put("live_frame_v1", liveImage.put("revision", observed.getString("revision")))
+                }
                 val outcome = receipt.optString("error", receipt.optString("status"))
                     .takeIf { it.matches(Regex("[a-z_]{1,64}")) }.orEmpty()
                 android.util.Log.i("GalaxySSIVoice", "Skydive action=${action.take(12)} ok=${receipt.optBoolean("ok")} " +
@@ -249,11 +318,21 @@ internal class SkydiveSession(
         val page = current() ?: return errorResult("not_available_in_foreground")
         val before = page.snapshot()
         if ((action == "observe" && !inspect) || action == "verify") return report(before, "observed")
-        if (before != last) return errorResult("page_changed_observe_again")
+        if (!before.permits(last, action, target)) {
+            val failure = errorResult("page_changed_observe_again").put("dispatched", false)
+            if (before.samePage(last)) {
+                delay(48)
+                val fresh = current()?.snapshot()
+                if (fresh != null && before.samePage(fresh) && before.targets == fresh.targets)
+                    failure.put("observation", fresh.report("").put("status", "observed")
+                        .put("ok", true).put("settled", true)).also { last = fresh }
+            }
+            return failure
+        }
         if (global && action == "navigate" && target !in page.routes) {
             if (!authorizeExternal()) return errorResult("not_authorized")
             if (!page.window.decorView.hasWindowFocus()) delay(100)
-            if (current()?.snapshot() != before) return errorResult("page_changed")
+            if (!before.permits(current()?.snapshot(), action, target)) return errorResult("page_changed")
             return phone.run(action, target, value, true, ::encodeBitmap)
         }
         if (action == "navigate") {
@@ -270,7 +349,8 @@ internal class SkydiveSession(
                 ?.snapshot() ?: return errorResult("page_changed")
             val bounds = control.skydiveBounds() ?: return errorResult("invisible")
             val tap = SkydiveGesture.control("click", "", bounds) ?: return errorResult("invisible")
-            if (!pointer.moveTo(bounds.center) || current()?.snapshot() != ready || control.skydiveBounds() != bounds)
+            if (!pointer.moveTo(bounds.center) || !ready.permits(current()?.snapshot(), action, target) ||
+                current()?.routeControl(target) !== control || !control.isEnabled || control.skydiveBounds() != bounds)
                 return errorResult("page_changed_observe_again")
             pointer.show(tap)
             if (!tap.dispatchInView(control) { current()?.content === before.root && control.isShown && control.isEnabled })
@@ -298,7 +378,7 @@ internal class SkydiveSession(
             if (!allowed) return errorResult("unsupported_control")
             val motion = (if (action in SkydiveGesture.actions) SkydiveGesture.parse(action, value, area)
                 else SkydiveGesture.control(action, value, area)) ?: return errorResult("invalid_gesture")
-            if (!pointer.moveTo(motion.paths.first().start) || current()?.snapshot() != before ||
+            if (!pointer.moveTo(motion.paths.first().start) || !before.permits(current()?.snapshot(), action, target) ||
                 item.view.skydiveBounds() != area) return errorResult("page_changed_observe_again")
             if (action == "move") return report(before, "pointed")
             pointer.show(motion)
@@ -308,7 +388,7 @@ internal class SkydiveSession(
         }
         if (action == "highlight" && item != null) {
             val area = item.view.skydiveBounds() ?: return errorResult("invisible")
-            if (!pointer.moveTo(area.center) || current()?.snapshot() != before || item.view.skydiveBounds() != area)
+            if (!pointer.moveTo(area.center) || !before.permits(current()?.snapshot(), action, target) || item.view.skydiveBounds() != area)
                 return errorResult("page_changed_observe_again")
             return if (highlight(item.view)) report(before, "highlighted") else errorResult("invisible")
         }
@@ -316,6 +396,8 @@ internal class SkydiveSession(
         val editor = item?.view as? EditText ?: return errorResult("not_editable")
         if (item.role !in setOf("draft", "search") || value.isBlank() || value.length > 2000)
             return errorResult("invalid_input")
+        if (editor.text.toString() == value)
+            return report(before, "text_already_present_not_submitted").put("dispatched", false)
         if (item.role == "draft" && !editor.text.isNullOrEmpty()) return errorResult("existing_draft")
         editor.setText(value)
         editor.setSelection(editor.length())
@@ -341,7 +423,7 @@ internal class SkydiveSession(
 
     private fun report(snapshot: SkydiveScreen.Snapshot, status: String): JSONObject {
         last = snapshot
-        return snapshot.report(gate.complete()).put("ok", true).put("status", status)
+        return snapshot.report("").apply { remove("revision") }.put("ok", true).put("status", status)
     }
 
     private fun highlight(view: View): Boolean {
@@ -367,18 +449,45 @@ internal class SkydiveSession(
             .put("question", question).put("options", options)
     }
 
+    private suspend fun contextFrame(video: SkydiveVideo, view: JSONObject): JSONObject? {
+        val queue = video.frames ?: return null
+        if (!video.sharing(queue) || !canShareScreen()) return null
+        val app = foreground
+        val snapshot = last
+        val focus = if (app == null) phone.focus() ?: return null else null
+        val frame = video.sample(queue) ?: return null
+        // Use the same projection bytes as the video, never a second, broader screen capture.
+        val room = minOf(94_000, 131_000 - view.toString().toByteArray().size)
+        if (room < 8_000) return null
+        val jpeg = withContext(Dispatchers.Default) {
+            if (frame.jpeg.size * 4 / 3 + 4 <= room)
+                return@withContext Base64.encodeToString(frame.jpeg, Base64.NO_WRAP)
+            val image = android.graphics.BitmapFactory.decodeByteArray(frame.jpeg, 0, frame.jpeg.size) ?: return@withContext null
+            try { encodeJpeg(image, 800, room * 3 / 4 - 3) } finally { image.recycle() }
+        } ?: return null
+        val same = if (app == null) focus != null && focus == phone.focus()
+            else snapshot != null && current()?.snapshot() == snapshot
+        if (!same || foreground !== app || !video.sharing(queue) || !canShareScreen() ||
+            SystemClock.elapsedRealtime() - frame.captured !in 0L..500L) return null
+        return JSONObject().put("jpeg", jpeg).put("seq", frame.id).put("captured_ms", frame.captured)
+    }
+
     private suspend fun encodeBitmap(source: Bitmap): String? = withContext(Dispatchers.Default) {
-        val scale = minOf(1f, 960f / maxOf(source.width, source.height))
+        encodeJpeg(source, 960, 96000)
+    }
+
+    private fun encodeJpeg(source: Bitmap, edge: Int, maxBytes: Int): String? {
+        val scale = minOf(1f, edge.toFloat() / maxOf(source.width, source.height))
         val bitmap = Bitmap.createScaledBitmap(source, maxOf(1, (source.width * scale).toInt()),
             maxOf(1, (source.height * scale).toInt()), true)
         try {
             val bytes = ByteArrayOutputStream()
             for (quality in listOf(78, 58, 38)) {
                 bytes.reset()
-                if (bitmap.compress(Bitmap.CompressFormat.JPEG, quality, bytes) && bytes.size() <= 96000)
-                    return@withContext Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP)
+                if (bitmap.compress(Bitmap.CompressFormat.JPEG, quality, bytes) && bytes.size() <= maxBytes)
+                    return Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP)
             }
-            null
+            return null
         } finally {
             if (bitmap !== source) bitmap.recycle()
         }

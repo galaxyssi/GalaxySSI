@@ -31,6 +31,8 @@ internal class CodexVoiceLink(
     @Volatile private var progressResume = false
     @Volatile private var meetingReceipts = false
     private var meetingPulse: PhoneMeetingHeartbeat? = null
+    @Volatile private var skydiveSession = false
+    private var skydivePulse: java.util.concurrent.ScheduledFuture<*>? = null
     private val replies = VoiceCallerReplies(
         schedule = { delay, action -> sender.schedule(Runnable { action() }, delay, TimeUnit.MILLISECONDS) },
         clock = android.os.SystemClock::elapsedRealtime
@@ -47,11 +49,22 @@ internal class CodexVoiceLink(
               global: Boolean = false, video: Boolean = false, history: () -> JSONArray? = { null }): Boolean {
         if (offered || !sdp.startsWith("v=0") || sdp.length > 32000 || !active.compareAndSet(null, this)) return false
         offered = true
+        skydiveSession = skydive
         send("start", sdp, meeting, history = history, phone = phone, skydive = skydive, global = global, video = video)
         return true
     }
 
     fun heartbeat() = send("alive")
+
+    fun startSkydiveHeartbeat() {
+        if (meetingReceipts) return startMeetingHeartbeat()
+        sender.execute {
+            if (active.get() !== this || skydivePulse != null) return@execute
+            skydivePulse = sender.scheduleWithFixedDelay({
+                if (active.get() === this) heartbeat()
+            }, 15L, 15L, TimeUnit.SECONDS)
+        }
+    }
 
     fun privateMessage(chat: String, message: VoiceMessageContext.Message) {
         if (composer == null && VoiceTaskRoute.isMessage(message.reference)) {
@@ -99,7 +112,8 @@ internal class CodexVoiceLink(
 
     fun displayed(token: String) = send("displayed", displayId = token)
 
-    fun skydiveResult(token: String, result: JSONObject) = send("skydive_result", screenReply = token to result)
+    fun skydiveResult(token: String, result: JSONObject, live: (() -> Boolean)? = null) =
+        send("skydive_result", screenReply = token to result, live = live)
 
     fun controlReceipt(id: String, state: String) = send("task_control_receipt", control = id to state)
 
@@ -139,6 +153,8 @@ internal class CodexVoiceLink(
         if (active.compareAndSet(this, null)) {
             replies.clear()
             sender.execute {
+                skydivePulse?.cancel(false)
+                skydivePulse = null
                 meetingPulse?.close()
                 meetingPulse = null
                 receipts.close()
@@ -155,7 +171,7 @@ internal class CodexVoiceLink(
                      response: Pair<String, String>? = null, revision: Revision? = null, phone: Boolean = false,
                      composerReply: String? = null, privateMessage: JSONObject? = null,
                      skydive: Boolean = false, global: Boolean = false, video: Boolean = false,
-                     screenReply: Pair<String, JSONObject>? = null) {
+                     screenReply: Pair<String, JSONObject>? = null, live: (() -> Boolean)? = null) {
         val queuedAt = android.os.SystemClock.elapsedRealtime()
         // A phone observation must not sit behind history, heartbeats or pending task updates.
         val executor = if (screenReply != null) screenSender else sender
@@ -173,9 +189,14 @@ internal class CodexVoiceLink(
                     history?.invoke()?.let { data.put("voice_history_v1", it) }
                 } else if (op == "start" && !meeting && skydive) {
                     data.put("display_text", true).put("skydive_v1", true).put("skydive_pointer_v1", true)
-                        .put("language", language)
-                    if (global) data.put("skydive_phone_v1", true)
-                    if (video) data.put("skydive_video_v1", true)
+                        .put("language", language).put("skydive_keepalive_v1", true)
+                    if (global) data.put("skydive_phone_v1", true).put("skydive_controls_v1", true)
+                    if (global && android.os.Build.VERSION.SDK_INT >= 34)
+                        data.put("skydive_window_tap_v1", true)
+                    if (video) {
+                        data.put("skydive_video_v1", true).put("skydive_context_v1", true)
+                        if (global && android.os.Build.VERSION.SDK_INT >= 34) data.put("skydive_visual_tap_v1", true)
+                    }
                     runCatching { history?.invoke() }.getOrNull()?.let { data.put("voice_history_v1", it) }
                 } else if (op == "start" && !meeting) {
                     data.put("display_text", true).put("agent_tasks", true).put("language", language)
@@ -203,6 +224,12 @@ internal class CodexVoiceLink(
                 val paired = GalaxySSIMqttClient.applicationContext()?.let(::peer) ?: return@runCatching false
                 screenReply?.let { (token, result) ->
                     if (active.get() !== this) return@execute
+                    result.optJSONObject("live_frame_v1")?.let { sample ->
+                        val age = android.os.SystemClock.elapsedRealtime() - sample.optLong("captured_ms")
+                        sample.remove("captured_ms")
+                        if (age !in 0L..500L || live?.invoke() != true) result.remove("live_frame_v1")
+                        else sample.put("age_ms", age)
+                    }
                     result.put("phone_queue_ms", android.os.SystemClock.elapsedRealtime() - queuedAt)
                     data.put("request_id", token).put("result", result)
                 }
@@ -238,6 +265,7 @@ internal class CodexVoiceLink(
         private val sender = Executors.newSingleThreadScheduledExecutor()
         private val screenSender = Executors.newSingleThreadExecutor()
         private val active = AtomicReference<CodexVoiceLink?>()
+        val skydiveActive get() = active.get()?.skydiveSession == true
         val inUse get() = active.get() != null
 
         fun receive(context: Context, desktop: String, payload: JSONObject) {
@@ -251,7 +279,8 @@ internal class CodexVoiceLink(
                         link.replies.retire(payload.optString("proposal_id"), payload.optString("question_id"))
                 }
                 "answer" -> {
-                    link.meetingReceipts = payload.opt("meeting_keepalive_v1") == true
+                    link.meetingReceipts = if (link.skydiveSession) payload.opt("skydive_keepalive_v1") == true
+                        else payload.opt("meeting_keepalive_v1") == true
                     link.directCodex = payload.opt("direct_codex_v1") == true
                     link.replyContext = link.directCodex && payload.opt("reply_context_v1") == true
                     link.progressReceipts = payload.opt("progress_receipts_v1") == true

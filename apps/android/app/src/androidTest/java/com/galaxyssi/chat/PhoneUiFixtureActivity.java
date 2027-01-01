@@ -17,6 +17,10 @@ public class PhoneUiFixtureActivity extends Activity {
         TextView status = new TextView(this);
         status.setText("Fixture idle");
         status.setTextSize(20f);
+        if (getIntent().getBooleanExtra("visual_button", false)) {
+            showVisualButton(status);
+            return;
+        }
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setPadding(20, 20, 20, 20);
@@ -47,5 +51,79 @@ public class PhoneUiFixtureActivity extends Activity {
         scroll.addView(content);
         if (opaque) scroll.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         setContentView(scroll);
+    }
+
+    // Canvas-only label. Android reports a clickable View with neither text nor contentDescription.
+    private void showVisualButton(TextView status) {
+        android.widget.FrameLayout page = new android.widget.FrameLayout(this);
+        page.setBackgroundColor(0xfff3f6fc);
+        int h = Math.round(46 * getResources().getDisplayMetrics().density);
+        android.widget.FrameLayout surface = page;
+        boolean layered = getIntent().getBooleanExtra("layered", false);
+        if (layered) {
+            TextView misses = new TextView(this);
+            misses.setText("Background count 0");
+            android.view.View.OnClickListener miss = new android.view.View.OnClickListener() {
+                int count;
+                @Override public void onClick(android.view.View view) {
+                    misses.setText("Background count " + (++count));
+                }
+            };
+            android.widget.FrameLayout rear = new android.widget.FrameLayout(this);
+            rear.setContentDescription("Panel");
+            rear.setOnClickListener(miss);
+            page.addView(rear);
+            android.view.View card = new android.view.View(this);
+            card.setContentDescription("Card");
+            card.setOnClickListener(miss);
+            rear.addView(card, new android.widget.FrameLayout.LayoutParams(4 * h, 3 * h,
+                android.view.Gravity.BOTTOM | android.view.Gravity.END));
+            page.addView(misses, new android.widget.FrameLayout.LayoutParams(-2, -2, android.view.Gravity.CENTER));
+            TextView ticker = new TextView(this);
+            page.addView(ticker, new android.widget.FrameLayout.LayoutParams(-2, -2, android.view.Gravity.CENTER_VERTICAL));
+            ticker.post(new Runnable() {
+                int ticks;
+                @Override public void run() {
+                    if (!ticker.isAttachedToWindow()) return;
+                    ticker.setText("Tick " + (++ticks));
+                    ticker.postDelayed(this, 130);
+                }
+            });
+            surface = new android.widget.FrameLayout(this);
+            surface.setBackgroundColor(0xffffffff);
+            surface.setContentDescription("Toolbar");
+            surface.setOnClickListener(miss);
+            page.addView(surface, new android.widget.FrameLayout.LayoutParams(-1, 2 * h + 12, android.view.Gravity.BOTTOM));
+        }
+        page.addView(status, new android.widget.FrameLayout.LayoutParams(-2, -2));
+        android.view.View target = new android.view.View(this) {
+            final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            final String[] labels = {"开始导航", "查看详情", "打开示例", "完成测试"};
+            int count;
+            @Override public boolean performClick() {
+                super.performClick();
+                status.setText("Fixture count " + (++count));
+                invalidate();
+                return true;
+            }
+            @Override protected void onDraw(android.graphics.Canvas canvas) {
+                paint.setColor(count % 2 == 0 ? 0xff3378ff : 0xff11715e);
+                float h = getHeight();
+                canvas.drawRoundRect(0, 0, getWidth(), h, h / 2, h / 2, paint);
+                paint.setColor(android.graphics.Color.WHITE);
+                paint.setTextAlign(android.graphics.Paint.Align.CENTER);
+                paint.setTextSize(h * 0.37f);
+                canvas.drawText(labels[count % labels.length], getWidth() / 2f,
+                    (h - paint.ascent() - paint.descent()) / 2, paint);
+            }
+        };
+        target.setClickable(true);
+        target.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        if (layered) target.setId(android.R.id.button1);
+        android.widget.FrameLayout.LayoutParams params = new android.widget.FrameLayout.LayoutParams(
+            3 * h, h, android.view.Gravity.BOTTOM | android.view.Gravity.END);
+        params.setMargins(0, 0, h / 3, h);
+        surface.addView(target, params);
+        setContentView(page);
     }
 }

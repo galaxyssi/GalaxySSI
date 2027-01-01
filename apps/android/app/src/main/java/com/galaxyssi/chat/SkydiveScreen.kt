@@ -43,15 +43,26 @@ internal class SkydiveScreen private constructor(
     }
 
     internal data class Target(val view: View, val role: String, val label: String, val selected: Boolean,
-        val bounds: SkydiveGesture.Area? = view.skydiveBounds()) {
+        val bounds: SkydiveGesture.Area? = view.skydiveBounds(), private val binding: String? = view.tag as? String) {
         fun json(id: String) = JSONObject().put("id", id).put("role", role)
             .put("label", label).put("selected", selected)
             .put("bounds", bounds?.let { "${it.left},${it.top},${it.right},${it.bottom}" })
     }
 
     internal data class Snapshot(
-        val page: String, val root: View, val routes: Set<String>, val targets: Map<String, Target>, val lines: List<String>
+        val page: String, val root: View, val routes: Set<String>, val targets: Map<String, Target>, val lines: List<String>,
+        private val conversation: String?
     ) {
+        fun samePage(other: Snapshot?) = other != null && root === other.root && page == other.page &&
+            conversation == other.conversation
+
+        fun permits(other: Snapshot?, action: String, target: String): Boolean {
+            if (!samePage(other) || other == null) return false
+            if (action == "navigate") return routes == other.routes
+            if (action == "observe") return this == other
+            return targets[target] != null && targets[target] == other.targets[target]
+        }
+
         fun report(revision: String) = JSONObject().put("page", page).put("revision", revision)
             .put("routes", JSONArray(routes)).put("visible", JSONArray(lines))
             .put("targets", JSONArray(targets.map { (id, target) -> target.json(id) }))
@@ -107,7 +118,8 @@ internal class SkydiveScreen private constructor(
             if (back.isShown && back.isEnabled) targets["v0"] = Target(back, "back", "", false)
         }
         visit(content, 0)
-        return Snapshot(name, content, routes, targets, lines)
+        return Snapshot(name, content, routes, targets, lines,
+            if (name == "agent") (activity as MainActivity).agentTranscriptStore.activeConversation().id else null)
     }
 
     private fun role(view: View): String? {

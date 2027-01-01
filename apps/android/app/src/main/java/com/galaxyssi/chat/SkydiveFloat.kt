@@ -12,7 +12,9 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageButton
+import com.galaxyssi.chat.SkydiveGesture.Area
 import kotlin.math.abs
+import kotlinx.coroutines.delay
 
 /** One stop button. Outside GalaxySSI the service owns a button-sized, non-focusable window. */
 internal class SkydiveFloat(private val host: MainActivity, stop: () -> Unit) {
@@ -41,6 +43,36 @@ internal class SkydiveFloat(private val host: MainActivity, stop: () -> Unit) {
     private var params: WindowManager.LayoutParams? = null
     private var globalRight = 0
     private var globalBottom = 0
+    @Volatile private var touchSequence = 0L
+    @Volatile private var held = false
+
+    // Never hide or disable the stop button. Move its small touchable window out of the
+    // gesture path and check the actual laid-out position, not just requested coordinates.
+    suspend fun makeRoom(motion: SkydiveGesture, window: Area): (() -> Boolean)? {
+        val view = bubble ?: return null
+        val service = owner ?: return null
+        val sequence = touchSequence
+        fun valid() = !held && sequence == touchSequence
+        if (!valid() || !view.isShown || view.width == 0 || view.height == 0) return null
+        fun actual(): Area {
+            val pos = IntArray(2)
+            view.getLocationOnScreen(pos)
+            return Area(pos[0], pos[1], pos[0] + view.width, pos[1] + view.height)
+        }
+        val box = actual()
+        if (!SkydiveScene.obstructs(box, motion)) return ::valid
+        val inset = host.dp(8)
+        val safe = Area(window.left + inset, window.top + host.dp(60), window.right - inset, window.bottom - host.dp(60))
+        val free = SkydiveScene.parkingSpot(box, safe, motion) ?: return null
+        val p = params ?: return null
+        moveGlobal(service, (p.x + free.left - box.left).toFloat(), (p.y + free.top - box.top).toFloat())
+        repeat(8) {
+            delay(16)
+            if (!valid() || view !== bubble || !view.isShown) return null
+            if (!SkydiveScene.obstructs(actual(), motion)) return ::valid
+        }
+        return null
+    }
 
     fun global(service: GalaxySSIAccessibilityService, connected: Boolean, onAttached: Runnable): Boolean {
         if (owner !== service || bubble?.isAttachedToWindow != true) {
@@ -93,6 +125,8 @@ internal class SkydiveFloat(private val host: MainActivity, stop: () -> Unit) {
     @SuppressLint("ClickableViewAccessibility")
     fun attach(root: FrameLayout?, connected: Boolean) {
         if (bubble != null && root !== bubble) {
+            touchSequence++
+            held = false
             val previous = bubble
             runCatching { owner?.getSystemService(WindowManager::class.java)?.removeViewImmediate(previous) }
             bubble = null
@@ -115,6 +149,12 @@ internal class SkydiveFloat(private val host: MainActivity, stop: () -> Unit) {
         button.translationX = 0f
         button.translationY = 0f
         button.setOnTouchListener { _, event ->
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                held = true
+                touchSequence++
+            }
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL)
+                held = false
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     startX = event.rawX

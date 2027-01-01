@@ -14,10 +14,10 @@ internal class SkydiveGate {
         if (busy) return "busy"
         if (action == "back") return "observe_and_click_visible_back_control"
         if (action !in setOf("observe", "verify", "navigate", "scroll", "highlight", "input", "select", "click",
-                "long_click", "device", "ask") && action !in SkydiveGesture.actions)
+                "long_click", "device", "system", "ask") && action !in SkydiveGesture.actions)
             return "unsupported"
-        val freshRead = action in setOf("verify", "device", "ask") || (action == "observe" && !hasTarget)
-        if (!freshRead && (revision.isEmpty() || revision != observed))
+        val independent = action in setOf("verify", "device", "system", "ask") || (action == "observe" && !hasTarget)
+        if (!independent && (revision.isEmpty() || revision != observed))
             return "observe_again"
         busy = true
         revision = ""

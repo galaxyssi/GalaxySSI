@@ -25,6 +25,49 @@ Negotiation alone never authorizes capture. WebRTC carries the live screen to
 the realtime model, not to the backing agent. The phone can continue with
 voice when video is unavailable.
 
+Global pointer peers can negotiate `skydive_controls_v1` independently of video.
+Only after the matching answer may `action=system` run. It consumes the current
+view lease but does not depend on a readable application window. Supported
+targets include `flashlight` (`on`, `off`, `status`), `quick_settings` (`open`),
+`apps` (query, offset and limit as a JSON string), `tools` (optional search)
+and a listed Android or hardware tool with its validated JSON inputs. Tool
+discovery is not a grant. The phone owns authorization, consent and the
+read/write boundary. System UI is not a general accessibility target.
+The panel receipt proves only dispatch. A verified torch result includes
+the actual callback state and observation time. Never replay an uncertain
+write; inspect status instead.
+
+Window reads and frame authorization use separate bounded background lanes.
+Do not wait for an accessibility tree on the main looper, queue repeated
+reads behind a stalled window or publish a late result after focus changes.
+An unavailable frame is dropped. Skydive heartbeats use the signalling
+scheduler, independently of UI and frame delivery.
+
+Both peers must negotiate `skydive_context_v1` over an accepted video connection
+before Android can attach an optional `live_frame_v1` object to a tool result.
+The realtime assistant passes visual landmarks and the expected result when
+delegating. The backing agent receives a recent still, not a second video
+track. This is an observation aid, never an independent coordinate space,
+permission, or proof of an action. Use a new observation on disagreement.
+
+The phone samples the same authorized projection drawn on its H.264 canvas,
+checks the foreground again and sends at most one reference with the
+corresponding observation or settled post-action state. The envelope has
+`seq`, `revision`, `age_ms`, and `jpeg` (base64). Desktop removes it from
+the text and validates the request, negotiated capability, sending state,
+sequence, revision and age before attaching an input image. The receipt
+survives a missing image. A recovery image belongs to the inline observation,
+not the failed request's old controls. Discard buffered samples on rotation,
+hidden capture, disconnection or stop. No automatic capture outside the
+shared projection. Explicit marked window observations remain separate.
+
+The feed targets 15 fps during changes and actions and samples at 2 fps
+while still. Optional `screen_stats` carries state, measured encoded
+`fps_x10` and WebRTC `rtt_ms` when available. These are local diagnostics,
+not delegated instructions or an assertion that a model processed the
+image. Log requested and reported models separately; unknown is not a
+confirmed fallback. No image bytes or UI text belong in diagnostic logs.
+
 Desktop sends a transient `skydive` event with `request_id`, `issued_ms` and
 `command`. Android returns `skydive_result` with the same request ID and a
 `result`. Use the current observation's single-use `revision` and target ID for
@@ -32,12 +75,88 @@ each gesture. For an aligned `observe` of `window`, `marked_ids` identifies the
 labels drawn on the returned image. Use the control ID or its `centers_1000`
 coordinates relative to that window, never the label's position.
 
+For external app observations, `read_state` can be `complete`, `dynamic`
+(stable controls within a changing page), or `incremental` (time-sliced
+traversal). In the latter two states only revalidated IDs are offered;
+`settled` applies to those controls, not every pixel. A missing control
+does not prove absence. A later observe resumes from paths, not cached
+screen text. Do not request raw window taps on partial maps.
+
+For global phone control, peers can also negotiate `skydive_visual_tap_v1`
+with the pointer and an accepted video/context track. Only an observation
+advertising `visual_click=true` permits a single `click` with target
+`visual`, its current revision and the exact visible button text in `value`.
+Android locates a unique label locally in the foreground window, checks
+the surrounding controls and verifies the target pixels again after pointer
+movement. Ambiguous, conflicting, stale or sensitive targets do not dispatch.
+No OCR transcript is returned. Recovery may include a new observation, never
+a replay of the gesture. Older peers continue using the existing targets.
+
+`skydive_window_tap_v1` is separate from live media negotiation. It requires
+global phone + pointer and support on both peers. A fresh eligible observation
+or aligned `shared_once` image can grant one visual click without video.
+On an unlabeled ordinary click, Android can also validate the text at the
+requested point locally before any dispatch. Neither path uploads the local
+OCR transcript or verification patches. `target_pixels` describes only the
+local change, not task completion. A new `skydive_keepalive_v1` peer uses
+numbered alive/ack messages and alternate transport recovery without extending
+the Skydive control lease. No gesture is reissued by the heartbeat.
+
+If the tree misses its hard deadline, Android can return a `visual_only`
+observation with `read_state: controls_timeout`, empty targets and no
+window image capability. This requires an already negotiated live frame
+and matching foreground checks. Desktop marks it read-only or reports
+`controls_timeout` if the sample is unavailable, stale or mismatched.
+It is not an action lease. Never repeat a mutation to recover a lost read.
+
+Resolve a target ID against the observation that issued it, not the index in
+a later control list. An unrelated label change may be ignored for an
+identified control if its owner, window, geometry, ancestry, row, state and
+touch targets still agree. Exact frame matching still applies to raw image
+coordinates and after sensitive confirmations. Editable targets can carry
+`has_draft` and a system hint as their label, never the draft body. An
+unchanged requested value returns `text_already_present_not_submitted`
+without typing again. Neither this nor `text_entered_not_submitted` is a send.
+
+An Android pre-dispatch miss can include a fresh read under
+`result.observation`. This does not change the outer `ok: false`, `error`
+or `dispatched: false`. Accept the inline read only for a recoverable result,
+with `ok: true`, `status: observed`, `settled: true`, a new revision, a
+targets array and no nested observation or image. Optional `nearby_ids`
+refer only to controls in this new read. They are hints for replanning, not
+a default action. Fall back to a separate read for older peers or incomplete
+observations; never refresh on denial, takeover or stop.
+
 An accepted gesture is not proof of its effect. Desktop can refresh the
 observation and retry that read once during a transition. Preserve the original
 outcome alongside the new observation. `action_feedback` reports dispatch as
 `not_dispatched`, `dispatched` or `unknown`. Only the model can select another
 action with a new call ID. Never replay a mutation on timeout or treat
 silence as approval.
+
+For a sensitive tap Android leaves the native control visible and returns
+`user_takeover_required`, `reason: native_control`, `dispatched: false`.
+Pointer placement is not dispatch. No tap is queued, no review window covers
+the foreground app, and the caller can finish there without a countdown.
+Do not replay or try another path. Basic non-private device reads and opening
+the system composer, dialer or connectivity panels need no extra review
+after cross-app access and system permissions are checked. Explicit private
+data consent, draft replacement and initial cross-app access still use local
+notifications. On `confirmation_timeout` with `needs_user: true`, nothing was
+dispatched; end recovery and wait for a new explicit instruction.
+
+For an identified external button the phone can choose `method: node`
+(the advertised Android accessibility action) instead of `method: gesture`.
+The pointer still moves first. A named descendant may resolve an ancestor
+hit by explicit ID or by a current aligned image point with a unique,
+strictly enclosed native button. If an explicit named target's centre is
+covered, a tap can be planned at a clear point inside that same control on
+the same revision. Never move a user-supplied coordinate to a different point.
+Touch injection must not follow an unverified node action. A rejected gesture
+was not dispatched, while cancellation and callback timeout after dispatch
+require outcome verification. A successful callback alone does not establish
+the requested app effect. The stop button stays touchable and can move away
+from a gesture path. Yield to the user on `stop_control_busy`.
 
 On transport loss, Android detaches the old frame queue. The same call may
 reattach to the existing projection for up to 30 seconds while reconnecting

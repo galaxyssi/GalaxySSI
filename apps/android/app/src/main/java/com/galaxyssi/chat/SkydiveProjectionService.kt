@@ -21,6 +21,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.view.WindowManager
 import java.io.ByteArrayOutputStream
 
@@ -35,9 +36,14 @@ class SkydiveProjectionService : Service() {
     private var boundFrames: SkydiveFrames? = null
     private var pixels: Bitmap? = null
     private var owner: SkydiveVideo? = null
+    private var indicator: Notification.Builder? = null
+    private var nextIndicator = 0L
     @Volatile private var stopped = false
     private val callback = object : MediaProjection.Callback() {
         override fun onStop() = finish()
+        override fun onCapturedContentVisibilityChanged(isVisible: Boolean) {
+            owner?.visibility(isVisible)
+        }
         override fun onCapturedContentResize(width: Int, height: Int) {
             if (!stopped && width > 0 && height > 0) runCatching { resize(width, height) }.onFailure { finish() }
         }
@@ -67,16 +73,17 @@ class SkydiveProjectionService : Service() {
         runCatching {
             val consent = requireNotNull(intent?.getParcelableExtra<Intent>("consent"))
             val channel = "galaxyssi_skydive_screen"
-            val title = getString(R.string.skydive_video_sharing)
+            val title = getString(if (stream.contextEnabled) R.string.skydive_video_context
+                else R.string.skydive_video_sharing)
             getSystemService(NotificationManager::class.java).createNotificationChannel(
                 NotificationChannel(channel, title, NotificationManager.IMPORTANCE_LOW))
             val stop = PendingIntent.getService(this, id,
                 Intent(this, SkydiveProjectionService::class.java).setAction("stop").putExtra("request", id),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT)
             val notification = Notification.Builder(this, channel).setSmallIcon(R.drawable.ic_tab_chat_filled)
-                .setContentTitle(title).setOngoing(true).setShowWhen(false)
+                .setContentTitle(title).setOngoing(true).setShowWhen(false).setOnlyAlertOnce(true)
                 .addAction(Notification.Action.Builder(R.drawable.ic_scan, getString(R.string.skydive_video_stop), stop).build())
-                .build()
+                .also { indicator = it }.build()
             if (Build.VERSION.SDK_INT >= 29) startForeground(43012, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
             else startForeground(43012, notification)
             val session = requireNotNull(getSystemService(MediaProjectionManager::class.java)
@@ -106,6 +113,7 @@ class SkydiveProjectionService : Service() {
         try {
             val existing = display
             boundFrames = owner?.frames
+            boundFrames?.live?.reset()
             val surface = if (boundFrames != null) next.surface else null
             if (existing == null) {
                 display = requireNotNull(projection).createVirtualDisplay("GalaxySSI-Skydive", w, h, dpi,
@@ -126,6 +134,18 @@ class SkydiveProjectionService : Service() {
             if (stopped || SkydiveVideo.owner(stream.request) !== stream ||
                 !getSystemService(PowerManager::class.java).isInteractive ||
                 getSystemService(KeyguardManager::class.java).isKeyguardLocked) return finish()
+            val now = SystemClock.elapsedRealtime()
+            if (now >= nextIndicator) {
+                nextIndicator = now + 3000
+                main.post {
+                    if (!stopped && owner === stream) indicator?.let { notice ->
+                        val status = stream.diagnostics()
+                        runCatching { getSystemService(NotificationManager::class.java)
+                            .notify(43012, notice.setContentText(status).build()) }
+                    }
+                }
+            }
+            var wait = 32L
             try {
                 val queue = stream.frames
                 if (queue !== boundFrames) {
@@ -134,8 +154,22 @@ class SkydiveProjectionService : Service() {
                         display?.surface = null
                         boundFrames = null
                     } else reader?.let { resize(it.width, it.height, replace = true) }
-                } else if (queue != null && queue.ready()) reader?.acquireLatestImage()?.use { image ->
+                } else if (queue != null && stream.visible && queue.ready() && queue.live.needsRefresh(now)) {
+                    reader?.let { resize(it.width, it.height, replace = true) }
+                } else if (queue != null && stream.visible && queue.ready() && queue.live.due(now))
+                    reader?.acquireLatestImage()?.use { image ->
                     val plane = image.planes.first()
+                    // Account for a buffered projection image acquired after a tool call began.
+                    val ageNs = System.nanoTime() - image.timestamp
+                    val captured = if (ageNs in 0L..500_000_000L) now - ageNs / 1_000_000L else -1L
+                    val buffer = plane.buffer
+                    var signature = 1
+                    for (y in 0 until image.height step maxOf(1, image.height / 32)) {
+                        for (x in 0 until image.width step maxOf(1, image.width / 20)) {
+                            signature = 31 * signature + buffer.getInt(y * plane.rowStride + x * plane.pixelStride)
+                        }
+                    }
+                    queue.live.sampled(now, signature)
                     val stride = plane.rowStride / plane.pixelStride
                     val padded = pixels?.takeIf { it.width == stride && it.height == image.height } ?: run {
                         pixels?.recycle()
@@ -146,7 +180,8 @@ class SkydiveProjectionService : Service() {
                     try {
                         val bytes = ByteArrayOutputStream()
                         if (frame.compress(Bitmap.CompressFormat.JPEG, 80, bytes) && !stopped)
-                            stream.deliver(queue, bytes.toByteArray())
+                            stream.deliver(queue, bytes.toByteArray(), captured)
+                        wait = (67L - (SystemClock.elapsedRealtime() - now)).coerceAtLeast(1L)
                     } finally {
                         if (frame !== padded) frame.recycle()
                     }
@@ -154,7 +189,7 @@ class SkydiveProjectionService : Service() {
             } catch (_: Exception) {
                 return finish()
             }
-            if (!stopped) capture.postDelayed(this, 210L)
+            if (!stopped) capture.postDelayed(this, wait)
         }
     }
 

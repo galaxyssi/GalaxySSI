@@ -16,7 +16,6 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
-import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.location.Location
 import android.location.LocationListener
@@ -365,14 +364,8 @@ class AgentAndroidHardwarePlatformFacade(
 
     override fun setFlashlight(enabled: Boolean): AgentFlashlightRequestResult {
         requireForeground("flashlight control")
-        val manager = appContext.getSystemService(CameraManager::class.java)
-            ?: throw AgentHardwareNativeException("flashlight_unavailable", "Camera service is unavailable")
-        val cameraId = manager.cameraIdList.firstOrNull { id ->
-            manager.getCameraCharacteristics(id)
-                .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
-        } ?: throw AgentHardwareNativeException("flashlight_unavailable", "No controllable camera flash was found")
-        try {
-            manager.setTorchMode(cameraId, enabled)
+        val receipt = try {
+            PhoneTorch.request(appContext, enabled) { isAppForeground() }
         } catch (error: SecurityException) {
             throw AgentHardwareNativeException(
                 "camera_permission_denied",
@@ -387,10 +380,14 @@ class AgentAndroidHardwarePlatformFacade(
                 cause = error
             )
         }
+        if (!receipt.sent && receipt.enabled == null)
+            throw AgentHardwareNativeException("flashlight_unavailable", "No available rear flash status")
         return AgentFlashlightRequestResult(
             requestedEnabled = enabled,
             requestAccepted = true,
-            stateVerified = false
+            stateVerified = receipt.enabled == enabled,
+            observedEnabled = receipt.enabled,
+            observedAt = receipt.observedAt
         )
     }
 
@@ -1497,6 +1494,8 @@ object AgentHardwareNativeTools {
             outputSchema = objectSchema(
                 properties = mapOf(
                     "requested_enabled" to AgentNativeJsonSchema.boolean(),
+                    "observed_enabled" to AgentNativeJsonSchema.boolean(),
+                    "observed_at_epoch_millis" to AgentNativeJsonSchema.integer(1),
                     "request_accepted" to AgentNativeJsonSchema.boolean(),
                     "state_verified" to AgentNativeJsonSchema.boolean(),
                     "settings_changed" to AgentNativeJsonSchema.boolean()
@@ -1524,14 +1523,17 @@ object AgentHardwareNativeTools {
         execute = { invocation ->
             val enabled = invocation.input.boolean("enabled")
             val result = platform.setFlashlight(enabled)
+            val verified = result.stateVerified && result.observedEnabled == enabled && (result.observedAt ?: 0L) > 0
             AgentNativeToolExecutionResult.success(
-                output = mapOf(
-                    "requested_enabled" to enabled,
-                    "request_accepted" to result.requestAccepted,
-                    "state_verified" to false,
-                    "settings_changed" to false
-                ),
-                message = "Flashlight request submitted",
+                output = buildMap {
+                    put("requested_enabled", enabled)
+                    put("request_accepted", result.requestAccepted)
+                    put("state_verified", verified)
+                    put("settings_changed", false)
+                    result.observedEnabled?.let { put("observed_enabled", it) }
+                    result.observedAt?.let { put("observed_at_epoch_millis", it) }
+                },
+                message = if (verified) "Flashlight state verified" else "Flashlight request submitted",
                 metadata = mapOf(
                     "camera_capture" to false,
                     "continuous_state_guarantee" to false
@@ -1778,10 +1780,11 @@ object AgentHardwareNativeTools {
         descriptor = descriptor(
             id = INSTALLED_APPS_LIST,
             title = "List query-visible installed apps",
-            description = "Lists at most 100 launcher/query-visible packages; Android filtering means this is never a complete device census.",
+            description = "Search launcher-visible apps by name or package. For all pages pass next_offset as offset. Open by exact package. Not a complete device census.",
             inputSchema = objectSchema(
                 properties = mapOf(
                     "query" to AgentNativeJsonSchema.string(maxLength = MAX_QUERY_CHARS),
+                    "offset" to AgentNativeJsonSchema.integer(0, 1_000_000),
                     "limit" to AgentNativeJsonSchema.integer(1, MAX_INSTALLED_APP_RESULTS.toLong())
                 )
             ),
@@ -1792,6 +1795,7 @@ object AgentHardwareNativeTools {
                         maxItems = MAX_INSTALLED_APP_RESULTS
                     ),
                     "result_count" to AgentNativeJsonSchema.integer(0, MAX_INSTALLED_APP_RESULTS.toLong()),
+                    "next_offset" to AgentNativeJsonSchema.integer(0),
                     "truncated" to AgentNativeJsonSchema.boolean(),
                     "visibility_scope" to AgentNativeJsonSchema.string(enumValues = listOf("query_visible_only")),
                     "complete_device_census" to AgentNativeJsonSchema.boolean()
@@ -1811,9 +1815,10 @@ object AgentHardwareNativeTools {
         execute = { invocation ->
             val query = invocation.input.string("query", "").trim().take(MAX_QUERY_CHARS)
             val limit = invocation.input.int("limit", MAX_INSTALLED_APP_RESULTS)
-            val values = platform.installedApps(query, limit + 1)
+            val offset = invocation.input.int("offset", 0)
+            val values = platform.installedApps(query, offset + limit + 1)
+                .distinctBy(AgentInstalledAppSummary::packageName).drop(offset)
             val apps = values
-                .distinctBy(AgentInstalledAppSummary::packageName)
                 .take(limit)
                 .map { it.boundedValue() }
             AgentNativeToolExecutionResult.success(
@@ -1823,7 +1828,7 @@ object AgentHardwareNativeTools {
                     "truncated" to (values.size > limit),
                     "visibility_scope" to "query_visible_only",
                     "complete_device_census" to false
-                ),
+                ) + if (values.size > limit) mapOf("next_offset" to offset + limit) else emptyMap(),
                 message = "Query-visible installed apps listed",
                 metadata = mapOf("android_package_visibility_filtered" to true)
             )
