@@ -91,6 +91,25 @@ class RemoteTests(unittest.TestCase):
             self.assertEqual(read.call_count, 3)
         self.assertEqual(before, self.fake.log)
 
+    def test_notification_can_locate_off_page_thread_but_not_archives(self):
+        rows = [dict(self.thread, id=str(uuid.uuid4()), updatedAt=1000+i) for i in range(100)]
+        def rpc(method, args, timeout):
+            if method == "thread/list":
+                return {"data": [self.archive] if args["archived"] else rows}
+            return self.rpc(method, args, timeout)
+        self.fake._request = rpc
+        self.client.index.reader.open = lambda: nullcontext(self.fake)
+        self.client.index.refresh(lambda: True)
+        self.wait_index()
+        target = rows[0]["id"]
+        self.call("list", catalog="", sidebar_version=3, view="active", focus_thread=target)
+        page = self.events[-1][1]
+        self.assertNotIn(target, [r["thread"] for r in page["entries"]])
+        self.assertEqual(target, page["focus_entry"]["thread"])
+        self.call("list", catalog="", sidebar_version=3, view="active", focus_thread=self.archive["id"])
+        self.assertNotIn("focus_entry", self.events[-1][1])
+        self.assertNotIn("thread/resume", self.fake.log)
+
     def test_list_does_not_resume_or_expose_previews(self):
         rows = self.events[-1][1]["entries"]
         self.assertEqual(len(rows), 3)

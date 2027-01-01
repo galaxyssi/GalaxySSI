@@ -246,6 +246,24 @@ if (!(activeDot $root) -or !$walk.GetParent($panel)) { 'closed'; return }
 ConvertTo-Json -InputObject @($out) -Depth 7 -Compress
 """
 
+# Read one already mounted reply only. The badge by itself never authorizes
+# navigating to Dot or scrolling the user's conversation to the end.
+_NOTICE_VIEW = _VIEW + r"""
+if ($panel.GetCurrentPropertyValue($u::IsScrollPatternAvailableProperty)) {
+    $scroll = $panel.GetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern).Current
+    if ($scroll.VerticallyScrollable -and $scroll.VerticalScrollPercent -lt 99.9) { return }
+}
+$rows = @($panel.FindAll($child, (control $type::Group)) | Where-Object {
+    $_.Current.ClassName -match '^message-row(\s|$)'
+})
+if (!$rows.Count -or $rows[-1].Current.ClassName -match '(^|\s)self(\s|$)') { return }
+$body = $rows[-1].FindFirst($child, (byClass 'message-body'))
+if (!$body -or $body.Current.IsOffscreen) { return }
+readBody $body
+if (!(activeDot $root) -or !$walk.GetParent($panel)) { return }
+ConvertTo-Json -InputObject @($out) -Depth 7 -Compress
+"""
+
 # Dot keeps row containers in the tree but unmounts distant message bodies.
 # Ordinary polls never scroll. Only a pull with a validated anchor may move
 # this specific ScrollPattern; no wheel events or foreground key presses.
@@ -353,6 +371,68 @@ def _read_badge():
     return int(data) if data and data.isdigit() and len(data) <= 7 else None
 
 
+# Do not activate Dot, inspect message bodies or read composer values for notifications.
+_SIGNAL = _WINDOWS + r"""
+$root = $null
+foreach ($app in $apps) {
+    $candidate = $u::FromHandle($app.MainWindowHandle)
+    $found = @(dotEntries $candidate)
+    if (!$found.Count) { continue }
+    if ($root -or $found.Count -ne 1) { return }
+    $root = $candidate
+    $entries = $found
+}
+if (!$root) { return }
+$signal = @{unread=$entries[0].Unread; state='closed'}
+if (isSelected $entries[0].Button) {
+    function ctrl($t) { [Windows.Automation.PropertyCondition]::new($u::ControlTypeProperty, $t) }
+    $walk = [Windows.Automation.TreeWalker]::ControlViewWalker
+    $groups = ctrl $type::Group
+    $panels = @($root.FindAll($desc,$groups) | Where-Object {
+        $_.Current.ClassName -match '^messages-scroll\s' -and
+        $walk.GetParent($_).Current.ClassName -match '^thread-pane\s'
+    })
+    if ($panels.Count -ne 1) { return }
+    $pane = $walk.GetParent($panels[0])
+    $rows = @($panels[0].FindAll($child,$groups) | Where-Object { $_.Current.ClassName -match '^message-row(\s|$)' })
+    $signal.state = 'idle'
+    if ($rows.Count) {
+        $signal.state = if ($rows[-1].Current.ClassName -match '(^|\s)self(\s|$)') { 'user' } else { 'assistant' }
+    }
+    $buttons = $pane.FindAll($desc,(ctrl $type::Button))
+    foreach ($button in $buttons) {
+        if (!$button.Current.IsEnabled -or $button.Current.IsOffscreen) { continue }
+        $name = $button.Current.Name
+        if ($name -match '^(Submit answers?|Answer questions?|\u63d0\u4ea4\u7b54\u6848|\u56de\u7b54\u95ee\u9898)$') {
+            $signal.state = 'input'; break
+        }
+        if ($name -match '^(Approve once|Allow once|\u4ec5\u5141\u8bb8\u4e00\u6b21|\u5141\u8bb8\u4e00\u6b21)$') {
+            $signal.state = 'approval'; break
+        }
+        if ($name -match '^(Stop|Stop generating|Stop response|Stop streaming|\u505c\u6b62|\u505c\u6b62\u751f\u6210|\u505c\u6b62\u56de\u590d)$') {
+            $signal.state = 'running'
+        }
+    }
+    if (!(isSelected $entries[0].Button)) { return }
+}
+ConvertTo-Json -InputObject $signal -Compress
+"""
+
+
+def dot_signal():
+    data = _run(_SIGNAL)
+    if not data:
+        return None
+    try:
+        signal = json.loads(data)
+        if (isinstance(signal, dict) and type(signal.get("unread")) is int
+                and signal.get("state") in ("closed", "idle", "assistant", "running", "user", "approval", "input")):
+            return signal["unread"], signal["state"]
+    except ValueError:
+        pass
+    return None
+
+
 def _read_view(script, activate, active, *, wait=False):
     data = _run(script)
     if activate and data == b"closed":
@@ -379,6 +459,14 @@ def _read_view(script, activate, active, *, wait=False):
 
 def _read_messages(activate=False, active=lambda: True, wait=False):
     return _parts(_read_view(_MESSAGES, activate, active, wait=wait))
+
+
+def dot_notice_text():
+    try:
+        parts = _parts(_read_view(_NOTICE_VIEW, False, lambda: True))
+    except ProjectStop:
+        return ""
+    return "\n".join(text for role, text in parts if role == "assistant")
 
 
 def _parts(rows):

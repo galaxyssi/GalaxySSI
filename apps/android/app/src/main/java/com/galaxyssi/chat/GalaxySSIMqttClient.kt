@@ -2389,6 +2389,7 @@ object GalaxySSIMqttClient {
         if (payload.optString("type") == "connector_status" && payload.optString("desktop_id") == sourceDesktopId) {
             DesktopToolCapabilityStore.updateStatus(context, link, payload)
             VoiceInlineInput.connectorStatus(link.routes.clientRouteId, payload)
+            RemoteCodexLink.connectorStatus(context, link, payload)
         }
         if (payload.optString("type") == "capability_manifest") {
             val origin = payload.optJSONObject("server")?.optString("id").orEmpty().ifBlank { payload.optString("desktop_id") }

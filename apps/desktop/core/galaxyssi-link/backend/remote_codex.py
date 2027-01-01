@@ -340,6 +340,24 @@ class RemoteCodex:
                                                               observe=sidebar.observe)]
                     rows.sort(key=sidebar.order)
             self._include_private_chats(rows, sidebar, active)
+            # Newly completed threads may not be in the warmed snapshot yet.
+            focus = request.get("focus_thread")
+            if (indexed and isinstance(focus, str) and re.fullmatch("[0-9a-f-]{36}", focus)
+                    and not any(c.thread == focus for c in rows)):
+                with self.reader.open() as server:
+                    page = server._request("thread/list", dict(includedThreadIds=[focus], limit=1,
+                        sourceKinds=["cli", "vscode", "appServer"], archived=False,
+                        modelProviders=[], useStateDbOnly=True), 8)
+                for row in page["data"]:
+                    if row.get("id") != focus or row.get("archived"):
+                        continue
+                    try:
+                        chat = Conversation.from_row(row, False).located(roots)
+                    except ProjectStop:
+                        continue
+                    sidebar.observe(row, (page.get("readStates") or {}).get(focus))
+                    rows.append(chat)
+                    break
             require(active(), "project_access_revoked")
             with self.lock:
                 if not initial:
@@ -362,6 +380,10 @@ class RemoteCodex:
             start = request.get("offset", 0)
             require(type(start) is int and 0 <= start <= len(rows), "project_invalid")
             folders = sidebar.projects if start == 0 else []
+            if indexed and start == 0 and request.get("focus_thread"):
+                match = next((c for c in rows if not c.archived and c.thread == request["focus_thread"]), None)
+                if match:
+                    extra["focus_entry"] = sidebar.entry(match)
             entries = []
             size = len(json.dumps(folders, ensure_ascii=False).encode())
             for chat in rows[start:start + 64]:
