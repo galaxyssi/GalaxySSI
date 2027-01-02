@@ -6,6 +6,10 @@
       "reason": "Matches external Android navigation labels, accessibility action hints and sensitive control terms across languages; not interface copy"
     },
     {
+      "path": "apps/android/app/src/main/java/com/galaxyssi/chat/SkydiveTextCall.kt",
+      "reason": "Matches the visible send action in Samsung Text Call across device languages; these accessibility labels are not GalaxySSI interface copy"
+    },
+    {
       "path": "apps/android/app/src/main/java/com/galaxyssi/chat/VoiceConversationHistory.kt",
       "reason": "Bilingual decision markers for selecting prior dialogue, not interface text"
     },
