@@ -120,7 +120,7 @@ Keep a verified recovery copy and leave any busy or unverified threads alone.
   Serialize with the voice queue for that thread, recheck its identity and resume
   it under the installed Codex policy. Never start, fork or steer another thread.
   When Chromium displays the exact prompt but its primary button stays disabled,
-  recheck the target and replace only its selected final character with itself
+  recheck the target and replace a selected printable character with itself
   to notify the editor. Re-read the entire value before the sole invoke. Never
   send Enter, use the clipboard, or automatically replay an uncertain click.
   With receipt=true, received confirms admission by Desktop, not execution.
@@ -184,14 +184,32 @@ Keep a verified recovery copy and leave any busy or unverified threads alone.
   reopen=true may reopen the fixed Dot URI if not already on a Dot route;
   check the exact original target again before proceeding. Deduplicate request IDs
   across transports and restarts. Revalidate the grant and destination before
-  editing and before the single invocation. Never follow a supplied URI, create a project
-  thread or override a desktop draft. received indicates admission only.
+  editing and before each invocation. Never follow a supplied URI or create a project
+  thread. received indicates admission only.
   dot_sent returns a fresh snapshot after verifying the additional outgoing
   user row; it does not imply a reply. Continue polling for replies. If the
   invocation cannot be verified, report native_verify without replaying it.
 * error carries a fixed code, never a raw exception. Losing a response is not
   evidence the instruction failed. Refresh from history; never resend on timeout.
   Closing the UI does not cancel a submitted turn.
+
+## Native text drafts
+
+The first list page advertises `draft_modes_v1` on supporting desktops. A tap
+on Send uses the existing wire format: phone text only. Direct submission does
+not touch the desktop editor. When UI submission is necessary, temporarily
+displace the text via a private local pipe and restore it only in the same
+editor if no new typing intervened. Do not mix attachments into phone sends.
+
+Long-press actions on native conversations use `draft_mode` on send, steer or
+dot_send. They require a nonempty, unchanged native text draft and bypass the
+local quota shortcut. Merge submits desktop text, a blank line and phone text
+as one message. Separate submits the desktop draft first; only a verified new
+user row permits delivery of the phone text to the same conversation. Bind
+both writes to one deduplicated request. A definite second-write refusal
+returns native_draft_partial; restore only the unsent phone text. On ambiguous
+delivery return native_verify and never replay. Neither explicit action restores
+a successfully submitted desktop draft.
 
 ## Read-only subscription queries
 

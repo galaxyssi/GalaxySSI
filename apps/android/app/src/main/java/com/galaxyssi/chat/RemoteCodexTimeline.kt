@@ -24,6 +24,13 @@ internal object RemoteCodexPolling {
 
 internal data class CodexEntry(val key: String, val role: String, val text: String)
 
+internal enum class DraftMode(val wire: String) {
+    PHONE("phone"), MERGE("merge"), SEPARATE("separate");
+
+    fun applyTo(data: JSONObject): JSONObject =
+        if (this == PHONE) data else data.put("draft_mode", wire)
+}
+
 // Compatibility with older Desktop versions which send the native envelope verbatim.
 private fun publicCodexReply(text: String): String {
     val start = "<send_user_message_question_reply>"
@@ -91,20 +98,21 @@ internal class RemoteCodexTimeline {
     val canSendDot get() = dotTarget.isNotEmpty() && revision.isNotEmpty()
     var openingDot = false
         private set
-    private var requestedDraft: String? = null
+    private var requestedDraft: Pair<String, DraftMode>? = null
+    val requestedMode get() = requestedDraft?.second ?: DraftMode.PHONE
     val waitingToSendDot get() = requestedDraft != null
 
     // The tap belongs to this one explicit open, not a future poll or a new draft.
-    fun awaitDot(draft: String) {
-        if (!canSendDot && draft.isNotBlank()) requestedDraft = draft
+    fun awaitDot(draft: String, mode: DraftMode = DraftMode.PHONE) {
+        if (!canSendDot && draft.isNotBlank()) requestedDraft = draft to mode
     }
 
     fun editDot(draft: String) {
-        if (requestedDraft != draft) requestedDraft = null
+        if (requestedDraft?.first != draft) requestedDraft = null
     }
 
     fun finishDotOpen(draft: String, previousRevision: String): Boolean {
-        val requested = openingDot && requestedDraft == draft
+        val requested = openingDot && requestedDraft?.first == draft
         requestedDraft = null
         openingDot = false
         return requested && canSendDot && (previousRevision.isEmpty() || previousRevision == revision)
@@ -308,7 +316,8 @@ internal class RemoteCodexTurns {
 }
 
 internal class RemoteCodexTurn(
-    val request: String, val prompt: String, private val dotTarget: String = "", val followup: Boolean = false
+    val request: String, val prompt: String, private val dotTarget: String = "", val followup: Boolean = false,
+    private val mode: DraftMode = DraftMode.PHONE
 ) {
     fun matchesEditor(thread: String, target: String) = thread != DOT || (dotTarget.isNotEmpty() && dotTarget == target)
     fun draftKey(thread: String) = if (thread == DOT) DOT + dotTarget else thread
@@ -328,9 +337,14 @@ internal class RemoteCodexTurn(
         prompt.takeIf { restoreDraft && existing.isNullOrEmpty() }
     var failureCode: String? = null
         private set
-    fun owns(item: CodexEntry) = turnId.isNotEmpty() && item.key.startsWith("$turnId:") &&
-        (!followup || item.role == "user" && item.text.replace("\r\n", "\n").trimEnd() ==
-            prompt.replace("\r\n", "\n").trimEnd())
+    fun owns(item: CodexEntry): Boolean {
+        if (turnId.isEmpty() || !item.key.startsWith("$turnId:")) return false
+        if (!followup) return true
+        if (item.role != "user") return false
+        val actual = item.text.replace("\r\n", "\n").trimEnd()
+        val phone = prompt.replace("\r\n", "\n").trimEnd()
+        return if (mode == DraftMode.MERGE) actual.endsWith("\n\n" + phone) else actual == phone
+    }
     val pending get() = phase !in setOf("done", "limits", "error", "unknown", "steered")
     val uncertain get() = phase == "unknown" || failureCode == "native_verify" || failureCode == "project_unconfirmed"
     val needsProof get() = !followup && turnId.isEmpty() && (pending || uncertain)

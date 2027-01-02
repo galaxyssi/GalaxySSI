@@ -14,7 +14,7 @@ import uuid
 
 from codex_voice_project import ProjectServer, ProjectStop
 from remote_codex import RemoteCodex, ReplyStream
-from remote_codex_composer import NativeComposer, _read_hint, _THREAD_EDITOR
+from remote_codex_composer import DraftPlan, NativeComposer, _read_hint, _THREAD_EDITOR, _write_editor
 from remote_codex_listener import submit_loaded
 from remote_codex_hint_vision import PaintedSuggestions
 from remote_codex_content import thread_state
@@ -26,7 +26,56 @@ from test_voice_projects import ProjectFixture
 from voice_project_bindings import VoiceProjects
 
 
+def simulate_editor(visible, submit):
+    """Run the real private-pipe protocol without a native app or a model."""
+    def window(op, target, title, *, goal, validate, checkpoint, draft):
+        payload = None
+
+        def exchange(line):
+            nonlocal payload
+            if payload is None:
+                payload = json.loads(line)
+                return "filled"
+            if line == "go":
+                submit(op, payload["goal"])
+                visible[0] = ""
+                return "restore" if payload["restore"] else "invoked"
+            if line == "cancel":
+                return "restore"
+            visible[0] = base64.b64decode(line[1:]).decode()
+            return "restored:invoked"
+
+        state = "draft:" + base64.b64encode(visible[0].encode()).decode() if visible[0] else "ready"
+        return _write_editor(state, exchange, validate, goal, checkpoint, draft)
+    return window
+
+
 class DraftTests(unittest.TestCase):
+    def test_explicit_sends_never_consume_cached_or_empty_drafts(self):
+        calls = []
+        cache = {"key": ["cHJpb3I="]}
+        for draft, reason in (("", "native_draft_empty"), (" ", "native_draft_empty"),
+                              ("a" * 15999, "native_draft_long")):
+            with self.assertRaisesRegex(ProjectStop, reason):
+                simulate_editor([draft], lambda *_: calls.append(1))("send", "t", "", goal="phone",
+                    validate=lambda: None, checkpoint=lambda: calls.append(2),
+                    draft=(cache, "key", lambda: True, DraftPlan("merge")))
+        self.assertEqual(calls, [])
+        self.assertEqual(cache, {"key": ["cHJpb3I="]})
+
+    def test_merge_rollback_before_activation_preserves_desktop(self):
+        calls = []
+        def exchange(line):
+            calls.append(line)
+            return ["filled", "restore", "restored:native_target"][len(calls)-1]
+        def reject():
+            raise ProjectStop("project_stale")
+        with self.assertRaisesRegex(ProjectStop, "project_stale"):
+            _write_editor("draft:YWJj", exchange, lambda: None, "phone", reject,
+                          ({}, "key", lambda: True, DraftPlan("merge")))
+        self.assertEqual(json.loads(calls[0]), dict(goal="abc\n\nphone", restore=False))
+        self.assertEqual(calls[1:], ["cancel", ":YWJj"])
+
     def test_cancel_rolls_back_before_releasing_the_helper(self):
         from remote_codex_composer import _write_editor
         cache, sent = {}, []
@@ -82,9 +131,11 @@ $ErrorActionPreference = 'Stop'
 function readLineJson { [Console]::ReadLine() | ConvertFrom-Json }
 $req = readLineJson
 $edit = [pscustomobject]@{Current=@{IsReadOnly=$false;Value=$req.text}}
+if ($req.notify) { $ownerHandle = 1 }
 $edit | Add-Member ScriptMethod SetValue { param($s) $this.Current.Value = $s }
 $edit | Add-Member ScriptMethod GetCurrentPattern { param($type) return $this }
 $edit | Add-Member ScriptMethod Invoke {
+    if ($req.notify -and $this.Current.Value -cne $script:notified) { throw 'stale editor' }
     $script:sent += @($this.Current.Value)
     $this.Current.Value = $req.after
 }
@@ -106,7 +157,10 @@ function primary($e) {
     }
 }
 """ + _EDITOR_COMMON[_EDITOR_COMMON.index("function normalized"): _EDITOR_COMMON.index("function emptyEditor")]
-        script = harness + _SUBMIT.replace("[Windows.Automation.Automation]::Compare", "[object]::ReferenceEquals"
+        # Simulate Chromium observing the character edit; never send any Windows input.
+        notify = "function notifyEditor($text) {"
+        transaction = _SUBMIT.replace(notify, notify + "\n$script:notified = $text\nreturn\n")
+        script = harness + transaction.replace("[Windows.Automation.Automation]::Compare", "[object]::ReferenceEquals"
             ).replace("[Windows.Automation.InvokePattern]::Pattern", "'invoke'") + "\nreport"
         shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
         command = base64.b64encode(script.encode("utf-16le")).decode()
@@ -115,6 +169,12 @@ function primary($e) {
         for op, thread, flags, status in (
                 ("send", "thread", {}, "invoked"), ("steer", "thread", {}, "invoked"),
                 ("send", "@dot", {}, "invoked"), ("send", "thread", dict(after="new typing"), "invoked"),
+                ("send", "@dot", dict(mode="merge"), "invoked"),
+                ("steer", "thread", dict(mode="merge"), "invoked"),
+                ("send", "thread", dict(mode="separate"), "invoked"),
+                ("send", "@dot", dict(mode="separate"), "invoked"),
+                ("send", "@dot", dict(stale=True, notify=True), "invoked"),
+                ("send", "thread", dict(stale=True, notify=True), "invoked"),
                 ("send", "thread", dict(attachment=True), "native_draft"),
                 ("send", "thread", dict(stale=True), "native_draft")):
             with self.subTest(op=op, thread=thread, flags=flags), subprocess.Popen(
@@ -130,15 +190,17 @@ function primary($e) {
                         return process.stdout.readline().decode("ascii").strip()
                     cache = {}
                     state = exchange(json.dumps(dict(op=op, thread=thread, text=original, **flags)))
+                    mode = flags.get("mode")
                     result = _write_editor(state, exchange, lambda: None, phone, lambda: None,
-                                           (cache, thread, lambda: True))
+                                           (cache, thread, lambda: True, DraftPlan(mode) if mode else None))
                     snapshot = process.stdout.readline()
                     process.wait(timeout=5)
                     self.assertEqual(process.returncode, 0, process.stderr.read())
                     self.assertEqual(result, status)
                     observation = json.loads(base64.b64decode(snapshot))
-                    self.assertEqual(observation["sent"], [phone] if status == "invoked" else [])
-                    self.assertEqual(observation["final"], flags.get("after", original))
+                    actual = {"merge": original + "\n\n" + phone, "separate": original}.get(mode, phone)
+                    self.assertEqual(observation["sent"], [actual] if status == "invoked" else [])
+                    self.assertEqual(observation["final"], flags.get("after", None if mode else original))
                     if flags.get("after"):
                         self.assertEqual(base64.b64decode(cache[thread][-1]).decode(), original)
                     else:
@@ -594,6 +656,57 @@ class RemoteTests(unittest.TestCase):
         history.start()
         self.call("dot_history", thread="@dot")
         return route, self.events[-1][1]["dot_target"]
+
+    def test_dot_modes_verify_each_row_and_deduplicate_the_whole_request(self):
+        messages, visible = [], ["pc"]
+        window = simulate_editor(visible, lambda op, text: messages.append(("user", text)))
+        _, target = self.dot_editor(window, messages)
+        def submit(mode):
+            req = dict(thread="@dot", text="phone", dot_target=target, draft_mode=mode)
+            request_id = self.call("dot_send", **req)
+            self.assertEqual(self.events[-1][0], "dot_sent")
+            with self.assertRaisesRegex(ProjectStop, "project_unconfirmed"):
+                self.call("dot_send", request_id=request_id, **req)
+        submit("phone")
+        self.assertEqual(visible, ["pc"])
+        submit("merge")
+        self.assertEqual(visible, [""])
+        visible[0] = "phone"
+        submit("separate")
+        self.assertEqual([t for _, t in messages], ["phone", "pc\n\nphone", "phone", "phone"])
+        self.assertFalse(self.client.composer.drafts)
+
+    def test_dot_missing_first_receipt_is_not_permission_to_send_phone(self):
+        sent = []
+        _, target = self.dot_editor(simulate_editor(["pc"], lambda op, text: sent.append(text)), [])
+        with patch("remote_codex_dot.time.sleep"), self.assertRaisesRegex(ProjectStop, "native_verify"):
+            self.call("dot_send", thread="@dot", text="phone", dot_target=target, draft_mode="separate")
+        self.assertEqual(sent, ["pc"])
+
+    def test_dot_second_refusal_reports_only_phone_unsent(self):
+        messages = []
+        editor = simulate_editor(["pc"], lambda op, text: messages.append(("user", text)))
+        def window(*args, **kwargs):
+            return "native_button" if messages else editor(*args, **kwargs)
+        _, target = self.dot_editor(window, messages)
+        with self.assertRaisesRegex(ProjectStop, "native_draft_partial"):
+            self.call("dot_send", thread="@dot", text="phone", dot_target=target, draft_mode="separate")
+        self.assertEqual(messages, [("user", "pc")])
+
+    def test_dot_ambiguous_second_click_does_not_restore_or_replay(self):
+        sent, messages = [], []
+        def submit(op, text):
+            sent.append(text)
+            if len(sent) == 1:
+                messages.append(("user", text))
+        _, target = self.dot_editor(simulate_editor(["pc"], submit), messages)
+        request = dict(thread="@dot", text="phone", dot_target=target, draft_mode="separate",
+                       request_id=uuid.uuid4().hex)
+        with patch("remote_codex_dot.time.sleep"), self.assertRaisesRegex(ProjectStop, "native_verify"):
+            self.call("dot_send", **request)
+        with self.assertRaisesRegex(ProjectStop, "project_unconfirmed"):
+            self.call("dot_send", **request)
+        self.assertEqual(sent, ["pc", "phone"])
 
     def test_dot_send_only_acknowledges_a_new_native_user_row_and_never_replays(self):
         messages = [("user", "repeat"), ("assistant", "ok")]
@@ -1526,6 +1639,60 @@ if ((submitAction @('Stop','Send now')).Current.Name -ne 'Send now') { throw 'Do
         with self.assertRaisesRegex(ProjectStop, "steer_stale"):
             self.call("steer", expected_turn="original", text="too late")
         self.assertEqual(len(calls), 2)
+
+    def test_native_draft_modes_verify_real_prompt_and_bound_turn(self):
+        visible, sent = ["pc"], []
+        def write(op, text):
+            sent.append((op, text))
+            self.thread["turns"].append(dict(id="turn" + str(len(sent)), status="completed", items=[
+                dict(type="userMessage", content=[dict(type="text", text=text + "\r\n")]),
+                dict(type="agentMessage", text="verified")]))
+        self.native_setup(simulate_editor(visible, write))
+        self.catalog = self.call("list", catalog="")
+        self.assertTrue(self.events[-1][1]["draft_modes_v1"])
+        self.call("send", text="mobile")
+        self.assertEqual(visible, ["pc"])
+        self.call("send", text="mobile", draft_mode="merge")
+        self.assertEqual(visible, [""])
+        visible[0] = "pc2"
+        self.call("send", text="mobile", draft_mode="separate")
+        self.assertEqual(sent, [("send", s) for s in ("mobile", "pc\n\nmobile", "pc2", "mobile")])
+        self.assertEqual(self.events[-1], ("done", dict(text="verified", turn_id="turn4")))
+        with self.assertRaisesRegex(ProjectStop, "native_draft_mode"):
+            self.call("send", text="bad mode", draft_mode="other")
+        self.assertEqual(len(sent), 4)
+
+    def test_native_separate_targets_running_first_turn_then_steers(self):
+        sent = []
+        def write(op, text):
+            sent.append((op, text))
+            user = dict(type="userMessage", content=[dict(type="text", text=text)])
+            if op == "send":
+                self.thread["status"] = dict(type="active")
+                self.thread["turns"].append(dict(id="first", status="inProgress", items=[user]))
+            else:
+                self.thread["turns"][-1]["items"].extend([user, dict(type="agentMessage", text="answer")])
+                self.thread["turns"][-1]["status"] = "completed"
+                self.thread["status"] = dict(type="idle")
+        self.native_setup(simulate_editor(["pc"], write))
+        self.call("send", text="phone", draft_mode="separate", interactive=True)
+        self.assertEqual(sent, [("send", "pc"), ("steer", "phone")])
+        self.assertEqual(self.events[-1], ("done", dict(text="answer", turn_id="first")))
+
+    def test_native_draft_followups_use_owner_editor_and_check_each_receipt(self):
+        visible, sent = ["pc"], []
+        def write(op, text):
+            sent.append((op, text))
+            self.thread["turns"][0]["items"].append(dict(type="userMessage",
+                content=[dict(type="text", text=text)]))
+        self.native_setup(simulate_editor(visible, write))
+        self.thread["turns"][0]["status"] = "inProgress"
+        self.thread["status"] = dict(type="active")
+        self.call("steer", text="phone", draft_mode="merge", expected_turn="original")
+        visible[0] = "second"
+        self.call("send", text="more", draft_mode="separate", interactive=True)
+        self.assertEqual(sent, [("steer", "pc\n\nphone"), ("steer", "second"), ("steer", "more")])
+        self.assertEqual(self.events[-1], ("steered", dict(turn_id="original")))
 
     def test_native_steer_must_add_a_new_matching_user_row_to_the_same_turn(self):
         calls = []

@@ -6,6 +6,32 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RemoteCodexTimelineTest {
+    @Test fun onlyExplicitSendsIncludeTheDesktopDraft() {
+        assertFalse(DraftMode.PHONE.applyTo(JSONObject()).has("draft_mode"))
+        assertEquals("merge", DraftMode.MERGE.applyTo(JSONObject()).getString("draft_mode"))
+        val view = RemoteCodexTimeline()
+        view.awaitDot("mobile", DraftMode.SEPARATE)
+        assertEquals("separate", view.requestedMode.applyTo(JSONObject()).getString("draft_mode"))
+        view.editDot("changed")
+        assertFalse(view.waitingToSendDot)
+        assertEquals(DraftMode.PHONE, view.requestedMode)
+    }
+
+    @Test fun mergedSteerNeedsBothTheCorrectTurnAndPhoneSuffix() {
+        val turn = RemoteCodexTurn("m", "phone", followup = true, mode = DraftMode.MERGE)
+        assertTrue(turn.accept(JSONObject().put("request_id", "m").put("op", "steered").put("turn_id", "t")))
+        assertTrue(turn.owns(CodexEntry("t:2", "user", "pc\r\n\r\nphone\n")))
+        assertFalse(turn.owns(CodexEntry("t:1", "user", "phone")))
+        assertFalse(turn.owns(CodexEntry("x:2", "user", "pc\n\nphone")))
+    }
+
+    @Test fun confirmedFirstSendRestoresOnlyTheUnsentPhoneDraft() {
+        val turn = RemoteCodexTurn("s", "phone", mode = DraftMode.SEPARATE)
+        assertTrue(turn.accept(JSONObject().put("request_id", "s").put("op", "error")
+            .put("code", "native_draft_partial")))
+        assertEquals("phone", turn.unsentDraft(""))
+        assertNull(turn.unsentDraft("new draft"))
+    }
     @Test fun followUpsKeepTheOriginalReceiptAndCanFinishOutOfOrder() {
         val requests = RemoteCodexTurns()
         val view = RemoteCodexTimeline()
