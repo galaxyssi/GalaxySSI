@@ -58,6 +58,10 @@ internal class SkydiveSession(
         return true
     }
     private val device = SkydiveDevice(host.applicationContext, prompt)
+    private val calls = SkydiveCalls(host) { foreground }
+    private val textCall = SkydiveTextCall(host)
+    var samsungText = false
+    var callControls = false
     var systemControls = false
     var systemBack = false
     var visualTaps = false
@@ -75,7 +79,7 @@ internal class SkydiveSession(
         else foreground?.hasWindowFocus() == true && pointer.visible
 
     suspend fun canShareScreen(): Boolean {
-        if (!live || !inApp || !unlocked() || prompt.active) return false
+        if (!live || !inApp || !unlocked() || prompt.active || SkydiveCallPermissionActivity.asking) return false
         if (foreground != null) return current() != null
         if (!global || !externalReady || localOnly) return false
         val service = GalaxySSIAccessibilityService.targetService() ?: return false
@@ -139,6 +143,10 @@ internal class SkydiveSession(
     }
 
     fun disconnected() {
+        calls.reset()
+        textCall.reset()
+        samsungText = false
+        callControls = false
         live = false
         visualTaps = false
         windowTaps = false
@@ -204,6 +212,7 @@ internal class SkydiveSession(
         val action = cmd.optString("action")
         val target = cmd.optString("target")
         val inspect = action == "observe" && target.isNotEmpty()
+        val compact = message.opt("compact_read_v1") == true
         val age = System.currentTimeMillis() - message.optLong("issued_ms")
         val canBack = global && systemBack && externalAllowed && !localOnly && foreground == null
         gate.begin(id, age, action, cmd.optString("revision"), target.isNotEmpty(),
@@ -231,7 +240,15 @@ internal class SkydiveSession(
                         phone.reset()
                         if (!global || !systemControls) errorResult("unsupported")
                         else if (!available() || !authorizeExternal()) errorResult("not_authorized")
-                        else device.control(target, value, id, ::available)
+                        else if (target in SkydiveTextCall.targets) {
+                            if (!samsungText || !callControls) errorResult("unsupported")
+                            else calls.permissionError("call_state") ?: textCall.run(
+                                target, value, cmd.optString("revision"), id
+                            ) { available() && foreground == null && !prompt.active && samsungText }
+                        } else if (target in SkydiveCallPlan.targets) {
+                            if (!callControls) errorResult("unsupported")
+                            else calls.run(target, value, cmd.optString("revision"), ::available)
+                        } else device.control(target, value, id, ::available)
                     }
                     global && !SkydiveHandoff.await(::sessionActive, { controlsReady() }) ->
                         errorResult(if (sessionActive()) "window_not_ready" else "inactive")
@@ -240,11 +257,14 @@ internal class SkydiveSession(
                         phone.reset()
                         if (!available()) errorResult("inactive")
                         else if (action == "device" && !authorizeExternal()) errorResult("not_authorized")
+                        else if (action == "device" && target in setOf("call_state", "telephony"))
+                            calls.permissionError(target) ?: device.query(target, value, ::available)
                         else if (action == "device") device.query(target, value, ::available)
                         else clarify(value, cmd)
                     }
                     global && foreground == null -> if (authorizeExternal() && foreground == null)
-                        phone.run(action, target, value, false, ::encodeBitmap, ::visualReady) else errorResult("not_authorized")
+                        phone.run(action, target, value, false, { encodeWindow(it, compact) }, ::visualReady)
+                        else errorResult("not_authorized")
                     else -> perform(action, target, value, inspect)
                 }
             } catch (e: SkydivePrompt.TimedOut) {
@@ -287,6 +307,7 @@ internal class SkydiveSession(
                 (windowTaps || visualTaps && video?.frames?.let(video::sharing) == true))
                 observed.put("visual_click", true)
             val liveImage = if (video != null && !inspect && observed.optBoolean("ok") &&
+                SkydiveReceipt.attachReference(compact, observed) &&
                 observed.has("targets") && observed.optBoolean("settled", true) &&
                 action !in setOf("move", "highlight", "device", "ask")) {
                 try { contextFrame(video, observed) }
@@ -312,8 +333,9 @@ internal class SkydiveSession(
                 }
                 val outcome = receipt.optString("error", receipt.optString("status"))
                     .takeIf { it.matches(Regex("[a-z_]{1,64}")) }.orEmpty()
+                val phase = SkydiveReceipt.describe(action, receipt)
                 android.util.Log.i("GalaxySSIVoice", "Skydive action=${action.take(12)} ok=${receipt.optBoolean("ok")} " +
-                    "outcome=$outcome issued_age_ms=$age")
+                    "outcome=$outcome phase=$phase issued_age_ms=$age compact=$compact image_chars=${receipt.optString("jpeg").length}")
                 reply(id, receipt.put("phone_elapsed_ms", android.os.SystemClock.elapsedRealtime() - started))
             }
         }
@@ -360,7 +382,7 @@ internal class SkydiveSession(
             pointer.show(tap)
             if (!tap.dispatchInView(control) { current()?.content === before.root && control.isShown && control.isEnabled })
                 return errorResult("interrupted_or_unhandled")
-            return verifyChange(ready)
+            return verifyChange(ready).put("dispatched", true)
         }
         val item = before.targets[target]
         if (inspect) {
@@ -401,7 +423,7 @@ internal class SkydiveSession(
             }
             if (!motion.dispatchInView(item.view) { current()?.content === before.root && item.view.isShown })
                 return errorResult("interrupted_or_unhandled")
-            return verifyChange(before)
+            return verifyChange(before).put("dispatched", true)
         }
         if (action == "highlight" && item != null) {
             val area = item.view.skydiveBounds() ?: return errorResult("invisible")
@@ -419,7 +441,7 @@ internal class SkydiveSession(
         editor.setText(value)
         editor.setSelection(editor.length())
         if (editor.text.toString() != value) return errorResult("input_unverified")
-        return verifyChange(before, editor, value)
+        return verifyChange(before, editor, value).put("dispatched", true)
     }
 
     private suspend fun verifyChange(before: SkydiveScreen.Snapshot, editor: EditText? = null, value: String = ""): JSONObject {
@@ -491,6 +513,16 @@ internal class SkydiveSession(
 
     private suspend fun encodeBitmap(source: Bitmap): String? = withContext(Dispatchers.Default) {
         encodeJpeg(source, 960, 96000)
+    }
+
+    private suspend fun encodeWindow(source: Bitmap, compact: Boolean): String? {
+        if (!compact) return encodeBitmap(source)
+        return withContext(Dispatchers.Default) {
+            // Preserve the aspect ratio and the original window coordinate system.
+            encodeJpeg(source, 860, SkydiveReceipt.COMPACT_JPEG_BYTES)
+                ?: encodeJpeg(source, 704, 48_000)
+                ?: encodeJpeg(source, 704, 96_000)
+        }
     }
 
     private fun encodeJpeg(source: Bitmap, edge: Int, maxBytes: Int): String? {

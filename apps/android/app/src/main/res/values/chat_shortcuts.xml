@@ -1,4 +1,5 @@
 <resources>
+    <string name="skydive_phone_permission">Skydive needs phone access. Tap to review Android permissions.</string>
     <string name="skydive" translatable="false">Skydive</string>
     <string name="skydive_stop">Stop Skydive</string>
     <string name="skydive_global">Use Skydive across apps?</string>
@@ -48,4 +49,5 @@
     <item name="agentActionScan" type="id" />
     <item name="agentInsightUnreadDot" type="id" />
     <item name="agentSessionsUnreadDot" type="id" />
+    <string name="skydive_phone_intro">Hello, I am an AI assistant.</string>
 </resources>

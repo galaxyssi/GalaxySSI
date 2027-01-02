@@ -171,7 +171,8 @@ internal class CodexVoiceLink(
                      response: Pair<String, String>? = null, revision: Revision? = null, phone: Boolean = false,
                      composerReply: String? = null, privateMessage: JSONObject? = null,
                      skydive: Boolean = false, global: Boolean = false, video: Boolean = false,
-                     screenReply: Pair<String, JSONObject>? = null, live: (() -> Boolean)? = null) {
+                     screenReply: Pair<String, JSONObject>? = null, live: (() -> Boolean)? = null,
+                     retryReceipt: Boolean = false) {
         val queuedAt = android.os.SystemClock.elapsedRealtime()
         // A phone observation must not sit behind history, heartbeats or pending task updates.
         val executor = if (screenReply != null) screenSender else sender
@@ -191,7 +192,8 @@ internal class CodexVoiceLink(
                     data.put("display_text", true).put("skydive_v1", true).put("skydive_pointer_v1", true)
                         .put("language", language).put("skydive_keepalive_v1", true)
                     if (global) data.put("skydive_phone_v1", true).put("skydive_controls_v1", true)
-                        .put("skydive_back_v1", true)
+                        .put("skydive_back_v1", true).put("skydive_calls_v1", true)
+                        .put("skydive_samsung_text_v1", true)
                     if (global && android.os.Build.VERSION.SDK_INT >= 34)
                         data.put("skydive_window_tap_v1", true)
                     if (video) {
@@ -252,8 +254,17 @@ internal class CodexVoiceLink(
                 GalaxySSIMqttClient.publishDesktopControlPayload(desktop, data, durable = false,
                     clientRouteId = route, transient = true)
             }.getOrDefault(false)
-            if (screenReply != null) android.util.Log.i("GalaxySSIVoice",
-                "Skydive receipt submitted=$sent elapsed_ms=${android.os.SystemClock.elapsedRealtime() - queuedAt}")
+            if (screenReply != null) {
+                android.util.Log.i("GalaxySSIVoice",
+                    "Skydive receipt submitted=$sent elapsed_ms=${android.os.SystemClock.elapsedRealtime() - queuedAt} retry=$retryReceipt")
+                if (!sent && !retryReceipt && active.get() === this && skydiveSession) {
+                    val retry = screenReply.first to SkydiveReceipt.retry(screenReply.second)
+                    sender.schedule({
+                        if (active.get() === this && skydiveSession)
+                            send("skydive_result", screenReply = retry, retryReceipt = true)
+                    }, 250, TimeUnit.MILLISECONDS)
+                }
+            }
             if (!sent && op == "start" && active.get() === this)
                 onEvent(JSONObject().put("op", "error").put("reason", "offline"))
             if (!sent && limitsRequest != null && active.get() === this)

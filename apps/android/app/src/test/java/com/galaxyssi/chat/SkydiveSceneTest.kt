@@ -202,6 +202,32 @@ class SkydiveSceneTest {
         assertNull(resolve(parent = button.copy(clickHint = SkydivePhonePolicy.ClickHint.PROTECTED)))
     }
 
+    @Test fun separateToolbarControlsDoNotBorrowTheDeleteButtonsLabel() {
+        val parent = button.copy(path = "0", text = "", bounds = "0,90,900,250")
+        val child = button.copy(text = "", description = "Call line 2", offersClick = true)
+        val other = button.copy(path = "0/2", text = "Delete", bounds = "600,120,780,240", offersClick = true)
+        val row = changed(parent, child, other)
+        val hits = SkydiveScene.hits(row, window, tap)
+        assertEquals("sensitive", SkydivePhonePolicy.review(row, hits, "click").reason)
+        fun resolve(view: PhoneUiSnapshot, requested: PhoneUiNode? = child, aligned: Boolean = false) =
+            SkydiveScene.toolbarButton(view, window, requested, SkydiveScene.hits(view, window, tap), aligned)
+        assertEquals(child, resolve(row))
+        assertEquals(child, resolve(row, null, true))
+        assertNull(resolve(row, null))
+        assertNull(resolve(row, parent))
+        assertNull(resolve(row.copy(sliced = true)))
+        assertNull(resolve(row.copy(truncated = true)))
+        assertNull(resolve(changed(parent.copy(text = "Delete"), child, other)))
+        assertNull(resolve(changed(parent.copy(viewId = "id/delete"), child, other)))
+        assertNull(resolve(changed(parent, child, other.copy(clickable = false))))
+        assertNull(resolve(changed(parent, child, other.copy(bounds = "380,120,780,240"))))
+        assertNull(resolve(changed(parent, child, other.copy(bounds = child.bounds))))
+        for (invalid in listOf(child.copy(offersClick = false), child.copy(description = "Delete"),
+                child.copy(description = "Pay"), child.copy(clickHint = SkydivePhonePolicy.ClickHint.IMPORTANT))) {
+            assertNull(resolve(changed(parent, invalid, other), invalid))
+        }
+    }
+
     @Test fun partialOverlapCanRevealTheSameRowButNeverAnAdjacentButton() {
         val other = button.copy(path = "0/2", text = "Details", bounds = "330,100,370,200")
         fun resolve(adjacent: PhoneUiNode, truncated: Boolean = false) =

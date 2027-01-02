@@ -516,6 +516,8 @@ internal class CodexRealtimeCall(
                 if (skydive != null && message.opt("skydive_v1") != true) return finish(R.string.skydive_update)
                 if (skydive?.global == true && message.opt("skydive_phone_v1") != true) return finish(R.string.skydive_update)
                 skydive?.systemControls = skydive?.global == true && message.opt("skydive_controls_v1") == true
+                skydive?.callControls = skydive?.systemControls == true && message.opt("skydive_calls_v1") == true
+                skydive?.samsungText = skydive?.callControls == true && message.opt("skydive_samsung_text_v1") == true
                 skydive?.systemBack = skydive?.global == true && message.opt("skydive_back_v1") == true
                 if (!chat && message.optString("mode") != "meeting")
                     return finish(R.string.meeting_update_desktop)

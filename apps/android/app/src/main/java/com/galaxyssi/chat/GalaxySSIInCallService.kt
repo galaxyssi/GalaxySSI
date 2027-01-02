@@ -24,7 +24,7 @@ class GalaxySSIInCallService : InCallService() {
         }
         callbacks[call] = callback
         call.registerCallback(callback)
-        AppVoiceControlBridge.interruptForCall()
+        if (!CodexVoiceLink.skydiveActive) AppVoiceControlBridge.interruptForCall()
         changed()
         if (call.state != Call.STATE_RINGING) bringToForeground()
     }

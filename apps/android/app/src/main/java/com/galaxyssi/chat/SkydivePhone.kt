@@ -317,7 +317,9 @@ internal class SkydivePhone(
             val hits = SkydiveScene.hits(frame, window, intended)
             val review = if (surface) SkydivePhonePolicy.Review(SkydivePhonePolicy.Decision.PROCEED, "surface")
                 else policy.review(frame, hits, action, alignedImage = aligned)
-            android.util.Log.i("GalaxySSIVoice", "Skydive pointer decision=${review.decision} reason=${review.reason}")
+            val toolbar = if (exact && action == "click" && review.decision == SkydivePhonePolicy.Decision.CONFIRM)
+                SkydiveScene.toolbarButton(frame, window, selected, hits, aligned) else null
+            android.util.Log.i("GalaxySSIVoice", "Skydive pointer decision=${review.decision} reason=${review.reason} toolbar_leaf=${toolbar != null}")
             if (review.decision == SkydivePhonePolicy.Decision.MANUAL) return fail("user_takeover_required")
             val localPoint = imagePoint && !exact && action == "click" && review.reason == "identified" &&
                 SkydiveVisualTap.sameRegion(prior, frame, window, intended)
@@ -330,7 +332,7 @@ internal class SkydivePhone(
                     it == selected && policy.ordinaryLabel(policy.label(frame, it)) &&
                         SkydiveVisualTap.sameRegion(prior, frame, window, intended)
                 } else null
-            val native = front ?: SkydiveScene.nativeTarget(frame, selected, hits, action, review, aligned)
+            val native = toolbar ?: front ?: SkydiveScene.nativeTarget(frame, selected, hits, action, review, aligned)
             if (target == "visual" && native != selected)
                 return refresh(fail("target_unresolved").put("dispatched", false).put("reason", review.reason))
             val alternate = if (exact && selected != null && native == null && review.reason == "overlap")
@@ -356,7 +358,7 @@ internal class SkydivePhone(
             }
             val clear = floating.makeRoom(motion, window) ?: return fail("stop_control_busy").put("dispatched", false)
             if (!clear() || !sameWindow() || !pointer.moveTo(start) || !sameWindow()) return stale()
-            if (review.decision == SkydivePhonePolicy.Decision.CONFIRM) {
+            if (review.decision == SkydivePhonePolicy.Decision.CONFIRM && toolbar == null) {
                 // No queued tap that might fire after the user has finished in the foreground app.
                 if (!unchanged(reader, frame) || !sameWindow()) return stale()
                 return fail("user_takeover_required").put("dispatched", false)

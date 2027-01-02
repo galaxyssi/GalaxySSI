@@ -1,4 +1,5 @@
 <resources>
+    <string name="skydive_phone_permission">Skydive 需要电话权限，轻点打开系统授权。</string>
     <string name="skydive_stop">停止 Skydive</string>
     <string name="skydive_global">允许 Skydive 跨应用操作？</string>
     <string name="skydive_global_detail">仅在 Skydive 运行时，语音助手可通过配对电脑按需读取前台应用的文字和画面，并按你的指令操作控件。轻点悬浮按钮即可停止。</string>
@@ -32,4 +33,5 @@
     <string name="chat_shortcut_health">健康</string>
     <string name="chat_shortcut_scan">扫一扫</string>
     <string name="chat_shortcut_sessions_unread">会话列表，有未读消息</string>
+    <string name="skydive_phone_intro">你好，我是 AI 助手。</string>
 </resources>

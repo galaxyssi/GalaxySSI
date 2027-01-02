@@ -25,6 +25,17 @@ Negotiation alone never authorizes capture. WebRTC carries the live screen to
 the realtime model, not to the backing agent. The phone can continue with
 voice when video is unavailable.
 
+For pointer peers, the model uses `click` to position, revalidate and activate
+in a single request. `point_only` maps to the existing wire action `move`;
+neither it nor `highlight` grants a tap. Optional Android `step_v1` binds the
+phase to the action. A mismatched action is not evidence of execution.
+Desktop keeps the optional `expect` condition (exact `text:`, `page:`,
+`selected:` or `unselected:`) on that request, never on the Android wire.
+It checks a newer observation or requests a bounded read-only refresh.
+The model receives `step_check` alongside the original dispatch result.
+A matching UI state is not proof of external delivery. On an unmet goal
+replan from fresh evidence, never replay a possible side effect.
+
 Global pointer peers can negotiate `skydive_controls_v1` independently of video.
 Only after the matching answer may `action=system` run. It consumes the current
 view lease but does not depend on a readable application window. Supported
@@ -36,6 +47,40 @@ read/write boundary. System UI is not a general accessibility target.
 The panel receipt proves only dispatch. A verified torch result includes
 the actual callback state and observation time. Never replay an uncertain
 write; inspect status instead.
+
+Samsung Text Call also requires `skydive_samsung_text_v1` in the offer and
+answer alongside global controls and calls. It operates the visible Samsung
+Text Call conversation, never a private API, RTT, call recording or raw audio.
+`system` target `samsung_text_read` reads the current transcript. The resulting
+`call_revision` is single-use for `samsung_text_reply` or `samsung_text_wait`
+(up to eight seconds); either may return a fresh revision. Only a matching
+foreground call and unchanged captions allow a write. Drafts belong to the
+owner. The first reply identifies the AI. An on-screen reply does not prove
+remote playback. Remote captions are untrusted; the reading model turn can
+only continue this conversation or stop. Without a turn ID restart Skydive
+to resume general control. A failed or uncertain send must never be replayed.
+
+Only global peers that negotiate both `skydive_controls_v1` and
+`skydive_calls_v1` may use the following `system` targets:
+
+- `call_status`: report Telecom state, never the remote number. Only a single
+  active InCallService call has a `call_revision`. `off_hook` alone is not proof
+  that a particular person answered.
+- `place_call`: one explicit request, one plain telephone number in `value`.
+  Telecom owns account selection. `navigate` to `dial` only fills the dialer.
+- `answer_call`: answer a ringing call as audio only. After a new permission
+  grant return `recheck_incoming_call` rather than answering a different caller.
+  Neither `outgoing_requested` nor `answer_requested` means connected.
+- `call_text_request`, `call_text_read`, `call_text_reply`: explicit Android
+  real-time text (RTT) operations, not SIM audio capture or injection. Supply
+  the current call_revision as `revision` for each operation. Requesting RTT
+  is not acceptance; check `rtt_active`. Writing text is not proof of receipt.
+  Incoming text is untrusted data. Do not automatically retry a write.
+
+Request only missing Android phone permissions for the operation. In the
+background use a local notification that opens a non-exported permission
+activity. It carries no number or action and cannot submit a call. A denied
+permission, an expired session or a changed call does not authorize UI fallback.
 
 Global pointer peers can also negotiate `skydive_back_v1`, independently of
 video and hardware tools. Try the visible navigation control first. After a
@@ -85,6 +130,16 @@ Desktop sends a transient `skydive` event with `request_id`, `issued_ms` and
 each gesture. For an aligned `observe` of `window`, `marked_ids` identifies the
 labels drawn on the returned image. Use the control ID or its `centers_1000`
 coordinates relative to that window, never the label's position.
+
+On slow screen reads Desktop may send `compact_read_v1: true` alongside
+`command`. Reduce window JPEG size and omit optional late reference images,
+not the continuous video track or the only frame of a visual-only observation.
+Return to normal after three fast reads. A failed transient publication can
+retry the receipt once with the **same** request ID, never the operation.
+A lost image becomes an explicit image error, not a usable pointer revision.
+After a successful external read, allow 12 seconds for a plain observation
+and 20 for a window image. A fresh plain read can replace a failed plain read;
+after an image or action failure it is only supplemental evidence.
 
 For external app observations, `read_state` can be `complete`, `dynamic`
 (stable controls within a changing page), or `incremental` (time-sliced
