@@ -409,14 +409,22 @@ class RemoteCodex:
                 entries.append(record)
             require(active(), "project_access_revoked")
             emit("list", catalog=catalog, offset=start, total=len(rows), entries=entries,
-                 projects=folders, sidebar_version=3 if indexed else 2, dot_history=True, **extra,
+                 projects=folders, sidebar_version=3 if indexed else 2, dot_history=True,
+                 draft_modes_v1=bool(self.composer), **extra,
                  priority=sum(not c.archived and (c.thread in sidebar.pins or bool(sidebar.membership(c)))
                               for c in rows))
             return
+        mode = request.get("draft_mode", "phone")
+        require(mode in ("phone", "merge", "separate"), "native_draft_mode")
+        if mode != "phone":
+            require(self.composer and op in ("send", "steer", "dot_send"), "native_draft_mode")
+            if op != "dot_send":
+                require(any(c.thread == request.get("thread") and not c.private_chat for c in rows),
+                        "native_draft_mode")
         # A local receipt, not a turn: never type the question into the native
         # composer, resume a thread or create a new conversation for it.
         if (op in ("send", "create", "dot_send", "steer") and request.get("quota_v1") is True
-                and quota_question(request.get("text"))):
+                and mode == "phone" and quota_question(request.get("text"))):
             require(not request.get("branch_ref"), "project_invalid")
             if op in ("send", "steer") and request.get("thread"):
                 selected = next((c for c in rows if c.thread == request.get("thread")), None)
@@ -453,7 +461,7 @@ class RemoteCodex:
                 require(live(), "project_access_revoked")
                 emit("received")
                 result = send_dot(self.composer, (route, pairing), target, goal, live,
-                                  reopen=request.get("reopen") is True)
+                                  reopen=request.get("reopen") is True, mode=mode)
                 require(live(), "project_unconfirmed")
                 emit("dot_sent", **result)
                 return
@@ -596,7 +604,8 @@ class RemoteCodex:
                     self.native_proofs.popitem(last=False)
 
         def dispatch(authorize, started, queued):
-            return self.composer.send(self.reader, project, goal, stream, authorize, started, queued, remember)
+            return self.composer.send(self.reader, project, goal, stream, authorize, started, queued, remember,
+                                      mode=mode)
 
         try:
             answer = registry.execute(route=route, pairing=pairing, conversation=sid,
@@ -673,13 +682,15 @@ class RemoteCodex:
         if stream is not None:
             require(not stream.closed and stream.turn == expected, "steer_stale")
         if stream and stream.server is not None:
+            require(request.get("draft_mode", "phone") == "phone", "native_draft_mode")
             with stream.steering:
                 server = stream.server
                 require(server and not stream.closed and stream.turn == expected, "steer_stale")
                 steer_turn(server._request, thread, expected, goal, authorize)
         else:
             require(self.composer and not chat.private_chat, "steer_unavailable")
-            self.composer.steer(self.reader, NativeThread(thread, chat.created), expected, goal, authorize)
+            self.composer.steer(self.reader, NativeThread(thread, chat.created), expected, goal, authorize,
+                                mode=request.get("draft_mode", "phone"))
         authorize()
         emit("steered", turn_id=expected)
 

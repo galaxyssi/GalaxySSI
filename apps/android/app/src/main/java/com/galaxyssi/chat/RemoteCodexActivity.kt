@@ -71,6 +71,7 @@ class RemoteCodexActivity : Activity() {
     private var indexing = false
     private var recentRevision = ""
     private var dotAvailable = false
+    private var draftModes = false
     private var dotRequest = ""
     private var dotUnread: Int? = null
     private var retries = 0
@@ -299,6 +300,7 @@ class RemoteCodexActivity : Activity() {
         editor.setTag(R.id.skydiveRole, "draft")
         send = composer.send
         send.setOnClickListener { submit() }
+        send.setOnLongClickListener { showDraftModes() }
         dictation = RemoteCodexDictation(this@RemoteCodexActivity, composer, ::voiceTarget, { voice.inCall }) { result ->
             if (foreground) {
                 editor.setText(result.text)
@@ -422,6 +424,7 @@ class RemoteCodexActivity : Activity() {
         indexing = false
         recentRevision = ""
         dotAvailable = false
+        draftModes = false
         dotUnread = null
         if (target != peer) {
             link?.close()
@@ -753,22 +756,48 @@ class RemoteCodexActivity : Activity() {
         return dispatch(prompt, fromVoice = true)
     }
 
-    private fun submit() {
-        if (!send.isEnabled) return
-        if (editor.length() > 16000) return message(R.string.remote_codex_limit)
-        if (dispatch(editor.text.toString(), fromVoice = false) != null) skydiveComposer.accepted()
+    private fun showDraftModes(): Boolean {
+        if (!send.isEnabled || selected == NEW || chats[selected]?.optBoolean("private_chat") == true) return false
+        if (!draftModes) {
+            message(R.string.remote_codex_draft_upgrade)
+            return true
+        }
+        val page = timeline
+        val thread = selected
+        val target = page.dotTarget
+        val computer = peer
+        val draft = editor.text.toString()
+        android.widget.PopupMenu(this, send).apply {
+            menu.add(0, 1, 0, R.string.remote_codex_draft_merge)
+            menu.add(0, 2, 1, R.string.remote_codex_draft_separate)
+            setOnMenuItemClickListener { item ->
+                if (foreground && draftModes && page === timeline && thread == selected &&
+                    target == timeline.dotTarget && computer == peer && draft == editor.text.toString()) {
+                    submit(if (item.itemId == 1) DraftMode.MERGE else DraftMode.SEPARATE)
+                }
+                true
+            }
+            show()
+        }
+        return true
     }
 
-    private fun dispatch(prompt: String, fromVoice: Boolean): RemoteCodexTurn? {
+    private fun submit(mode: DraftMode = DraftMode.PHONE) {
+        if (!send.isEnabled) return
+        if (editor.length() > 16000) return message(R.string.remote_codex_limit)
+        if (dispatch(editor.text.toString(), fromVoice = false, mode = mode) != null) skydiveComposer.accepted()
+    }
+
+    private fun dispatch(prompt: String, fromVoice: Boolean, mode: DraftMode = DraftMode.PHONE): RemoteCodexTurn? {
         val steer = turns.steering(selected, timeline)
         val id = if (steer != null) {
-            request("steer", steer.put("text", prompt), if (selected == NEW) "" else selected)
+            request("steer", mode.applyTo(steer.put("text", prompt)), if (selected == NEW) "" else selected)
         } else when (selected) {
             NEW -> request("create", JSONObject().put("text", prompt), "")
             DOT -> {
                 if (!timeline.canSendDot) {
                     if (fromVoice) return null
-                    timeline.awaitDot(prompt)
+                    timeline.awaitDot(prompt, mode)
                     updateSend()
                     history(activateDot = true)
                     return null
@@ -777,11 +806,11 @@ class RemoteCodexActivity : Activity() {
                 // Only a post-submit snapshot may replace the optimistic message.
                 reading = ""
                 main.removeCallbacks(poll)
-                request("dot_send", data)
+                request("dot_send", mode.applyTo(data))
             }
-            else -> request("send", JSONObject().put("text", prompt).put("receipt", true).put("interactive", true))
+            else -> request("send", mode.applyTo(JSONObject().put("text", prompt)).put("receipt", true).put("interactive", true))
         }
-        val turn = RemoteCodexTurn(id, prompt, timeline.dotTarget, followup = steer != null)
+        val turn = RemoteCodexTurn(id, prompt, timeline.dotTarget, followup = steer != null, mode = mode)
         turns.add(selected, turn)
         monitor(turn)
         if (fromVoice) updateSend() else {
@@ -825,6 +854,10 @@ class RemoteCodexActivity : Activity() {
         "native_closed" -> R.string.remote_codex_native_closed
         "native_target" -> R.string.remote_codex_native_target
         "native_draft" -> R.string.remote_codex_native_draft
+        "native_draft_empty" -> R.string.remote_codex_draft_empty
+        "native_draft_partial" -> R.string.remote_codex_draft_partial
+        "native_draft_long" -> R.string.remote_codex_draft_long
+        "native_draft_mode" -> R.string.remote_codex_draft_upgrade
         "native_input" -> R.string.remote_codex_native_input
         "native_write" -> R.string.remote_codex_native_write
         "native_button" -> R.string.remote_codex_native_button
@@ -984,6 +1017,7 @@ class RemoteCodexActivity : Activity() {
                     indexing = event.optBoolean("indexing")
                     recentRevision = ""
                     dotAvailable = event.optBoolean("dot_history")
+                    draftModes = event.optBoolean("draft_modes_v1")
                 }
                 val destination = notice?.takeIf { offset == 0 && !requestedArchive && requestedQuery.isBlank() &&
                     selected.isEmpty() && peer?.let(it::matches) == true }
@@ -1042,6 +1076,7 @@ class RemoteCodexActivity : Activity() {
                 val changed = timeline.mergeDot(page, older)
                 if (!older && !timeline.dotPartial) voice.dotSnapshot()
                 val requested = timeline.waitingToSendDot
+                val mode = timeline.requestedMode
                 val sendNow = timeline.finishDotOpen(editor.text.toString(), previousRevision)
                 if (timeline.dotTarget.isNotEmpty()) {
                     if (firstTarget && editor.text.isEmpty()) {
@@ -1060,7 +1095,7 @@ class RemoteCodexActivity : Activity() {
                 })
                 updateSend()
                 if (changed) render(first, older)
-                if (sendNow && foreground) return submit()
+                if (sendNow && foreground) return submit(mode)
                 scheduleHistoryRefresh()
             }
             selected != DOT && thread == selected && id == reading && op == "history" -> {

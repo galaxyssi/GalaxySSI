@@ -146,7 +146,7 @@ class VoiceServer(CodexAppServer):
                     and self.voice_thread and params.get("threadId") == self.voice_thread
                     and params.get("tool") == skydive_voice.TOOL["name"]):
                 self.signals.put(("skydive", {"request": message["id"], "args": params.get("arguments"),
-                                              "call_id": params.get("callId")}))
+                                              "call_id": params.get("callId"), "turn_id": params.get("turnId")}))
                 return
             if (method == "item/tool/call" and getattr(self, "quota_enabled", False)
                     and self.voice_thread and params.get("threadId") == self.voice_thread
@@ -313,7 +313,8 @@ class VoiceServer(CodexAppServer):
                   questions=False, prior=False, usage=False, phone_results=False, prior_stop=False,
                   reply_context=False, project_enabled=False, prefer_live=True, composer=None, quota=False,
                   private_enabled=False, skydive=False, skydive_phone=False, skydive_pointer=False,
-                  skydive_video=False, skydive_controls=False, skydive_visual_tap=False, skydive_system_back=False):
+                  skydive_video=False, skydive_controls=False, skydive_visual_tap=False, skydive_system_back=False,
+                  skydive_calls=False, skydive_samsung_text=False):
         self.signals = queue.SimpleQueue()
         self.voice_thread = ""
         self.dialogue = [] if meeting else _validated_history(history)
@@ -342,18 +343,23 @@ class VoiceServer(CodexAppServer):
         tools = []
         if self.skydive_phone:
             tools.append(skydive_voice.PHONE_TOOL)
-            instructions = skydive_voice.PHONE_RULE
+            instructions = skydive_voice.PHONE_RULE + skydive_voice.EXECUTOR_ROLE
         elif self.skydive:
             tools.append(skydive_voice.TOOL)
-            instructions += skydive_voice.RULE
+            instructions = skydive_voice.RULE + skydive_voice.EXECUTOR_ROLE
         visual_taps = self.skydive_phone and skydive_pointer and skydive_visual_tap
         if self.skydive and skydive_pointer:
-            tools[0] = skydive_voice.pointer_tool(self.skydive_phone, skydive_controls, visual_taps, skydive_system_back)
+            tools[0] = skydive_voice.pointer_tool(self.skydive_phone, skydive_controls, visual_taps,
+                                                  skydive_system_back, skydive_calls, skydive_samsung_text)
             instructions += skydive_voice.DIRECT_RULE
             if self.skydive_phone and skydive_system_back:
                 instructions += skydive_voice.BACK_RULE
             if self.skydive_phone and skydive_controls:
                 instructions += skydive_voice.SYSTEM_RULE
+                if skydive_calls:
+                    instructions += skydive_voice.CALL_RULE
+                    if skydive_samsung_text:
+                        instructions += skydive_voice.SAMSUNG_TEXT_RULE
             if skydive_video:
                 instructions += skydive_voice.EXECUTOR_VISION
             if visual_taps:
@@ -402,16 +408,20 @@ class VoiceServer(CodexAppServer):
         self.voice_thread = thread["thread"]["id"]
         options = {"clientManagedHandoffs": False, "prompt": VOICE_PROMPT, "voice": LIVE_VOICE_NAME}
         if self.skydive_phone:
-            options["prompt"] = skydive_voice.PHONE_RULE
+            options["prompt"] = skydive_voice.PHONE_RULE + skydive_voice.VOICE_ROLE
         elif self.skydive:
-            options["prompt"] += skydive_voice.RULE
+            options["prompt"] = skydive_voice.RULE + skydive_voice.VOICE_ROLE
         if self.skydive and skydive_pointer:
             # Keep detailed hit testing in the tool executor, not in the audio peer's startup prompt.
-            options["prompt"] += skydive_voice.VOICE_DIRECT if visual_taps else skydive_voice.DIRECT_RULE
+            options["prompt"] += skydive_voice.VOICE_DIRECT
             if self.skydive_phone and skydive_system_back:
                 options["prompt"] += skydive_voice.BACK_RULE
             if self.skydive_phone and skydive_controls:
                 options["prompt"] += skydive_voice.SYSTEM_RULE
+                if skydive_calls:
+                    options["prompt"] += skydive_voice.CALL_RULE
+                    if skydive_samsung_text:
+                        options["prompt"] += skydive_voice.SAMSUNG_TEXT_RULE
             if skydive_video:
                 options["prompt"] += skydive_voice.SCREEN_PROMPT
             if visual_taps:
@@ -1097,7 +1107,9 @@ class VoiceCalls:
                     call.skydive = skydive_voice.Relay(phone=payload.get("skydive_phone_v1") is True,
                                                        pointer=payload.get("skydive_pointer_v1") is True,
                                                        controls=payload.get("skydive_controls_v1") is True,
-                                                       system_back=payload.get("skydive_back_v1") is True)
+                                                       system_back=payload.get("skydive_back_v1") is True,
+                                                       calls=payload.get("skydive_calls_v1") is True,
+                                                       samsung_text=payload.get("skydive_samsung_text_v1") is True)
                     call.skydive_visual_tap = (call.skydive_context and call.skydive.phone and call.skydive.pointer
                                                and payload.get("skydive_visual_tap_v1") is True)
                     call.skydive_window_tap = (call.skydive.phone and call.skydive.pointer
@@ -1149,6 +1161,8 @@ class VoiceCalls:
                                      **({"skydive_phone": True} if call.skydive and call.skydive.phone else {}),
                                      **({"skydive_pointer": True} if call.skydive and call.skydive.pointer else {}),
                                      **({"skydive_controls": True} if call.skydive and call.skydive.controls else {}),
+                                     **({"skydive_calls": True} if call.skydive and call.skydive.calls else {}),
+                                     **({"skydive_samsung_text": True} if call.skydive and call.skydive.samsung_text else {}),
                                      **({"skydive_system_back": True} if call.skydive and call.skydive.system_back else {}),
                                      **({"skydive_video": True} if call.skydive_video else {}),
                                      **({"skydive_visual_tap": True}
@@ -1346,6 +1360,10 @@ class VoiceCalls:
                                         mode["skydive_back_v1"] = True
                                     if call.skydive.controls:
                                         mode["skydive_controls_v1"] = True
+                                    if call.skydive.calls:
+                                        mode["skydive_calls_v1"] = True
+                                    if call.skydive.samsung_text:
+                                        mode["skydive_samsung_text_v1"] = True
                             if call.composer:
                                 mode["composer_v1"] = call.composer.kind
                             if call.meeting_keepalive:

@@ -128,6 +128,39 @@ internal object SkydiveScene {
         return leaf
     }
 
+    // An unnamed toolbar inherits up to four child labels. A separate button at the
+    // other end of the row does not describe the tapped button. Only resolve a named,
+    // independently invokable leaf, never a coordinate gesture or the toolbar itself.
+    fun toolbarButton(frame: PhoneUiSnapshot, window: Area, requested: PhoneUiNode?,
+                      hits: List<PhoneUiNode>, aligned: Boolean): PhoneUiNode? {
+        if (frame.truncated || frame.sliced || frame.regional || frame.stablePaths != null ||
+            requested == null && !aligned) return null
+        val controls = hits.filter { it.clickable || it.longClickable || it.editable || it.checked != null }
+        if (controls.size < 2 || controls.any { !it.enabled || it.password || it.editable ||
+                it.checked != null || it.textTruncated || it.clickHint != SkydivePhonePolicy.ClickHint.NONE }) return null
+        val leaf = visualLeaf(controls) ?: return null
+        if (requested != null && leaf != requested || !leaf.clickable || !leaf.offersClick ||
+            !SkydivePhonePolicy.ordinaryLabel(SkydivePhonePolicy.visible(leaf))) return null
+        val box = bounds(leaf, window) ?: return null
+        val parents = controls.filterNot { it == leaf }
+        if (parents.any { it.text.isNotBlank() || it.description.isNotBlank() }) return null
+        val siblings = frame.nodes.filter { other ->
+            other.clickable && other.offersClick && other !in hits &&
+                parents.any { other.path.startsWith(it.path + "/") } &&
+                !other.path.startsWith(leaf.path + "/") && !leaf.path.startsWith(other.path + "/") &&
+                bounds(other, window)?.let {
+                    it.right <= box.left || it.left >= box.right || it.bottom <= box.top || it.top >= box.bottom
+                } == true
+        }
+        if (siblings.isEmpty()) return null
+        // Keep every ancestor's own ID, action hints and all non-button captions.
+        val scoped = frame.copy(nodes = frame.nodes.filterNot { node ->
+            siblings.any { node == it || node.path.startsWith(it.path + "/") }
+        })
+        val review = SkydivePhonePolicy.review(scoped, hits, "click", aligned)
+        return nativeTarget(scoped, leaf, hits, "click", review, aligned)
+    }
+
     // Layout stability is only for issuing a read. It never authorizes a write.
     fun settled(old: PhoneUiSnapshot, now: PhoneUiSnapshot): Boolean {
         if (!sameWindow(old, now) || old.sliced || now.sliced) return false

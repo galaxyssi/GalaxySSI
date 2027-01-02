@@ -35,7 +35,13 @@
     <string name="remote_codex_steer_unavailable">Codex cannot take a live follow-up right now. Nothing was queued.</string>
     <string name="remote_codex_native_closed">Open Codex on the computer. The instruction was not sent.</string>
     <string name="remote_codex_native_target">Could not verify the original conversation. Open it in Codex and try again.</string>
-    <string name="remote_codex_native_draft">The existing computer draft was preserved. Nothing was sent.</string>
+    <string name="remote_codex_native_draft">The computer draft changed or cannot be restored safely. Nothing was sent.</string>
+    <string name="remote_codex_draft_merge">Send together (computer first)</string>
+    <string name="remote_codex_draft_separate">Send separately (computer first)</string>
+    <string name="remote_codex_draft_empty">No computer draft found. Tap Send to send only the phone message.</string>
+    <string name="remote_codex_draft_partial">Computer draft sent. The phone message was not sent. Tap Send to send just that message.</string>
+    <string name="remote_codex_draft_long">The draft is too long. Shorten it before sending.</string>
+    <string name="remote_codex_draft_upgrade">Update GalaxySSI Desktop to include computer drafts.</string>
     <string name="remote_codex_native_input">Could not verify the native editor or send button. No click was made. Check the computer draft.</string>
     <string name="remote_codex_native_verify">Could not verify the new message. Check the original conversation before sending again.</string>
     <string name="remote_codex_sent">Sent · Waiting for computer</string>

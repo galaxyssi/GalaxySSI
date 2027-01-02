@@ -10,7 +10,7 @@ import threading
 import time
 
 from codex_voice_project import ProjectStop, require
-from remote_codex_composer import _route
+from remote_codex_composer import DraftPlan, _route, after_desktop_send
 
 
 _WINDOWS = r"""
@@ -653,7 +653,7 @@ def _snapshot(messages, before="", revision=""):
     return dict(revision=digest, items=items[start:end], before=items[start]["key"] if start else "")
 
 
-def send_dot(composer, owner, target, goal, active, *, reopen=False):
+def send_dot(composer, owner, target, goal, active, *, reopen=False, mode="phone"):
     """Confirm the new outgoing row, not a finished assistant answer."""
     def validate():
         require(active(), "project_access_revoked")
@@ -661,38 +661,34 @@ def send_dot(composer, owner, target, goal, active, *, reopen=False):
         require(location and _target(location, owner) == target, "dot_closed")
         return True
 
-    invoked = False
-    def checkpoint():
-        nonlocal invoked
-        validate()
-        invoked = True
-
     def users(messages):
         return [text.replace("\r\n", "\n").strip() for role, text in messages if role == "user"]
 
-    with composer.lock:
-        composer.pause_hint(owner)
-        if reopen and not dot_location():
-            _reopen(target, owner, active)
-        validate()
-        # A restored route can precede the mounted view. Check the original
-        # target before every retry; the actual editor invocation is one-shot.
-        previous = users(_read_messages(False, validate, reopen))
-        validate()
+    def deliver(previous, plan):
+        invoked = False
+
+        def checkpoint():
+            nonlocal invoked
+            validate()
+            invoked = True
+
         try:
+            validate()
+
             def same_target():
                 location = dot_location()
                 return bool(location and _target(location, owner) == target)
 
             result = composer.window("send", "@dot", "Dot", validate=validate, goal=goal, checkpoint=checkpoint,
-                                     draft=(composer.drafts, ("dot", target), same_target))
+                                     draft=(composer.drafts, ("dot", target), same_target, plan))
             if not invoked:
                 if result in ("native_input", "native_write", "native_button", "native_target",
                               "native_draft", "native_closed", "dot_closed"):
                     raise ProjectStop(result)
                 raise ProjectStop("project_busy" if result == "busy" else "native_input")
             require(result == "invoked", "native_verify")
-            expected = previous + [goal.replace("\r\n", "\n").strip()]
+            actual = plan.actual if plan else goal
+            expected = previous + [actual.replace("\r\n", "\n").strip()]
             for attempt in range(5):
                 if attempt:
                     time.sleep(0.4)
@@ -700,7 +696,7 @@ def send_dot(composer, owner, target, goal, active, *, reopen=False):
                 messages = _read_messages(False, active)
                 validate()
                 if users(messages) == expected:
-                    return dict(_snapshot(messages), dot_target=target)
+                    return messages
             raise ProjectStop("native_verify")
         except ProjectStop:
             if invoked:
@@ -708,6 +704,18 @@ def send_dot(composer, owner, target, goal, active, *, reopen=False):
             raise
         except Exception:
             raise ProjectStop("native_verify" if invoked else "native_input") from None
+
+    with composer.lock:
+        composer.pause_hint(owner)
+        if reopen and not dot_location():
+            _reopen(target, owner, active)
+        validate()
+        previous = users(_read_messages(False, validate, reopen))
+        messages = deliver(previous, DraftPlan(mode) if mode != "phone" else None)
+        if mode == "separate":
+            with after_desktop_send():
+                messages = deliver(users(messages), None)
+        return dict(_snapshot(messages), dot_target=target)
 
 
 def _blocks(role, value):
